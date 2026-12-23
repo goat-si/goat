@@ -27,7 +27,10 @@ object ThreadFeedPresenter {
 
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
-        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries)
+        val feedTitles by lazy(LazyThreadSafetyMode.NONE) { ThreadFeedTitleIndex.build(source.entries) }
+        val turnThreadTargetsByRun = collectTurnThreadTargetsByRun(source.entries).mapValues { (_, targets) ->
+            targets.map { if (it.title != null) it else it.copy(feedTitle = feedTitles.titleOf(it.threadId, it.host, it.nodeId)) }
+        }
         val coveredTargetIdsByRun = turnThreadTargetsByRun.mapValues { (_, list) ->
             list.mapTo(HashSet(list.size)) { it.threadId }
         }
@@ -139,7 +142,11 @@ object ThreadFeedPresenter {
                         result.add(ThreadFeedRow.CutOffBySteer("cut-off:${message.item.id}"))
                     }
                     val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
-                    result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
+                    result.add(ThreadFeedRow.Message(
+                        "message:${message.item.id}", presentedMessage, settled,
+                        sourceTitles = if (message.item.kind == ThreadMessageKind.SYSTEM) ThreadFeedTitleIndex.titlesFor(message.item, feedTitles) else emptyMap(),
+                        cardThreadIds = if (settled) runKey?.let { coveredTargetIdsByRun[it] }.orEmpty() else emptySet(),
+                    ))
                     // Desktop attachTurnThreadCards (turnThreadTargets.ts:127-170) & RN TurnThreadCards:
                     // Attach inline child/launch cards right after each turn's closing assistant answer.
                     if (settled && runKey != null) {
@@ -240,6 +247,7 @@ object ThreadFeedPresenter {
         source.outbox.mapNotNull { it.delivery }.filter { it.id !in shownIds }.forEach { delivery ->
             result.add(ThreadFeedRow.Message(
                 "message:${delivery.id}", ThreadFeedMessage(delivery, delivery.runId, createdAt = delivery.createdAtEpochMs ?: 0L), false,
+                sourceTitles = ThreadFeedTitleIndex.titlesFor(delivery, feedTitles),
             ))
         }
         suppressEchoedOutboxItems(result, source.outbox.filterNot { it.isInternalDelivery }).forEach { item ->

@@ -254,6 +254,10 @@ internal object DirectWave20ComposerSubagentMappers {
         nodeId = v.nodeId,
         placed = v.placed,
         sourceItemId = v.sourceItemId,
+        targetBotId = v.targetBotId,
+        targetBotName = v.targetBotName,
+        targetIsBot = v.targetIsBot,
+        messagePreview = v.messagePreview,
     )
 
     fun toFfiKnownMachineEntry(v: RustKnownMachineEntry): FfiKnownMachineEntry = FfiKnownMachineEntry(
@@ -439,6 +443,8 @@ internal object DirectWave20ComposerSubagentMappers {
         machineNodeId = v.machineNodeId,
         machineName = v.machineName,
         alwaysAttach = v.alwaysAttach,
+        botId = v.botId,
+        botName = v.botName,
     )
 
     fun toFfiComposerSendSerializeOptions(v: RustComposerSendSerializeOptions): FfiComposerSendSerializeOptions = FfiComposerSendSerializeOptions(

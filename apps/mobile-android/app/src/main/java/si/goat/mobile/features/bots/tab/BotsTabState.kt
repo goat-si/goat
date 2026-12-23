@@ -61,6 +61,7 @@ internal class BotsTabState(
     var showAll by mutableStateOf(false)
     var hiddenOpen by mutableStateOf(false)
     var query by mutableStateOf("")
+    var searchOpen by mutableStateOf(false); private set
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L
@@ -79,6 +80,7 @@ internal class BotsTabState(
     }
     suspend fun observeFleet() {
         fleet.stateFlow.collect {
+            if (it.selectedMachineId != fleetState.selectedMachineId) cancelSearch()
             fleetState = it
             synchronizeSelection(client.workspace.value)
         }
@@ -113,8 +115,10 @@ internal class BotsTabState(
             else -> Unit
         }
         synchronizedMachineId = id
-        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; query = ""; selectionRevision++
+        fleet.select(id); fleetState = fleet.state; showAll = false; hiddenOpen = false; cancelSearch(); selectionRevision++
     }
+    fun openSearch() { searchOpen = true }
+    fun cancelSearch() { searchOpen = false; query = "" }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }
     fun sections(computer: String, entries: List<BotRosterEntry>): RosterSections =
         revision.let { if (query.isBlank()) pins.sections(computer, entries, showAll) else botSearchSections(entries, query) }

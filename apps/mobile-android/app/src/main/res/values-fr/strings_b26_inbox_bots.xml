@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">Chargement de la demande depuis %1$s…</string>
+    <string name="b26_inbox_failed">Impossible de charger la demande depuis %1$s.</string>
+    <string name="b26_inbox_owner_only">Répondez dans GOAT sur %1$s.</string>
+    <string name="b26_inbox_open_thread">Impossible de répondre à cette demande ici. Ouvrez son fil pour continuer.</string>
+    <string name="b26_work_count">%1$d tâches</string>
+    <string name="b26_work_count_done">%1$d tâches terminées</string>
+    <string name="b26_work_count_ended">%1$d tâches arrêtées</string>
+    <string name="b26_work_count_failed">%1$d en échec</string>
+    <string name="b26_work_ended">Clos</string>
+    <string name="b26_work_no_report">Aucun compte rendu n\'a été écrit.</string>
+    <string name="b26_failure_run">L\'exécution s\'est terminée par une erreur.</string>
+    <string name="b26_failure_step">Une étape a échoué.</string>
+    <string name="b26_failure_usage">La limite d\'utilisation est atteinte.</string>
+    <string name="b26_failure_details">Détails</string>
+    <string name="b26_bot_update_header">%1$s · Nouvelles</string>
+    <string name="b26_conn_newer">Ces instructions ont changé sur un autre appareil. Enregistré actuellement :</string>
+    <string name="b26_conn_newer_empty">(vide)</string>
+    <string name="b26_conn_newer_hint">Enregistrez à nouveau pour le remplacer par votre texte.</string>
+    <string name="b26_conn_unread">Impossible de lire les instructions enregistrées, rien n\'a donc été modifié. Réessayez.</string>
+    <string name="b26_update_app_title">Mettez GOAT à jour sur ce téléphone</string>
+    <string name="b26_update_app_detail">%1$s utilise un GOAT plus récent avec lequel cette version de l\'app ne peut pas communiquer.</string>
+    <string name="b26_update_host_title">Mettez GOAT à jour sur %1$s</string>
+    <string name="b26_update_host_detail">%1$s utilise un GOAT plus ancien avec lequel cette app ne peut pas communiquer.</string>
+    <string name="b26_machine_title">Machine de travail par défaut</string>
+    <string name="b26_machine_hint">Le bot commence son travail sur cette machine, sauf si vous en indiquez une autre.</string>
+    <string name="b26_machine_none">Non défini</string>
+    <string name="b26_machine_offline">%1$s · Hors ligne</string>
+    <string name="b26_machine_removed">%1$s · Supprimée</string>
+</resources>

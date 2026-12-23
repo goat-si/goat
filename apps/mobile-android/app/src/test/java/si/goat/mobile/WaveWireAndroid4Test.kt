@@ -15,9 +15,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.features.bots.BotAvatarPathContract
 import si.goat.mobile.features.bots.BotFaceContractBridge
+import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.LiveBotAvatarCache
 import si.goat.mobile.features.bots.RustDerivedBotFace
 import si.goat.mobile.features.bots.avatarPath
+import si.goat.mobile.features.bots.botAvatarColor
 import si.goat.mobile.features.bots.isValidBotAvatarPath
 import si.goat.mobile.features.bots.validateBotAvatarPath
 import si.goat.mobile.features.bots.chat.goatBotFaceEntry
@@ -200,7 +202,7 @@ class WaveWireAndroid4Test {
         assertEquals(beforeRename.avatar, afterRename.avatar)
         assertEquals(beforeRename.avatarColor, afterRename.avatarColor)
 
-        // Explicit valid hex color is preserved; invalid color falls back to derived accentHex.
+        // Explicit valid hex color is preserved.
         val explicitColor = goatBotFaceEntry(
             botId = "bot-1",
             botName = "Alpha",
@@ -219,7 +221,9 @@ class WaveWireAndroid4Test {
             avatarColor = "not-a-hex",
         )
         assertEquals("cat", invalidColor.avatar)
-        assertEquals("#7259D6", invalidColor.avatarColor)
+        // A saved face looks the same in the chat and in the roster, whatever its color says.
+        assertNull(invalidColor.avatarColor)
+        assertEquals(botAvatarColor(BotRosterEntry("bot-1", "Alpha", avatar = "cat", avatarColor = "not-a-hex")), botAvatarColor(invalidColor))
 
         // Main bot stays neutral goat without member accent color.
         val mainBot = goatBotFaceEntry(

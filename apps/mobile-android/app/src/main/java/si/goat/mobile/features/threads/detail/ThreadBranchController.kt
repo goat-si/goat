@@ -243,9 +243,13 @@ internal class ThreadBranchController(
         val current = edit ?: return
         if (!canSend(state.value, current) || !mutating.compareAndSet(expect = false, update = true)) return
         edit = current.copy(error = null)
-        dispatcher.editAndResend(
-            current.runId, ComposerContextWireCodec.expandCapabilityMentionsForSend(ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames)), current.restore,
-        ) { outcome ->
+        val words = ComposerContextWireCodec.expandCapabilityMentionsForSend(
+            ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames),
+        )
+        val request = ThreadBranchRequests.key(threadKey, current.runId, words, current.restore)
+        dispatcher.editAndResend(current.runId, words, current.restore, ThreadBranchRequests.idFor(request)) { outcome ->
+            // Without an answer the same edit goes out under the same id, and the computer does not run it again.
+            if (outcome !is ThreadBranchOutcome.Failed || !outcome.isUnanswered) ThreadBranchRequests.answered(request)
             mutating.value = false
             when {
                 outcome is ThreadBranchOutcome.Done -> edit = edit?.takeUnless { it.messageId == current.messageId }

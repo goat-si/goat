@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -84,11 +85,14 @@ data class ComposerPopoverRow(
     val keepsMenuOpen: Boolean = false,
     val inactive: Boolean = false,
     val contextRecord: ComposerContextWireRecord? = null,
+    /** Drawn with its face in place of [icon]. */
+    val bot: CrossThreadBot? = null,
 )
 
 data class ComposerPopoverSection(
     val title: String,
     val rows: List<ComposerPopoverRow>,
+    val titleRes: Int? = null,
 )
 
 data class ComposerPopoverState(
@@ -163,6 +167,7 @@ internal fun buildComposerPopoverState(
     threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread> = emptyMap(),
     computerUseUnavailableReason: String? = null,
     isLoading: Boolean = false,
+    bots: List<ComposerBotMention> = emptyList(),
 ): ComposerPopoverState? {
     if (activeTrigger == null) return null
     val mergedSkills = mergeSkillCandidatesWithSuggestions(skills, suggestions)
@@ -190,6 +195,7 @@ internal fun buildComposerPopoverState(
             threadRecordsBySuggestionId = threadRecordsBySuggestionId,
             computerUseUnavailableReason = computerUseUnavailableReason,
             isLoading = isLoading,
+            bots = bots,
         )
         SuggestionTrigger.SKILL -> buildSkillPopoverState(
             trigger = activeTrigger,
@@ -377,6 +383,7 @@ private fun buildMentionPopoverState(
     threadRecordsBySuggestionId: Map<String, ComposerContextWireRecord.Thread>,
     computerUseUnavailableReason: String?,
     isLoading: Boolean,
+    bots: List<ComposerBotMention>,
 ): ComposerPopoverState {
     val capabilities = DEFAULT_CAPABILITIES.map { spec ->
         if (spec.id == "capability:computer" && !computerUseUnavailableReason.isNullOrBlank()) {
@@ -416,7 +423,8 @@ private fun buildMentionPopoverState(
                 inactive = spec.inactive,
             )
         }
-        val sections = listOf(
+        val sections = listOfNotNull(
+            botMentionSection(parsed, bots),
             ComposerPopoverSection("Capabilities", capRows),
             ComposerPopoverSection("Categories", categories),
         )
@@ -425,6 +433,8 @@ private fun buildMentionPopoverState(
 
     val needle = parsed.text.trim().lowercase(Locale.ROOT)
     val sections = ArrayList<ComposerPopoverSection>()
+    // A bot and a thread of the same name: the bot is the one to talk to, so it comes first.
+    botMentionSection(parsed, bots)?.let(sections::add)
 
     if (parsed.kind == null || parsed.kind == MentionKind.CAPABILITY) {
         val matchingCaps = capabilities.filter { spec ->
@@ -480,7 +490,7 @@ private fun buildMentionPopoverState(
             MentionKind.SKILL -> false // Skills handled by ranked skill section above.
             MentionKind.APP -> item.id.startsWith("app:")
             MentionKind.THREAD -> item.id.startsWith("thread:")
-            MentionKind.CAPABILITY -> false
+            MentionKind.BOT, MentionKind.CAPABILITY -> false
             MentionKind.MODEL -> item.id.startsWith("model:")
         }
         kindMatch && (needle.isEmpty() || titleLower.contains(needle) || subLower.contains(needle))
@@ -610,7 +620,7 @@ internal fun ThreadComposerPopover(
                         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
                     }
                     PopoverSectionHeader(
-                        title = section.title,
+                        title = section.titleRes?.let { stringResource(it) } ?: section.title,
                         showDismiss = sectionIndex == 0,
                         onDismiss = onDismiss,
                     )
@@ -696,12 +706,16 @@ private fun PopoverInlineRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = popoverIconVector(row.icon),
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(16.dp),
-            )
+            if (row.bot != null) {
+                CrossThreadBotFace(row.bot, 18.dp)
+            } else {
+                Icon(
+                    imageVector = popoverIconVector(row.icon),
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             Text(
                 text = row.title,
                 color = if (row.inactive) colors.foregroundMuted else colors.foreground,

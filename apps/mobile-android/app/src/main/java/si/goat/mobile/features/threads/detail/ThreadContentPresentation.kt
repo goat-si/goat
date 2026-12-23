@@ -40,11 +40,13 @@ internal fun projectThreadContentPresentation(
     loadError: String?,
     signals: ThreadOpenSignals,
     link: ThreadLinkPresentation = ThreadLinkPresentation(signals.label),
+    /** The computer began the log anew, and these rows are still those of the old one. */
+    isOutdated: Boolean = false,
 ): ThreadContentPresentation {
     val problem = signals.record?.problem
     return when {
         problem == ThreadLoadProblem.DELETED -> ThreadContentPresentation.Unavailable(problem, signals.record.detail, link)
-        hasContent -> ThreadContentPresentation.Ready(link, requestsConfirmed = signals.record?.isUnconfirmed != true)
+        hasContent -> ThreadContentPresentation.Ready(link, requestsConfirmed = signals.record?.isUnconfirmed != true && !isOutdated)
         signals.link == ThreadLink.SIGN_IN || problem == ThreadLoadProblem.SIGN_IN ->
             ThreadContentPresentation.Unavailable(ThreadLoadProblem.SIGN_IN, signals.record?.detail, link)
         signals.isDownLong -> ThreadContentPresentation.Unavailable(ThreadLoadProblem.NOTHING_SAVED, link = link)

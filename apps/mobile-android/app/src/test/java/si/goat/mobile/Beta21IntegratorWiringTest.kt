@@ -347,7 +347,7 @@ class Beta21IntegratorWiringTest {
         override val devices = MutableStateFlow<List<DevicePreview>?>(
             listOf(DevicePreview("mac", "emulator-5554", "thr-1", DevicePlatform.ANDROID, physical = false)),
         )
-        override val loadError = MutableStateFlow<String?>(null)
+        override val loadError = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(null)
         override val hostState = MutableStateFlow(DevicePreviewHostState())
         override val client = object : DevicePreviewClient {
             override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) = Unit

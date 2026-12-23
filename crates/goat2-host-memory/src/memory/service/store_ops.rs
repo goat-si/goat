@@ -596,7 +596,9 @@ impl MemoryService {
     }
 
     pub async fn rebuild_index(&self) -> Result<MemoryRebuildIndexResult, MemoryError> {
-        self.rebuild_fts_and_vectors().await.map(|(fts, _)| fts)
+        self.rebuild_fts_and_vectors(false)
+            .await
+            .map(|(fts, _)| fts)
     }
 
     pub async fn build_l1_context_block(&self) -> Result<Option<String>, MemoryError> {

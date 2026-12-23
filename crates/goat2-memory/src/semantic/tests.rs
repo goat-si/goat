@@ -247,3 +247,193 @@ fn bekko_onnx_embedder_graceful_fallback_states() {
         Err(MemoryError::IndexUnavailable(_))
     ));
 }
+
+fn three_files() -> Vec<MemoryChunk> {
+    ["alpha", "beta", "gamma"]
+        .iter()
+        .flat_map(|name| {
+            chunk_markdown_doc(
+                &format!("projects/{name}.md"),
+                MemoryFileKind::Project,
+                &format!("## Current\n- Note about {name}.\n\n## Plans\n- Next step for {name}.\n"),
+            )
+        })
+        .collect()
+}
+
+fn vectors_of(idx: &VectorIndex, path: &str) -> Vec<(String, Vec<i8>, f32)> {
+    let meta = idx.meta().unwrap();
+    meta.entries
+        .iter()
+        .filter(|e| e.path == path)
+        .map(|e| {
+            let vector = idx.slice_for_entry(e, meta.dimension).unwrap().to_vec();
+            (e.chunk_id.clone(), vector, e.scale)
+        })
+        .collect()
+}
+
+/// Builds from `old`'s vectors for `embedder`'s model and returns the index with the embedded texts.
+fn incremental(
+    old: &VectorIndex,
+    chunks: &[MemoryChunk],
+    embedder: &DeterministicHashEmbedder,
+) -> (VectorIndex, Vec<String>) {
+    let (id, sha, dim) = (
+        embedder.model_id(),
+        embedder.model_sha256(),
+        embedder.dimension(),
+    );
+    let mut embedded = Vec::new();
+    let built = VectorIndex::build_incremental_batched(
+        &old.root,
+        id,
+        sha,
+        dim,
+        chunks,
+        &old.reusable_vectors(id, sha, dim),
+        None,
+        |texts| {
+            embedded.extend_from_slice(texts);
+            embedder.embed(texts)
+        },
+    )
+    .unwrap();
+    (built, embedded)
+}
+
+#[test]
+fn an_edited_file_is_embedded_alone_and_a_deleted_file_drops_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedder = DeterministicHashEmbedder::default();
+    let mut chunks = three_files();
+    let mut idx = VectorIndex::open(dir.path());
+    idx.rebuild(&chunks, &embedder).unwrap();
+    assert!(idx.covers(&chunks));
+    let mut repeated = chunks.clone();
+    repeated[1] = repeated[0].clone();
+    assert!(
+        !idx.covers(&repeated),
+        "a section replaced by a copy of another"
+    );
+    assert!(!idx.covers(&chunks[1..]));
+    let (alpha, beta) = (
+        vectors_of(&idx, "projects/alpha.md"),
+        vectors_of(&idx, "projects/beta.md"),
+    );
+    assert_eq!((chunks.len(), alpha.len()), (6, 2));
+
+    // Edit beta: only its changed section is embedded, and every other vector is the same bytes.
+    chunks.retain(|c| c.path != "projects/beta.md");
+    chunks.extend(chunk_markdown_doc(
+        "projects/beta.md",
+        MemoryFileKind::Project,
+        "## Current\n- A new note about beta.\n\n## Plans\n- Next step for beta.\n",
+    ));
+    let (edited, embedded) = incremental(&idx, &chunks, &embedder);
+    assert_eq!(embedded.len(), 1);
+    assert!(embedded[0].contains("A new note about beta."));
+    assert_eq!(vectors_of(&edited, "projects/alpha.md"), alpha);
+    let new_beta = vectors_of(&edited, "projects/beta.md");
+    assert_ne!(new_beta[0], beta[0]);
+    assert_eq!(new_beta[1].1, beta[1].1);
+
+    // The result equals a build that embeds everything.
+    let full = VectorIndex::build_in_memory_batched(
+        dir.path(),
+        embedder.model_id(),
+        embedder.model_sha256(),
+        embedder.dimension(),
+        &chunks,
+        None,
+        |texts| embedder.embed(texts),
+    )
+    .unwrap();
+    assert_eq!(edited.vectors, full.vectors);
+    assert_eq!(edited.meta, full.meta);
+
+    // Delete gamma: nothing is embedded and its entries are gone.
+    chunks.retain(|c| c.path != "projects/gamma.md");
+    let (deleted, embedded) = incremental(&edited_on_disk(edited), &chunks, &embedder);
+    assert!(embedded.is_empty());
+    let entries = &deleted.meta.as_ref().unwrap().entries;
+    assert_eq!(entries.len(), 4);
+    assert!(entries.iter().all(|e| e.path != "projects/gamma.md"));
+}
+
+fn edited_on_disk(mut idx: VectorIndex) -> VectorIndex {
+    idx.commit_to_disk().unwrap();
+    VectorIndex::open(&idx.root)
+}
+
+#[test]
+fn vectors_are_copied_only_from_a_checked_index_of_the_same_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedder = DeterministicHashEmbedder::default();
+    let chunks = three_files();
+    let mut idx = VectorIndex::open(dir.path());
+    idx.rebuild(&chunks, &embedder).unwrap();
+    let (id, sha, dim) = (
+        embedder.model_id(),
+        embedder.model_sha256(),
+        embedder.dimension(),
+    );
+    let missing = |idx: &VectorIndex, id: &str, sha: &str, dim: usize| {
+        idx.reusable_vectors(id, sha, dim).missing(&chunks).len()
+    };
+    assert_eq!(missing(&idx, id, sha, dim), 0);
+    assert_eq!(missing(&idx, "other", sha, dim), 6);
+    assert_eq!(missing(&idx, id, "other", dim), 6);
+    assert_eq!(missing(&idx, id, sha, dim + 1), 6);
+
+    // Removing a file rewrites both files; the checksum still matches.
+    idx.remove_path("projects/alpha.md").unwrap();
+    let reopened = VectorIndex::open(dir.path());
+    assert!(reopened.is_available());
+    assert_eq!(missing(&reopened, id, sha, dim), 2);
+
+    // An index from before the checksum is searchable, but nothing is copied from it, also after an edit.
+    let meta_path = dir.path().join(INDEX_DIR).join(VECTOR_INDEX_META_FILE);
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+    assert!(
+        meta.as_object_mut()
+            .unwrap()
+            .remove("vectorsSha256")
+            .is_some()
+    );
+    fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let mut old = VectorIndex::open(dir.path());
+    assert!(old.is_available() && !old.has_checksum());
+    assert_eq!(missing(&old, id, sha, dim), 6);
+    old.remove_path("projects/beta.md").unwrap();
+    let old = VectorIndex::open(dir.path());
+    assert!(old.is_available() && !old.has_checksum());
+}
+
+#[test]
+fn vectors_from_another_write_make_the_index_invalid_and_a_forget_deletes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let embedder = DeterministicHashEmbedder::default();
+    let mut idx = VectorIndex::open(dir.path());
+    idx.rebuild(&three_files(), &embedder).unwrap();
+    let (bin, meta) = (
+        dir.path().join(INDEX_DIR).join(VECTOR_INDEX_BIN_FILE),
+        dir.path().join(INDEX_DIR).join(VECTOR_INDEX_META_FILE),
+    );
+    // Same size, other vectors: a crash between the two file writes.
+    let mut bytes = fs::read(&bin).unwrap();
+    bytes.rotate_left(embedder.dimension());
+    fs::write(&bin, bytes).unwrap();
+    let mut damaged = VectorIndex::open(dir.path());
+    assert!(!damaged.is_available());
+    assert!(!damaged.version_mismatch());
+
+    damaged.forget_path("projects/alpha.md").unwrap();
+    assert!(!bin.exists() && !meta.exists());
+
+    // A loadable index loses only the forgotten file.
+    idx.rebuild(&three_files(), &embedder).unwrap();
+    idx.forget_path("projects/alpha.md").unwrap();
+    assert_eq!(VectorIndex::open(dir.path()).chunk_count(), 4);
+}

@@ -37,6 +37,8 @@ import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.botAvatarChoice
 import si.goat.mobile.features.bots.botAvatarColor
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.BotFacePlace
 import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.botAvatarBitmapCacheKey
@@ -59,6 +61,7 @@ internal fun BotRosterAvatar(
     working: Boolean,
     client: GoatBotRosterClient? = null,
     environmentId: String? = null,
+    place: BotFacePlace = BotFacePlace.LIST,
 ) {
     val context = LocalContext.current
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
@@ -193,10 +196,11 @@ internal fun BotRosterAvatar(
     val colors = GoatTheme.colors
     val accent = botAvatarColor(bot)?.let { Color(it) }
     when (val avatar = botAvatarChoice(bot)) {
-        is BotAvatarChoice.Shape -> BotAvatar(
-            botAvatarArt(avatar.value, accent ?: colors.foreground, colors.screen, needsYou, working),
-            size,
-            needsYou,
+        is BotAvatarChoice.Shape -> BotDrawnFace(
+            avatar.value, accent, size, seed = bot.id,
+            // It only stands in for the bot's photo, so it does not start to move.
+            place = if (bot.avatarImageUrl.isNullOrBlank()) place else BotFacePlace.STILL,
+            input = (bot.face ?: BotFaceInput()).with(needsYou, working),
         )
         is BotAvatarChoice.Picture -> Box(Modifier.size(size), contentAlignment = Alignment.Center) {
             Box(

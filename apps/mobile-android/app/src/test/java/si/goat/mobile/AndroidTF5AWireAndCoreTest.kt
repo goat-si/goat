@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1125,6 +1126,8 @@ class AndroidTF5AWireAndCoreTest {
         val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, ioDispatcher = dispatcher)
         val envId = "env-bio-1"
         connectHub(bridge, envId)
+        // Every computer says what the phone may do before it sends its Inbox.
+        bridge.emitInboundFrame(envId, "sock-$envId", """{"type":"phone_hello","environmentId":"$envId","scopes":["orchestration:operate"]}""")
 
         bridge.emitInboundFrame(
             envId,
@@ -1372,7 +1375,8 @@ class AndroidTF5AWireAndCoreTest {
                 ),
             ),
         )
-        assertEquals(CoreActionResult.Accepted, sendResult)
+        assertFalse("The message is saved: $sendResult", sendResult is CoreActionResult.Rejected)
+        awaitSentInput(bridge)
 
         // Loading the sent photo by remote peer environmentId MUST hit optimistic cache immediately
         val loaded = client.loadThreadAttachment(
@@ -1428,5 +1432,13 @@ class AndroidTF5AWireAndCoreTest {
         assertEquals(1, snap.threads.size)
         assertEquals("Cached Hot Shell Thread", snap.threads.single().title)
         assertEquals("Studio Frame0", snap.threads.single().environmentName)
+    }
+
+    /** The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile. */
+    private fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) {
+        val end = System.nanoTime() + 20_000_000_000L
+        // discipline-allow: test-fixed-sleep polls until the message is sent, 20 s at most
+        while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
+        assertTrue("The message was sent", bridge.sentRpcs.toList().any { it.method == "send_input" })
     }
 }

@@ -368,7 +368,7 @@ async fn hub_handshake(
     device: &str,
     scope: &str,
 ) -> Result<PeerRpcClient, &'static str> {
-    let client = peer_handshake::open_scoped_peer_rpc(service, node, Some(scope))
+    let client = peer_rpc::open_scoped_peer_rpc(service, node, Some(scope))
         .await
         .map_err(|_| "Fleet Hub handshake unavailable")?;
     if client.peer_device_id != device

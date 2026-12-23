@@ -1,0 +1,179 @@
+package si.goat.mobile.core.rpc
+
+import java.util.TreeMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** An open request with all the computer wrote about it: its `request.opened` line, or the same request in a checkpoint. */
+internal class LoggedRequest(
+    val requestId: String,
+    val kind: String,
+    val line: JSONObject,
+    /** The approval or question itself. A request inside a run only names it. */
+    val item: JSONObject?,
+)
+
+/** `child.reported`: how a worker of this thread ended (crates/goat2-contracts/src/log/run_events.rs). */
+internal data class LoggedChildReport(
+    val seq: Long,
+    val childThreadId: String,
+    val childRunId: String?,
+    val status: String,
+    val summary: String,
+    val atMs: Long?,
+)
+
+/**
+ * Two things a thread's log says that its messages do not show: the requests that are open now, and the reports of its workers. Pages,
+ * live lines and checkpoints add to it. Keyed by the thread id without its machine, as a page names it.
+ */
+internal object ThreadLogNotes {
+    private const val MAX_THREADS = 64
+    private const val MAX_ENTRIES = 400
+
+    private class Opened(val seq: Long, val line: JSONObject)
+
+    private class Notes {
+        val open = LinkedHashMap<String, Opened>()
+        val resolvedAt = capped<String, Long>()
+        val items = capped<String, JSONObject>()
+        val reports = TreeMap<Long, LoggedChildReport>()
+
+        /** The newest list of all open requests, and the line it stands for. */
+        var listSeq = -1L
+        var listed: List<String> = emptyList()
+        var newestSeq = 0L
+    }
+
+    private val threads = object : LinkedHashMap<String, Notes>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Notes>?) = size > MAX_THREADS
+    }
+    private val _version = MutableStateFlow(0L)
+
+    /** Moves whenever something here changed. A request that closes may change nothing that shows in the thread. */
+    val version: StateFlow<Long> = _version.asStateFlow()
+
+    /** [isPage]: [lines] are a stretch of the log without holes, so what lies between it and the lines known before is unknown. */
+    fun record(rawThreadId: String?, lines: List<JSONObject>, isPage: Boolean = false) {
+        val key = rawThreadId?.trim()?.ifEmpty { null } ?: return
+        if (lines.isEmpty()) return
+        val changed = synchronized(this) {
+            val notes = threads.getOrPut(key) { Notes() }
+            var changed = false
+            val seqs = lines.mapNotNull { line -> line.optLong("seq", 0L).takeIf { it > 0L } }
+            val first = seqs.minOrNull()
+            if (isPage && first != null && notes.newestSeq > 0L && first > notes.newestSeq + 1) {
+                // A request can have closed in the hole. The page's own list, if it has one, names the ones still open.
+                changed = notes.open.values.removeAll { it.seq < first }
+                notes.listSeq = -1L
+                notes.listed = emptyList()
+            }
+            for (line in lines.sortedBy { it.optLong("seq", Long.MAX_VALUE) }) if (notes.add(line)) changed = true
+            seqs.maxOrNull()?.let { notes.newestSeq = maxOf(notes.newestSeq, it) }
+            changed
+        }
+        if (changed) _version.update { it + 1 }
+    }
+
+    /** The state a computer sends when it has replayed a thread. It lists every open request. */
+    fun recordFold(rawThreadId: String, fold: JSONObject, seq: Long?) {
+        val changed = synchronized(this) {
+            val notes = threads.getOrPut(rawThreadId) { Notes() }
+            notes.list(fold, seq ?: notes.newestSeq)
+        }
+        if (changed) _version.update { it + 1 }
+    }
+
+    private fun Notes.add(line: JSONObject): Boolean {
+        val seq = line.optLong("seq", 0L)
+        val id = line.text("requestId")
+        return when (line.text("type").lowercase()) {
+            "request.opened" -> {
+                val closedLater = (resolvedAt[id] ?: -1L) > seq
+                val missingLater = seq in 1L until listSeq && id !in listed
+                if (id.isEmpty() || closedLater || missingLater) return false
+                open.put(id, Opened(seq, line)) == null
+            }
+            "request.resolved" -> {
+                if (id.isEmpty()) return false
+                resolvedAt[id] = maxOf(resolvedAt[id] ?: 0L, seq)
+                if ((open[id]?.seq ?: Long.MAX_VALUE) <= seq) open.remove(id) != null else false
+            }
+            "checkpoint" -> line.optJSONObject("fold")?.let { list(it, seq) } == true
+            "item.completed" -> {
+                val item = line.optJSONObject("item") ?: return false
+                val itemId = item.text("id")
+                if (itemId.isEmpty() || item.text("type").lowercase() !in REQUEST_ITEMS) return false
+                items.put(itemId, item) == null
+            }
+            "child.reported" -> {
+                val child = line.text("childThreadId")
+                if (child.isEmpty() || seq <= 0L) return false
+                val report = LoggedChildReport(
+                    seq, child, line.text("childRunId").ifEmpty { null }, line.text("status").lowercase(),
+                    if (line.isNull("summary")) "" else line.optString("summary"), LiveGoatCoreClientFeedParser.extractTimestampMs(line),
+                )
+                val isNew = reports.put(seq, report) == null
+                while (reports.size > MAX_ENTRIES) reports.pollFirstEntry()
+                isNew
+            }
+            else -> false
+        }
+    }
+
+    private fun Notes.list(fold: JSONObject, seq: Long): Boolean {
+        val requests = fold.optJSONArray("openRequests").objects().filter { it.text("requestId").isNotEmpty() }
+        if (!fold.has("openRequests") || seq < listSeq) return false
+        val ids = requests.map { it.text("requestId") }
+        val before = open.keys.toList()
+        open.entries.removeAll { (id, opened) -> opened.seq <= seq && id !in ids }
+        for (request in requests) {
+            val id = request.text("requestId")
+            if ((resolvedAt[id] ?: -1L) <= seq && id !in open) open[id] = Opened(seq, request)
+        }
+        val isNews = open.keys.toList() != before || listSeq < 0L
+        listSeq = seq
+        listed = ids
+        return isNews
+    }
+
+    /** The open requests, oldest first. */
+    fun openRequests(rawThreadId: String): List<LoggedRequest> = synchronized(this) {
+        val notes = threads[rawThreadId] ?: return emptyList()
+        notes.open.entries
+            .sortedWith(compareBy({ entry -> notes.listed.indexOf(entry.key).takeIf { it >= 0 } ?: notes.listed.size }, { it.value.seq }))
+            .map { (id, opened) ->
+                val item = opened.line.optJSONObject("item") ?: notes.items[opened.line.text("itemId")]
+                LoggedRequest(id, opened.line.text("kind").lowercase().ifEmpty { "approval" }, opened.line, item)
+            }
+    }
+
+    /** True once a list of all open requests was read, so one that is not here is closed. */
+    fun knowsOpenRequests(rawThreadId: String): Boolean = synchronized(this) { (threads[rawThreadId]?.listSeq ?: -1L) >= 0L }
+
+    fun isResolved(rawThreadId: String, requestId: String): Boolean =
+        synchronized(this) { threads[rawThreadId]?.let { requestId in it.resolvedAt && requestId !in it.open } == true }
+
+    /** Oldest first. */
+    fun childReports(rawThreadId: String): List<LoggedChildReport> = synchronized(this) { threads[rawThreadId]?.reports?.values?.toList().orEmpty() }
+
+    fun forget(rawThreadId: String) {
+        synchronized(this) { threads.remove(rawThreadId) }
+        _version.update { it + 1 }
+    }
+
+    fun clearForTests() = synchronized(this) { threads.clear() }
+
+    private val REQUEST_ITEMS = setOf("approval_request", "user_input_request")
+
+    private fun <K, V> capped(): MutableMap<K, V> = object : LinkedHashMap<K, V>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > MAX_ENTRIES
+    }
+
+    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)
+}

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.withIndex
 import org.json.JSONObject
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
+import si.goat.mobile.features.bots.chat.GoatBotSendContext
 import si.goat.mobile.features.bots.chat.BotRoutineContext
 import si.goat.mobile.features.bots.chat.GoatBotApprovalRequest
 import si.goat.mobile.features.bots.chat.GoatBotAvailability
@@ -38,6 +39,7 @@ import si.goat.mobile.features.bots.chat.GoatBotSuggestionId
 import si.goat.mobile.features.bots.chat.GoatBotTaskPeek
 import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
 import si.goat.mobile.features.bots.chat.GoatBotUserText
+import si.goat.mobile.features.bots.face.chatFaceInput
 import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.text
@@ -412,6 +414,7 @@ internal class LiveGoatBotFullService(
             memoryNotes = cachedNotes,
             attachmentsSupported = rawTid != null && (hasDirectHub || (!route.isRemoteHub && transport != null && uploader != null)),
             canResetSession = rawTid != null && canRelay,
+            addressesBots = !route.isRemoteHub,
             canResetBotMemory = canRelay,
             activeRunId = activeRunId,
             availableModels = availableModels,
@@ -433,6 +436,7 @@ internal class LiveGoatBotFullService(
             avatarColor = profile?.entry?.avatarColor ?: botSummary?.avatarColor,
             avatarImageUrl = profile?.entry?.avatarImageUrl ?: botSummary?.avatarImageUrl,
             avatarCrop = profile?.entry?.avatarCrop ?: botSummary?.avatarCrop,
+            face = scopedKey?.let { chatFaceInput(ws.threads, it) },
             botId = botKey,
             activeThreadId = rawTid,
             proactive = cachedProactive,
@@ -444,15 +448,22 @@ internal class LiveGoatBotFullService(
     override suspend fun sendMessage(text: String): M4CResult<GoatBotFullSnapshot> =
         sendMessageInternal(text = text, attachments = emptyList())
 
-    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>): M4CResult<List<GoatBotDraftAttachment>> {
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>) = uploadInternal(attachments, null)
+
+    override suspend fun uploadAttachments(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) = uploadInternal(attachments, context)
+
+    private suspend fun uploadInternal(attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext?): M4CResult<List<GoatBotDraftAttachment>> {
         val route = resolveRoute()
         val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false))
-        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments)
+        return LiveGoatBotSendAndProactive.uploadAttachments(attachments, route, rawTid, runtime, uploader, uploadedAttachments, context)
     }
 
     override suspend fun sendMessageWithAttachments(text: String, attachments: List<GoatBotDraftAttachment>) = sendMessageInternal(text, attachments)
 
-    private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>): M4CResult<GoatBotFullSnapshot> {
+    override suspend fun sendMessageWithContext(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext) =
+        sendMessageInternal(text, attachments, context)
+
+    private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && cachedRemoteProfile(route) == null)
         return LiveGoatBotSendAndProactive.sendMessage(
@@ -461,6 +472,7 @@ internal class LiveGoatBotFullService(
             runtime = runtime, uploadedAttachments = uploadedAttachments,
             optimisticMessages = optimisticMessages, freshCid = ::freshCid,
             buildResult = { buildSnapshot(route, profile) },
+            context = context,
         )
     }
 
@@ -729,7 +741,10 @@ internal class LiveGoatBotFullService(
         fun Flow<*>.news(): Flow<Unit> = (if (index > 0 || scopedKey != null) this else drop(1)).map { }
         val rawActiveId = scopedKey?.let(LiveGoatBotFullSupport::stripRawThreadId)
         val envId = scopedKey?.let { HostScopedThreadId.parse(it).environmentId.ifBlank { null } } ?: rosterEnvironmentId
-        val activeWorkFlow = runtime.workspaceFlow.map { LiveGoatBotFullSupport.activeWorkSignature(it.threads, botId ?: "goat", rawActiveId, envId) }.distinctUntilChanged().drop(1).map { Unit }
+        val activeWorkFlow = runtime.workspaceFlow.map { ws ->
+            // The face also follows cards that do not run: one that ended, failed or was read elsewhere.
+            LiveGoatBotFullSupport.activeWorkSignature(ws.threads, botId ?: "goat", rawActiveId, envId) to scopedKey?.let { chatFaceInput(ws.threads, it) }
+        }.distinctUntilChanged().drop(1).map { Unit }
         val base = mutableListOf(
             runtime.frames.botRoster.machines.drop(1).map { Unit }, runtime.frames.botRoster.syncVersion.drop(1).map { Unit },
             runtime.frames.fleetVersion.drop(1).map { Unit }, runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit }, activeWorkFlow, runtime.frames.botWorkByBotKey.drop(1).map { Unit }, runtime.frames.proactiveStatusByEnv.drop(1).map { Unit },

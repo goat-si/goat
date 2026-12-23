@@ -277,6 +277,9 @@ export abstract class HostClientThreads extends HostClientCommands {
   botChatTabs(): boolean { return this.hostFlags.botChatTabs; }
   /** host_status.conversationBranching: in-thread conversation rewind and < 1/2 > turn branching. */
   conversationBranching(): boolean | null { return this.hostFlags.conversationBranchingSupported; }
+  /** host_status.multiAccountSettings: the host keeps each provider's default account, order and pauses and takes
+   * patch_provider_accounts; null before a status, false from an older host. */
+  multiAccountSettings(): boolean | null { return this.hostFlags.multiAccountSettingsSupported; }
 
   /** host_status.remoteConversationBranching: rewind, branch switch and file restore of a thread on another machine. */
   remoteConversationBranching(): boolean | null { return this.hostFlags.remoteConversationBranchingSupported; }

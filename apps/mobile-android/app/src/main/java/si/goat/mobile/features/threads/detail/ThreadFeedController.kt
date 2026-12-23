@@ -175,6 +175,7 @@ class ThreadFeedController(
     ): ThreadFeedUiState {
         val presentation = projectThreadContentPresentation(
             snapshot.hasContent(), snapshot?.loadError, signals, threadLinkPresentation(environmentId, snapshot, signals),
+            isOutdated = snapshot?.outdated != null,
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val branches = ThreadLogFactsStore.branchesFor(HostScopedThreadId.parse(threadId).threadId)
@@ -186,7 +187,8 @@ class ThreadFeedController(
         val mergedSnapshot = merged.copy(items = ThreadLogFactsStore.arrangeSteers(
             HostScopedThreadId.parse(threadId).threadId, merged.items, merged.runBoundaries.lastOrNull { it.finishedAtEpochMs == null }?.runId,
         ))
-        val source = ThreadToolCallVisibility.apply(extras.decorate(ThreadFeedSourceResolver.resolve(mergedSnapshot)), toolCalls)
+        val everything = extras.decorate(ThreadFeedSourceResolver.resolve(mergedSnapshot))
+        val source = ThreadToolCallVisibility.apply(everything, toolCalls)
         extras.noteMessages(source)
         feedState.observeLatestRun(source.latestRun)
         val rows = lazyDetailLoader.attachStates(
@@ -289,6 +291,7 @@ class ThreadFeedController(
             ?: checkpointTurnByRunId.values.maxOrNull()
         return ThreadFeedUiState(
             rows = rows,
+            hidesRows = source.entries.size < everything.entries.size,
             hasMoreHistory = snapshot.hasMoreHistory || extras.hasMoreInherited,
             presentation = presentation,
             canOperateThread = snapshot.canOperateThread,

@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -87,8 +86,7 @@ internal fun ThreadPrWatchEventRow(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .animateContentSize(),
+            .padding(vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -379,8 +377,7 @@ internal fun ThreadBoardWakeEventRow(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .animateContentSize(),
+            .padding(vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(

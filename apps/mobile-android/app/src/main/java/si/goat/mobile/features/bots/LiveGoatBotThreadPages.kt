@@ -12,6 +12,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.rpc.LiveThreadPageCache
 import si.goat.mobile.core.rpc.ParsedThreadPage
 import si.goat.mobile.core.rpc.RpcPatience
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.bots.LiveGoatBotFullSupport.withRoute
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
@@ -157,6 +158,8 @@ internal class LiveGoatBotThreadPages(
         if (lines != null && runtime.frames.threadModels.current(scopedKey).modelId.isEmpty()) {
             for (i in 0 until lines.length()) lines.optJSONObject(i)?.let { runtime.frames.threadModels.line(scopedKey, it) }
         }
+        // The page is read for this thread, whether or not it names it.
+        if (lines != null) ThreadLogNotes.record(rawTid, (0 until lines.length()).mapNotNull(lines::optJSONObject), isPage = true)
         val cachedMarkers = sessionClearedMarkersByThread[scopedKey]?.let { synchronized(it) { it.toList() } }.orEmpty()
         val isNewest = !prependOlder && !isSaved
         val savedSeqs = savedSeqsByThread[scopedKey].orEmpty()

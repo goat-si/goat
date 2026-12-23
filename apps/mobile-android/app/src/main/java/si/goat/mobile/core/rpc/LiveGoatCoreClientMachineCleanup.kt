@@ -9,6 +9,7 @@ import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.devtools.files.FileEditDrafts
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
@@ -16,7 +17,7 @@ import si.goat.mobile.features.threads.newtask.NewTaskRuntime
 
 /**
  * Removes what this phone kept for a computer that was removed (RN connection/environment-owned-data-cleanup.ts): messages
- * and answers that wait, new tasks that wait, unsent drafts and saved threads. Otherwise a message from before would be sent
+ * and answers that wait, new tasks that wait, unsent drafts, unsaved file text and saved threads. Otherwise a message from before would be sent
  * when the same computer is paired again. A Hub also carries messages for the computers behind it: those go with the
  * computer they are for, or take another way when the Hub is removed. One part that fails does not keep the others.
  */
@@ -31,6 +32,10 @@ internal class LiveGoatCoreClientMachineCleanup(
         if (environmentId.isBlank()) return
         step("outbox") { clearOutbox(environmentId, nodeIds) }
         step("drafts") { clearDrafts(environmentId) }
+        step("file edits") {
+            application()?.let(FileEditDrafts::attach) // Nobody may have opened Files since the app started.
+            FileEditDrafts.forgetMachine(environmentId, nodeIds)
+        }
         step("new tasks") { clearNewTasks(environmentId) }
         step("threads") { clearThreads(environmentId) }
         step("saved threads") { clearSavedThreads(environmentId) }
@@ -43,6 +48,7 @@ internal class LiveGoatCoreClientMachineCleanup(
             // An entry on its way cannot be cancelled. No connection is left that could answer it, so it is taken back first.
             val generation = runtime.monotonicOutboxGeneration(environmentId, 0L) + 1L
             bridge.onOutboxSocketReconnected(environmentId, runtime.monotonicOutboxGeneration(environmentId, generation), runtime.clockMs())
+            runtime.outboxSync.uploads.requeueUnsent(environmentId)
         }
         var left = 0
         val moved = LinkedHashSet<String>()

@@ -26,6 +26,8 @@ internal fun GoatBotEntryBody(
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     replyFold: GoatBotReplyFold? = null,
+    /** Find stands on this entry, so what it folds away opens. */
+    isFound: Boolean = false,
 ) {
     when (entry) {
         is GoatBotEntry.User -> GoatBotUserBubble(
@@ -45,7 +47,8 @@ internal fun GoatBotEntryBody(
             if (entry.text.isNotBlank()) {
                 val snap = state.snapshot
                 GoatBotProseRow(
-                    text = entry.text,
+                    text = entry.failure?.sentence() ?: entry.text,
+                    failureDetail = entry.failure?.detail,
                     botName = botName,
                     tone = entry.tone,
                     proactive = entry.proactive,
@@ -80,6 +83,7 @@ internal fun GoatBotEntryBody(
                 )
             }
         }
+        is GoatBotEntry.WorkResult -> GoatBotWorkResultRow(entry, isFound)
         is GoatBotEntry.WorkLog -> if (state.snapshot?.showsTaskSteps == true) GoatBotWorkLogRow(entry = entry)
         is GoatBotEntry.Approval -> GoatBotApprovalCard(
             entry = entry,
@@ -109,8 +113,11 @@ internal fun GoatBotEntryBody(
                 allowProbedNoRender = entry.allowProbedNoRender,
             ),
         )
+        is GoatBotEntry.PeerMessage -> GoatBotPeerMessageRow(entry)
         is GoatBotEntry.Event -> if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) {
             GoatBotSessionClearedDividerRow(entryId = entry.id)
+        } else if (entry.isNotice) {
+            GoatBotNoticeRow(entry.text, entry.createdAtMillis)
         } else {
             GoatBotEventRow(entry.text)
         }

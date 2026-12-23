@@ -304,7 +304,7 @@ class SettingsScheduledTaskEditorViewModel(
             schedule = schedule,
             enabled = draft.enabled,
             notificationPolicy = draft.notificationPolicy.takeIf { it in setOf("all_runs", "failed_runs_only", "important_updates") },
-            threadId = draft.task?.threadId,
+            threadId = draft.task?.threadId ?: draft.botThreadId.takeIf { draft.task == null },
             threadMode = if (env.supportsThreadModes) draft.threadMode else null,
             workspaceStrategy = context.workspaceStrategy,
             runtimeMode = draft.runtimeMode,

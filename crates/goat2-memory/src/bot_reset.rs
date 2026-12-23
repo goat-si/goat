@@ -356,9 +356,7 @@ impl MemoryStore {
             }
 
             self.index.remove_doc(rel)?;
-            if self.vector_index.is_available() {
-                self.vector_index.remove_path(rel)?;
-            }
+            self.vector_index.forget_path(rel)?;
 
             if exists_on_disk && atomic_remove(&self.root, Path::new(rel))? {
                 removed_files.push(rel.clone());
@@ -368,9 +366,7 @@ impl MemoryStore {
         // Phase 2: Unambiguously owned conflict files (index first, then unlink).
         for rel in &owned_conflict_files {
             self.index.remove_doc(rel)?;
-            if self.vector_index.is_available() {
-                self.vector_index.remove_path(rel)?;
-            }
+            self.vector_index.forget_path(rel)?;
             if atomic_remove(&self.root, Path::new(rel))? {
                 removed_files.push(rel.clone());
             }

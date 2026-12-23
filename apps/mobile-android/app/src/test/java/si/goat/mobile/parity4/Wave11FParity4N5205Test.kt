@@ -162,7 +162,7 @@ class Wave11FParity4N5205Test {
         val devicesFlow = MutableStateFlow<List<DevicePreview>?>(listOf(sim, emulator))
         val source = object : DevicePreviewSource {
             override val devices = devicesFlow
-            override val loadError = MutableStateFlow<String?>(null)
+            override val loadError = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(null)
             override val hostState = MutableStateFlow(DevicePreviewHostState())
             override val client = noopClient
             override fun retryLoad() = Unit
@@ -191,7 +191,7 @@ class Wave11FParity4N5205Test {
     fun deviceLoadFailureRendersRnErrorMessageAndRetryCallsSourceRetry() {
         var retryCalls = 0
         val devicesFlow = MutableStateFlow<List<DevicePreview>?>(null)
-        val loadErrorFlow = MutableStateFlow<String?>("Could not reach device host")
+        val loadErrorFlow = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(si.goat.mobile.features.liveview.overlay.Wave11FText.Raw("Could not reach device host"))
         val source = object : DevicePreviewSource {
             override val devices = devicesFlow
             override val loadError = loadErrorFlow
@@ -229,7 +229,7 @@ class Wave11FParity4N5205Test {
         var connectedVm: DevicePreviewViewModel? = null
         val source = object : DevicePreviewSource {
             override val devices = MutableStateFlow<List<DevicePreview>?>(null)
-            override val loadError = MutableStateFlow<String?>("Could not reach device host")
+            override val loadError = MutableStateFlow<si.goat.mobile.features.liveview.overlay.Wave11FText?>(si.goat.mobile.features.liveview.overlay.Wave11FText.Raw("Could not reach device host"))
             override val hostState = MutableStateFlow(DevicePreviewHostState())
             override val client = noopClient
             override fun retryLoad() = Unit

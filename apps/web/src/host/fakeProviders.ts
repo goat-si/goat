@@ -156,6 +156,8 @@ export class FakeProviders {
   private readonly now: () => string;
   private readonly stepMs: number;
   private seq = 0;
+  /** What a switched-off instance reported before; the host checks it again when it is switched on. */
+  private readonly beforeOff = new Map<string, ProviderProbeResult>();
 
   constructor(entries: ServerProviderEntry[], registry: AcpRegistrySearchAgent[] = DEMO_REGISTRY, opts: FakeProvidersOptions = {}) {
     this.entries = entries;
@@ -192,6 +194,31 @@ export class FakeProviders {
     } else {
       this.replace({ ...e, enabled: true, usage });
     }
+  }
+
+  /** What the host says about an account's ability to take work; undefined for a plain open one. */
+  setHealth(instanceId: string, accountHealth: ServerProviderEntry["accountHealth"]) {
+    const e = this.entry(instanceId);
+    if (!e) throw new Error(`No fake provider ${instanceId}`);
+    const { accountHealth: _before, ...rest } = e;
+    this.replace(accountHealth ? { ...rest, accountHealth } : rest);
+  }
+
+  rename(instanceId: string, name: string) {
+    const e = this.entry(instanceId);
+    if (!e) return;
+    const { displayName: _before, ...rest } = e;
+    this.replace(name ? { ...rest, displayName: name } : rest);
+  }
+
+  /** The host's answer to a sign-in on an account another entry already uses: refused, and signed out again. */
+  refuseSignIn(instanceId: string, siblingId: string) {
+    const e = this.entry(instanceId);
+    const alias = this.entry(siblingId)?.displayName;
+    if (!e) return;
+    this.replace({ ...e, authFlow: { instanceId, phase: "failed", flowId: e.authFlow?.flowId ?? null, authorizationUrl: null, expiresAt: null,
+      message: `This account is already signed in as ${alias ?? siblingId}. This entry was signed out again.`,
+      failure: { reason: "duplicate_account", instanceId: siblingId, ...(alias ? { alias } : {}) } } });
   }
 
   /** Answers a provider command, or null when the frame is not one. */
@@ -348,6 +375,15 @@ export class FakeProviders {
         // The rest of the instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an
         // omitted name is cleared.
         const { displayName: _name, acpAgentId: _agent, ...rest } = base;
+        // As the host (goat2-host-engines providers/instances.rs status_only): an instance that is off reports no sign-in,
+        // version or models.
+        if (prev?.enabled && !f.enabled) {
+          this.beforeOff.set(f.instanceId, prev.probe);
+          rest.probe = { checkedAt: this.now(), installed: true, version: null, status: "disabled", auth: { status: "unknown" }, models: [], message: "Turned off in settings." };
+        } else if (prev && !prev.enabled && f.enabled) {
+          rest.probe = this.beforeOff.get(f.instanceId) ?? rest.probe;
+          this.beforeOff.delete(f.instanceId);
+        }
         this.replace({ ...rest, driver: f.driver, enabled: f.enabled, ...(f.displayName ? { displayName: f.displayName } : {}), ...(f.acpAgentId ? { acpAgentId: f.acpAgentId } : {}) });
         return { ok: true, value: {} };
       }
