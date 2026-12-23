@@ -1,0 +1,8 @@
+{
+  "providers.firstRun.addAll": "Alle {count} hinzufügen",
+  "providers.firstRun.browse": "Alle Anbieter durchsuchen",
+  "providers.firstRun.introFound": "Ein Anbieter ist ein Coding-Agent, den GOAT für dich ausführt, zum Beispiel Codex oder Claude. Diese haben wir auf diesem {machineNoun} gefunden.",
+  "providers.firstRun.introNone": "Ein Anbieter ist ein Coding-Agent, den GOAT für dich ausführt, zum Beispiel Codex oder Claude. Auf diesem {machineNoun} haben wir noch keinen gefunden.",
+  "providers.firstRun.introUnchecked": "Ein Anbieter ist ein Coding-Agent, den GOAT für dich ausführt, zum Beispiel Codex oder Claude. GOAT prüft beim Hinzufügen, ob er installiert ist.",
+  "providers.firstRun.title": "Noch keine Anbieter"
+}

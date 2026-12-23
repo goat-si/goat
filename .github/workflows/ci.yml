@@ -1233,7 +1233,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
-      # Part 10-01 Desktop binary integrity: 4-plist minimal macOS entitlements (0% disable-library-validation),
+      # Part 10-01 Desktop binary integrity: 5-plist minimal macOS entitlements (0% disable-library-validation),
       # 6 @electron/fuses security locks + Decision B1 RunAsNode, and ASAR integrity verifier (~0.3 s).
       - name: Verify Electron fuses and macOS entitlements (scripts/verify-electron-fuses.ts)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -1394,7 +1394,7 @@ jobs:
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -1693,6 +1693,11 @@ jobs:
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
                 -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
+          esac
+          # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
+          case "$PLATFORM-$XBUILD_PART" in
+            linux-all) packages+=(-p goat2-sandbox) ;;
+            linux-aux) packages+=(-p goat2-sandbox --bin goat2-sandbox-exec) ;;
           esac
           # --timings writes target/cargo-timings/cargo-timing.html (step "Upload the build timings").
           read -r -a xwin_args <<< "${XWIN_ARGS:-}"

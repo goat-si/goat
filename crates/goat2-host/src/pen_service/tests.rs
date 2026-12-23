@@ -315,6 +315,80 @@ async fn a_burst_of_snapshots_at_registration_keeps_the_watch_and_the_run() {
     assert_eq!(watches, 1, "never reopened");
 }
 
+/// Secrets a machine passed on wait for the first snapshot, and are blocked and removed by the one that revokes it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_snapshot_that_revokes_a_machine_blocks_what_it_passed_on() {
+    use goat2_host_mesh::secret_intake::{BurnId, BurnSource, HostKeys, SecretIntake};
+    const BAD_HUB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const GOOD_HUB: &str = "cccccccccccccccccccccccccc";
+    fn with_member(line: &str, node_id: &str) -> String {
+        let member = format!(r#""members":[{{"nodeId":"{node_id}","noisePub":"k","name":"Hub"}},"#);
+        line.replace(r#""members":["#, &member)
+    }
+    let (_dir, data, _events) = fake_pen_with_outage(
+        |n| match n {
+            0 => {
+                let line = snapshot_line(1, "https://first.example");
+                (
+                    vec![with_member(&with_member(&line, GOOD_HUB), BAD_HUB)],
+                    true,
+                )
+            }
+            _ => {
+                let revoked = format!(r#""revoked":[{{"nodeId":"{BAD_HUB}","name":"Hub"}}]"#);
+                let line = snapshot_line(9, "https://second.example");
+                let line = with_member(&line, GOOD_HUB);
+                (vec![line.replace(r#""revoked":[]"#, &revoked)], false)
+            }
+        },
+        None,
+    )
+    .await;
+    let mut mesh = scratch_mesh(&data, None);
+    let phones = mesh.phones.clone();
+    let intake = Arc::new(SecretIntake::open_in(
+        &data,
+        Box::new(HostKeys {
+            pen_home: data.clone(),
+            phones: phones.clone(),
+        }),
+    ));
+    let now_ms = goat2_host_ports::thread_rules::now_ms();
+    for node in [BAD_HUB, GOOD_HUB] {
+        let id = BurnId {
+            request_id: node,
+            thread_id: "thr_1",
+            target_node_id: "me",
+            canonical_origin: None,
+        };
+        let source = BurnSource {
+            device: "phone",
+            key: "key",
+            node: Some(node),
+        };
+        let ledger = intake.ledger().unwrap();
+        ledger.check_and_burn(&id, node, &source, now_ms).unwrap();
+        assert!(intake.check_scope(node, now_ms).is_err(), "no snapshot yet");
+    }
+    let (removed_tx, mut removed) = tokio::sync::mpsc::unbounded_channel();
+    intake.set_remove_answer(Box::new(move |answer| {
+        removed_tx.send(answer.request_id.clone()).is_ok()
+    }));
+    mesh.secret_intake = Some(intake.clone());
+    let run = spawn(
+        scratch_host(&data),
+        data.clone(),
+        WsOptions::default(),
+        mesh,
+    );
+    let first = tokio::time::timeout(Duration::from_secs(20), removed.recv()).await;
+    run.abort();
+    assert_eq!(first.expect("the revoke arrived").as_deref(), Some(BAD_HUB));
+    assert!(removed.try_recv().is_err(), "nothing else is removed");
+    assert_eq!(intake.check_scope(GOOD_HUB, now_ms), Ok(()));
+}
+
 /// A node that closes the watch (it drops a watcher it finds behind) gets it opened again within the run.
 #[cfg(unix)]
 #[tokio::test]
@@ -1013,6 +1087,7 @@ fn scratch_mesh(data: &Path, lan: Option<crate::pen_lan::LanParts>) -> MeshParts
         alerts: Arc::new(Default::default()),
         current: Arc::new(std::sync::Mutex::new(None)),
         phones: Arc::new(crate::phones::Phones::in_memory()),
+        secret_intake: None,
         on_change: None,
         lan,
         control_plane: None,

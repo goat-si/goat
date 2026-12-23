@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.features.bots.LiveGoatBotSendAndProactive
 import si.goat.mobile.features.bots.proactive.BotProactiveController
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
@@ -200,20 +201,31 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun send() {
+    /** An edited message stays with the bot it waits for, so it takes no recipient. */
+    fun setComposerTarget(target: GoatBotComposerTarget?) = edit { if (it.editingQueuedId != null) it else it.copy(composerTarget = target) }
+
+    /** [context] goes with this message alone and may write it to another bot. */
+    fun send(context: GoatBotSendContext? = null) {
         val state = _uiState.value
-        if (state.isSending || !state.canSubmit || waitingMessages.saveEdit()) return
+        if (state.isSending || state.isSwitchingChat || !state.canSubmit || waitingMessages.saveEdit()) return
         val text = state.composerText
         val staged = state.attachments
-        val clearing = staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
+        val isRouted = context?.isRouted == true
+        val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
-                    GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice)
+                    if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
                     val result = when {
+                        // Another chat may have opened while this one waited for its turn to send.
+                        isAnotherChat(state.snapshot, _uiState.value.snapshot) -> M4CResult.Failure(M4CServiceError.ValidationFailed(LiveGoatBotSendAndProactive.CHAT_CHANGED))
                         clearing -> service.resetSession()
+                        context != null -> when (val uploaded = if (staged.isEmpty()) M4CResult.Success(staged) else service.uploadAttachments(staged, context)) {
+                            is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
+                            is M4CResult.Success -> service.sendMessageWithContext(outgoing, uploaded.value, context)
+                        }
                         staged.isNotEmpty() -> when (val uploaded = service.uploadAttachments(staged)) {
                             is M4CResult.Failure -> M4CResult.Failure(uploaded.error)
                             is M4CResult.Success -> service.sendMessageWithAttachments(outgoing, uploaded.value)
@@ -228,7 +240,7 @@ class GoatBotFullViewModel(
                                 submittedText = text,
                                 submittedAttachmentIds = staged.mapTo(HashSet()) { it.id },
                             )
-                            edit { it.copy(sendGeneration = it.sendGeneration + 1) }
+                            edit { it.copy(sendGeneration = it.sendGeneration + 1, composerTarget = it.composerTarget.takeIf { now -> now != state.composerTarget }) }
                         }
                     }
                 }
@@ -604,7 +616,8 @@ class GoatBotFullViewModel(
             if (showOccupiedAlert) edit { it.copy(draftOccupiedAlertVisible = true) }
             return false
         }
-        edit { it.copy(composerText = draft, draftOccupiedAlertVisible = false) }
+        // The draft is for this chat's bot, so it takes no recipient picked before.
+        edit { it.copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
         return true
     }
 

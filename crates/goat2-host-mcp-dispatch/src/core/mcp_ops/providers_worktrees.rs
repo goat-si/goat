@@ -1,74 +1,8 @@
-//! The provider list and the worktree list, removal and cleanup: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
+//! The worktree list, removal and cleanup: the [McpHost] effects behind the one-line delegates in `mcp_ops.rs` (PART_HOT W3 slice 8).
 
 use super::*;
 
 impl McpSurface {
-    /// The [McpHost::provider_list] effect.
-    pub(super) async fn mcp_provider_list(
-        &self,
-        caller: &Caller,
-        args: crate::api::ProviderListArgs,
-    ) -> SurfaceResult {
-        let search = match args.search.as_deref() {
-            Some(value) if value.trim().is_empty() || value.trim().encode_utf16().count() > 200 => {
-                return err(
-                    ErrorCode::InvalidRequest,
-                    "invalid_params",
-                    "search must contain 1 to 200 characters",
-                );
-            }
-            Some(value) => value.trim().to_lowercase(),
-            None => String::new(),
-        };
-        let remote_target =
-            match crate::control::remote_settings::resolve_target(self, args.host.as_deref()) {
-                Ok(target) => target,
-                Err(res) => return res,
-            };
-        let Some(card) = self.store().card(&caller.thread_id) else {
-            return err(
-                ErrorCode::NotFound,
-                "thread_not_found",
-                "calling thread not found",
-            );
-        };
-        let (providers, remote_machine) = if let Some(remote) = remote_target {
-            match crate::control::remote_settings::fetch_remote_providers(self, &remote).await {
-                Ok((list, machine)) => (list, Some(json!(machine))),
-                Err(res) => return res,
-            }
-        } else {
-            let Some(providers) = self
-                .providers_ready(crate::providers::FIRST_LIST_WAIT)
-                .await
-            else {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "providers_unavailable",
-                    "Provider checks are still running; call again in a minute",
-                    true,
-                );
-            };
-            (providers, None)
-        };
-        let answer = crate::providers::mcp_list::build_mcp_provider_list(
-            crate::providers::mcp_list::McpProviderListInput {
-                providers: &providers,
-                local_providers: self.provider_registry(),
-                remote_machine,
-                redaction_values: self.provider_registry().redaction_values(),
-                parent_thread_id: card.id.as_str(),
-                inherited: &card.engine.model_selection,
-                runtime_mode: &card.engine.runtime_mode,
-                is_plan_mode: self.is_thread_in_plan_mode(&card.id),
-                caller_kind: caller.kind.clone(),
-                search: &search,
-            },
-            crate::worktree::redact::redact_log_text,
-        );
-        SurfaceResult::ok(answer)
-    }
-
     /// The [McpHost::worktree_list] effect.
     pub(super) async fn mcp_worktree_list(
         &self,

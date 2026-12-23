@@ -17,6 +17,8 @@ pub(super) async fn launch_on_remote_peer(
     cwd: Option<String>,
     scratch: Option<bool>,
     model_selection: Option<ModelSelection>,
+    account_selector: Option<goat2_contracts::AccountSelector>,
+    pins: Option<&SentLaunch>,
     runtime_mode: Option<RuntimeMode>,
     interaction_mode: goat2_contracts::ProviderInteractionMode,
     workspace_strategy: Option<WorkspaceStrategy>,
@@ -101,6 +103,19 @@ pub(super) async fn launch_on_remote_peer(
             false,
         );
     }
+    let peer_chooses = client.supports_multi_account_settings;
+    let left_to_peer = account_selector.is_some();
+    let account_selector =
+        match SentLaunch::pin_account_choice(pins, host, account_selector.filter(|_| peer_chooses))
+        {
+            Ok(selector) => selector,
+            Err(refused) => {
+                let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None))
+                    .await;
+                return refused;
+            }
+        };
+    let could_not_choose = left_to_peer && account_selector.is_none();
     // The stamp is taken under the same fence as the mode check, before any ledger entry.
     let stamp = {
         let _fenced = match fence_caller(host, caller).await {
@@ -312,6 +327,7 @@ pub(super) async fn launch_on_remote_peer(
         scratch,
         model_selection,
         fallback_model_selection,
+        account_selector,
         runtime_mode,
         interaction_mode: client.supports_interaction_mode.then_some(interaction_mode),
         workspace_strategy: outbound_workspace_strategy,
@@ -356,6 +372,12 @@ pub(super) async fn launch_on_remote_peer(
     dispatch.record_card_hold_for_node(host, &peer_node_id);
 
     let mut value = resp.value.unwrap_or_else(|| json!({}));
+    if could_not_choose && let Some(answer) = value.as_object_mut() {
+        answer.insert(
+            "accountNote".to_owned(),
+            json!("This machine's GOAT is older and cannot choose an account, so it used the one shown."),
+        );
+    }
     let remote_thread_id = value
         .get("threadId")
         .and_then(Value::as_str)

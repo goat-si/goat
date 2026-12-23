@@ -1,5 +1,5 @@
 {
-  "description": "Logic that the web and desktop client (packages/goat2-client) and the native mobile client (crates/goat2-client-core, crates/goat2-client-markdown) each implement. scripts/check-client-parity-pairs.ts, part of pnpm check:parity, holds both files to a Parity-Pair marker and every goldenFixture to a Rust and a TypeScript test. A pair without a fixture says why. An entry of intentionalDiffs that starts with Drift: is a difference nobody chose: settle it, then drop the entry.",
+  "description": "Logic that the web and desktop client (packages/goat2-client, packages/bot-face) and the native mobile client (crates/goat2-client-core, crates/goat2-client-markdown, crates/goat2-bot-face) each implement. scripts/check-client-parity-pairs.ts, part of pnpm check:parity, holds both files to a Parity-Pair marker and every goldenFixture to a Rust and a TypeScript test. A pair without a fixture says why. An entry of intentionalDiffs that starts with Drift: is a difference nobody chose: settle it, then drop the entry.",
   "pairs": [
     {
       "tsPath": "packages/goat2-client/src/threadSync.ts",
@@ -513,6 +513,96 @@
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
       "goldenSections": [
         "markdownFileLink"
+      ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/engine.ts",
+      "rustPath": "crates/goat2-bot-face/src/engine.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json",
+      "intentionalDiffs": [
+        "Rust also has step, which leaves out a picture that did not change, and rest_frame, which needs no engine."
+      ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/eyes.ts",
+      "rustPath": "crates/goat2-bot-face/src/eyes.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/goat.ts",
+      "rustPath": "crates/goat2-bot-face/src/goat.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/math.ts",
+      "rustPath": "crates/goat2-bot-face/src/math.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/member.ts",
+      "rustPath": "crates/goat2-bot-face/src/member.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/motion.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json",
+      "intentionalDiffs": [
+        "Rust limits one advance to 1e12 ms and one drag to 1e6 px, so any number a native caller passes stays finite."
+      ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/lids.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/moves.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/plans.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/pose.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/motion.ts",
+      "rustPath": "crates/goat2-bot-face/src/springs.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/picture.ts",
+      "rustPath": "crates/goat2-bot-face/src/picture.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json",
+      "intentionalDiffs": [
+        "Rust also packs all layers into two byte lists for Swift and Kotlin."
+      ]
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/rig.ts",
+      "rustPath": "crates/goat2-bot-face/src/rig.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json"
+    },
+    {
+      "tsPath": "packages/bot-face/src/engine/sizes.ts",
+      "rustPath": "crates/goat2-bot-face/src/size.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-frames.json",
+      "intentionalDiffs": [
+        "TypeScript holds the size rules in sizes.ts; Rust reads the copy that build-rig.ts writes into the rig."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/goatBot/face.ts",
+      "rustPath": "crates/goat2-bot-face/src/state.rs",
+      "goldenFixture": "packages/bot-face/fixtures/face-state.json",
+      "intentionalDiffs": [
+        "The vectors hold the face state, its hold and its next change. Of the row signals Rust has only the end of reading, and the apps count their tasks themselves."
       ]
     }
   ],

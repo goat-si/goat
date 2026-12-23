@@ -308,7 +308,7 @@ private fun DeviceStreamPane(
 ) {
     val colors = GoatTheme.colors
     val blockReason = state.blockReason
-    val loadError = state.loadError?.takeIf { it.isNotBlank() }
+    val loadError = state.loadError?.resolve()?.takeIf { it.isNotBlank() }
     Box(modifier = Modifier.fillMaxSize().background(colors.screen), contentAlignment = Alignment.Center) {
         when {
             blockReason != null -> DevicePrivacyCurtain(message = blockReason.resolve())

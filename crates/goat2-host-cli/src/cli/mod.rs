@@ -103,6 +103,14 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         };
     }
 
+    if let args::CliCommand::Provider(args::ProviderCommand::Help { topic }) = &parsed.command {
+        return CliOutput {
+            stdout: args::provider_help(topic.as_deref()),
+            stderr: String::new(),
+            exit_code: EXIT_OK,
+        };
+    }
+
     if matches!(parsed.command, args::CliCommand::Version) {
         let version = goat2_host_kit::build_info::version();
         let stdout = if parsed.json {
@@ -182,6 +190,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
                 *read_only,
             )
             .await
+        }
+        args::CliCommand::Provider(cmd) => {
+            Box::pin(domains::provider_cmd::execute(&data_dir, cmd, parsed.json)).await
         }
         args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
             use std::io::IsTerminal as _;

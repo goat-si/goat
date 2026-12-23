@@ -1,6 +1,24 @@
 // What the rest of the desktop browser asks the agent tab registry about one tab.
+import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
+import { toAutomationNavState, type AgentTabRef, type AutomationEvent, type SurfaceResetReason } from "./AutomationPort.ts";
 import { canonicalLoopbackOrigin } from "./egressGuard.ts";
+
+/** How a request names an agent tab. */
+export const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
+/** What an agent tab's state event says. */
+export const stateEvent = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
+  const nav = state ? toAutomationNavState(state.navStatus, state) : { phase: "idle" as const, canGoBack: false, canGoForward: false };
+  return {
+    kind: "state",
+    ref: refOf(runtimeTabId, tab),
+    surfaceGeneration: tab.surfaceGeneration,
+    controller: tab.controller,
+    ...(ownerReport ? {} : { ownerReport: false }),
+    nav,
+    ...(reset ? { reset } : {}),
+  } satisfies AutomationEvent;
+};
 
 export function createAgentTabLookups(agentTabs: ReadonlyMap<string, AgentTab>) {
   return {

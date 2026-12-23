@@ -9,6 +9,7 @@ import org.json.JSONObject
 import si.goat.mobile.features.threads.detail.isDeliveryUnconfirmed
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.bots.chat.GoatBotComposerTarget
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -141,8 +142,9 @@ internal object LiveGoatBotOutbox {
                 else -> GoatBotDelivery.QUEUED
             }
             val at = entries.indexOfFirst { it is GoatBotEntry.User && it.id == item.id }
+            val routedTo = item.routedBotId?.let { GoatBotComposerTarget(it, item.routedBotName ?: it) }
             if (at >= 0) {
-                entries[at] = (entries[at] as GoatBotEntry.User).copy(delivery = delivery)
+                entries[at] = (entries[at] as GoatBotEntry.User).copy(delivery = delivery, routedTo = routedTo)
             } else {
                 entries += GoatBotEntry.User(
                     id = item.id,
@@ -150,6 +152,7 @@ internal object LiveGoatBotOutbox {
                     createdAtMillis = firstSeenMs.getOrPut(item.id) { nowMs },
                     delivery = delivery,
                     attachments = item.attachments.map(LiveGoatBotParityCalls::userAttachment),
+                    routedTo = routedTo,
                 )
             }
         }

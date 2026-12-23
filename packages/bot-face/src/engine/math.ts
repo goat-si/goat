@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/math.rs
 // Small calculations both engines share. Only sin, cos, sqrt and atan2 come from the platform.
 import type { RigSpring, RigTrack } from "./rig.ts";
 

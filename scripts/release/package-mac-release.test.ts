@@ -10,6 +10,7 @@ import {
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   GOAT2_PEN_BINARIES,
+  GOAT2_SANDBOX_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
   cliArchiveStem,
@@ -68,7 +69,7 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   const binDir = join(resDir, "bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, "hc"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
   for (const pen of GOAT2_PEN_BINARIES) await writeFile(join(binDir, pen), "#!/bin/sh\necho pen\n", { mode: 0o755 });
@@ -367,6 +368,7 @@ describe("packageMacRelease", () => {
       for (const rel of requiredServerArchiveEntries("darwin", "arm64")) {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       }
+      assert.ok(capturedMacServerFiles.includes(GOAT2_SANDBOX_BINARY), "macOS server archive lacks the sandbox launcher");
       for (const rel of PRE_SPEECH_WORKER_UPDATER_DARWIN) {
         assert.ok(capturedMacServerFiles.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
       }
@@ -383,7 +385,7 @@ describe("packageMacRelease", () => {
         commit: TEST_SHA,
         platform: "darwin",
         arch: "arm64",
-        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES],
+        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY],
       });
 
       // Verify notarytool was called 3 times (app zip, dmg, cli zip) and stapler stapled app + dmg.
@@ -487,7 +489,7 @@ describe("packageMacRelease", () => {
     }
   });
 
-  for (const penName of GOAT2_PEN_BINARIES) it(`refuses an app without a signed, hardened ${penName} beside goat2-host before notarizing anything`, async () => {
+  for (const penName of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) it(`refuses an app without a signed, hardened ${penName} beside goat2-host before notarizing anything`, async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-pen-"));
     try {
       const { appPath, repoRoot, serverRuntimeDir } = await createFakeAppAndRepo(work);
@@ -759,6 +761,7 @@ describe("packagePlatformRelease", () => {
           const dst = options?.env?.["GOAT2_ZIP_DST"] ?? "";
           const src = options?.env?.["GOAT2_ZIP_SRC"] ?? "";
           await assert.rejects(() => lstat(join(src, "speech-engine")), { code: "ENOENT" });
+          assert.deepEqual((await listTree(src)).filter((rel) => rel.includes("sandbox-exec")), [], "Windows ships no sandbox launcher");
           for (const entry of [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES]) {
             assert.ok(await lstat(join(src, entry)), `Windows ARM64 archive lacks ${entry}`);
           }
@@ -770,6 +773,7 @@ describe("packagePlatformRelease", () => {
           const stageDir = /File \/r "([^"]+)\\\*\.\*"/u.exec(nsiScript)?.[1] ?? "";
           stagedFuseIssues = (await verifyDesktopFuses("windows", stageDir, join(stageDir, "GOAT 2.exe"))).issues;
           await assert.rejects(() => lstat(join(stageDir, "resources", "bin", "speech-engine")), { code: "ENOENT" });
+          assert.deepEqual((await listTree(stageDir)).filter((rel) => rel.includes("sandbox-exec")), [], "Windows ships no sandbox launcher");
           const outMatch = /OutFile "([^"]+)"/u.exec(nsiScript);
           if (outMatch?.[1]) await writeFile(outMatch[1], buildMinimalNsisPeBuffer("x86"));
           return { exitCode: 0, stdout: "", stderr: "" };

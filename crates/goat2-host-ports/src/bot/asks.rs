@@ -102,12 +102,17 @@ use serde_json::Value;
 
 /// Stable decision/pending item id for a thread request.
 pub fn decision_item_id(thread: &ThreadId, r: &RequestOpened) -> String {
-    let kind = if r.kind == RequestKind::Decision {
+    request_item_id(thread, &r.kind, &r.request_id)
+}
+
+/// [decision_item_id] of a request known by its kind and id alone.
+pub fn request_item_id(thread: &ThreadId, kind: &RequestKind, request: &RequestId) -> String {
+    let source = if *kind == RequestKind::Decision {
         "decision"
     } else {
         "pending"
     };
-    format!("{kind}:{thread}:{}", r.request_id)
+    format!("{source}:{thread}:{request}")
 }
 
 /// An agent's own request (answered as an input, kept across restarts): typed by its origin

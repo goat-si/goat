@@ -3,9 +3,16 @@
 //! Usage:
 //!   `goat2-sandbox-exec --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
+//!   `goat2-sandbox-exec --vault-fence --policy-fd <N> -- <program> [args...]`
+//!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
 //!   reader that gets exactly `exec\n` and then EOF knows the program started.
+//!
+//! `--vault-fence` is for full-access agents: the policy is a [goat2_sandbox::VaultFencePolicy], and the
+//! program keeps the environment, process group and working folder. When the fence cannot be put up the
+//! launcher writes `fence:<reason>\n` to the status descriptor and exits, and the program is never started.
+//! With `--check-only` it puts up the whole fence around itself and exits with 0, or refuses in the same way.
 //!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
@@ -24,6 +31,7 @@ struct CliArgs {
     argv0: Option<OsString>,
     check_only: bool,
     use_bwrap: bool,
+    vault_fence: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -51,6 +59,7 @@ where
     let mut argv0: Option<OsString> = None;
     let mut check_only = false;
     let mut use_bwrap = false;
+    let mut vault_fence = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -105,6 +114,11 @@ where
                 return Err("duplicate --use-bwrap flag".to_string());
             }
             use_bwrap = true;
+        } else if text == "--vault-fence" {
+            if vault_fence {
+                return Err("duplicate --vault-fence flag".to_string());
+            }
+            vault_fence = true;
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
@@ -112,6 +126,9 @@ where
 
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
+    if vault_fence && use_bwrap {
+        return Err("--vault-fence cannot be combined with --use-bwrap".to_string());
+    }
     if check_only {
         if saw_separator || program.is_some() {
             return Err("--check-only cannot be combined with a target command".to_string());
@@ -139,9 +156,88 @@ where
         argv0,
         check_only,
         use_bwrap,
+        vault_fence,
         program,
         program_args,
     })
+}
+
+/// `--vault-fence`. Every failure before the program starts is a refusal, told on the status descriptor.
+#[cfg(unix)]
+fn run_vault_fence(args: CliArgs) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    if let Err(refusal) = enter_vault_fence(&args) {
+        if let Some(fd) = args.status_fd {
+            write_status(fd, &refusal.reason.status_line());
+        }
+        return Err(refusal.to_string());
+    }
+    let Some(program) = args.program.filter(|_| !args.check_only) else {
+        return Ok(());
+    };
+    if let Some(fd) = args.status_fd {
+        write_status(fd, "exec\n");
+    }
+    let _ = goat2_sandbox::restore_default_sigpipe();
+    let mut command = std::process::Command::new(&program);
+    if let Some(argv0) = &args.argv0 {
+        command.arg0(argv0);
+    }
+    let err = command.args(&args.program_args).exec();
+    let message = format!("exec failed for {program:?}: {err}");
+    if let Some(fd) = args.status_fd {
+        write_status(fd, &format!("goat2-sandbox-exec: {message}\n"));
+    }
+    Err(message)
+}
+
+#[cfg(unix)]
+fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> {
+    use goat2_sandbox::{FenceRefusal, FenceUnavailable, VaultFencePolicy};
+
+    let failed = |what: &str, err: &dyn std::fmt::Display| {
+        FenceRefusal::new(FenceUnavailable::Unsupported, format!("{what}: {err}"))
+    };
+    #[cfg(target_os = "linux")]
+    goat2_sandbox::hide_launcher_from_other_processes()
+        .map_err(|err| failed("PR_SET_DUMPABLE", &err))?;
+    let _ = goat2_sandbox::suppress_sigpipe();
+    if let Some(fd) = args.status_fd {
+        close_on_exec(fd).map_err(|err| failed("status fd", &err))?;
+    }
+    let policy = goat2_sandbox::read_policy_bytes_from_fd(args.policy_fd)
+        .map_err(|err| failed("policy", &err))?;
+    let policy = VaultFencePolicy::from_json_slice(&policy)?;
+    // An inherited descriptor could lead to a folder that is about to be hidden.
+    goat2_sandbox::close_extra_fds(args.status_fd).map_err(|err| failed("descriptors", &err))?;
+
+    #[cfg(target_os = "linux")]
+    return goat2_sandbox::enter_vault_fence(&policy, args.program.as_deref());
+    #[cfg(target_os = "macos")]
+    return goat2_sandbox::enter_vault_fence(&policy);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = policy;
+        Err(FenceRefusal::new(
+            FenceUnavailable::Unsupported,
+            "only Linux and macOS have a Vault fence",
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn run_vault_fence(_args: CliArgs) -> Result<(), String> {
+    Err("--vault-fence is only supported on Linux and macOS".to_string())
+}
+
+#[cfg(unix)]
+fn close_on_exec(fd: i32) -> std::io::Result<()> {
+    // SAFETY: changes a flag of a descriptor this process was handed; a closed one gives an error.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -164,13 +260,8 @@ fn run(args: CliArgs) -> Result<(), String> {
     let _ = apply_helper_oom_score_adj(DEFAULT_HELPER_OOM_SCORE_ADJ);
 
     // 0b. The status descriptor must not reach the program: close-on-exec.
-    if let Some(fd) = args.status_fd
-        && unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
-    {
-        return Err(format!(
-            "status fd {fd}: {}",
-            std::io::Error::last_os_error()
-        ));
+    if let Some(fd) = args.status_fd {
+        close_on_exec(fd).map_err(|err| format!("status fd {fd}: {err}"))?;
     }
 
     // 1. Read & validate policy from --policy-fd (closes the fd immediately).
@@ -337,6 +428,16 @@ fn main() -> ExitCode {
     };
 
     let status_fd = args.status_fd;
+    if args.vault_fence {
+        // It reports to the status descriptor itself.
+        return match run_vault_fence(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("goat2-sandbox-exec: {msg}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if let Err(msg) = run(args) {
         #[cfg(unix)]
         if let Some(fd) = status_fd {
@@ -371,6 +472,10 @@ mod tests {
         assert_eq!(eq_args.policy_fd, 7);
         assert!(eq_args.check_only);
         assert!(eq_args.program.is_none());
+        assert!(!eq_args.vault_fence);
+
+        let fence = parse_args(["--vault-fence", "--policy-fd", "3", "--", "claude"]).unwrap();
+        assert!(fence.vault_fence);
     }
 
     #[test]
@@ -389,6 +494,24 @@ mod tests {
             &["--policy-fd", "3", "--unknown", "--", "/bin/echo"],
             &["--policy-fd", "3", "--policy-fd", "4", "--", "/bin/echo"],
             &["--policy-fd", "3", "--check-only", "--", "/bin/echo"],
+            &["--vault-fence", "--policy-fd", "3"],
+            &["--vault-fence", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--vault-fence",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--use-bwrap",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
         ];
 
         for args in cases {

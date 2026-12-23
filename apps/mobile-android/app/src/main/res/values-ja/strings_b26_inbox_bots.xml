@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_inbox_loading">%1$s からリクエストを読み込み中…</string>
+    <string name="b26_inbox_failed">%1$s からリクエストを読み込めませんでした。</string>
+    <string name="b26_inbox_owner_only">%1$s の GOAT で回答してください。</string>
+    <string name="b26_inbox_open_thread">このリクエストにはここでは回答できません。スレッドを開いて続けてください。</string>
+    <string name="b26_work_count">作業 %1$d 件</string>
+    <string name="b26_work_count_done">作業 %1$d 件完了</string>
+    <string name="b26_work_count_ended">作業 %1$d 件終了</string>
+    <string name="b26_work_count_failed">失敗 %1$d 件</string>
+    <string name="b26_work_ended">終了</string>
+    <string name="b26_work_no_report">報告は書かれていません。</string>
+    <string name="b26_failure_run">実行はエラーで終了しました。</string>
+    <string name="b26_failure_step">ステップが失敗しました。</string>
+    <string name="b26_failure_usage">使用量の上限に達しました。</string>
+    <string name="b26_failure_details">詳細</string>
+    <string name="b26_bot_update_header">%1$s · お知らせ</string>
+    <string name="b26_conn_newer">この指示は別のデバイスで変更されました。現在の内容:</string>
+    <string name="b26_conn_newer_empty">(空)</string>
+    <string name="b26_conn_newer_hint">もう一度保存すると、入力した内容に置き換わります。</string>
+    <string name="b26_conn_unread">保存済みの指示を読み取れなかったため、何も変更していません。もう一度お試しください。</string>
+    <string name="b26_update_app_title">このスマートフォンの GOAT を更新してください</string>
+    <string name="b26_update_app_detail">%1$s の GOAT は新しいため、このバージョンのアプリでは通信できません。</string>
+    <string name="b26_update_host_title">%1$s の GOAT を更新してください</string>
+    <string name="b26_update_host_detail">%1$s の GOAT は古いため、このアプリでは通信できません。</string>
+    <string name="b26_machine_title">既定の作業マシン</string>
+    <string name="b26_machine_hint">別のマシンを指定しない限り、ボットはこのマシンで作業を始めます。</string>
+    <string name="b26_machine_none">未設定</string>
+    <string name="b26_machine_offline">%1$s · オフライン</string>
+    <string name="b26_machine_removed">%1$s · 削除済み</string>
+</resources>

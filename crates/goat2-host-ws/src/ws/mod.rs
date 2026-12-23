@@ -671,9 +671,63 @@ async fn upgrade(
             return StatusCode::UNAUTHORIZED.into_response();
         }
     }
+    let sender = if from_this_computer(&headers) {
+        crate::api::SealedSender::LocalWindow
+    } else {
+        crate::api::SealedSender::Browser
+    };
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| Box::pin(connection(socket, app, None)))
+        .on_upgrade(move |socket| Box::pin(connection(socket, app, None, sender)))
+}
+
+/// Whether a request names this computer itself and no proxy passed it on. The peer address says nothing, because a
+/// proxy on this computer connects from loopback too. A tunnel that adds no header looks local.
+fn from_this_computer(headers: &HeaderMap) -> bool {
+    const PASSED_ON: [&str; 6] = [
+        "forwarded",
+        "via",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-real-ip",
+    ];
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| crate::http_guard::parse_host_header(value).ok());
+    let here = host.is_some_and(|(name, _)| {
+        name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    here && !PASSED_ON.iter().any(|name| headers.contains_key(*name))
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_direct_request_to_loopback_is_from_this_computer() {
+    let headers = |pairs: &[(&'static str, &str)]| {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, value.parse().unwrap());
+        }
+        map
+    };
+    for host in ["127.0.0.1:3873", "localhost:5173", "[::1]:3873"] {
+        assert!(from_this_computer(&headers(&[("host", host)])), "{host}");
+        let passed_on = headers(&[("host", host), ("x-forwarded-for", "100.64.0.2")]);
+        assert!(!from_this_computer(&passed_on), "{host}");
+    }
+    for host in [
+        "mac.tail1234.ts.net",
+        "192.168.0.4:3873",
+        "localhost.evil.example",
+    ] {
+        assert!(!from_this_computer(&headers(&[("host", host)])), "{host}");
+    }
+    assert!(!from_this_computer(&headers(&[])));
 }
 /// One frame on a connection's outgoing queue, with the subscription that queued it.
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers

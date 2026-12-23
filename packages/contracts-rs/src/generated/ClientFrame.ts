@@ -88,6 +88,7 @@ import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { ProviderAccountEdit } from "./ProviderAccountEdit.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -145,6 +146,7 @@ import type { ScreenTabNavPhase } from "./ScreenTabNavPhase.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOutcome.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
 import type { ScreenTabReset } from "./ScreenTabReset.ts";
+import type { SealedSecretEnvelope } from "./SealedSecretEnvelope.ts";
 import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
@@ -593,6 +595,14 @@ claudeOAuthUsageChecks?: boolean,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
+machine?: MachineRef, } | { "type": "patch_provider_accounts", reqId: string, clientRequestId: string,
+/**
+ * The driver kind every account of the edit must belong to, for example codex.
+ */
+driver: string, edit: ProviderAccountEdit,
+/**
+ * Target another Pen-linked machine. One that is too old answers remote_outdated.
+ */
 machine?: MachineRef, } | { "type": "set_client_presence",
 /**
  * Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
@@ -645,7 +655,15 @@ knownKid?: string,
 /**
  * The phone cannot open sealed pushes any more: forget its key and ring it as before.
  */
-disable?: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+disable?: boolean, } | { "type": "open_secret_intake", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef, requestId: RequestId, } | { "type": "answer_secret_envelope", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another one.
+ */
+machine?: MachineRef, requestId: RequestId, envelope: SealedSecretEnvelope, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel

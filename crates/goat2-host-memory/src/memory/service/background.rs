@@ -175,7 +175,7 @@ impl MemoryService {
         let svc_clone = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                let _ = svc_clone.rebuild_index().await;
+                let _ = svc_clone.rebuild_fts_and_vectors(true).await;
                 let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
@@ -320,34 +320,17 @@ impl MemoryService {
                 let mm = Arc::clone(&svc.model_manager);
                 let store = Arc::clone(&svc.store);
                 let cancel = Arc::clone(&svc.rebuild_cancel);
-                if !mm.is_vector_ready() {
-                    let mm_prewarm = Arc::clone(&mm);
-                    let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
-                }
-                if !mm.is_vector_ready() || cancel.load(Ordering::Relaxed) {
-                    continue;
-                }
                 let mm_vec = Arc::clone(&mm);
                 let vec_res = tokio::task::spawn_blocking(move || {
                     rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
                 })
                 .await;
                 match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Committed {
-                        chunks,
-                        cleared_stale,
-                    })) => {
-                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
-                    }
-                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
-                        let stale = mm.status().stale_files;
-                        mm.update_index_counts(chunks, stale);
-                    }
                     Ok(Ok(VectorRebuildOutcome::Superseded)) => {
                         // Another edit landed while embedding; schedule one follow-up pass.
                         vec_dirty.notify_one();
                     }
-                    Ok(Ok(VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Ok(_)) => {}
                     Ok(Err(err)) => {
                         mm.record_semantic_failure(&err);
                         tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");

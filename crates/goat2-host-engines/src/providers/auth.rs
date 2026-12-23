@@ -455,6 +455,10 @@ impl Providers {
                 "Enable this provider before signing in.".into(),
             ));
         }
+        // A finished sign-in still being checked holds the gate while it signs a refused entry out.
+        if let Some(checked) = self.checked_flow(instance_id) {
+            return Ok((checked, false));
+        }
         let _change = self.auth_gate(instance_id).lock_owned().await;
         let running = self
             .state
@@ -467,16 +471,19 @@ impl Providers {
         if let Some(running) = running {
             return Ok((running, false));
         }
+        self.clear_old_check(instance_id).await?;
         let (tx, rx) = mpsc::unbounded_channel();
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(
+        let mut state = clean_auth(
             instance_id,
             bounded(factory.auth_start(&target, method_id, tx)).await?,
         );
-        self.record_auth(host, instance_id, state.clone())?;
-        if state.phase == ProviderAuthPhase::Succeeded {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |_| true)?;
+        if let Some(checking) = recorded.checking {
+            state = checking;
+        } else if state.phase == ProviderAuthPhase::Succeeded {
             if recycles_sessions_on_auth_change(&instance.driver) {
                 self.recycle_with_auth_barrier(host, instance_id).await;
             }
@@ -498,8 +505,15 @@ impl Providers {
         instance_id: &str,
         flow_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        if let Some(state) = self.cancel_check(host, instance_id, flow_id) {
+            return Ok(state);
+        }
         let gate = self.auth_gate(instance_id);
         let _guard = gate.lock().await;
+        // The sign-in may have finished while this waited.
+        if let Some(state) = self.cancel_check(host, instance_id, flow_id) {
+            return Ok(state);
+        }
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
@@ -532,8 +546,10 @@ impl Providers {
         response: goat2_contracts::ProviderAuthResponse,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // No sign-out, start or other answer of the instance runs meanwhile.
         let _change = self.auth_gate(instance_id).lock_owned().await;
+        self.refuse_answer_during_check(instance_id, flow_id)?;
         // Only the instance's running flow takes an answer, so a secret is not sent for a flow
         // that ended, was replaced, or did not survive a restart. The check and the driver call
         // are not one step (a flow can end in between), so a driver still refuses flows it does
@@ -593,9 +609,14 @@ impl Providers {
             ));
         }
         // Stored only while that flow still runs: a terminal update recorded meanwhile wins.
-        let stored = self.record_auth_if(host, instance_id, state.clone(), |current| {
+        let recorded = self.settle_sign_in(host, instance_id, state.clone(), |current| {
             current.is_some_and(|c| c.flow_id.as_deref() == Some(flow_id) && auth_running(&c.phase))
         })?;
+        // A check owns the flow's barrier and its re-probe from here.
+        if let Some(checking) = recorded.checking {
+            return Ok(checking);
+        }
+        let stored = recorded.stored;
         // Release the barrier immediately if the flow ended here or was already terminal; while it
         // remains `Verifying`, `watch_auth` (or `auth_cancel`) releases it on terminal completion.
         if recycles && (auth_terminal(&state.phase) || (!stored && acquired_here)) {
@@ -609,7 +630,11 @@ impl Providers {
             invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
             self.reprobe_after_sign_in(host, instance_id);
         }
-        Ok(state)
+        Ok(if stored {
+            state
+        } else {
+            self.end_shown(instance_id, state)
+        })
     }
 
     /// Re-probe one instance in a task after a sign-in succeeded (a command must not wait on
@@ -687,6 +712,26 @@ impl Providers {
         // Antigravity: admission is held and its sessions stopped while the agent signs out, so
         // no session starts on the credentials being removed (as for a sign-in's code exchange).
         let barrier = recycles_sessions_on_auth_change(&instance.driver);
+        let state = self
+            .sign_out_held(host, &instance, &*factory, &target, barrier)
+            .await?;
+        self.record_auth(host, instance_id, state.clone())?;
+        Ok(state)
+    }
+
+    /// Sign the instance out with its auth gate held by the caller: with barrier its sessions stop first and none
+    /// starts until the driver answered. The row and limits start over, and once the driver says it signed out the
+    /// values its sign-in saved go and a default moves on. An answer can say that the sign-out failed (Codex), so its
+    /// phase counts as well as the Result. Records no sign-in state.
+    pub(super) async fn sign_out_held(
+        &self,
+        host: &dyn ProvidersHost,
+        instance: &ProviderInstance,
+        factory: &dyn EngineFactory,
+        target: &ProviderTarget,
+        barrier: bool,
+    ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let instance_id = instance.instance_id.as_str();
         if barrier {
             self.acquire_auth_barrier(host, instance_id).await?;
         }
@@ -694,7 +739,21 @@ impl Providers {
         // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
         invalidate_probes(&mut self.state.lock().expect("providers"), instance_id);
         self.publish(host);
-        let result = bounded(factory.auth_logout(&target)).await;
+        // A driver that panics must not leave the barrier held.
+        let answer = std::panic::AssertUnwindSafe(bounded(factory.auth_logout(target)));
+        let mut result = futures_util::FutureExt::catch_unwind(answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(ProviderRefusal::Internal(
+                    "The sign-out stopped before it answered.".into(),
+                ))
+            })
+            .map(|state| clean_auth(instance_id, state));
+        if signed_out(&result)
+            && let Err(why) = self.forget_sign_in_environment(host, instance_id)
+        {
+            result = Err(ProviderRefusal::Internal(why));
+        }
         if barrier {
             self.release_auth_barrier(host, instance_id).await;
         }
@@ -713,10 +772,10 @@ impl Providers {
                 .await;
         });
         host.track(&task);
-        let state = clean_auth(instance_id, result?);
-        self.record_auth(host, instance_id, state.clone())?;
-        self.promote_next_open_default_after_logout(&instance.driver, instance_id);
-        Ok(state)
+        if signed_out(&result) {
+            self.promote_next_open_default_after_logout(&instance.driver, instance_id);
+        }
+        result
     }
 
     /// `provider_install_start` (per driver): a running install of the driver is returned.
@@ -868,28 +927,7 @@ impl Providers {
             if !keep(s.auth.get(instance_id)) {
                 return Ok(false);
             }
-            // A finished sign-in makes the old probe (signed out, or another account) and its
-            // limits stale in the same step: the list that carries the success shows the row as
-            // checking, never "signed out", for as long as the re-probe runs. For drivers that
-            // hold credentials in long-lived sessions (Antigravity, Cursor), also fence session
-            // admission before publishing Succeeded whenever no flow barrier is already held, so
-            // no follow-up turn can sneak onto an old account's live process before recycle runs.
-            if state.phase == ProviderAuthPhase::Succeeded {
-                let recycles = s
-                    .instances
-                    .iter()
-                    .find(|i| i.instance_id == instance_id)
-                    .is_some_and(|i| recycles_sessions_on_auth_change(&i.driver));
-                let has_flow_barrier = state.flow_id.as_deref().is_some_and(|flow_id| {
-                    s.auth_flow_barriers
-                        .contains(&(instance_id.to_owned(), flow_id.to_owned()))
-                });
-                if recycles && !has_flow_barrier {
-                    s.pending_session_recycle.insert(instance_id.to_owned());
-                }
-                invalidate_probes(&mut s, instance_id);
-            }
-            s.auth.insert(instance_id.to_owned(), state);
+            store_auth(&mut s, instance_id, state);
         }
         self.publish(host);
         Ok(true)
@@ -930,6 +968,39 @@ impl Providers {
     }
 }
 
+/// Whether a sign-out worked: the driver can answer Ok with a failed state.
+pub(super) fn signed_out(answer: &Result<ProviderAuthState, ProviderRefusal>) -> bool {
+    answer
+        .as_ref()
+        .is_ok_and(|state| state.phase != ProviderAuthPhase::Failed)
+}
+
+/// Puts a driver's sign-in state in place. A finished sign-in makes the old probe (signed out, or
+/// another account) and its limits stale in the same step: the list that carries the success shows
+/// the row as checking, never "signed out", for as long as the re-probe runs. For drivers that hold
+/// credentials in long-lived sessions (Antigravity, Cursor), also fence session admission before
+/// publishing Succeeded whenever no flow barrier is already held, so no follow-up turn can sneak
+/// onto an old account's live process before recycle runs.
+pub(super) fn store_auth(s: &mut State, instance_id: &str, state: ProviderAuthState) {
+    if state.phase == ProviderAuthPhase::Succeeded {
+        let recycles = s
+            .instances
+            .iter()
+            .find(|i| i.instance_id == instance_id)
+            .is_some_and(|i| recycles_sessions_on_auth_change(&i.driver));
+        let has_flow_barrier = state.flow_id.as_deref().is_some_and(|flow_id| {
+            s.auth_flow_barriers
+                .contains(&(instance_id.to_owned(), flow_id.to_owned()))
+        });
+        if recycles && !has_flow_barrier {
+            s.pending_session_recycle.insert(instance_id.to_owned());
+        }
+        invalidate_probes(s, instance_id);
+        account_select::kind_may_change(s, instance_id);
+    }
+    s.auth.insert(instance_id.to_owned(), state);
+}
+
 /// Later phases of one sign-in flow; an update of an older flow or another instance is dropped.
 pub(super) async fn watch_auth(
     host: Arc<dyn ProvidersHost>,
@@ -951,12 +1022,15 @@ pub(super) async fn watch_auth(
         // Once the flow has a terminal state (e.g. Cancelled from auth_cancel or Succeeded from
         // auth_respond), neither a running phase nor a duplicate terminal phase is stored again.
         let mut current_flow = false;
-        let stored = providers
-            .record_auth_if(&*host, &instance_id, state, |c| {
-                current_flow = c.is_some_and(|a| a.flow_id == flow_id);
-                current_flow && c.is_some_and(|a| !auth_terminal(&a.phase))
-            })
-            .unwrap_or(false);
+        let recorded = providers.settle_sign_in(&*host, &instance_id, state, |c| {
+            current_flow = c.is_some_and(|a| a.flow_id == flow_id);
+            current_flow && c.is_some_and(|a| !auth_terminal(&a.phase))
+        });
+        // A check ends the flow, its barrier and the row itself.
+        if matches!(&recorded, Ok(recorded) if recorded.checking.is_some()) {
+            continue;
+        }
+        let stored = recorded.is_ok_and(|recorded| recorded.stored);
         // Every end of a flow checks the instance again: a success to show the sign-in, any
         // other end because the flow may have stopped a probe that waited for consent, whose
         // row would otherwise stay on "Checking" (final review of c36434a8a6, finding 3).
@@ -994,6 +1068,10 @@ pub(super) async fn watch_auth(
         }
     }
     if recycles {
+        // The driver closes the flow at its success: a check that still runs keeps the barrier.
+        host.providers()
+            .check_over(&instance_id, flow_id.as_deref())
+            .await;
         let _ = host
             .providers()
             .release_flow_auth_barrier(&*host, &instance_id, flow_id.as_deref())
@@ -1094,6 +1172,7 @@ pub(super) fn idle_auth(
         interaction: None,
         credential_owner: None,
         loopback_relay: None,
+        failure: None,
     }
 }
 
@@ -1246,6 +1325,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1328,6 +1408,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1386,6 +1467,7 @@ mod barrier_tests {
                     interaction: None,
                     credential_owner: None,
                     loopback_relay: None,
+                    failure: None,
                 },
             )),
             None,
@@ -1723,6 +1805,7 @@ mod barrier_tests {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         };
         fake.set_provider_setup(Some((vec![method], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();

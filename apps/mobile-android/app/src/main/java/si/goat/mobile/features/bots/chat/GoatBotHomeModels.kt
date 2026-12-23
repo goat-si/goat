@@ -424,6 +424,8 @@ object GoatBotHomeWorkLogic {
 data class GoatBotFullUiState(
     val loadState: GoatBotLoadState = GoatBotLoadState.Idle,
     val composerText: String = "",
+    /** The other bot the text is written to. It lives beside the text, so the two never part. */
+    val composerTarget: GoatBotComposerTarget? = null,
     val isSending: Boolean = false,
     val answeringMessageIds: Set<String> = emptySet(),
     val respondingApprovalId: String? = null,

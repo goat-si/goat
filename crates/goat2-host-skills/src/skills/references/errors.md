@@ -7,7 +7,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - **OS & guard stops (ask person; throws `ScreenError`)**:
   - OS permissions & prompts: `accessibility_denied`, `screen_recording_denied`, `automation_denied`, `permission_denied`, Windows UAC/UIPI/Session 0 secure desktop, Linux Wayland desktop portal consent.
   - Human control & privacy surfaces: `user_in_control`, `user_intervened`, `stopped`, `stopped_by_person` / `input_cancelled` (physical `Esc`), `screen_locked`, `app_excluded` (including driver-enforced hard denylist `computer_denylist_refused`, Tier 1 HardBlock refusing capture, accessibility, and input on password managers, keychains, and OS security/privacy surfaces before dispatch), `private` (passwords, OTP, payment, passkey).
-  - Confirmation & plan guards: `confirm_required`, `plan_mode_denied`, and explicit confirmation/plan-mode guards.
+  - Confirmation & plan guards: `confirmation_required`, `plan_mode_read_only`, and explicit confirmation/plan-mode guards.
 - **Tier 2 Operational & unknown/unmapped driver refusals (DO NOT STOP; pass-through `RefusedResult`)**:
   - Codes such as `driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, `inter_field_fresh_view_blocked` (re-observe before typing into the next field), `linux_hyprland_plugin_abi` / `linux-hyprland-plugin-abi` (Hyprland `>= 0.57` plugin ABI mismatch: report that the Hyprland plugin needs rebuilding while continuing via AT-SPI or `app.bringToFront()` when permitted), or **any unfamiliar/unmapped driver refusal code** return `{ ok: false, verdict: "refused", recoverable: true, effectStarted, nothingSent, code, refusalCode, recoveryAction, reason, nextStep, nextCall?, playbook?, retryAfterMs?, warnings?, result? }` non-throwing by default (pass `{ throwOnRefusal: true }` to opt in to throwing `ScreenError`).
   - Do NOT stop or escalate to the human: inspect `res.nextStep`, `res.nextCall`, and `references/playbooks/<res.playbook>.md` (when `res.playbook` is set), re-observe, and adapt with fallback strategies (click-then-type, `setValue`, `app.menu(...)` / shortcut, `app.press(..., { delivery_mode: "foreground" })` for keys only, or `await app.bringToFront()` -> act -> `await app.endForeground()` — under an active `bringToFront()` lease, GOAT automatically escalates pre-dispatch `background_unavailable` inputs once per call to foreground delivery until `endForeground()`, never with `send: true`; never pass `click(t, { foreground: true })`). On Windows, modern non-HMENU apps (WinUI 3 / UWP / WPF / Ribbon / Chromium) can refuse `app.menu(...)` with `background_unavailable`; recover via UIA menu controls from `app.observe()`, keyboard shortcuts, or `await app.bringToFront()` -> act -> `await app.endForeground()`.
@@ -21,7 +21,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `target_ambiguous`: more than one target, process, window, or element matches; check `effectStarted` and the receipt; follow `nextStep`: for an app, call `screen.discover()` and rebind with `screen.app({ bundle_id, window_id })`; for a tab element, use its number from `tab.observe()` or a narrower selector.
 - `stale_reference`: observation, handle (`obs.ref(n)`), screenshot point, or target reference expired (or a handle was copied instead of passed directly as the target argument, or `inter_field_fresh_view_blocked` fired because a fresh `await app.observe()` is required before typing into the next field); usually nothing sent, though a launch that already went out keeps this code; check `effectStarted` and the receipt, then observe again; for an app target its `nextStep` names why (an earlier turn, another run, a control change, lost permission, a replaced window) and the exact `screen.app({ bundle_id, window_id })` call; rebind a stale tab with `screen.tab(...)` and observe; when the person took control, wait until they hand it back.
 - `blocked_url`: the person blocked this browser host for agents; a tab opened before a redirect reached the blocked host carries `effectStarted: true`; do not try another route to it, tell the person.
-- `browser_surface_required`: `screen.app()` input aimed at a browser's web page or address bar, or at an element GOAT could not place (`detail` is `web_content`, `address_bar`, or `unverified_target`); nothing sent; use `screen.tab()` or `screen.openTab({ url })` for web pages; for a browser's own native dialog or sheet, observe it again and act on its current rows.
+- `browser_surface_required`: `screen.app()` input aimed at a browser's web page or address bar, or at an element GOAT could not place (the message says which); nothing sent; use `screen.tab()` or `screen.openTab({ url })` for web pages; for a browser's own native dialog or sheet, observe it again and act on its current rows.
 - `permission_denied`: authority or OS desktop permission refused (the desktop engine may also surface `computer_use_permission_declined` when the person declined computer use for the run); a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; read the receipt, observe, and ask the person to grant the required permission.
 - `user_interacting`: the person is using the target (including physical-idle refusal `foreground_user_active` when physical keyboard or pointer activity is detected); a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; yield cooperatively (`await sleep(3000)` or wait for `retryAfterMs` until physical input is idle), re-observe, preserve any edits the person made, and never resend input that may have landed. On macOS a typing refusal with detail `dictation_active` means Dictation is listening: nothing was sent, so wait until it ends, observe, then type again.
 - `screen_locked`: screen is locked; check `effectStarted` and the receipt, wait for the person to unlock it, then observe.
@@ -49,7 +49,8 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `security_prompt`: an OS security or permission prompt (UAC, polkit, keyring, SSH passphrase) is open, or on Linux could not be ruled out; nothing sent; ask the person to handle it.
 - `cleanup_failed`: cleanup could not finish; check `effectStarted` and the receipt; ask the person to inspect the affected target.
 - `context_reset`: not an error — a result's `truncated` list includes `context_reset` when the cell context was reset (a cut cell, or ten idle minutes) and saved declarations, bindings, `screen.state`, and `screen.values` were lost; bind again and observe again.
-- `not_run`: an earlier call failed and this call was not dispatched; nothing sent for this call; inspect the first failure and observe again in a new cell.
+- `not_run`: an earlier call failed and this call was not dispatched; nothing sent for this call; inspect the first failure and observe again in a new cell. On a phone no read lifts the halt, so a new cell is always needed; `phone.releaseControl()`, `phone.releaseHid()` and `phone.emergencyStop()` still work in the halted cell.
+- `script_error`: the cell's own JavaScript threw and nothing caught it, for example a typo or a call refused for its arguments; earlier calls keep their effects, so read the receipts and `value.partial`, fix the code, and observe before repeating input.
 
 A cell error may say `First failure: call N ... (nothing sent)` or `(may have landed)`. This identifies the first failed call, not proof that other calls did nothing. Read the journal and observe before replaying earlier input that may have landed.
 
@@ -72,32 +73,70 @@ If an element-resolution failure happens after the input already started, the br
 ## Phone refusal codes & uncatchable `taint_abort` (`screen.phone()`)
 
 - **Uncatchable `taint_abort`**: when a `screen.phone()` mutation returns `Unverifiable` or `Effect::Unknown` (`unknown_action_effect` / `unknown_outcome`), the host immediately aborts the cell with `abortReason: "taint_abort"` (`poisoned: true`), piercing guest `try / catch`. Subsequent mutations fail with `tainted_session` until a fresh `await phone.observe()` clears taint.
-- **Engine refusal codes (`nothingSent: true`)**:
+- **How to read a refusal**: `code` is one of the codes below, with `nothingSent: true` unless its entry says otherwise. Follow `nextStep`.
+- **`rawCode` and `detail`** can carry the driver's own name for the same refusal. These names never arrive as `code`: `secure_screen_active` for `secure_screen_detected`; `missing_control_epoch` for `control_locked`; `no_active_snapshot` and `element_not_found` for `stale_reference`; `active_call_in_progress` for `incoming_call_active`; `device_lock_state_unknown` for `device_locked`; `blocked_bundle` for `hard_denied_app`; `foreground_unknown` for `foreground_app_unknown`; `accessibility_busy` for `uiautomation_busy`; `driver_busy` and `input_busy` for `device_busy`; `developer_mode_required` for `developer_mode_disabled`; `secret_not_found` and `secret_unavailable` for `credential_unavailable`; `wait_auth_not_pending`, `wait_auth_invalid_token`, `wait_auth_token_reused` and `wait_auth_intent_mismatch` for `wait_auth_expired`; `adb_unavailable`, `sidecar_abi_unsupported`, `sidecar_launch_failed` and `sidecar_provision_failed` for `phone_unavailable`.
+- **Control and stops**:
+  - `control_locked`: phone is read-only; call `await phone.claimControl()` (0 args) before mutating.
+  - `control_lock_denied`: another thread or person holds the control lease, or the device is not open here; call `device.open`, wait for the holder, then claim again.
+  - `stale_control_epoch`: the control lease expired or was preempted; re-claim via `await phone.claimControl()`.
+  - `control_paused`, `device_paused`: paused by the person, a takeover or an emergency stop; wait for resume, observe and claim again.
+  - `emergency_stopped`, `phone_emergency_stopped`, `computer_use_emergency_stopped`: an emergency stop is active (the second one here, for a phone of another machine); the person resumes it.
+  - `control_disabled`, `operator_only`: the person keeps this phone read-only, or only the human operator may control it; ask them.
+  - `human_input_active`: a person is using the phone; wait `retryAfterMs`, then observe.
+  - `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `phone_access_policy_unconfigured`: the host's device settings do not allow this; ask the person, or call `device.open` first.
+  - `policy_denied` and the fallback `phone_refused`: denied by a policy guard or for a reason the driver did not name; observe, and ask the person when the cause stays unclear.
+- **Screen, app and element**:
   - `privacy_curtain_active`: privacy curtain is active. The message names why: GOAT's emergency stop, a protected step such as a secret fill, the phone paused in GOAT (the person resumes it in Devices), or the phone itself reporting a person or a protected step. `await phone.observe()` reports the same curtain as `privacyCurtainActive` (with `privacyCurtainTrigger` when GOAT raised it); continue once it is `false`.
-  - `secure_screen_detected` / `secure_screen_active`: an active secure screen (`FLAG_SECURE` or system secure surface) blocked observation or input (`nothingSent: true`); wait until the person finishes the secure step.
-  - `input_injector_busy` / `driver_not_sent`: the driver did not dispatch input (`nothingSent: true`; receipts may attach `driverDiagnostics` with queue/backend details). Wait briefly, call `await phone.observe()`, and retry.
-  - `input_injector_unavailable`: phone/Android input injection is unavailable (`nothingSent: true`; check `driverDiagnostics`, OEM Developer Options / DEX / pairing readiness, and ask the person).
-  - `operator_only`: only the human operator may stop, resume, or manage this control lease (`nothingSent: true`).
-  - `ax_timeout`: accessibility query timed out (`nothingSent: true` on observe — retryable; wait briefly and re-observe, or leave a hung app with `phone.press("home")`).
-  - `app_unresponsive`: the foreground app did not answer accessibility queries in time (it may be hung), so input was not sent. Report an app hang, or leave the app with `await phone.press("home")`: a single Home press still goes ahead on an unlocked phone whose last observation showed no excluded app.
-  - `stale_observation`: the screen changed since the last observation, so the phone refused the input. Observe and act on the fresh snapshot right away; on a screen that keeps updating, target an element that stays put.
-  - `target_obscured_by_ime`: the target element is obscured by the on-screen keyboard (`nothingSent: true`). Dismiss the IME (Done key or Android `phone.press("back")`) or scroll, then re-observe.
-  - `unsupported_key_chord`: `phone.pressKey(...)` modifier chord (e.g. `"cmd+a"`) requires a sidecar advertising `keyChords` (`v0.1.0-alpha.19+`, `nothingSent: true`).
-  - `deadline_exceeded`: too little time was left in the cell to wait or to see an input's outcome (a physical phone needs about 10 s per input), so nothing was sent. Continue in a new cell; a screen cell may ask for up to 120 s with `limits.cellWallMs` (default 30 s).
-  - `stale_control_epoch`: control lease epoch expired or was preempted; re-claim via `await phone.claimControl()` (0 args).
-  - `control_locked` (also `missing_control_epoch`): phone is read-only; call `await phone.claimControl()` (0 args) before mutating.
-  - `control_paused` (also `device_paused`): paused after human takeover or emergency stop; wait for resume and re-claim control.
-  - `emergency_stopped`: emergency stop active; wait for resume and re-claim control.
+  - `secure_screen_detected`, `protected_surface`, `secure_overlay_detected`, `sensitive_notification_shade`, `sensitive_window_visible`, `recents_sensitive_preview`, `approval_prompt_blocked`: a protected screen, preview, overlay or approval button; ask the person to finish or close it, then observe.
+  - `hard_denied_app`: Phone Use never opens, reads or controls this sensitive app; the person handles it.
+  - `device_locked`: the phone is locked or its lock state is unknown; ask the person, or hand it over with `phone.waitAuth(reason)`.
   - `tainted_session`: session tainted by an earlier unverifiable action; call `await phone.observe()` to clear taint before acting.
-  - `stale_reference` (`stale_snapshot`, `no_active_snapshot`, `element_not_found`): call `await phone.observe()` for fresh `@eN` refs.
+  - `stale_reference`, `stale_observation`, `stale_node`, `target_node_not_found`, `ambiguous_after_ax_reconnect`: the screen, snapshot or element changed; observe and act on the fresh `@eN` refs right away. Inside a halted batch the refusal can say `stale_snapshot`.
+  - `foreground_changed`, `app_switched`: another app came to the front since the last observation (`app_switched` stops a batch); observe before acting.
+  - `foreground_app_unknown`, `app_unresponsive`: the foreground app could not be identified, or is too slow to answer. Report an app hang, or leave the app with `await phone.press("home")`: a single Home press still goes ahead on an unlocked phone whose last observation showed no excluded app.
+  - `target_covered`, `occluded_by_higher_window`, `target_obscured_by_ime`, `target_not_visible`, `target_disabled`: the element is covered (by the keyboard for `target_obscured_by_ime`: Done key or Android `phone.press("back")`), off screen or disabled; clear the way or scroll, then observe.
+  - `ambiguous_selector`, `no_focused_field`: several elements match, or no text field has focus; pick one of the returned `candidates`.
+  - `screen_not_readable`, `screen_context_mismatch`, `surface_metadata_invalid`, `window_not_ready`, `window_offscreen_transition`: the screen was changing or could not be read completely; wait briefly and observe.
+  - `paste_permission_prompt_detected`: the phone asks whether to allow a paste; the person answers it.
+- **Arguments and scrolling**:
+  - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!), including a number out of range and `holdMs` on a ref.
+  - `coord_space_uncalibrated`: `coordSpace: "screenshot"` needs a screenshot first; call `phone.observe({ screenshot: true })`.
+  - `unsupported_key_chord`: `phone.pressKey(...)` modifier chord (e.g. `"cmd+a"`) requires a sidecar advertising `keyChords` (`v0.1.0-alpha.19+`).
+  - `blocked_url_scheme`, `invalid_url`, `url_handler_blocked`: `phone.openUrl` takes a valid `https://` or `http://` link whose handler is known and not protected.
+  - `clipboard_scope_denied`, `clipboard_unsupported`: the host keeps the phone's clipboard closed by default, or the driver has none; use `phone.type(target, text)`.
+  - `scroll_ref_unsupported`: this driver cannot follow a ref while scrolling; pass `targetText`.
+  - `scroll_keyboard_occludes_surface`: the keyboard covers the list; dismiss it, then scroll.
+  - `scroll_not_found`, `scroll_max_swipes_reached`, `scroll_at_edge`: the target did not show. This host returns them as the `reason` of a normal `{ found: false }` result; as an error they come from an older GOAT host, so treat them as a miss.
+  - `launch_rejected`: the app could not be launched; check that the bundle or package ID is installed.
+- **Secrets and people**:
+  - `wait_auth_required`: a policy guard wants a person to do this step; ask them, then observe.
   - `wait_auth_pending`: human authentication handoff is pending (Face ID / Touch ID / passcode); wait for the human to finish.
-  - `wait_auth_timeout` / `wait_auth_unverified` / `wait_auth_expired`: `phone.waitAuth()` ended without seeing the person authenticate (still locked, never locked, or the handoff ended); no input was sent (`effectStarted: true`: GOAT had released its input session) and the handoff is closed. Ask the person again.
-  - `incoming_call_active` / `active_call_in_progress`: incoming or active call overlay detected (`nothingSent: true`); wait until the call ends.
+  - `wait_auth_timeout`, `wait_auth_unverified`, `wait_auth_expired`: `phone.waitAuth()` ended without seeing the person authenticate (still locked, never locked, or the handoff ended); no input was sent (`effectStarted: true`: GOAT had released its input session) and the handoff is closed. Ask the person again.
+  - `incoming_call_active`: incoming or active call overlay detected; wait until the call ends.
   - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
-  - `secure_target_required` / `target_not_secure_field` / `keypad_target_required`: `phone.fillSecret(handle, mode, target)` needs the secure field (text) or the keypad (keypad) as its target; nothing was sent and the session is not tainted. Observe and pass `obs.ref(n)` of the right element.
+  - `secure_target_required`, `target_not_secure_field`, `keypad_target_required`: `phone.fillSecret(handle, mode, target)` needs the secure field (text) or the keypad (keypad) as its target; the session is not tainted. Observe and pass `obs.ref(n)` of the right element.
+  - `secure_field_requires_fill_secret`, `secure_element_blocked`: a password field takes only `phone.fillSecret(...)`, and no gesture may cross it.
+  - `secret_handle_required`, `credential_unavailable`, `secret_scope_mismatch`, `secret_destination_refused`, `secret_fill_unsupported`: the secret is missing, used up, meant for something else, not allowed in this app, or not supported by the driver; ask the person with `goat_handoff_create`.
+  - `secret_settlement_failed`: the fill may have landed, but the host could not close the secret (`effectStarted: true`, `taint_abort`); observe.
+- **Driver, device and time**:
+  - `input_injector_busy`, `device_busy`, `uiautomation_busy`, `driver_not_sent`, `input_gesture_cancelled`: the driver did not dispatch input (receipts may attach `driverDiagnostics` with queue/backend details). Wait briefly, call `await phone.observe()`, and retry.
+  - `input_injector_unavailable`, `hid_unavailable`, `background_hid_unavailable`: input injection is unavailable (check `driverDiagnostics`, OEM Developer Options / DEX / pairing readiness, or restart the simulator, and ask the person).
+  - `partial_touch_injection_refused`: a touch failed after contact, so it may have landed (`taint_abort`); observe before acting.
+  - `ax_timeout`, `accessibility_unavailable`, `uiautomation_connect_failed`: the accessibility service timed out or is unavailable; wait briefly and re-observe, or leave a hung app with `phone.press("home")`.
+  - `screen_capture_unavailable`, `screenshot_consent`, `dex_not_bundled`, `developer_mode_disabled`: the phone cannot be captured or driven until the person allows it, turns on Developer Mode, or repairs the phone sidecar.
   - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`. Binding a phone that was unplugged releases this thread's control of it; call `device.close({ deviceId, shutdown: false })` to drop it from the open devices.
-  - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!).
-  - `policy_denied` (fallback `phone_refused`): denied by device policy guard (plus host-policy `computer_use_emergency_stopped`, `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `control_disabled`, `phone_access_policy_unconfigured`).
+  - `client_disconnected`, `tunnel_unavailable`, `phone_unavailable`: the connection to the phone or its sidecar is down; check `device.list` and the cable, then rebind.
+  - `deadline_exceeded`: too little time was left in the cell to wait or to see an input's outcome (an input needs 10 s on a physical phone and 2 s on a simulator or emulator, plus any `holdMs`), so nothing was sent. Continue in a new cell; a screen cell may ask for up to 120 s with `limits.cellWallMs` (default 30 s).
+  - `wait_timeout`, `wait_inconclusive`, `wait_unverified`: a wait ran out of time, or could not read the screen completely; waits send nothing, so observe and wait again.
+  - `unknown_outcome`: input may have landed (`effectStarted: true`, `taint_abort`).
+  - `call_limit`, `reply_too_large`, `image_too_large`: the call does not fit this cell's budget; split the steps, narrow `maxElements`, or take the screenshot in a new cell.
+  - `invalid_image`, `invalid_binding`: the engine returned a reply the host does not accept; bind and observe again, and report it when it repeats.
+- **Another machine's phone (`screen.phone({ host })`)**:
+  - `live_access_off`, `live_access_view_only`, `live_access_revoked`, `remote_physical_phone_refused`, `remote_phone_refused`, `skill_disabled`: that machine does not allow this; its person decides in Remote access.
+  - `remote_phone_unsupported`, `secret_fill_remote_refused`, `remote_phone_unknown_arg`, `remote_phone_args_too_large`, `remote_phone_bad_device`, `remote_phone_bad_limits`: this call or argument does not run across machines (gestures, `phone.openUrl`, `phone.waitAuth`, secrets, `holdMs`, `coordSpace`).
+  - `control_not_held`: call `await phone.claimControl()` on that phone first.
+  - `remote_phone_unavailable`, `remote_outdated`, `peer_unreachable`, `brain_fenced`: that machine cannot be reached, is too old, or this bot may not write to it now.
+  - `remote_phone_failed`: no answer came back; after input it may have landed (`taint_abort`), so observe.
 
 ## Receipt categories
 

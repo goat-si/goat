@@ -215,6 +215,18 @@ pub struct HealthFile {
     /// The opaque account key (never the email) of each instance that has a cooldown.
     #[serde(default)]
     accounts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kinds: BTreeMap<String, AccountKind>,
+}
+
+/// How an instance signs in, as its last finished check read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountKind {
+    /// With an API key, which bills per use.
+    pub api_key: bool,
+    /// False once the sign-in may have changed since that check.
+    pub current: bool,
 }
 
 /// The cooldowns of every account, fenced by the generation of its sign-in.
@@ -223,6 +235,8 @@ pub struct CooldownBook {
     generations: BTreeMap<String, u64>,
     entries: BTreeMap<CooldownKey, CooldownEntry>,
     accounts: BTreeMap<String, String>,
+    /// Per instance, how it signs in. Kept while its row is checked again, so a paid key stays known as one.
+    kinds: BTreeMap<String, AccountKind>,
     /// Bumped by every change, so a writer knows what it saved.
     revision: u64,
 }
@@ -232,6 +246,7 @@ impl CooldownBook {
         let mut book = Self {
             generations: file.generations,
             accounts: file.accounts,
+            kinds: file.kinds,
             ..Self::default()
         };
         for row in file.cooldowns {
@@ -247,6 +262,7 @@ impl CooldownBook {
     pub fn to_file(&self) -> HealthFile {
         HealthFile {
             generations: self.generations.clone(),
+            kinds: self.kinds.clone(),
             accounts: self
                 .accounts
                 .iter()
@@ -266,6 +282,19 @@ impl CooldownBook {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn kind(&self, instance_id: &str) -> Option<AccountKind> {
+        self.kinds.get(instance_id).copied()
+    }
+
+    /// What is known about how the instance signs in; None forgets it.
+    pub fn set_kind(&mut self, instance_id: &str, kind: Option<AccountKind>) {
+        let before = match kind {
+            Some(kind) => self.kinds.insert(instance_id.to_owned(), kind),
+            None => self.kinds.remove(instance_id),
+        };
+        self.revision += u64::from(before != kind);
     }
 
     /// The generation of the instance's sign-in, 0 until it first changed.
@@ -345,12 +374,12 @@ impl CooldownBook {
     }
 
     /// A turn on model that started at started_ms completed: the sign-in works and no estimate for that model
-    /// still holds. A reset the provider stated ends only when the turn started after it, since a turn that
-    /// started before the limit can end after it.
+    /// still holds. A reset the provider stated and a revoked sign-in end only when the turn started after it,
+    /// since a turn that started before can end after it.
     pub fn worked(&mut self, instance_id: &str, model: Option<&str>, started_ms: i64) -> bool {
         self.drop_where(instance_id, |bucket, entry| {
             bucket_covers(bucket, model)
-                && (!entry.official_reset || started_ms > entry.recorded_at_ms)
+                && (!(entry.official_reset || entry.terminal) || started_ms > entry.recorded_at_ms)
         })
     }
 
@@ -737,6 +766,9 @@ pub struct AccountCandidate {
     pub instance_id: String,
     pub health: ProviderAccountHealth,
     pub api_key: bool,
+    /// It may bill per use, and only its next check can tell: nothing starts on it while the person has a
+    /// subscription.
+    pub being_checked: bool,
     /// The account has the model the session wants.
     pub offers_model: bool,
 }
@@ -746,18 +778,32 @@ pub struct AccountCandidate {
 pub struct AccountSelectionDecision {
     pub chosen_instance_id: Option<String>,
     pub skipped: Vec<(String, AccountClosedReason)>,
+    /// Passed over only until their next check ends.
+    pub being_checked: Vec<String>,
     pub diagnostic: Option<String>,
+}
+
+/// Whether an account is closed because it was used up to a limit, and not because its sign-in or a person closed it.
+pub fn is_limit(reason: &AccountClosedReason) -> bool {
+    matches!(
+        reason,
+        AccountClosedReason::RateLimited
+            | AccountClosedReason::QuotaExhausted
+            | AccountClosedReason::CreditsProtected
+    )
 }
 
 /// Picks the default account when it takes work, else the first open one in order, then in saved order.
 /// The default may be an API key account, since a person chose it; the others may not while
 /// exclude_api_keys is on. An account that lacks the wanted model, or shares its sign-in with one already
-/// passed over, is passed over too.
+/// passed over, is passed over too. Unless switching is on, the search ends at the first account that its limits
+/// close or that is being checked: work leaves such an account only when the person lets it.
 pub fn choose(
     default_id: &str,
     order: &[String],
     candidates: &[AccountCandidate],
     exclude_api_keys: bool,
+    switching: bool,
     mut visit: impl FnMut(&str) -> bool,
 ) -> AccountSelectionDecision {
     let ids = std::iter::once(default_id)
@@ -765,6 +811,7 @@ pub fn choose(
         .chain(candidates.iter().map(|c| c.instance_id.as_str()));
     let mut seen = BTreeSet::new();
     let mut skipped: Vec<(String, AccountClosedReason)> = Vec::new();
+    let mut being_checked = Vec::new();
     let mut api_keys = 0;
     let mut revisited = 0;
     let mut without_model = 0;
@@ -785,14 +832,23 @@ pub fn choose(
         }
         if !takes_work(&candidate.health) {
             let reason = candidate.health.closed_reason.clone();
-            skipped.push((
-                id.to_owned(),
-                reason.unwrap_or(AccountClosedReason::RateLimited),
-            ));
+            let reason = reason.unwrap_or(AccountClosedReason::RateLimited);
+            let stays = !switching && candidate.offers_model && is_limit(&reason);
+            skipped.push((id.to_owned(), reason));
+            if stays {
+                break;
+            }
             continue;
         }
         if !candidate.offers_model {
             without_model += 1;
+            continue;
+        }
+        if candidate.being_checked {
+            being_checked.push(id.to_owned());
+            if !switching {
+                break;
+            }
             continue;
         }
         let twin = |a: &AccountCandidate, b: &str| {
@@ -819,6 +875,7 @@ pub fn choose(
         return AccountSelectionDecision {
             chosen_instance_id: Some(id.to_owned()),
             skipped,
+            being_checked,
             diagnostic,
         };
     }
@@ -838,6 +895,7 @@ pub fn choose(
     AccountSelectionDecision {
         chosen_instance_id: None,
         skipped,
+        being_checked,
         diagnostic: Some(diagnostic),
     }
 }

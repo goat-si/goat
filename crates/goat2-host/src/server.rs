@@ -596,6 +596,17 @@ async fn start_inner(
     // The test-only overflow trigger: the same object registers this host's cards subscriptions and serves
     // POST /debug/overflow below.
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
+    // Before any run starts (they wait for restart recovery): secrets that came sealed stay blocked until the phone
+    // list and the first Pen snapshot were compared.
+    let intake = Arc::new(goat2_host_mesh::secret_intake::SecretIntake::open_in(
+        &data_dir,
+        Box::new(goat2_host_mesh::secret_intake::HostKeys {
+            pen_home: crate::pen_service::pen_node(&data_dir).dir,
+            phones: phones.clone(),
+        }),
+    ));
+    host.set_secret_intake(intake.clone());
+    intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =
@@ -641,6 +652,7 @@ async fn start_inner(
             alerts: host.identity_alerts().clone(),
             current: host.pen_links_slot().clone(),
             phones,
+            secret_intake: Some(intake),
             on_change: Some(Arc::new(move || sched_touch.touch())),
             lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
                 switch: host.lan_switch().clone(),

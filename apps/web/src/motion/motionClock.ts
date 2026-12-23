@@ -7,9 +7,10 @@ import {
   type MotionFrameScheduler,
   type MotionTimerScheduler,
 } from "@goat2/motion";
+import { windowInUse } from "./motionRest.ts";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin"] as const;
+const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin", "focus"] as const;
 /** The streamed word fade: one-shot and by far the most frequent animationstart, so it skips the style read. */
 const WORD_REVEAL_ANIMATION = "goat-word-reveal";
 /** Elements whose started loops one frame aligns one by one; past this a single document scan is cheaper. */
@@ -18,6 +19,8 @@ const MAX_PHASE_SYNC_TARGETS = 32;
 export interface MotionController {
   readonly clock: MotionClock;
   readonly markActivity: () => void;
+  /** Something changed on screen: puts off the rest, unless another window has the focus. */
+  readonly markDelta: () => void;
   readonly getSnapshot: () => IdleMotionSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
   readonly dispose: () => void;
@@ -116,7 +119,8 @@ function isInfiniteAnimation(event: AnimationEvent, win: Window | undefined): bo
  * Binds the shared @goat2/motion clock to the document: the 20s rest (html[data-motion-rest="true"] pauses every
  * ambient animation) counts from the last motion delta (a one-shot animation starting, streamed markdown arriving
  * through markMotionDelta) or user input. An infinite loop starting (a running bot's spinner or status dot mounting)
- * is no delta: it would keep the page awake for as long as the bot runs.
+ * is no delta: it would keep the page awake for as long as the bot runs. Nor is anything a delta while another window
+ * has the focus: an answer streaming in the background would keep every loop drawing for as long as it runs.
  * reduced motion (OS media query + html[data-reduced-motion="true"]) and page visibility pause it, and phase alignment
  * of infinite CSS animations runs as one task in the clock's shared frame: it reads only the elements whose loops
  * started since the last frame, and the whole document once when motion resumes after a rest or a hidden page. A
@@ -200,10 +204,14 @@ export function createMotionController(options: MotionControllerOptions = {}): M
     }
   }
 
+  const markDelta = () => {
+    if (!doc || windowInUse(doc)) clock.markDelta();
+  };
+
   const onAnimationStart = (event: AnimationEvent) => {
     if (event.animationName === WORD_REVEAL_ANIMATION || !isInfiniteAnimation(event, win)) {
       // One-shot motion (a word fading in, a dialog opening) is a delta: ambient motion stays awake 20s past it.
-      clock.markDelta();
+      markDelta();
       return;
     }
     // A loop keeps its own phase while at rest; the wake after the rest aligns it with a document scan.
@@ -233,6 +241,7 @@ export function createMotionController(options: MotionControllerOptions = {}): M
   return {
     clock,
     markActivity: () => clock.markActivity(),
+    markDelta,
     getSnapshot: () => clock.getSnapshot(),
     subscribe: (listener) => clock.subscribeState(listener),
     dispose: () => {
@@ -257,7 +266,7 @@ let activeController: MotionController | null = null;
 
 /** Streamed content changed on screen (a markdown tail grew): keeps ambient motion awake like an animation starting. */
 export function markMotionDelta(): void {
-  activeController?.clock.markDelta();
+  activeController?.markDelta();
 }
 
 /** Installs the document-level motion controller once at app bootstrap. */

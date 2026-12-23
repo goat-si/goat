@@ -26,6 +26,8 @@ sealed interface NewTaskContextWireRecord {
         val title: String? = null,
         val machineNodeId: String? = null,
         val machineName: String? = null,
+        val botId: String? = null,
+        val botName: String? = null,
     ) : NewTaskContextWireRecord
 
     data class Tab(
@@ -265,7 +267,7 @@ object NewTaskContextWireCodec {
                 is ComposerContextWireRecord.App ->
                     if (seenApps.add(record.appBundleId)) merged += NewTaskContextWireRecord.App(record.mentionId, record.appBundleId, record.name)
                 is ComposerContextWireRecord.Thread -> if (seenThreadIds.add(record.threadId)) {
-                    merged += NewTaskContextWireRecord.Thread(record.mentionId, record.threadId, record.title, record.machine?.nodeId, record.machine?.name)
+                    merged += NewTaskContextWireRecord.Thread(record.mentionId, record.threadId, record.title, record.machine?.nodeId, record.machine?.name, record.botId, record.botName)
                 }
                 else -> Unit
             }
@@ -311,7 +313,7 @@ object NewTaskContextWireCodec {
                 "app" -> field("appBundleId")?.let { add(NewTaskContextWireRecord.App(mentionId, it, field("name"))) }
                 "thread" -> field("threadId")?.let {
                     val machine = row.optJSONObject("machine")
-                    add(NewTaskContextWireRecord.Thread(mentionId, it, field("title"), machine?.optString("nodeId"), machine?.optString("name")))
+                    add(NewTaskContextWireRecord.Thread(mentionId, it, field("title"), machine?.optString("nodeId"), machine?.optString("name"), field("botId"), field("botName")))
                 }
             }
         }
@@ -339,6 +341,8 @@ object NewTaskContextWireCodec {
                     if (nodeId.isNotEmpty() && validMachineIdRegex.matches(nodeId) && !mName.isNullOrBlank()) {
                         put("machine", JSONObject().put("nodeId", nodeId).put("name", mName))
                     }
+                    cleanRequiredField(record.botId.orEmpty())?.let { put("botId", it) }
+                    cleanOptionalLabel(record.botName)?.let { put("botName", it) }
                 }
         }
         is NewTaskContextWireRecord.Tab -> {

@@ -6507,6 +6507,96 @@
       },
       "type": "object"
     },
+    "ProviderAccountEdit": {
+      "description": "One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so\nedits of different accounts sent at the same time all stay.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The account new work of the driver uses when it names none. A paused or disabled account is refused.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pause or resume one account.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_paused",
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "paused"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The order the driver's other accounts are tried in, whole. An empty list clears it.",
+          "properties": {
+            "instanceIds": {
+              "items": {
+                "$ref": "#/$defs/ProviderInstanceId"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "kind": {
+              "const": "set_order",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceIds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Name one account. An empty name clears it.",
+          "properties": {
+            "displayName": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_display_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "displayName"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProviderAuthBrowserAction": {
       "enum": [
         "accept",
@@ -8621,6 +8711,42 @@
         }
       ]
     },
+    "SealedSecretEnvelope": {
+      "properties": {
+        "ciphertext": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "deviceKeyId": {
+          "description": "First 16 bytes of SHA-256 of the device's signing key.",
+          "type": "string"
+        },
+        "deviceSig": {
+          "type": "string"
+        },
+        "ephemeralPub": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/SecretEnvelopeMeta"
+        },
+        "nonce": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "meta",
+        "deviceId",
+        "deviceKeyId",
+        "ephemeralPub",
+        "nonce",
+        "ciphertext",
+        "deviceSig"
+      ],
+      "type": "object"
+    },
     "SearchHostIdSchema": {
       "description": "Schema helper matching [search_hosts] / [unavailable_host_id]: 1..=128 chars with at least one\nnon-whitespace character.",
       "maxLength": 128,
@@ -8634,6 +8760,85 @@
       "minLength": 1,
       "pattern": "\\S",
       "type": "string"
+    },
+    "SecretDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretEnvelopeMeta": {
+      "description": "The request an offer or envelope is for. Both signatures and the encryption cover every field.",
+      "properties": {
+        "canonicalOrigin": {
+          "description": "The site the answer is for. A client locks its form when this differs from the request's siteOrigin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "hostId": {
+          "description": "Node id of the machine that asks, derived from its signing key.",
+          "type": "string"
+        },
+        "intakePub": {
+          "description": "The machine's X25519 key for this request and device.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "version": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "suite",
+        "hostId",
+        "threadId",
+        "requestId",
+        "kind",
+        "expiresAt",
+        "intakePub"
+      ],
+      "type": "object"
     },
     "SecretPlaintext": {
       "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
@@ -8764,6 +8969,22 @@
             "reference"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "SecretRequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "code",
+            "secret",
+            "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
         }
       ]
     },
@@ -12301,6 +12522,44 @@
       "type": "object"
     },
     {
+      "description": "Change one entry of a driver's account settings: its default account, one account's pause, its account\norder or one account's name. The machine that owns the accounts applies it to its present settings, so\nedits of different accounts sent at the same time all stay (update_settings replaces whole maps).\nAnswered with providerAccounts. Only sent when host_status.multiAccountSettings is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "driver": {
+          "description": "The driver kind every account of the edit must belong to, for example codex.",
+          "type": "string"
+        },
+        "edit": {
+          "$ref": "#/$defs/ProviderAccountEdit"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine. One that is too old answers remote_outdated."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "patch_provider_accounts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "driver",
+        "edit"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Fire-and-forget client surface presence heartbeat used by the host presence registry\nand held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.",
       "properties": {
         "activeThreadIds": {
@@ -12414,7 +12673,85 @@
       "type": "object"
     },
     {
-      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,\nURL and secret values can hold credentials, which never cross Pen 2 (another machine's\nservers change through `patch_mcp_server`).",
+      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,\nAsk the machine of a pending secret request for a key to seal the answer to. Answered by\n`command_result` with `secretIntake`. Send it only when the host status has `secretIntake`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "open_secret_intake",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A person's answer, sealed for the machine that asked. Machines in between pass it on unread.\nAnswered by `command_result` with `secretReceipt`. One envelope uses the request up, also when it\ncannot be opened.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "envelope": {
+          "$ref": "#/$defs/SealedSecretEnvelope"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's machine when it runs on another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "answer_secret_envelope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "envelope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "URL and secret values can hold credentials, which never cross Pen 2 (another machine's\nservers change through `patch_mcp_server`).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

@@ -108,6 +108,9 @@ pub(super) fn project_auth_state(
         if let Some(m) = machine {
             obj.insert("machine".to_owned(), json!(m));
         }
+        if let Some(failure) = super::check_wait::failure_value(state) {
+            obj.insert("failure".to_owned(), failure);
+        }
         if active && let Some(origin) = validated_origin {
             obj.insert("authorizationOrigin".to_owned(), json!(origin));
         }

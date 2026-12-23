@@ -7,6 +7,7 @@ extension GoatBotPageProjection {
         let id: String
         let text: String
         let createdAt: Date
+        let attachments: [ThreadMessageAttachment]
     }
 
     static func parseCheckpointQueuedEntry(
@@ -18,9 +19,9 @@ extension GoatBotPageProjection {
         if isBotInternalNoticeText(rawText) { return nil }
         let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(q["attachments"])
         let displayText = rawText.isEmpty ? attachmentFallbackText(attachments) : rawText
-        guard !displayText.isEmpty else { return nil }
+        guard !displayText.isEmpty || !attachments.isEmpty else { return nil }
         let (created, updated) = LiveGoatCoreClientProjections.parseDates(q)
-        return CheckpointQueuedEntry(id: qid, text: displayText, createdAt: created ?? updated ?? fallbackDate)
+        return CheckpointQueuedEntry(id: qid, text: displayText, createdAt: created ?? updated ?? fallbackDate, attachments: attachments)
     }
 
     static func appendSynthesizedQueuedRows(
@@ -48,7 +49,8 @@ extension GoatBotPageProjection {
                 text: text,
                 createdAt: entry.createdAt,
                 isStreaming: false,
-                delivery: .queued
+                delivery: .queued,
+                attachments: entry.attachments
             ))
         }
     }
@@ -183,7 +185,7 @@ extension GoatBotPageProjection {
         var latestSubsequentNonProactiveBotAt: Date?
         for idx in rows.indices.reversed() {
             let row = rows[idx]
-            if row.kind == .bot {
+            if row.isBotMessage {
                 if let rid = rowRunIDByRowID[row.id] {
                     botAtByRunID[rid] = row.createdAt
                 }

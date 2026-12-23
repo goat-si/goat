@@ -54,7 +54,7 @@ extension LiveGoatCoreClient {
         }
 
         if let explicitLastVisitedAt {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > explicitLastVisitedAt.timeIntervalSinceReferenceDate
             } ?? false
@@ -112,7 +112,7 @@ extension LiveGoatCoreClient {
         }
 
         if let localStoreRead {
-            let newestBotAt = rows.last(where: { $0.kind == .bot })?.createdAt
+            let newestBotAt = rows.last(where: \.isBotMessage)?.createdAt
             let hasUnread = newestBotAt.map {
                 $0.timeIntervalSinceReferenceDate > localStoreRead.timeIntervalSinceReferenceDate
             } ?? false

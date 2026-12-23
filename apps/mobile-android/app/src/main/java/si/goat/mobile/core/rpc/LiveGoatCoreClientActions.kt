@@ -15,13 +15,13 @@ import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireContext
 import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.detail.ComposerDispatchModeContext
+import si.goat.mobile.features.threads.detail.SentRequests
 import si.goat.mobile.features.threads.detail.ThreadDraftHandOver
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.media.LiveAttachmentUpload
-import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.core.ffi.NativeClientBridge
 import si.goat.mobile.core.ffi.NativeOutboxKind
 import si.goat.mobile.core.transport.PersistedPairedHost
@@ -181,8 +181,8 @@ internal class LiveGoatCoreClientActions(
         return result
     }
 
-    suspend fun rpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
-        when (val res = runtime.performRoutedRpc(envId, method, params, UUID.randomUUID().toString())) {
+    suspend fun rpcToAction(envId: String?, method: String, params: JSONObject, clientRequestId: String? = null): CoreActionResult =
+        when (val res = runtime.performRoutedRpc(envId, method, params, clientRequestId ?: UUID.randomUUID().toString())) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
             is CoreValueResult.Failure -> if (res.isUnavailable) {
                 CoreActionResult.Unavailable(res.message)
@@ -256,31 +256,15 @@ internal class LiveGoatCoreClientActions(
         var encodedAttachments: JSONArray? = null
         var pendingOfflineAttachments: JSONArray? = null
         if (attachments.isNotEmpty()) {
-            val socket = runtime.resolveAttachedSocket(transportEnvId)
-            if (socket == null) {
-                if (uploader == null && attachments.any { it.uriString != null }) {
-                    return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
-                }
-                when (val offline = OutboxAttachmentUploadHelper.encodeOfflineAttachments(attachments)) {
-                    is CoreValueResult.Failure -> return CoreActionResult.Rejected(offline.message)
-                    is CoreValueResult.Success -> {
-                        if (offline.value.uploadedWire.length() > 0) encodedAttachments = offline.value.uploadedWire
-                        if (offline.value.pendingLocal.length() > 0) pendingOfflineAttachments = offline.value.pendingLocal
-                    }
-                }
-            } else {
-                when (
-                    val uploaded = OutboxAttachmentUploadHelper.uploadOnlineAttachments(
-                        attachments, envId, transportEnvId, scoped.threadId, socket.socketId, remoteMachine,
-                        { runtime.resolveAttachedSocket(transportEnvId) == socket }, uploader, onAttachmentBoundToLogicalEnv,
-                    )
-                ) {
-                    is CoreValueResult.Failure -> return if (uploaded.isUnavailable) {
-                        CoreActionResult.Unavailable(uploaded.message)
-                    } else {
-                        CoreActionResult.Rejected(uploaded.message, reason = uploaded.errorCode)
-                    }
-                    is CoreValueResult.Success -> encodedAttachments = uploaded.value
+            if (uploader == null && attachments.any { it.uriString != null }) {
+                return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
+            }
+            // The message is saved with the files on this phone, connected or not. It shows at once, and the outbox uploads them.
+            when (val saved = OutboxAttachmentUploadHelper.encodeOfflineAttachments(attachments)) {
+                is CoreValueResult.Failure -> return CoreActionResult.Rejected(saved.message)
+                is CoreValueResult.Success -> {
+                    if (saved.value.uploadedWire.length() > 0) encodedAttachments = saved.value.uploadedWire
+                    if (saved.value.pendingLocal.length() > 0) pendingOfflineAttachments = saved.value.pendingLocal
                 }
             }
         }
@@ -324,8 +308,12 @@ internal class LiveGoatCoreClientActions(
             kind = NativeOutboxKind.THREAD_MESSAGE,
         )
         if (!saved) return CoreActionResult.Rejected("Could not save the message.")
-        currentCoroutineContext()[ThreadDraftHandOver]?.onOutboxAccepted()
+        SentRequests.note(clientRequestId)
+        // A message sent before the first page has a thread to show in, too.
+        threadFlows.getOrPut(scoped.compositeId) { MutableStateFlow(null) }.update { it ?: runtime.outboxSync.defaultThreadSnapshot(scoped.compositeId) }
+        // Before the composer lets go of the text, so the message is always in one of the two places.
         runtime.refreshOutboxSnapshots()
+        currentCoroutineContext()[ThreadDraftHandOver]?.onOutboxAccepted(releasesComposer = pendingOfflineAttachments != null)
         return runtime.deliverSavedMessage(transportEnvId, clientRequestId, entryId, scoped.compositeId)
     }
 
@@ -443,6 +431,7 @@ internal class LiveGoatCoreClientActions(
         threadId: String,
         targetRunId: String,
         newText: String? = null,
+        clientRequestId: String? = null,
     ): CoreActionResult {
         val cleanRunId = targetRunId.trim()
         if (cleanRunId.isEmpty()) return CoreActionResult.Rejected("Target run ID is required.")
@@ -451,7 +440,7 @@ internal class LiveGoatCoreClientActions(
             .put("threadId", scoped.threadId)
             .put("targetRunId", cleanRunId)
             .apply { newText?.takeIf { it.isNotBlank() }?.let { put("newText", it.trim()) } }
-        return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params)
+        return rpcToAction(scoped.environmentId.ifBlank { null }, "rewind_branch", params, clientRequestId)
     }
 
     suspend fun switchThreadBranch(threadId: String, targetRunId: String): CoreActionResult {

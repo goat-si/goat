@@ -646,7 +646,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
     const carriesValues = frame.type === "set_provider_instance"
       && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
-    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || carriesValues) {
+    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || frame.type === "answer_secret_envelope" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }

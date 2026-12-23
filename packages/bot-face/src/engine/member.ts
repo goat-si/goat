@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/member.rs
 // A member bot's head: its flat outline puffed up to a depth. Turning narrows it to that depth and swaps the sides
 // once it shows its back.
 import { type EyeLimit, Eyes } from "./eyes.ts";

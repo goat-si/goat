@@ -269,6 +269,29 @@ async fn a_turn_started_after_a_stated_limit_reopens_the_account() {
 
 /// The account a task runs on when the thread caller belongs to creates it and names none.
 async fn child_account(host: &Host, caller: &goat2_host::api::Caller, key: &str) -> String {
+    let result = create_child(host, caller, key).await;
+    let goat2_host::api::SurfaceResult::Ok { value, .. } = result else {
+        panic!("the task starts: {result:?}")
+    };
+    let child = value["childThreadId"]
+        .as_str()
+        .or_else(|| value["started"]["childThreadId"].as_str())
+        .unwrap();
+    let card = host.store().card(&ThreadId::new(child)).unwrap();
+    assert_eq!(card.engine.model_selection.model, "gpt-6.1-terra");
+    assert_eq!(
+        card.engine.model_selection.instance_id,
+        card.engine.provider_instance_id
+    );
+    card.engine.provider_instance_id.to_string()
+}
+
+/// What task.create answers when the thread caller belongs to names no account.
+async fn create_child(
+    host: &Host,
+    caller: &goat2_host::api::Caller,
+    key: &str,
+) -> goat2_host::api::SurfaceResult {
     let service = goat2_host::mcp::Service::for_test(Arc::new(
         goat2_host_mcp_dispatch::McpSurface(host.clone()),
     ));
@@ -289,24 +312,10 @@ async fn child_account(host: &Host, caller: &goat2_host::api::Caller, key: &str)
         client: None,
     };
     let args = json!({"task": "look", "mode": "async", "clientRequestId": key});
-    let result = service.call(&breaker, grant, "task.create", args).await;
-    let goat2_host::api::SurfaceResult::Ok { value, .. } = result else {
-        panic!("the task starts: {result:?}")
-    };
-    let child = value["childThreadId"]
-        .as_str()
-        .or_else(|| value["started"]["childThreadId"].as_str())
-        .unwrap();
-    let card = host.store().card(&ThreadId::new(child)).unwrap();
-    assert_eq!(card.engine.model_selection.model, "gpt-6.1-terra");
-    assert_eq!(
-        card.engine.model_selection.instance_id,
-        card.engine.provider_instance_id
-    );
-    card.engine.provider_instance_id.to_string()
+    service.call(&breaker, grant, "task.create", args).await
 }
 
-/// A task leaves its parent's used-up account by default, and stays when a person turned that off.
+/// A task leaves its parent's used-up account by default, and is refused when a person turned that off.
 #[tokio::test]
 async fn a_child_task_leaves_a_closed_account_unless_a_person_turned_that_off() {
     use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::start_thread_with_options;
@@ -324,5 +333,10 @@ async fn a_child_task_leaves_a_closed_account_unless_a_person_turned_that_off() 
     host.settings_store()
         .update(|s| s.automatic_account_switching = false)
         .unwrap();
-    assert_eq!(child_account(&host, &caller, "off").await, "codex");
+    let refused = create_child(&host, &caller, "off").await;
+    let goat2_host::api::SurfaceResult::Error { error } = refused else {
+        panic!("the task is refused: {refused:?}")
+    };
+    assert_eq!(error.reason, "no_open_account");
+    assert!(error.details.unwrap()["retryAt"].is_string());
 }

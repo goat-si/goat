@@ -13,7 +13,7 @@
 //! the close would leave this host (the relay's socket writer, the headless browser after its tab
 //! lock), so a close whose caller lost it while queued is never written or started, while a close a
 //! browser already admitted is never cut off (it finishes, cleanup included). A tab that is
-//! already gone answers [LiveTabClose::AlreadyGone]; a tab this host knows but cannot reach, or a
+//! already gone answers [LiveTabClose::AlreadyGone] and is told to every client as closed; a tab this host knows but cannot reach, or a
 //! refusal from its browser, is an error and the tab stays open.
 
 use std::sync::Arc;
@@ -124,6 +124,8 @@ impl LiveControlTable {
             if hub.port().holds_unreachable_tab(thread_id, tab_id) {
                 Err(close_refusal_error(&ScreenTabRefusalReason::Disconnected))
             } else {
+                // The person still saw it, so the client that showed it missed the closed record.
+                hub.port().note_tab_gone(thread_id, tab_id);
                 Ok(LiveTabClose::AlreadyGone)
             }
         };

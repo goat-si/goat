@@ -35,6 +35,10 @@ use crate::provision::{
 
 mod control_rpc;
 mod envelope;
+#[cfg(all(test, unix))]
+#[path = "sidecar_exit_tests.rs"]
+mod exit_tests;
+mod exit_warning;
 mod ios_handle;
 mod lifecycle;
 mod secret_fill;
@@ -251,6 +255,7 @@ pub struct SidecarTransport {
     daemon_generation: AtomicU64,
     peer: StdMutex<PeerState>,
     stderr_ring: StderrRingBuffer,
+    exit_warning: exit_warning::ExitWarning,
 }
 
 impl std::fmt::Debug for SidecarTransport {
@@ -307,6 +312,7 @@ impl SidecarTransport {
             daemon_generation: AtomicU64::new(1),
             peer: StdMutex::default(),
             stderr_ring: StderrRingBuffer::new(),
+            exit_warning: Default::default(),
         }
     }
 
@@ -431,6 +437,9 @@ impl SidecarTransport {
                     return Ok(existing.socket_path.clone());
                 }
                 status => {
+                    if let Ok(Some(exit)) = status {
+                        self.exit_warning.note(exit);
+                    }
                     self.bump_daemon_generation();
                     if let Some(mut dead) = guard.take() {
                         if matches!(status, Ok(None)) {

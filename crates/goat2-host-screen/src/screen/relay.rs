@@ -22,7 +22,7 @@ use goat2_contracts::screen_relay::{
     ScreenTabReset,
 };
 use goat2_contracts::subscribe::{BrowserTabOwner, HostFrame};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -390,6 +390,7 @@ struct State {
     owner_sequence: u64,
     owners_poisoned: bool,
     claims: Claims,
+    list: tab_list::ListState,
 }
 
 /// How often, and how long each time, a release waits for the desktop's answer.
@@ -535,6 +536,9 @@ pub struct TabRelay {
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    /// Counts the lists attached desktops finished ([TabRelay::list_changes]).
+    list_changed: tokio::sync::watch::Sender<u64>,
+    started_at: Instant,
     /// Synchronous gate-generation signal bumped immediately on local human takeover, tab close,
     /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
     /// without waiting for an async broadcast consumer.
@@ -691,7 +695,10 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
+mod tab_list;
 mod tab_relay;
+
+pub use tab_list::{DesktopCaps, TAB_LIST_CAPABILITY, TABS_LISTED_CAPABILITY, TabList};
 
 impl Default for TabRelay {
     fn default() -> Self {
@@ -845,5 +852,7 @@ impl TabPort for TabRelay {
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
+#[cfg(test)]
+mod tab_list_tests;
 #[cfg(test)]
 mod tests;

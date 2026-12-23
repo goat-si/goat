@@ -234,6 +234,8 @@ pub struct NativeDaemon {
     run_dir: PathBuf,
     socket_path: PathBuf,
     token_path: PathBuf,
+    /// Rate limit of the unexpected-exit warning.
+    exit_warnings: crate::device::warn_limit::WarnLimiter,
     state: Mutex<DaemonState>,
 }
 
@@ -286,6 +288,7 @@ impl NativeDaemon {
             stderr_ring: StderrRingBuffer::new(),
             run_dir,
             config,
+            exit_warnings: Default::default(),
             state: Mutex::new(DaemonState::default()),
         }
     }
@@ -319,6 +322,19 @@ impl NativeDaemon {
         self.stderr_ring.snapshot()
     }
 
+    /// One host log line for a daemon that ended on its own after it was ready. The exit code only:
+    /// the daemon's output can name devices.
+    fn note_unexpected_exit(&self, child: &mut Child) {
+        if let Ok(Some(status)) = child.try_wait()
+            && self.exit_warnings.admit("exited", "agent_iphone")
+        {
+            tracing::warn!(
+                exit_code = crate::device::warn_limit::exit_code(status),
+                "agent-iphone exited after startup"
+            );
+        }
+    }
+
     /// The running daemon's endpoint, without starting one.
     pub(crate) async fn current(&self) -> Option<DaemonWsEndpoint> {
         let mut st = self.state.lock().await;
@@ -329,7 +345,8 @@ impl NativeDaemon {
         if alive {
             return st.running.as_ref().map(|r| r.endpoint.clone());
         }
-        if let Some(dead) = st.running.take() {
+        if let Some(mut dead) = st.running.take() {
+            self.note_unexpected_exit(&mut dead.child);
             end_tree(&dead.child, &dead.tree);
             dead.drain.abort();
             if let Some(sd) = dead.stderr_drain {
@@ -354,7 +371,8 @@ impl NativeDaemon {
             match st.running.take() {
                 // A guard the daemon reads at start changed: restart it.
                 Some(old) if alive => Self::kill(old).await,
-                Some(dead) => {
+                Some(mut dead) => {
+                    self.note_unexpected_exit(&mut dead.child);
                     end_tree(&dead.child, &dead.tree);
                     dead.drain.abort();
                     if let Some(sd) = dead.stderr_drain {

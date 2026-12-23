@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Holds the logic that the TypeScript client (packages/goat2-client) and the Rust client core (crates/goat2-client-core,
-// crates/goat2-client-markdown) both implement together. Manifest: scripts/client-parity-pairs.json. Node built-ins only.
+// Holds the logic that the TypeScript client (packages/goat2-client, packages/bot-face) and the Rust client crates
+// (crates/goat2-client-core, crates/goat2-client-markdown, crates/goat2-bot-face) both implement together.
+// Manifest: scripts/client-parity-pairs.json. Node built-ins only.
 //
 //   pnpm check:parity                           runs this after the surface parity gates (scripts/check-surface-parity.ts)
 //   node scripts/check-client-parity-pairs.ts   this check alone
@@ -27,7 +28,7 @@ export interface ClientParityPair {
 export interface ClientParityManifest {
   readonly description: string;
   readonly pairs: readonly ClientParityPair[];
-  /** Rust files whose TypeScript counterpart is outside packages/goat2-client; listed for readers, not marked. */
+  /** Rust files whose TypeScript counterpart is outside the client packages; listed for readers, not marked. */
   readonly counterpartElsewhere: readonly { readonly rustPath: string; readonly counterpart: string; readonly reason: string }[];
 }
 
@@ -43,10 +44,10 @@ export interface RepoFiles {
 }
 
 export const MANIFEST = "scripts/client-parity-pairs.json";
-export const CLIENT_ROOTS = ["packages/goat2-client", "crates/goat2-client-core", "crates/goat2-client-markdown"] as const;
+export const CLIENT_ROOTS = ["packages/goat2-client", "packages/bot-face", "crates/goat2-client-core", "crates/goat2-client-markdown", "crates/goat2-bot-face"] as const;
 const MARKER = "// Parity-Pair: ";
-const TS_FILE = /^packages\/goat2-client\/(?:src|runtime)\/.+\.ts$/;
-const RUST_FILE = /^crates\/goat2-client-(?:core|markdown)\/src\/.+\.rs$/;
+const TS_FILE = /^packages\/(?:goat2-client\/(?:src|runtime)|bot-face\/src\/engine)\/.+\.ts$/;
+const RUST_FILE = /^crates\/goat2-(?:client-core|client-markdown|bot-face)\/src\/.+\.rs$/;
 const TS_TEST = /\.test\.ts$/;
 const RUST_TEST = /\/tests?(?:\/|[._])|_tests?\.rs$/;
 
@@ -101,7 +102,7 @@ export function checkClientParityPairs(manifest: ClientParityManifest, repo: Rep
     const id = pair.tsPath + " <-> " + pair.rustPath;
     if (seen.has(id)) add(MANIFEST, id + " is listed twice");
     seen.add(id);
-    if (!TS_FILE.test(pair.tsPath) || TS_TEST.test(pair.tsPath)) add(MANIFEST, pair.tsPath + " is not a source file of packages/goat2-client");
+    if (!TS_FILE.test(pair.tsPath) || TS_TEST.test(pair.tsPath)) add(MANIFEST, pair.tsPath + " is not a source file of packages/goat2-client or the bot face engine");
     if (!RUST_FILE.test(pair.rustPath)) add(MANIFEST, pair.rustPath + " is not a source file of the Rust client crates");
     for (const file of [pair.tsPath, pair.rustPath]) {
       if (repo.read(file) === undefined) add(MANIFEST, file + " does not exist: point the pair at the moved file, or drop the pair with its counterpart's marker");
@@ -149,8 +150,8 @@ export function checkClientParityPairs(manifest: ClientParityManifest, repo: Rep
     }
     const readers = (tests: readonly string[]) => tests.filter((file) => readsFixture(repo.read(file) ?? "", fixture));
     const sides = [
-      { tests: readers(rustTests), missing: "is read by no Rust test of goat2-client-core or goat2-client-markdown" },
-      { tests: readers(tsTests), missing: "is read by no TypeScript test of packages/goat2-client" },
+      { tests: readers(rustTests), missing: "is read by no Rust test of goat2-client-core, goat2-client-markdown or goat2-bot-face" },
+      { tests: readers(tsTests), missing: "is read by no TypeScript test of packages/goat2-client or packages/bot-face" },
     ];
     for (const { tests, missing } of sides) {
       if (tests.length === 0) add(fixture, missing);

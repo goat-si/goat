@@ -520,7 +520,6 @@ async fn p0_13_scoped_device_preview_allows_9_routes_and_keeps_desktop_routes_40
     for (method, path) in [
         ("POST", "/api/device/configure"),
         ("POST", "/api/device/open"),
-        ("POST", "/api/device/close"),
         ("POST", "/api/device/erase"),
         ("POST", "/api/device/detail"),
         ("GET", "/api/device/events"),
@@ -969,4 +968,192 @@ async fn p0_21_connectors_oauth_uses_verified_loopback_port_without_cors() {
             goat2_contracts::MCP_OAUTH_CALLBACK_PATH
         )]
     );
+}
+
+// ---- "Remove from thread": one thread's session of one local device, never a power-off (owner 2026-12-23) ----
+
+const FULL_CONTROL: RemoteLiveAccess = RemoteLiveAccess {
+    devices: LiveAccessMode::Control,
+    desktop: LiveAccessMode::Off,
+    browser: LiveAccessMode::Off,
+};
+
+async fn post_close(h: &Harness, who: &str, body: String) -> (StatusCode, serde_json::Value) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/device/close", h.phone_addr))
+        .header("x-test-phone", who)
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .expect("close");
+    assert_no_store_no_cors(resp.headers());
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or_default())
+}
+
+fn closes_sent(h: &Harness) -> Vec<(String, String, serde_json::Value)> {
+    h.recorded_upstream
+        .lock()
+        .expect("recorded")
+        .iter()
+        .map(|(method, path, body)| {
+            let body = serde_json::from_str(body.as_deref().unwrap_or("null")).expect("json");
+            (method.clone(), path.clone(), body)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_phone_removes_a_device_without_powering_it_off() {
+    let h = spawn_harness(Some(LiveAccessFence::new(FULL_CONTROL)), None, true, None).await;
+    for body in [
+        json!({"threadId": "thr_1", "deviceId": "SIM-1"}),
+        json!({"threadId": "thr_1", "deviceId": "SIM-1", "hostId": "local", "shutdown": false}),
+        json!({"threadId": "thr_1", "deviceId": "adb-R5CT1ABC-Xy12Zq._adb-tls-connect._tcp"}),
+    ] {
+        let (status, answer) = post_close(&h, "owner", body.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let sent = closes_sent(&h);
+    assert_eq!(sent.len(), 3);
+    for (method, path, body) in &sent {
+        assert_eq!(
+            (method.as_str(), path.as_str()),
+            ("POST", "/api/device/close")
+        );
+        // Always spelled out, whatever the phone left away: one thread, one device, this machine, no shutdown.
+        assert_eq!(body["threadId"], "thr_1");
+        assert_eq!(body["hostId"], "local");
+        assert_eq!(body["shutdown"], false);
+        assert_eq!(
+            body.as_object().map(serde_json::Map::len),
+            Some(4),
+            "{body}"
+        );
+    }
+    assert_eq!(sent[0].2["deviceId"], "SIM-1");
+}
+
+#[tokio::test]
+async fn a_phone_close_that_asks_for_a_shutdown_is_refused() {
+    let h = spawn_harness(Some(LiveAccessFence::new(FULL_CONTROL)), None, true, None).await;
+    for shutdown in [
+        json!(true),
+        json!(null),
+        json!("false"),
+        json!(0),
+        json!({}),
+    ] {
+        let body = json!({"threadId": "thr_1", "deviceId": "SIM-1", "shutdown": shutdown});
+        let (status, answer) = post_close(&h, "owner", body.to_string()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "shutdown={shutdown}");
+        assert_eq!(answer["code"], "device_shutdown_forbidden");
+    }
+    assert!(
+        closes_sent(&h).is_empty(),
+        "nothing reached the device service"
+    );
+}
+
+#[tokio::test]
+async fn a_phone_close_names_exactly_one_thread_and_one_local_device() {
+    let h = spawn_harness(Some(LiveAccessFence::new(FULL_CONTROL)), None, true, None).await;
+    let long = "x".repeat(300);
+    let bad = [
+        // Without a device the service would close every device of the thread.
+        json!({"threadId": "thr_1"}).to_string(),
+        json!({"deviceId": "SIM-1"}).to_string(),
+        json!({}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": null}).to_string(),
+        json!({"threadId": null, "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": "", "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": " ", "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": ""}).to_string(),
+        json!({"threadId": ["thr_1", "thr_2"], "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": ["SIM-1", "SIM-2"]}).to_string(),
+        json!({"threadId": "thr_1\nthr_2", "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": long, "deviceId": "SIM-1"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": "../SIM-1"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": "SIM-1 SIM-2"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": long}).to_string(),
+        // Another machine's device, or a host the service would read as "any".
+        json!({"threadId": "thr_1", "deviceId": "SIM-1", "hostId": "remote"}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": "SIM-1", "hostId": null}).to_string(),
+        json!({"threadId": "thr_1", "deviceId": "SIM-1", "force": true}).to_string(),
+        // The last of a repeated key must not win over the checked one.
+        r#"{"threadId":"thr_1","deviceId":"SIM-1","deviceId":"SIM-2"}"#.to_owned(),
+        r#"{"threadId":"thr_1","deviceId":"SIM-1","shutdown":false,"shutdown":true}"#.to_owned(),
+        r#"[{"threadId":"thr_1","deviceId":"SIM-1"}]"#.to_owned(),
+        r#"["thr_1","SIM-1","local",false]"#.to_owned(),
+        "not json".to_owned(),
+        String::new(),
+    ];
+    for body in bad {
+        let (status, answer) = post_close(&h, "owner", body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "body={body} answer={answer}"
+        );
+    }
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "http://{}/api/device/close?shutdown=true",
+            h.phone_addr
+        ))
+        .header("x-test-phone", "owner")
+        .json(&json!({"threadId": "thr_1", "deviceId": "SIM-1"}))
+        .send()
+        .await
+        .expect("query");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let oversized = json!({"threadId": "thr_1", "deviceId": "SIM-1", "pad": "x".repeat(20_000)});
+    let (status, _) = post_close(&h, "owner", oversized.to_string()).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        closes_sent(&h).is_empty(),
+        "nothing reached the device service"
+    );
+}
+
+#[tokio::test]
+async fn a_phone_close_needs_an_owner_phone_with_control_of_devices() {
+    let body = || json!({"threadId": "thr_1", "deviceId": "SIM-1"}).to_string();
+    let h = spawn_harness(Some(LiveAccessFence::new(FULL_CONTROL)), None, true, None).await;
+    for who in ["reader", "no-read", "verified-browser", "temp-web"] {
+        let (status, _) = post_close(&h, who, body()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "who={who}");
+    }
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/api/device/close", h.phone_addr))
+        .header("x-test-phone", "owner")
+        .header(ORIGIN, "https://app.example")
+        .json(&json!({"threadId": "thr_1", "deviceId": "SIM-1"}))
+        .send()
+        .await
+        .expect("origin");
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(closes_sent(&h).is_empty());
+
+    for (devices, code) in [
+        (LiveAccessMode::View, "live_access_view_only"),
+        (LiveAccessMode::Off, "live_access_off"),
+    ] {
+        let fence = LiveAccessFence::new(RemoteLiveAccess {
+            devices,
+            desktop: LiveAccessMode::Control,
+            browser: LiveAccessMode::Control,
+        });
+        let h = spawn_harness(Some(fence), None, true, None).await;
+        let (status, answer) = post_close(&h, "owner", body()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(answer["code"], code);
+        assert!(closes_sent(&h).is_empty());
+    }
+    // A host that shares no live access at all.
+    let h = spawn_harness(None, None, true, None).await;
+    let (status, _) = post_close(&h, "owner", body()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(closes_sent(&h).is_empty());
 }

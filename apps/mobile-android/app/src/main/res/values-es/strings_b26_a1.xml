@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">Cerrar el terminal %1$s</string>
+    <string name="b26_terminal_close_title">¿Cerrar el terminal «%1$s»?</string>
+    <string name="b26_terminal_close_body">El proceso en ejecución se detiene y se borra su historial.</string>
+    <string name="b26_terminal_close_exited">Cerrar todos los terminales finalizados (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">¿Cerrar todos los terminales finalizados (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Se borra su historial.</string>
+    <string name="b26_terminal_close_exited_body_machines">Se borra su historial en %1$s.</string>
+    <string name="b26_terminal_close_not_allowed">Este teléfono solo puede ver los terminales de %1$s. Permite allí el control de terminales para cerrarlos.</string>
+    <string name="b26_terminal_close_not_allowed_here">Este teléfono solo puede ver los terminales de este ordenador. Permite allí el control de terminales para cerrarlos.</string>
+    <string name="b26_terminal_close_failed">No se pudo cerrar %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Terminales que no se pudieron cerrar: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT no abre enlaces de vinculación ni de aprobación desde un terminal.</string>
+    <string name="b26_that_computer">su ordenador</string>
+    <string name="b26_live_no_tabs">No hay pestañas abiertas</string>
+    <string name="b26_live_no_window">No hay ninguna ventana abierta</string>
+    <string name="b26_live_no_window_detail">Cuando el agente abra una, aparecerá aquí.</string>
+    <string name="b26_live_finished">El agente ha terminado.</string>
+    <string name="b26_live_controls_browser">Controlando el navegador</string>
+    <string name="b26_live_controls_desktop">Controlando la pantalla</string>
+    <string name="b26_live_controls_phone">Controlando un dispositivo</string>
+    <string name="b26_live_unreachable">Ahora no se puede conectar con el ordenador.</string>
+    <string name="b26_device_remove_from_thread">Quitar del hilo</string>
+    <string name="b26_device_remove_unsupported">El GOAT de este ordenador aún no puede quitar un dispositivo de un hilo. Actualízalo o quítalo allí.</string>
+    <string name="b26_device_remove_failed">No se pudo quitar el dispositivo de este hilo.</string>
+    <string name="b26_task_app_event">Evento de una app</string>
+    <string name="b26_task_unknown_trigger">Un activador que esta app no conoce</string>
+    <string name="b26_task_read_only">Se configura en el ordenador. Aquí solo puedes pausarla y reanudarla.</string>
+    <string name="b26_task_bot">Bot</string>
+    <string name="b26_task_no_bot">Ningún bot</string>
+    <string name="b26_task_bot_footer">Asigna la tarea a un bot y responderá en su propio chat.</string>
+    <string name="b26_live_no_history">Aún no se ha usado el ordenador en este hilo.</string>
+    <string name="b26_device_input_needs_stream">Ahora los toques y botones no llegan a este dispositivo.</string>
+    <string name="b26_device_no_picture">Aún no hay imagen del dispositivo.</string>
+    <string name="b26_device_unsupported">El GOAT de este ordenador aún no puede hacer eso desde un teléfono. Actualízalo o usa el dispositivo allí.</string>
+    <string name="b26_device_list_failed">No se pudieron cargar los dispositivos.</string>
+</resources>

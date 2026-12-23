@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
-# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the Pen 2 nodes goat2-pen
-# and goat2-pen-rust, the engine helper, the pinned Node it runs on and herdr-core hc), writes SHA256SUMS beside it and
-# verifies it. Needs go (pen/go.mod) for goat2-pen. goat2-pen-rust is built with this machine's glibc (the release builds
+# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the sandbox launcher
+# goat2-sandbox-exec, the Pen 2 nodes goat2-pen and goat2-pen-rust, the engine helper, the pinned Node it runs on and
+# herdr-core hc), writes SHA256SUMS beside it and verifies it. Needs go (pen/go.mod) for goat2-pen. goat2-pen-rust is built with this machine's glibc (the release builds
 # it against glibc 2.28 with cargo zigbuild), so the archive runs here and on newer systems.
 # For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
@@ -46,8 +46,9 @@ DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 
 [[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
 
-echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (release, ${SHA:0:12})"
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (release, ${SHA:0:12})"
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox
+[[ -f target/release/goat2-sandbox-exec ]] || { echo "build-goat2-server-archive: goat2-sandbox-exec was not built: no archive" >&2; exit 1; }
 
 echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen

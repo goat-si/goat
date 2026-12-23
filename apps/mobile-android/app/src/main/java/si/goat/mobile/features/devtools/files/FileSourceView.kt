@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.files
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -167,6 +168,10 @@ internal fun FileSourceLines(
     val highlighted = remember(joined, language, colors.isDark) {
         SyntaxHighlighter.highlightLines(code = joined, language = language, isDark = colors.isDark)
     }
+    val comments = LocalFileLineComments.current
+    var picked by remember(path, lines) { mutableStateOf<FileLineRange?>(null) }
+    val pickLabel = stringResource(R.string.b26_file_pick_line)
+    picked?.let { range -> if (comments != null) FileLineCommentBar(path, lines, range, comments, onDone = { picked = null }) }
     SelectionContainer {
         Column(
             modifier = Modifier
@@ -177,7 +182,7 @@ internal fun FileSourceLines(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             lines.forEachIndexed { index, line ->
-                val marked = highlightedLine != null && line.lineNumber == highlightedLine
+                val marked = (highlightedLine != null && line.lineNumber == highlightedLine) || picked?.contains(line.lineNumber) == true
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = when {
@@ -193,7 +198,10 @@ internal fun FileSourceLines(
                             color = if (marked) colors.foreground else colors.foregroundMuted,
                             fontWeight = if (marked) FontWeight.SemiBold else FontWeight.Normal,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.width(38.dp),
+                            modifier = Modifier.width(38.dp).then(
+                                if (comments == null) Modifier
+                                else Modifier.clickable(onClickLabel = pickLabel) { picked = FileLineRange.tap(picked, line.lineNumber) },
+                            ),
                         )
                     }
                     val source = highlighted.getOrNull(index) ?: AnnotatedString(line.text)

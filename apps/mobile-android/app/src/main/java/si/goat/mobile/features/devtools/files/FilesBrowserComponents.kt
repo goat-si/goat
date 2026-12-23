@@ -318,6 +318,7 @@ fun FileTreeRowCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        LocalFileGitStatus.current.mark(entry)?.let { FileGitMarkText(it) }
 
         if (isDir && onNavigateIntoDirectory != null && entry.expanded) {
             IconButton(

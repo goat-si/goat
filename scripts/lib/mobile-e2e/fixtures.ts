@@ -14,8 +14,8 @@ export interface SeedThread {
   readonly prompt: string;
 }
 
-/** A PNG of a phone screen mock (dark frame, header bar, cards), standing in for a goat_screen_run screenshot. */
-export function mockScreenshotPng(width = 180, height = 360): Buffer {
+/** A PNG of a phone screen mock (dark frame, header bar, cards; the card at "done" is green), standing in for a goat_screen_run screenshot. */
+export function mockScreenshotPng(width = 180, height = 360, done = 1): Buffer {
   const rows: Buffer[] = [];
   for (let y = 0; y < height; y++) {
     const row = Buffer.alloc(1 + width * 3);
@@ -24,7 +24,7 @@ export function mockScreenshotPng(width = 180, height = 360): Buffer {
       const inset = x >= 10 && x < width - 10;
       if (inset && y >= 14 && y < 40) rgb = [38, 38, 42]; // header
       for (const top of [56, 120, 184, 248]) {
-        if (inset && y >= top && y < top + 52) rgb = top === 120 ? [24, 70, 52] : [28, 28, 31]; // cards, one "done"
+        if (inset && y >= top && y < top + 52) rgb = top === 56 + 64 * done ? [24, 70, 52] : [28, 28, 31]; // cards, one "done"
       }
       if (x >= width - 46 && x < width - 14 && y >= 20 && y < 34) rgb = [230, 230, 230]; // chip
       row.set(rgb, 1 + x * 3);
@@ -50,6 +50,14 @@ export function mockScreenshotPng(width = 180, height = 360): Buffer {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
+
+/** Images the harness writes into the seeded project; the "gallery" thread shows them, so a phone can page its full-screen viewer. */
+export const SEED_GALLERY: ReadonlyArray<{ readonly path: string; readonly alt: string }> = [
+  { path: "shots/pairing-1.png", alt: "Pairing step 1" },
+  { path: "shots/pairing-2.png", alt: "Pairing step 2" },
+  { path: "shots/pairing-3.png", alt: "Pairing step 3" },
+  { path: "shots/pairing-4.png", alt: "Pairing step 4" },
+];
 
 export const SEED_THREADS: ReadonlyArray<SeedThread> = [
   {
@@ -97,6 +105,11 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     key: "list",
     title: "Forty release checks",
     prompt: "[seed:list] List all forty release checks as one numbered list, then say how many there are.",
+  },
+  {
+    key: "gallery",
+    title: "Pairing screens, step by step",
+    prompt: "[seed:gallery] Show me the pairing screens one after another.",
   },
 ];
 
@@ -190,6 +203,10 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         steps: [
           { text: Array.from({ length: 40 }, (_, index) => `${index + 1}. Release check ${index + 1}`).join("\n") + "\n\nThat is all 40 checks." },
         ],
+      },
+      {
+        match: "[seed:gallery]",
+        steps: [{ text: "The four pairing screens in order:\n\n" + SEED_GALLERY.map((image) => "![" + image.alt + "](" + image.path + ")").join("\n\n") }],
       },
       {
         match: "[seed:bot]",

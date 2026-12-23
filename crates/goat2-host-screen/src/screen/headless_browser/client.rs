@@ -164,6 +164,22 @@ impl HeadlessBrowser {
         }
     }
 
+    /// A tab the scripted backend opened by itself (a popup).
+    #[cfg(test)]
+    pub(super) fn scripted_add_tab(&self, thread_key: &str, tab_id: &str) {
+        if let Backend::Scripted(scripted) = &self.inner.backend {
+            scripted.add_tab(thread_key, tab_id);
+        }
+    }
+
+    /// A tab of the scripted backend closes by itself.
+    #[cfg(test)]
+    pub(super) fn scripted_drop_tab(&self, tab_id: &str) {
+        if let Backend::Scripted(scripted) = &self.inner.backend {
+            scripted.drop_tab(tab_id);
+        }
+    }
+
     /// The policy the scripted backend last received.
     #[cfg(test)]
     pub(super) fn scripted_policy(&self) -> Option<ScreenBrowserPolicy> {

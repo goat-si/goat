@@ -634,6 +634,10 @@ async fn run_handler(
             host.provider_set_default(caller, decode!(args, e, api::ProviderSetDefaultArgs))
                 .await
         }
+        "provider.use" => {
+            host.provider_use(caller, decode!(args, e, api::ProviderUseArgs))
+                .await
+        }
         "provider.check" => {
             host.provider_check(caller, decode!(args, e, api::ProviderCheckArgs))
                 .await

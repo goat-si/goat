@@ -15,22 +15,27 @@ func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
 }
 
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
-struct InboxExpandedBody: View {
+struct InboxRequestCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: InboxViewModel
+    /// The request as it can be answered now (`InboxViewModel.presented`).
     let item: InboxDecisionItem
+    let access: InboxRequestAccess
     let queue: [InboxDecisionItem]
     let routes: InboxRoutes
     let client: any GoatCoreClientProtocol
     let onRefresh: @MainActor () async -> Void
     let onOpenThread: () -> Void
+    let onRetry: () -> Void
     var presentation: InboxBodyPresentation = .row
 
     var body: some View {
         // A tight height must not shorten the text: the command under approval has to stay readable in full.
         card.fixedSize(horizontal: false, vertical: true)
     }
+
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private var links: InboxMarkdownLinks { InboxMarkdownLinks(routes: routes, threadID: item.threadID, machineID: item.machineID) }
 
@@ -79,7 +84,9 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 14)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            switch item.kind {
+            if access.state != .ready {
+                InboxRequestStatusView(item: item, access: access, showsTitle: presentation != .row, onRetry: onRetry)
+            } else { switch item.kind {
             case .approval:
                 approvalBody
             case .userInput:
@@ -96,12 +103,13 @@ struct InboxExpandedBody: View {
                 }
                 questionBody
             case .decision:
-                decisionBody
+                // A decision without choices is answered in words.
+                if item.decision?.options.isEmpty == true, !item.questions.isEmpty { questionBody } else { decisionBody }
             case .secret:
                 secretBody
             case .handoff:
                 handoffBody
-            }
+            } }
             if presentation == .row, let error = viewModel.itemErrors[item.id] {
                 Text(error)
                     .goatScaledFont(size: 12)
@@ -202,7 +210,7 @@ struct InboxExpandedBody: View {
                 }
                 if presentation != .row {
                     Task {
-                        if await viewModel.respondApprovalNow(item: item, action: action, client: client) {
+                        if await viewModel.respondApprovalNow(item: item, action: action, client: client, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
@@ -212,6 +220,7 @@ struct InboxExpandedBody: View {
                         action: action,
                         queue: queue,
                         client: client,
+                        shown: access.requestID,
                         onCommitted: onRefresh
                     )
                 }
@@ -221,7 +230,7 @@ struct InboxExpandedBody: View {
                     .goatScaledFont(size: 12)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            cannotOperateNote("This connection cannot respond to approvals.")
+            cannotOperateNote
         }
     }
 
@@ -231,7 +240,7 @@ struct InboxExpandedBody: View {
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(item.questions) { question in
                 VStack(alignment: .leading, spacing: 8) {
-                    if let header = question.header, !header.isEmpty {
+                    if let header = InboxRequestCopy.header(of: question, copyLocale), !header.isEmpty {
                         Text(header)
                             .goatScaledFont(size: 12, weight: .medium)
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -253,14 +262,14 @@ struct InboxExpandedBody: View {
             }
             if canAnswer {
                 InboxSubmitPill(
-                    title: waitingTitle(idle: "Submit answers"),
+                    title: waitingTitle(idle: InboxRequestCopy.submitAnswers(copyLocale), busy: InboxRequestCopy.waiting(copyLocale)),
                     isEnabled: hasAnswer && !questionControlsDisabled,
                     action: submitAnswers
                 )
-                if (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true {
+                if viewModel.canDismiss(item, client: client) {
                     Button {
                         Task {
-                            if await viewModel.dismissQuestion(item: item, using: client) { await onRefresh() }
+                            if await viewModel.dismissQuestion(item: item, using: client, shown: access.requestID) { await onRefresh() }
                         }
                     } label: {
                         Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: locale))
@@ -272,7 +281,7 @@ struct InboxExpandedBody: View {
                     .buttonStyle(.plain)
                     .disabled(questionControlsDisabled)
                 }
-                cannotOperateNote("This connection cannot submit answers.")
+                cannotOperateNote
             }
         }
         .modifier(SecretTextWarning(
@@ -292,8 +301,9 @@ struct InboxExpandedBody: View {
     }
 
     private func submitAnswers() {
+        let shown = access.requestID
         Task {
-            if await viewModel.submitAnswers(item: item, routes: routes) { await onRefresh() }
+            if await viewModel.submitAnswers(item: item, routes: routes, shown: shown) { await onRefresh() }
         }
     }
 
@@ -333,21 +343,21 @@ struct InboxExpandedBody: View {
                 isEnabled: selected != nil && item.canOperate && !item.isPaused && !viewModel.inFlightItemIDs.contains(item.id)
             ) {
                 Task {
-                    if await viewModel.submitDecision(item: item, using: client) {
+                    if await viewModel.submitDecision(item: item, using: client, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
             }
-            cannotOperateNote("This connection cannot answer decisions.")
+            cannotOperateNote
         }
     }
 
-    /// RN shows why the controls are off only when the connection cannot operate and the request is not paused
+    /// Shown only when the computer said that this phone may not operate, and the request is not paused
     /// (InboxTabScreen.tsx:1452-1456,1472-1476,1544-1548).
     @ViewBuilder
-    private func cannotOperateNote(_ text: String) -> some View {
-        if !item.canOperate && !item.isPaused {
-            Text(text)
+    private var cannotOperateNote: some View {
+        if access.isPermissionMissing && !item.isPaused {
+            Text(InboxRequestCopy.noPermission(item.kind, copyLocale))
                 .goatScaledFont(size: 12)
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -383,7 +393,7 @@ struct InboxExpandedBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     Task {
-                        if await viewModel.submitSecret(item: item, routes: routes, declined: true) {
+                        if await viewModel.submitSecret(item: item, routes: routes, declined: true, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
@@ -396,7 +406,7 @@ struct InboxExpandedBody: View {
                 .buttonStyle(.plain)
                 .disabled(secretDisabled)
             }
-            cannotOperateNote("This connection cannot respond to secret requests.")
+            cannotOperateNote
             }
         }
     }
@@ -436,7 +446,7 @@ struct InboxExpandedBody: View {
                     },
                     onComplete: {
                         Task {
-                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes) {
+                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes, shown: access.requestID) {
                                 await onRefresh()
                             }
                         }
@@ -454,13 +464,13 @@ struct InboxExpandedBody: View {
                     title: waitingTitle(idle: "Review request", busy: "Opening…"),
                     isEnabled: !handoffDisabled
                 ) {
-                    Task { _ = await viewModel.openHandoff(item: item, routes: routes) }
+                    Task { _ = await viewModel.openHandoff(item: item, routes: routes, shown: access.requestID) }
                 }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
             InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
                 Task {
-                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes) {
+                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
@@ -468,13 +478,13 @@ struct InboxExpandedBody: View {
             if handoff?.canCancel == true {
                 InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
                     Task {
-                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) {
+                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
                 }
             }
-            cannotOperateNote("This connection cannot respond to handoffs.")
+            cannotOperateNote
             }
         }
     }
@@ -507,7 +517,7 @@ struct InboxExpandedBody: View {
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label)
+                    Text(InboxRequestCopy.label(of: option, in: question, copyLocale))
                         .goatScaledFont(size: 14, weight: .medium)
                         .foregroundStyle(palette.foreground.color)
                     if let description = option.description, !description.isEmpty {

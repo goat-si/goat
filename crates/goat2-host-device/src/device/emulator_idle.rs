@@ -238,6 +238,11 @@ impl DeviceService {
             return;
         };
         if platform == DevicePlatform::Android {
+            // Another AVD can have taken the port since the last listing; GOAT did not boot that one.
+            if !self.is_listed_emulator(serial).await {
+                self.emulator_idle.clock().forget(serial);
+                return;
+            }
             self.android_keep_awake.restore_now(serial).await;
         }
         let origin = self.host.hub_origin().await;

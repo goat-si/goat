@@ -111,6 +111,10 @@ struct GoatBotMemberEditorSheet: View {
                     eyeColor: palette.groupedCard.color,
                     loadAvatar: viewModel.loadAvatar
                 )
+                .moving(.init(state: .idle, place: .sheet))
+                .touchable()
+                // The row cuts what leaves it, and the face jumps.
+                .padding(.vertical, 12)
                 Spacer()
             }
             if profile.imagePath == nil {

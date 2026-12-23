@@ -216,6 +216,7 @@ pub(crate) fn check_outside_client_policy(
         "provider.set_enabled"
         | "provider.update"
         | "provider.set_default"
+        | "provider.use"
         | "provider.check"
         | "provider.add"
         | "provider.remove"

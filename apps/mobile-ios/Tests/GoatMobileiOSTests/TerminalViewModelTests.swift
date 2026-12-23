@@ -46,13 +46,13 @@ final class TerminalViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testClosingATerminalMovesToThePreviousLiveOne() async {
+    func testClosingATerminalNeverOpensOneOfAnotherThread() async {
         let vm = TerminalViewModel(threadID: "thr-ios-scaffold", client: PreviewGoatCoreClient())
         await vm.loadRoute()
         await vm.openSession("term-relay-2")
         await vm.closeTerminal()
-        XCTAssertEqual(vm.activeSession?.sessionID, "term-build-1")
-        XCTAssertFalse(vm.exitRequested)
+        XCTAssertNotEqual(vm.activeSession?.sessionID, "term-build-1", "that one belongs to another thread on another computer")
+        XCTAssertTrue(vm.exitRequested)
     }
 
     @MainActor

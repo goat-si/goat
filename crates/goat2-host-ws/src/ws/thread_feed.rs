@@ -105,10 +105,15 @@ pub(super) async fn thread(
     let owner_key = owner_relay
         .as_ref()
         .and_then(|relay| crate::screen::relay::TabPort::thread_key(relay.as_ref(), &id));
+    let mut list_rx = owner_relay.as_ref().map(|relay| relay.list_changes());
     let mut owner_rx = if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
-        let (owners, rx) = relay.watch_owners(&id);
-        send_owners(&full, &sub, &id, owners, relay.owner_epoch());
-        Some(rx)
+        Some(send_tab_list(
+            &full,
+            &sub,
+            &id,
+            relay.watch_list(&id),
+            relay,
+        ))
     } else {
         None
     };
@@ -148,6 +153,33 @@ pub(super) async fn thread(
                         error(&full, Some(sub.clone()), None, "owner_stream_lagged", "Browser ownership is unavailable.");
                         owner_rx = None;
                     },
+                },
+                // A desktop finished listing its tabs. Tabs that closed before this host knew them have no closed record,
+                // so the client gets the whole list again.
+                changed = async { match list_rx.as_mut() { Some(rx) => rx.changed().await, None => std::future::pending().await } }, if owner_rx.is_some() => {
+                    if changed.is_err() {
+                        list_rx = None;
+                    } else if let (Some(relay), Some(old)) = (&owner_relay, owner_rx.as_mut()) {
+                        // Read before the queue is emptied, so no close falls between the two. Of the queued records
+                        // only the closed ones go first: the list leaves them out, and it has every other one, or
+                        // the new receiver does.
+                        let list = relay.watch_list(&id);
+                        loop {
+                            match old.try_recv() {
+                                Ok(owner) => {
+                                    if owner.closed && owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) {
+                                        send_owner(&tx, &sub, &id, owner);
+                                    }
+                                },
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => {},
+                                Err(_) => break,
+                            }
+                        }
+                        owner_rx = Some(send_tab_list(&tx, &sub, &id, list, relay));
+                        if tx.behind() {
+                            again = Some(Again::Resume);
+                        }
+                    }
                 },
                 _ = tick.tick(), if streams.has_pending_non_widget() => streams.flush_non_widget(host.as_ref(), &tx, &full, &sub, &id),
                 _ = widget_tick.tick(), if streams.has_pending_widget() => streams.flush_widget(host.as_ref(), &tx, &full, &sub, &id),
@@ -324,9 +356,13 @@ pub(super) async fn thread(
                 send_suggestion(&full, &sub, &id, Some(suggestion));
             }
             if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
-                let (owners, rx) = relay.watch_owners(&id);
-                owner_rx = Some(rx);
-                send_owners(&full, &sub, &id, owners, relay.owner_epoch());
+                owner_rx = Some(send_tab_list(
+                    &full,
+                    &sub,
+                    &id,
+                    relay.watch_list(&id),
+                    relay,
+                ));
             }
             tx.burst_done();
         }
@@ -374,14 +410,15 @@ pub(super) fn send_owner(
     );
 }
 
-pub(super) fn send_owners(
+/// Sends the thread's open browser tabs and the end marker, and returns the changes after them.
+fn send_tab_list(
     tx: &Tx,
     sub: &str,
     thread: &ThreadId,
-    owners: Vec<crate::screen::relay::TabOwner>,
-    epoch: &str,
-) {
-    for owner in owners {
+    list: crate::screen::relay::TabList,
+    relay: &crate::screen::relay::TabRelay,
+) -> broadcast::Receiver<crate::screen::relay::TabOwner> {
+    for owner in list.owners {
         send_owner(tx, sub, thread, owner);
     }
     send(
@@ -389,9 +426,11 @@ pub(super) fn send_owners(
         HostFrame::BrowserTabOwnersCaughtUp {
             sub_id: sub.to_owned(),
             thread_id: thread.clone(),
-            owner_epoch: Some(epoch.to_owned()),
+            owner_epoch: Some(relay.owner_epoch().to_owned()),
+            tabs_complete: list.complete,
         },
     );
+    list.changes
 }
 
 /// Agent cursors a thread subscription may have drawn on its client: per target, the last

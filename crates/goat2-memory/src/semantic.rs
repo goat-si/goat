@@ -17,13 +17,14 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::MemoryError;
 use crate::chunker::{CHUNKER_VERSION, ChunkSectionKind, MemoryChunk};
-use crate::io::atomic_write;
+use crate::io::{atomic_remove, atomic_write};
 use crate::paths::{INDEX_DIR, resolve_no_symlinks};
 
 mod hash_embedder;
 mod onnx;
 mod vector_index;
 mod vector_index_io;
+mod vector_reuse;
 #[allow(
     unused_imports,
     reason = "the parent re-exports what hash_embedder defines"
@@ -41,6 +42,8 @@ pub use vector_index::*;
     reason = "the parent re-exports what vector_index_io defines"
 )]
 use vector_index_io::*;
+pub use vector_reuse::ReusableVectors;
+use vector_reuse::vectors_digest;
 
 #[cfg(test)]
 mod tests;

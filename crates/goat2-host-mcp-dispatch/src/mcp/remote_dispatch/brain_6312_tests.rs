@@ -152,6 +152,7 @@ fn direct_launch(caller: &ThreadId, n: &str, brain: Option<PeerBrainFence>) -> P
                 options: None,
             }),
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
             interaction_mode: None,
             workspace_strategy: None,

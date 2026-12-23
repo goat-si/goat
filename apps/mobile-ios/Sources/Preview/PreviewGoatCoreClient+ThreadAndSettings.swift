@@ -75,18 +75,16 @@ extension PreviewGoatCoreClient {
             if let configuration {
                 composerConfigByThreadID[threadID] = configuration
             }
-            let attachmentSuffix = attachments.isEmpty
-                ? ""
-                : "\n\nAttachments: " + attachments.map(\.fileName).joined(separator: ", ")
             let message = ThreadMessageItem(
                 id: "msg-\(UUID().uuidString.prefix(8))",
                 role: .user,
                 authorLabel: "You",
-                body: trimmed + attachmentSuffix,
+                body: trimmed,
                 timestampLabel: "",
                 isStreaming: false,
                 createdAt: Date(),
-                updatedAt: Date()
+                updatedAt: Date(),
+                attachments: attachments.map(ThreadMessageAttachment.init(onPhone:))
             )
             messagesByThreadID[threadID, default: []].append(message)
             return message
@@ -107,6 +105,25 @@ extension PreviewGoatCoreClient {
             }
         }
         return try await loadThreadDetail(threadID: threadID)
+    }
+
+    public func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode,
+        clientRequestID: String
+    ) async throws -> ComposerDispatchResult {
+        let result = try await dispatchMessage(
+            threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode
+        )
+        // The thread's own copy names the send, as the host's log does.
+        lock.withLock {
+            guard let index = messagesByThreadID[threadID]?.lastIndex(where: { $0.id == result.message.id }) else { return }
+            messagesByThreadID[threadID]?[index].clientRequestID = clientRequestID
+        }
+        return result
     }
 
     public func dispatchMessage(

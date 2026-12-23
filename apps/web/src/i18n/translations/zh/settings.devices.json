@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "{time}后过期",
   "settings.devices.inviteConnectionLost": "与 GOAT 的连接已中断，此配对代码可能已失效。选择“{action}”以显示新代码。",
   "settings.devices.inviteEnded": "此配对代码已失效。选择“{action}”以显示新代码。",
+  "settings.devices.inviteExpired": "此配对代码已过期。",
+  "settings.devices.inviteGenerateNew": "生成新代码",
   "settings.devices.inviteReplaced": "此配对代码已被更新的代码取代。选择“{action}”以显示新代码。",
   "settings.devices.lanFailed": "这台电脑无法接受此网络上的连接：{message}",
   "settings.devices.lanOfferAction": "打开并配对",

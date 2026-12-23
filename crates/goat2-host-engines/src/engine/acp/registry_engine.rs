@@ -104,7 +104,7 @@ impl RegistryAgentEngine {
         if let Some(built) = resolved.get(&key) {
             return Ok(Arc::clone(built));
         }
-        let built = registry_agent_factory(
+        let mut built = registry_agent_factory(
             &source.catalog,
             &source.data_dir,
             settings,
@@ -112,6 +112,9 @@ impl RegistryAgentEngine {
             allow_install,
         )
         .await?;
+        if let Some(sink) = source.tool_output_sink.get() {
+            built.factory = built.factory.with_tool_output_sink(Arc::clone(sink));
+        }
         let built = Arc::new(built);
         resolved.insert(key, Arc::clone(&built));
         Ok(built)
@@ -606,6 +609,7 @@ impl EngineFactory for RegistryAgentEngine {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         })
     }
 }

@@ -119,17 +119,23 @@ impl DeviceService {
         let (ready, device) = self
             .prepare_shutdown_device(host_id, device_id, policy)
             .await?;
-        if device.platform == DevicePlatform::Android {
-            self.android_keep_awake.restore_now(&device.id).await;
+        let running = device.platform != DevicePlatform::Android
+            || self
+                .confirm_emulator_before_shutdown(&ready, &device)
+                .await?;
+        if running {
+            if device.platform == DevicePlatform::Android {
+                self.android_keep_awake.restore_now(&device.id).await;
+            }
+            operations::shutdown_device(
+                self.host.http(),
+                &ready.origin,
+                &device.host_id,
+                &device.id,
+                device.platform,
+            )
+            .await?;
         }
-        operations::shutdown_device(
-            self.host.http(),
-            &ready.origin,
-            &device.host_id,
-            &device.id,
-            device.platform,
-        )
-        .await?;
         self.mark_device_stopped(&device.host_id, &device.id);
         if !device.physical && device.host_id == LOCAL_DEVICE_HOST_ID {
             let operator_paused = self

@@ -81,6 +81,9 @@ pub fn production(
         .layer(axum::extract::DefaultBodyLimit::max(
             webhooks::MAX_PAYLOAD_BYTES_CAP as usize,
         ))
+        .layer(axum::middleware::map_response(
+            goat2_host_gateway::gateway::isolated_webhook_listener::no_store,
+        ))
         .with_state(state);
     Ok((router, db))
 }
@@ -166,7 +169,6 @@ async fn revoke_share(
 fn attach_share_security_headers(mut response: Response) -> Response {
     use axum::http::{HeaderValue, header};
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     headers.insert(
         header::REFERRER_POLICY,

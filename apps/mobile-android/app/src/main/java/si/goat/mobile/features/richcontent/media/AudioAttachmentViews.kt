@@ -311,11 +311,7 @@ internal fun ThreadInlineFilePreviewCard(
             coroutineScope.launch {
                 try {
                     val result = withContext(dispatchers.io) {
-                        activeScope.host.loadThreadAttachment(
-                            activeScope.environmentId,
-                            activeScope.threadId,
-                            attachment.attachmentId,
-                        )
+                        activeScope.loadAttachment(context, attachment)
                     }
                     when (result) {
                         is HostCallResult.Failure -> {
@@ -354,11 +350,7 @@ internal fun ThreadInlineFilePreviewCard(
                 controller.markExternalLoading(playRequested = true)
                 coroutineScope.launch {
                     val result = withContext(dispatchers.io) {
-                        scope.host.loadThreadAttachment(
-                            scope.environmentId,
-                            scope.threadId,
-                            attachment.attachmentId,
-                        )
+                        scope.loadAttachment(context, attachment)
                     }
                     when (result) {
                         is HostCallResult.Failure -> controller.markExternalError()
