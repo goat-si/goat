@@ -204,7 +204,8 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         )
         lock.withLock { lastConnectorsEnvironmentID = connectedEnv }
         let connectors = Self.parseConnectorSnapshot(snapshotObj)
-        let bots = Self.parseConnectorBots(botsObj?["bots"] as? [[String: Any]] ?? [])
+        let rawBots = botsObj?["bots"] as? [[String: Any]]
+        let bots = Self.parseConnectorBots(rawBots ?? [])
         let grants = Self.parseConnectorGrants(snapshotObj["standingGrants"] as? [[String: Any]] ?? [])
         let approvals = Self.parseConnectorApprovals(snapshotObj["pendingApprovals"] as? [[String: Any]] ?? [])
         let builtIns = Self.parseConnectorBuiltIns(snapshotObj["channels"] as? [[String: Any]] ?? [])
@@ -214,7 +215,7 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
             grants: grants,
             approvals: approvals,
             builtIns: builtIns,
-            catalog: Self.parseConnectorCatalog(snapshotObj, botsAreKnown: botsObj?["bots"] is [Any])
+            catalog: Self.parseConnectorCatalog(snapshotObj, botsAreKnown: rawBots.map { $0.count == bots.count } ?? false)
         )
     }
 

@@ -106,7 +106,9 @@ extension SettingsBotConnectorsModel {
 
     /// Connected apps whose AI is no longer the one the person agreed to on this phone.
     var googleAppsToConfirm: Set<String> {
-        Set(connectors.filter {
+        // Without the list of bots there is nothing sure to compare with.
+        if case let .detailed(_, _, _, _, _, catalog) = snapshot, !catalog.botsAreKnown { return [] }
+        return Set(connectors.filter {
             $0.isSignedIn && signIn.consent.record(computerID: selectedComputerID, connectorID: $0.id) != nil && googleQuestion($0.id) != nil
         }.map(\.id))
     }
@@ -121,7 +123,11 @@ extension SettingsBotConnectorsModel {
 
     /// The same check for a try that already has an address, also when Google hides behind another name.
     func googleConsentCovers(_ connectorID: String, _ address: SettingsConnectorSignInAddress) -> Bool {
-        isGoogle(connectorID) || ConnectAppsGoogle.isSignInPage(address.url) ? askForGoogleConsent(connectorID, signsIn: true) : true
+        sendsGoogleData(connectorID, address) ? askForGoogleConsent(connectorID, signsIn: true) : true
+    }
+
+    func sendsGoogleData(_ connectorID: String, _ address: SettingsConnectorSignInAddress) -> Bool {
+        isGoogle(connectorID) || ConnectAppsGoogle.isSignInPage(address.url)
     }
 
     private func isGoogle(_ connectorID: String) -> Bool {
@@ -168,6 +174,7 @@ extension SettingsBotConnectorsModel {
         case .changed: return askForGoogleConsent(connectorID, signsIn: true)
         case .failed(let message):
             guard let message else { return false }
+            dismissSignInNotice()
             signIn.activity[connectorID] = .failed
             signIn.notice = .init(kind: .failed, connectorID: connectorID, name: name(connectorID), message: message)
             return false
@@ -180,6 +187,14 @@ extension SettingsBotConnectorsModel {
         let computerID = selectedComputerID, agreed = agreed(connectorID)
         guard !agreed.isEmpty || isGoogle(connectorID) else { return .recorded }
         signIn.consent.track(computerID: computerID, connectorID: connectorID)
+        let shown = googleTransfers(connectorID)
+        if !shown.contains(where: { $0.fingerprint != nil && agreed.contains($0.consentKey) }) {
+            // No answer goes to the computer that it could refuse, so what it says now is read first.
+            await refresh(preservingSnapshotOnFailure: true)
+            guard computerID == selectedComputerID else { return .failed(nil) }
+            if let error { return .failed(error) }
+            return googleQuestion(connectorID) == nil ? .recorded : .changed
+        }
         for transfer in googleTransfers(connectorID) where agreed.contains(transfer.consentKey) {
             guard let fingerprint = transfer.fingerprint else { continue }
             guard case .failure(let failure) = await sendStep(.recordGoogleConsent(connectorID: connectorID, fingerprint: fingerprint, consented: true)) else {

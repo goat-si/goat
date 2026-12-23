@@ -17,6 +17,7 @@ final class ConnectAppsConsentTests: XCTestCase {
         var reviewTools: [String: [String]] = [:]
         var botsAreKnown = true
         var inBrowser = 0
+        var details = 0
         var sent: [SettingsConnectorAction] = []
         var opened = 0
         /// Runs when the computer gets an action. Throwing refuses it.
@@ -58,7 +59,7 @@ final class ConnectAppsConsentTests: XCTestCase {
                 if case .startOAuth = action { return URL(string: Self.address) }
                 if case .reconsent = action { computer.connectors = [F.connector("google-calendar", accounts: [F.account()])] }
                 return nil
-            }, openURL: { _ in computer.inBrowser += 1 }, signIn: flow
+            }, openURL: { _ in computer.inBrowser += 1 }, performDetail: { _ in computer.details += 1 }, signIn: flow
         )
         await model.refresh()
         return model
@@ -376,6 +377,52 @@ final class ConnectAppsConsentTests: XCTestCase {
         XCTAssertEqual(asked(model), api)
         XCTAssertNil(model.signIn.attempt)
         XCTAssertNil(model.signIn.activity[id])
+    }
+
+    func testTheGuideReadsTheComputerBeforeItOpensGoogle() async {
+        let computer = Computer(plus)
+        let model = await cancelled(computer)
+        model.finishWithAddress()
+        // The phone has not read this change yet.
+        computer.transfer = free
+        await model.openGuidePage()
+        XCTAssertEqual(computer.inBrowser, 0)
+        XCTAssertEqual(asked(model), free)
+    }
+
+    func testALocalModelIsReadAgainBeforeTheSignInOpens() async {
+        let computer = Computer(Transfer(policy: .localOnly, fingerprint: "fp-local"))
+        let model = await page(computer)
+        computer.transfer = plus
+        await model.signIn(to: id)
+        XCTAssertEqual(asked(model), plus)
+        XCTAssertEqual(computer.opened, 0)
+    }
+
+    func testTheOldPasteFieldFollowsTheSameRule() async {
+        let google = "http://127.0.0.1:4123/cb?state=other&code=c&scope=https://www.googleapis.com/auth/calendar"
+        let computer = Computer(plus)
+        let model = await page(computer)
+        let taken = await model.submitCallbackURL(google)
+        XCTAssertFalse(taken)
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(computer.details, 0, "no address of Google leaves the phone without its question")
+        let other = await model.submitCallbackURL("http://127.0.0.1:4123/cb?state=other&code=c")
+        XCTAssertTrue(other)
+        XCTAssertEqual(computer.details, 1)
+    }
+
+    func testAMissingListOfBotsDoesNotLookLikeANewAI() async {
+        let computer = Computer(plus)
+        computer.bots = [bot("main"), bot("writer", .off)]
+        computer.perBot = ["writer": api]
+        let model = await page(computer)
+        await model.signIn(to: id)
+        await agree(model)
+        XCTAssertEqual(app(model)?.state, .connected)
+        computer.botsAreKnown = false
+        await model.refresh()
+        XCTAssertEqual(app(model)?.state, .connected)
     }
 
     func testSigningOutTakesTheOldNoticeAway() async {
