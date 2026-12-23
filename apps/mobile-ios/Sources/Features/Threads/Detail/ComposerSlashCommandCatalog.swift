@@ -179,7 +179,7 @@ public enum ComposerSlashCommandCatalog {
         func skillRow(_ skill: ComposerSkillEntry) -> ComposerTriggerRow {
             ComposerTriggerRow(
                 id: "skill:\(skill.name)",
-                section: "Skills",
+                section: ComposerTriggerHeader.skills.title(locale),
                 title: "/skill:\(skill.name)",
                 subtitle: skill.description?.isEmpty == false ? skill.description : nil,
                 symbol: "cube",

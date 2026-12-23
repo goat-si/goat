@@ -50,6 +50,20 @@ final class Build28ComposerHeaderTests: XCTestCase {
         }
     }
 
+    func testTheSlashMenuOfAThreadTranslatesTheHeaderOfItsSkills() {
+        var context = ComposerSlashContext()
+        context.skills = [ComposerSkillEntry(name: "review", path: "/skills/review")]
+        let expected = [
+            "en": "Skills", "de": "Skills", "es": "Habilidades", "fr": "Compétences", "ja": "スキル",
+            "ko": "스킬", "pt-BR": "Habilidades", "ru": "Навыки", "zh": "技能",
+        ]
+        XCTAssertEqual(expected.count, GoatSupportedLocale.allCases.count)
+        for (language, word) in expected {
+            let rows = ComposerSlashCommandCatalog.triggerRows(context, query: "skill:rev", locale: Locale(identifier: language))
+            XCTAssertEqual(rows.map(\.section), [word], language)
+        }
+    }
+
     func testAMenuWithoutRowsKeepsATranslatedHeader() {
         let ko = Locale(identifier: "ko")
         XCTAssertEqual(ComposerTriggerMenuView.fallbackHeader(for: .path)?.title(ko), "멘션")
