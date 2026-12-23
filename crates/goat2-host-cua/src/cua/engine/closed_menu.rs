@@ -149,7 +149,13 @@ fn disabled_refusal() -> Value {
 pub(super) fn name_disabled_item(envelope: Value) -> Value {
     let said = driver_value(&envelope);
     let field = |name: &str| said.and_then(|v| v.get(name));
-    let agrees = driver_refusal_code(&envelope) == Some("background_unavailable")
+    // A disabled Save goes through macOS Automation, which can wait for the person: the driver layer types
+    // that refusal, and it must stay the hard stop it is.
+    let typed = ["refused", "detail"]
+        .iter()
+        .any(|name| field(name).is_some());
+    let agrees = !typed
+        && driver_refusal_code(&envelope) == Some("background_unavailable")
         && field("dispatch").and_then(Value::as_str) == Some("validation_posted")
         && field("dispatched") == Some(&Value::Bool(false))
         && !driver_outcome_safety(Some(TOOL), &envelope, None).possible_commit;
@@ -286,6 +292,8 @@ mod tests {
         let mut other_code = driver_disabled();
         other_code["result"]["structuredContent"]["refusal"]["code"] = json!("window_not_key");
         for other in [
+            changed("detail", json!("automation_pending")),
+            changed("refused", json!("permissionsPending")),
             changed("dispatch", Value::Null),
             changed("dispatched", json!(true)),
             changed("effect", json!("unverifiable")),

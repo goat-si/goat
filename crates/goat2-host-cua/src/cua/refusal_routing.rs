@@ -213,8 +213,8 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
-        // Bringing the app forward to click the menu would take the person's screen and still meet a
-        // disabled item, so no step here names it.
+        // The app may turn the item off only while it is in the background. The person's screen is still not
+        // taken for a menu command, so no step here names the foreground as a way out.
         "menu_item_disabled" => PassThroughGuidance {
             reason: "The menu item is disabled right now; the command did not run.",
             next_step: "Do not take the foreground or click the menu open for this. The command may need a selection, focus or mode it does not have, or the app may turn it off while it is in the background: observe, use the window's own control for the same command if it has one, or set up what the command needs and call app.menu again.",

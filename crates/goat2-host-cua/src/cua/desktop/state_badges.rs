@@ -106,7 +106,8 @@ pub fn toggled(entry: &Map<String, Value>) -> Option<Toggled> {
 }
 
 /// Whether a change of this element's state can pass without a word in the driver's text, so that the
-/// driver's own diff says nothing changed.
+/// driver's own diff says nothing changed. A selected row is not one: the pinned driver's text marks it, and
+/// its diff lists the rows a new selection touches.
 pub fn driver_text_leaves_out_state(element: &DraftElement) -> bool {
     element.toggled.is_some() || is_choice(&plain_role(&element.role))
 }

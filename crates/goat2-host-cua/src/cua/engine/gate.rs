@@ -433,6 +433,10 @@ impl CuaAppEngine {
             self.capped_input_rpc_deadline(tokio::time::Instant::now(), ctx.deadline, &forwarded);
         // Same-cell paste: the clipboard must still hold the cell's own copy at the last moment
         // before the paste is sent; a copy reads the counter it is measured against.
+        #[allow(
+            clippy::result_large_err,
+            reason = "AppError is the crate-wide computer-use error type"
+        )]
         let clipboard_ready = || match clipboard_intent {
             Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned }) => {
                 if !crate::cua::desktop::clipboard_owner::paste_still_owned(
@@ -456,10 +460,18 @@ impl CuaAppEngine {
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
-        // A menu command first goes to the helper, which leaves the menus closed. The person can stop, pause
-        // or copy while the helper is asked, so everything checked above is checked again before it presses
-        // and again before the driver runs in its place.
+        // A menu command first goes to the helper, which leaves the menus closed. While the helper is asked,
+        // the person can turn computer use off, stop or pause it, use the window or copy something, so those
+        // are checked again before it presses and again before the driver runs in its place.
+        #[allow(
+            clippy::result_large_err,
+            reason = "AppError is the crate-wide computer-use error type"
+        )]
         let still_ready = || {
+            if !self.is_enabled() {
+                return Err(Self::disabled_error());
+            }
+            self.refuse_window_yield(yield_window)?;
             if self.is_emergency_stopped() {
                 return Err(Self::emergency_stopped_error());
             }

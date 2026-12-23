@@ -31,7 +31,7 @@ Observed on 2026-12-24 with a small AppKit test app behind Finder and the pinned
   foreground.
 - **Reads.** Lines end with [on] or [off] for switches, checkboxes and toggle buttons, and [selected] for rows, tabs and
   radio buttons. A window with toggles or tabs is read whole and compared by the host, because the driver's own diff
-  misses their changes.
+  misses their changes. It does report a changed row selection.
 - **Label rules.** The paste, copy and send rules compare composed text without invisible characters around it. A
   decomposed or padded "Paste" passed them before.
 - **Helper errors.** The host keeps the helper's error code. It was dropped, so app.selectOption reported an unknown
@@ -44,6 +44,18 @@ Observed on 2026-12-24 with a small AppKit test app behind Finder and the pinned
 - An app without a window keeps the driver's route: nothing would show whose document a command acts on.
 - The driver gets the path as the caller wrote it. File names in a Window menu can be decomposed, and it matches exactly.
 - A mixed checkbox, or one whose fields disagree, gets no mark.
+
+## Proof
+
+- Two plan audits (five and one blockers, all folded into the plan) and a code review without P0 or P1.
+- The helper's unit checks, the touched crates' suites, and a live run of `AXClosedMenu.swift` on the test app: pressed in
+  the background and in front with no menu window, disabled in both, and a second window, a sheet and a modal alert
+  handed off without a press.
+- Two goat2-host-screen tests fail on the build Mac and do not come from this change. The upload-roots test compares a
+  path under the /var link with its real path, and passes when TMPDIR is the real path. The browser picture test runs
+  into its 60 s cell limit, and does so with the base prelude.js too.
+- NOT RUN: the request inside a signed helper. An ad hoc build refuses to start without its launcher's team.
+- NOT RUN: a menu command on Windows or Linux. Their route did not change.
 
 ## Open
 

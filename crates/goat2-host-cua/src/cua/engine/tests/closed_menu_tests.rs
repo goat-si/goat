@@ -11,6 +11,8 @@ struct FakeHelper {
     pressed: std::sync::atomic::AtomicUsize,
     /// Runs while the request still waits for the helper.
     waiting: Hook,
+    /// When set, the request waits for the helper until this is notified.
+    busy: Option<Arc<tokio::sync::Notify>>,
     /// Runs when the helper presses.
     pressing: Hook,
     /// When set, the helper answers only after this is notified.
@@ -32,6 +34,9 @@ impl closed_menu::ClosedMenuRpc for FakeHelper {
     ) -> Result<Value, crate::cua::helper::ServiceCallError> {
         self.asked.lock().unwrap().push(params);
         (self.waiting)();
+        if let Some(busy) = &self.busy {
+            busy.notified().await;
+        }
         if matches!(self.answer, Err(crate::cua::helper::ServiceCallError::NotSent(_))) {
             return self.answer.clone();
         }
@@ -62,6 +67,7 @@ fn helper_answers(answer: Result<Value, crate::cua::helper::ServiceCallError>) -
         asked: std::sync::Mutex::default(),
         pressed: std::sync::atomic::AtomicUsize::new(0),
         waiting: Box::new(|| {}),
+        busy: None,
         pressing: Box::new(|| {}),
         hold: None,
     }
@@ -279,7 +285,7 @@ async fn a_stop_during_the_press_is_reported_and_starts_no_second_route() {
         },
         async {
             while !rig.engine.is_emergency_stopped() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::task::yield_now().await;
             }
             hold.notify_one();
         }
@@ -287,4 +293,43 @@ async fn a_stop_during_the_press_is_reported_and_starts_no_second_route() {
     let error = reply.expect_err("stopped");
     assert_eq!((error.code(), error.effect()), ("stopped_by_person", Effect::Unknown));
     assert!(rig.driver_menus().is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_the_person_does_while_the_helper_is_busy_still_counts() {
+    use std::sync::atomic::Ordering;
+    for (stops, code) in [(true, "computer_use_emergency_stopped"), (false, "screen_paused")] {
+        let busy = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let mut helper = helper_says("pressed", true, false);
+        helper.busy = Some(busy.clone());
+        let signal = entered.clone();
+        helper.waiting = Box::new(move || signal.notify_one());
+        let (rig, helper) = menu_rig(helper).await;
+        let (reply, (), ()) = tokio::join!(
+            rig.menu(&["File", "New"]),
+            async {
+                entered.notified().await;
+                if stops {
+                    let _ = rig.engine.emergency_stop_all("user pressed Esc").await;
+                } else {
+                    note_person(&rig.engine, super::super::input_log::InputKind::Pointer);
+                    busy.notify_one();
+                }
+            },
+            async {
+                if stops {
+                    while !rig.engine.is_emergency_stopped() {
+                        tokio::task::yield_now().await;
+                    }
+                    busy.notify_one();
+                }
+            }
+        );
+        let error = reply.expect_err(code);
+        assert_eq!((error.code(), error.effect()), (code, Effect::NotSent));
+        assert_eq!(helper.pressed.load(Ordering::SeqCst), 0, "{code}");
+        assert!(rig.driver_menus().is_empty(), "{code}");
+    }
 }

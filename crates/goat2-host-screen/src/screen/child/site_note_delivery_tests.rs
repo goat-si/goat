@@ -801,6 +801,9 @@ async fn c3_promise_all_same_target_press_key_uses_single_batch_fast_path_with_o
 /// guidance, and the state marks of a read reach it as they are.
 #[test]
 fn a_disabled_menu_item_and_state_marks_reach_the_cell_unchanged() {
+    use crate::screen::app_port::{AppMethod, AppReply};
+    use crate::screen::phone_port::Effect;
+
     let refusal = json!({
         "recoverable": true,
         "effectStarted": false,

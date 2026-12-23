@@ -165,14 +165,13 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
   deinit { release() }
 
   func menuBarItems() -> [AXUIElement]? {
-    guard !timeIsUp(), let bar = Self.element(app, kAXMenuBarAttribute) else { return nil }
-    return Self.children(bar)
+    element(app, kAXMenuBarAttribute).flatMap(children)
   }
 
   func submenu(of item: AXUIElement) -> AXClosedSubmenu<AXUIElement> {
-    guard !timeIsUp(), let parts = Self.children(item) else { return .unreadable }
+    guard let parts = children(item) else { return .unreadable }
     guard let menu = parts.first else { return .none }
-    guard Self.string(menu, kAXRoleAttribute) == kAXMenuRole, let items = Self.children(menu) else {
+    guard string(menu, kAXRoleAttribute) == kAXMenuRole, let items = children(menu) else {
       return .unreadable
     }
     return .items(items)
@@ -180,7 +179,7 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
 
   func title(of item: AXUIElement) -> String? {
     var value: CFTypeRef?
-    switch AXIPC.copy(item, kAXTitleAttribute, &value) {
+    switch copy(item, kAXTitleAttribute, &value) {
     case .success: return value as? String ?? ""
     case .noValue, .attributeUnsupported: return ""
     default: return nil
@@ -189,7 +188,7 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
 
   func isEnabled(_ item: AXUIElement) -> Bool? {
     var value: CFTypeRef?
-    guard !timeIsUp(), AXIPC.copy(item, kAXEnabledAttribute, &value) == .success else { return nil }
+    guard copy(item, kAXEnabledAttribute, &value) == .success else { return nil }
     return (value as? NSNumber)?.boolValue
   }
 
@@ -208,11 +207,11 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
     let raw = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
     let records = WindowAXWindowMatch.parseRecords(raw)
     return [kAXFocusedWindowAttribute, kAXMainWindowAttribute].allSatisfy { name in
-      guard !timeIsUp(), let window = Self.element(app, name),
-        Self.string(window, kAXRoleAttribute) == kAXWindowRole, let frame = AXLiveDropdown.frame(window)
+      guard let window = element(app, name), string(window, kAXRoleAttribute) == kAXWindowRole,
+        !timeIsUp(), let frame = AXLiveDropdown.frame(window)
       else { return false }
       let snapshot = PublicAXWindowSnapshot(
-        pid: pid, frame: frame, title: Self.string(window, kAXTitleAttribute))
+        pid: pid, frame: frame, title: string(window, kAXTitleAttribute))
       return WindowAXWindowMatch.matchWindowID(axWindow: snapshot, cgWindows: records) == windowID
     }
   }
@@ -222,21 +221,27 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
   func timeIsUp() -> Bool { DispatchTime.now() >= end }
   func pause(_ milliseconds: Int) { usleep(useconds_t(milliseconds * 1_000)) }
 
-  private static func string(_ element: AXUIElement, _ name: String) -> String? {
-    var value: CFTypeRef?
-    return AXIPC.copy(element, name, &value) == .success ? value as? String : nil
+  /// Every read goes through here, so a slow app costs at most one more request once the time is up.
+  private func copy(_ element: AXUIElement, _ name: String, _ value: inout CFTypeRef?) -> AXError {
+    timeIsUp() ? .cannotComplete : AXIPC.copy(element, name, &value)
   }
 
-  private static func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {
+  private func string(_ element: AXUIElement, _ name: String) -> String? {
     var value: CFTypeRef?
-    guard AXIPC.copy(parent, name, &value) == .success, let value,
+    return copy(element, name, &value) == .success ? value as? String : nil
+  }
+
+  private func element(_ parent: AXUIElement, _ name: String) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard copy(parent, name, &value) == .success, let value,
       CFGetTypeID(value) == AXUIElementGetTypeID()
     else { return nil }
     return unsafeBitCast(value, to: AXUIElement.self)
   }
 
   /// Every child, or nil when some could not be read or there are too many to be sure of a single match.
-  private static func children(_ element: AXUIElement) -> [AXUIElement]? {
+  private func children(_ element: AXUIElement) -> [AXUIElement]? {
+    guard !timeIsUp() else { return nil }
     var count: CFIndex = 0
     switch AXIPC.count(element, kAXChildrenAttribute, &count) {
     case .success: break
@@ -246,13 +251,11 @@ final class AXLiveClosedMenu: AXClosedMenuPort {
     // Reading a range of an empty list is an error, not an empty list.
     if count == 0 { return [] }
     var values: CFArray?
-    guard count < maxItems,
-      AXIPC.copyValues(element, kAXChildrenAttribute, max: maxItems, &values) == .success
-    else { return nil }
-    guard let list = values as? [CFTypeRef], list.count < maxItems,
+    guard count < Self.maxItems, !timeIsUp(),
+      AXIPC.copyValues(element, kAXChildrenAttribute, max: Self.maxItems, &values) == .success,
+      let list = values as? [CFTypeRef], list.count < Self.maxItems,
       list.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() })
     else { return nil }
     return list.map { unsafeBitCast($0, to: AXUIElement.self) }
   }
 }
-
