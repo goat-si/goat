@@ -15,7 +15,7 @@ import { runFakeBotApiOp } from "./botApi.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
-  | "start_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
+  | "start_thread" | "offload_thread" | "create_bot" | "update_bot" | "archive_bot" | "restore_bot" | "bot_chat_tab" | "delete_bot" | "reset_bot_memory" | "get_turn_item"
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_respond"
   | "update_provider" | "provider_install_remove" | "provider_auth_complete" | "uninstall_acp_registry_managed_binary"
   | "provider_auth_start" | "provider_auth_cancel" | "provider_auth_logout" | "accept_acp_registry_url_auth"
@@ -38,6 +38,8 @@ export type StartCommandType =
   | "dismiss_dev_import_offer" | "import_goat1_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
+  /** Moves asked for and not yet done, by thread. */
+  private readonly offloads = new Set<string>();
 
   protected runStartCommands(frame: Extract<RunFrame, { type: StartCommandType }>, now: string): Omit<CommandResult, "reqId"> {
     switch (frame.type) {
@@ -87,6 +89,21 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.startDemoRun(t, [inputId]);
         } else this.touch(t, {});
         return this.ok({ threadId: id });
+      }
+      case "offload_thread": {
+        // Answers with the phase, as goat2-host does: the first request starts the move, the next one finds it done.
+        const source = this.world.threads[frame.threadId];
+        if (!source) return this.fail("thread_not_found", "No such thread.");
+        const targetNodeId = frame.targetNodeId ?? "";
+        const answer = (phase: "checking" | "moved" | "abandoned") => this.ok({ threadId: frame.threadId, threadOffload: { threadId: frame.threadId, targetNodeId, phase } });
+        if (frame.abandon) return this.offloads.delete(frame.threadId) ? answer("abandoned") : this.fail("not_allowed", "This thread has no unfinished move.");
+        if (!this.offloads.delete(frame.threadId)) {
+          this.offloads.add(frame.threadId);
+          return answer("checking");
+        }
+        this.stopRun(source);
+        this.touch(source, { archivedAt: now });
+        return answer("moved");
       }
       case "create_bot": {
         const botId = `bot-${frame.clientRequestId}`;

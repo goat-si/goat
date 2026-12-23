@@ -13,6 +13,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/boardTab.json",
     // groups/contextUsage.ts
     "!./translations/en/contextUsage.json",
+    // groups/hostPressureAgents.ts
+    "!./translations/en/rail.hostPressureAgents.json",
     // groups/settings.ts
     "!./translations/en/settings.json",
     "!./translations/en/settings.control.json",

@@ -45,6 +45,8 @@ goat2-host-projects.workspace = true
 goat2-host-screen.workspace = true
 goat2-host-search.workspace = true
 goat2-host-secrets.workspace = true
+# The offload plan on the fleet feed (offload_fleet).
+goat2-host-service.workspace = true
 goat2-host-speech.workspace = true
 goat2-host-store.workspace = true
 goat2-host-terminal.workspace = true
