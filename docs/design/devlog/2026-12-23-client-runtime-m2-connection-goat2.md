@@ -81,6 +81,24 @@ NOT RUN: the full web unit suite and the web browser suite locally (`ci:web` run
 NOT RUN: the full mobile suite, a Metro bundle and a simulator or emulator boot (no `apps/mobile` file changed).
 NOT RUN: `cargo` (no Rust change).
 
+## Merge of origin/goat2 (2026-12-23)
+
+Merged `origin/goat2` `9865f11231` (#7092) as `3af3e7ef3e`. Two conflicts:
+
+- `apps/web/src/browser/openEnvironmentUrl.ts` keeps the `@goat2/client/runtime/connection/environmentLoopbackUrl` import.
+  #7092 had added a `./connection/environment-loopback-url` export to client-runtime for this one import; nothing uses it
+  now, so it is removed.
+- `scripts/ratchets.json` keeps #7092's ceilings, less this slice's drops measured on the merge:
+  `client-runtime-nonshim-prod-files` 337 -> 334 and `v1-seam-pkg-v1-imports` 87 -> 86. `deep-relative-package` stays 9,
+  because #7092 had already removed the same relative import. These replace the ratchet numbers above.
+
+On `3af3e7ef3e`: `pnpm -r typecheck` (run on the same code just before the merge commit), `check:frontend`, oxlint and
+`check-discipline` (0 findings) pass. `check:entry-bundle` passes with the entry and all five first frames the same size as
+`9865f11231`. `@goat2/client` 2767 tests; client-runtime connection, relay, forwarder, shell and thread method tests 938;
+web host, browser, entry isolation, core parity and ratchet tests 961.
+
+NOT RUN: the rest of the client-runtime and web unit suites again after the merge.
+
 ## Open Gaps
 
 - 113 counted files stay in the six directories: 104 only the React Native app reaches, 1 only its tests reach, 8 only
