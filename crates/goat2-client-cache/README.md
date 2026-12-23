@@ -63,10 +63,10 @@ never leaves the module). All three calls block: call them on a background queue
 Since P12-15 this contract is implemented: `ConversationCache` in `crates/goat2-client-ffi/src/cache.rs` owns the
 generation and maps the five lifecycle calls below onto `pause_writes`, `quiesce_and_close` and `resume_writes`
 (opening the cache lazily and never in the background). On iOS `NativeSuspension`
-(`apps/mobile/modules/goat-native-controls/ios/NativeSuspension.swift`) runs them on its own serial queue, fed by
+(`native/ios/Packages/GoatMobileKit/Sources/GoatPlatformCore/NativeSuspension.swift`) runs them on its own serial queue, fed by
 `GoatBackgroundGraceSubscriber` and `GoatBackgroundQuiesceModule`, and holds a background task from
 didEnterBackground until every participant has no open connection. On Android its twin
-(`apps/mobile/modules/goat-native-controls/android/.../NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
+(`native/android/libs/goat-platform-core/src/main/java/si/goat/mobile/platform/NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
 ON_START, ON_RESUME). The table is the contract the facade implements:
 
 | iOS event | today's hook | call |

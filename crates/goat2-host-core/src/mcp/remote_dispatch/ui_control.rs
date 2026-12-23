@@ -181,6 +181,11 @@ pub(crate) async fn ui_thread_control(
                 }
             )));
         }
+        Some(ThreadCommandKind::Offload)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_OFFLOAD) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         // An older owner refuses the frame shape: say so before anything is sent.
         Some(ThreadCommandKind::McpApp) if !client.supports_ui_mcp_apps => {
             return Err(outdated(&format!(

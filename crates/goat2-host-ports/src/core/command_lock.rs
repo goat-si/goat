@@ -334,6 +334,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ChangeThread { .. } => "ChangeThread",
         crate::api::Command::ChangeThreadWorkspace { .. } => "ChangeThreadWorkspace",
         crate::api::Command::HandoffWorktree { .. } => "HandoffWorktree",
+        crate::api::Command::OffloadThread { .. } => "OffloadThread",
         crate::api::Command::EditQueued { .. } => "EditQueued",
         crate::api::Command::CancelQueued { .. } => "CancelQueued",
         crate::api::Command::ReorderQueued { .. } => "ReorderQueued",

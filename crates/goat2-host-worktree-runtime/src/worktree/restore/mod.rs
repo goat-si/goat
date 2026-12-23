@@ -295,7 +295,13 @@ pub(crate) async fn validate_peer_restore_workspace(
             "Thread workspace changed during peer authorization",
         ));
     }
-    let root = PathBuf::from(&card.workspace.as_ref().expect("loaded workspace").root);
+    let Some(workspace) = card.workspace.as_ref() else {
+        return Err(crate::api::command_error(
+            crate::api::Reason::NotAllowed,
+            "Thread has no workspace to restore",
+        ));
+    };
+    let root = PathBuf::from(&workspace.root);
     let project = loaded.project_root;
     let approved_project = project.clone();
     let canonical = goat2_host_worktree::fs_gate::probe(root.clone(), move || {

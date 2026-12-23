@@ -40,10 +40,10 @@ export const OS_SIDE_EFFECT_PATTERNS: readonly OsSideEffectPattern[] = [
 
 const SWIFT = /^apps\/desktop\/native\/.+\.swift$/u;
 const GO = /^pen\/.+\.go$/u;
-/** Production sources this ratchet reads: Rust crates, app TS/JS outside apps/mobile, desktop Swift helpers, Pen Go. */
+/** Production sources this ratchet reads: Rust crates, app TS/JS, desktop Swift helpers, Pen Go. */
 export function isOsSideEffectSource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
-  if (file.startsWith("apps/mobile/") || /(?:^|\/)(?:tests?|testdata|fixtures?|Tests)\//u.test(file)) return false;
+  if (/(?:^|\/)(?:tests?|testdata|fixtures?|Tests)\//u.test(file)) return false;
   if (SWIFT.test(file)) return true;
   if (GO.test(file)) return !file.endsWith("_test.go") && !/\/[a-z]+test\//u.test(file);
   return isProductionRust(file) || isProductionApp(file);

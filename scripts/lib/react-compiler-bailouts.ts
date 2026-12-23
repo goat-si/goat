@@ -43,9 +43,9 @@ export function loadWebCompiler(repoRoot: string): CompilerTransform {
   return mod.transformSync;
 }
 
-/** Production sources the app compiles: apps/<web|mobile>/src .ts/.tsx without tests, fixtures and declarations. */
-export function isCompiledReactSource(file: string, appDir: "apps/web/src" | "apps/mobile/src" = "apps/web/src"): boolean {
-  if (!file.startsWith(appDir + "/") || !/\.tsx?$/u.test(file) || file.endsWith(".d.ts")) return false;
+/** Production sources the app compiles: apps/web/src .ts/.tsx without tests, fixtures and declarations. */
+export function isCompiledReactSource(file: string): boolean {
+  if (!file.startsWith("apps/web/src/") || !/\.tsx?$/u.test(file) || file.endsWith(".d.ts")) return false;
   return !/(\.test\.|\.spec\.|\.bench\.|\/__tests__\/|\/__mocks__\/|\/test-fixtures\/|\/test\/|\/testing\/)/u.test(file);
 }
 
@@ -138,13 +138,12 @@ export function formatBailout(bailout: ReactCompilerBailout): string {
 export function measureAppBailouts(
   repoRoot: string,
   files: readonly string[],
-  appDir: "apps/web/src" | "apps/mobile/src" = "apps/web/src",
   read: (file: string) => string = (file) => NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
   transform: CompilerTransform = loadWebCompiler(repoRoot),
 ): ReactCompilerBailout[] {
   const bailouts: ReactCompilerBailout[] = [];
   for (const file of files) {
-    if (!isCompiledReactSource(file, appDir)) continue;
+    if (!isCompiledReactSource(file)) continue;
     const text = read(file);
     if (!PLUGIN_CODE_FILTER.test(text)) continue;
     bailouts.push(...analyzeReactCompilerBailouts(file, text, transform));
@@ -215,7 +214,6 @@ export function measureReactCompilerRatchets(
   const bailouts = measureAppBailouts(
     repoRoot,
     options.files ?? listAppFiles(repoRoot, "apps/web/src"),
-    "apps/web/src",
     options.read,
     options.transform ?? loadWebCompiler(repoRoot),
   );

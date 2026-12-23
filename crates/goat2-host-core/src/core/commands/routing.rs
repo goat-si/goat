@@ -151,6 +151,22 @@ pub(super) fn box_handle_merge_back_inner<'a>(
     {
         return Box::pin(forward_thread_command(host, frame, restrict_workspace));
     }
+    // The thread's machine moves it and keeps the move's own record: never a cached reply, and
+    // never under the command lock (it waits on another machine).
+    if matches!(frame, Command::OffloadThread { .. }) {
+        if caller_run.is_none() && is_remote_control(host, &frame) {
+            return Box::pin(forward_thread_command(host, frame, restrict_workspace));
+        }
+        return Box::pin(async move {
+            match host.mcp_tools() {
+                Ok(tools) if caller_run.is_none() => tools.offload_thread(frame).await,
+                _ => Err(command_error(
+                    Reason::NotAllowed,
+                    "only a person moves a thread",
+                )),
+            }
+        });
+    }
     // An approval lets repository code run on the thread's machine: that machine checks the
     // sender's trust and keeps the receipt (peer-scoped), so a replay is never answered from this
     // host's cache after the owner narrowed its trust (ui_thread_control.worktree_scripts/1).

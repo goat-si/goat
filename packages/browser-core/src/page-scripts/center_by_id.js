@@ -24,7 +24,8 @@
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
     var el = typeof WeakRef === "function" && ref instanceof WeakRef ? ref.deref() : ref;
-    if (!el || !el.isConnected) {
+    // A removed same-origin frame keeps its elements connected to a document nobody sees.
+    if (!el || !el.isConnected || (el.ownerDocument && !el.ownerDocument.defaultView)) {
       reg.idToEl.delete(id);
       if (el) reg.elToId.delete(el);
       return null;
@@ -32,11 +33,29 @@
     return el;
   }
 
+  // Points are in the viewport of this session's top document; an element in a same-origin frame is
+  // moved out through every frame around it.
+  function toTopViewport(node, x, y) {
+    var win = node.ownerDocument.defaultView;
+    for (var depth = 0; win && win !== window && depth < 8; depth += 1) {
+      var host = win.frameElement;
+      if (!host || !host.offsetWidth || !host.offsetHeight) return null;
+      win = host.ownerDocument.defaultView;
+      if (!win) return null;
+      var box = host.getBoundingClientRect();
+      var style = win.getComputedStyle(host);
+      x = box.left + (host.clientLeft + (parseFloat(style.paddingLeft) || 0) + x) * (box.width / host.offsetWidth);
+      y = box.top + (host.clientTop + (parseFloat(style.paddingTop) || 0) + y) * (box.height / host.offsetHeight);
+    }
+    return win === window ? { x: Math.round(x), y: Math.round(y) } : null;
+  }
+
   var el = lookupId(backendNodeId);
   if (!el) return null;
   if (el.nodeType === 3) {
-    if (typeof document.createRange !== "function") return null;
-    var range = document.createRange();
+    var doc = el.ownerDocument;
+    if (typeof doc.createRange !== "function") return null;
+    var range = doc.createRange();
     range.selectNodeContents(el);
     var preTextRect = range.getBoundingClientRect();
     if (preTextRect.width === 0 && preTextRect.height === 0) return null;
@@ -45,7 +64,7 @@
     }
     var textRect = range.getBoundingClientRect();
     if (textRect.width === 0 && textRect.height === 0) return { hiddenAfterScroll: true };
-    return { x: Math.round(textRect.left + textRect.width / 2), y: Math.round(textRect.top + textRect.height / 2) };
+    return toTopViewport(el, textRect.left + textRect.width / 2, textRect.top + textRect.height / 2);
   }
   if (el.nodeType !== 1 || typeof el.getBoundingClientRect !== "function") return null;
   var preRect = el.getBoundingClientRect();
@@ -55,5 +74,5 @@
   }
   var rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return { hiddenAfterScroll: true };
-  return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+  return toTopViewport(el, rect.left + rect.width / 2, rect.top + rect.height / 2);
 })

@@ -47,6 +47,8 @@ export interface MainQuitContext {
   readonly localPreview: () => { revokeAll(): void };
   readonly previewManager: () => { destroy(): Promise<void> };
   readonly desktopRuntime?: () => { dispose(): void } | undefined;
+  /** #7090: notifies the agent-tab host when quit begins or is cancelled so it fails fast without spawning hidden windows. */
+  readonly onQuittingChange?: (quitting: boolean) => void;
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -64,7 +66,11 @@ export function createMainQuit(ctx: MainQuitContext): {
     (activeTrace ??= createQuitTrace({ trigger, log: ctx.log }));
   const tccOf = (e: Electron.Event): MacTccQuitClassification =>
     ctx.classifyMacTccQuit?.(e) ?? { isTccQuit: false, source: "none" };
-  const reset = () => { quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false; activeTrace = null; };
+  const reset = () => {
+    quitting = awaitingConfirm = fromSignal = fromTcc = skipInstall = false;
+    activeTrace = null;
+    ctx.onQuittingChange?.(false);
+  };
   const showBox = (opts: Electron.MessageBoxOptions) => {
     const win = ctx.mainWindow();
     return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
@@ -109,6 +115,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   }
 
   function finishWillQuit(event: Electron.Event): void {
+    ctx.onQuittingChange?.(true);
     const tcc = tccOf(event);
     if (tcc.isTccQuit) { fromTcc = true; skipInstall = true; }
     const trace = ensureTrace(fromTcc ? "restart" : "user");
@@ -171,6 +178,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       }
       if (quitting || (ctx.supervisor.state.phase === "stopping" && !updating && !fromTcc)) return;
       quitting = true;
+      ctx.onQuittingChange?.(true);
       const myGen = ++gen;
       const ask = !fromSignal && !fromTcc && !updating;
       fromSignal = false;

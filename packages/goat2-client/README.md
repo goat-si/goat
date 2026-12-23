@@ -1,7 +1,7 @@
 # @goat2/client
 
-Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and the phone
-(`packages/client-runtime`, used by `apps/mobile`). Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
+Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and
+`packages/client-runtime`. Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
 runtime zone (`runtime/`) also on `@goat2/contracts` (see Zones below): no DOM, Electron, React or React Native. Each
 client plugs its own socket into the ports in `src/ports.ts`.
 
@@ -72,11 +72,11 @@ Slice 8 (devlog `docs/design/devlog/2026-12-08-goat2-client-s8-ws-core.md`):
 Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile-parity-gate.md`):
 
 - Live visual fences (`src/liveVisualFence.ts`): `parseLiveVisualFenceMeta`, the one reader of a `live-html` fence's
-  info string (wide, compact, quoted or bare title) for the web's ChatMarkdown and the phone's Markdown splitter.
+  info string (wide, compact, quoted or bare title) for the web's ChatMarkdown.
 - Core parity scenarios (`@goat2/client/testing/coreParity`, `src/testing/coreParityScenario.ts`): send, stream and
   settle; needs-you open, answer and badge clear; reconnect replay without repeats; artifact capabilities and live
-  visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts` and
-  `apps/mobile/src/lib/coreParity.test.ts` run them through each surface's own folds in the fast PR gate.
+  visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts`
+  run them through each surface's own folds in the fast PR gate.
 
 Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-client-runtime-zone.md`):
 

@@ -62,8 +62,7 @@ test("only production sources of the app are audited", () => {
   assert.equal(isCompiledReactSource("apps/web/src/a/B.browser.test.tsx"), false);
   assert.equal(isCompiledReactSource("apps/web/src/test/setup.ts"), false);
   assert.equal(isCompiledReactSource("apps/web/src/env.d.ts"), false);
-  assert.equal(isCompiledReactSource("apps/mobile/src/a.tsx"), false);
-  assert.equal(isCompiledReactSource("apps/mobile/src/a.tsx", "apps/mobile/src"), true);
+  assert.equal(isCompiledReactSource("apps/desktop/src/a.tsx"), false);
 });
 
 function guard(source: string, allowlist: Record<string, string>) {

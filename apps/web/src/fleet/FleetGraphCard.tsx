@@ -18,21 +18,11 @@ import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
-
-const FONT = '"SF Pro", system-ui, sans-serif';
+import { fleetText as text } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
-
-const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
-  boxSizing: "border-box",
-  color,
-  fontFamily: FONT,
-  fontSize: size,
-  lineHeight: `${line}px`,
-  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
-});
 
 const LEGEND_DOT: CSSProperties = { borderRadius: 4, boxSizing: "border-box", flexShrink: 0, height: 8, width: 8 };
 

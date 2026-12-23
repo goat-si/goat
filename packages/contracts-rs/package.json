@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": { "types": "./src/index.ts", "import": "./src/index.ts" },
+    "./test-fixtures": { "types": "./test/fixtures.gen.ts", "import": "./test/fixtures.gen.ts" },
     "./client-ws-dict": { "types": "./src/clientWsDict.ts", "import": "./src/clientWsDict.ts" },
     "./schema/*": "./schema/*"
   },

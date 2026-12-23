@@ -11,7 +11,6 @@ import {
   remainingAutoHideMs,
   requestProtectedReveal,
   sanitizeAccessibleSecretLabel,
-  shouldConcealFromAssistiveTree,
 } from "./protectedSecret.ts";
 
 describe("protectedSecret state machine (@goat2/client)", () => {
@@ -74,15 +73,11 @@ describe("protectedSecret state machine (@goat2/client)", () => {
     expect(isProtectedActionArmed(blurred, t0 + 10_500)).toBe(true);
   });
 
-  it("masks accessibility labels against accidental secret leakage and computes assistive concealment", () => {
+  it("masks accessibility labels against accidental secret leakage", () => {
     expect(sanitizeAccessibleSecretLabel("API key", "Secret value", "sk-live-secret-999")).toBe("API key");
     expect(
       sanitizeAccessibleSecretLabel("Code: sk-live-secret-999", "Verification code", "sk-live-secret-999"),
     ).toBe("Verification code");
     expect(sanitizeAccessibleSecretLabel("   ", "Hidden secret")).toBe("Hidden secret");
-
-    expect(shouldConcealFromAssistiveTree(false, true)).toBe(true);
-    expect(shouldConcealFromAssistiveTree(true, true)).toBe(true);
-    expect(shouldConcealFromAssistiveTree(false, false)).toBe(false);
   });
 });

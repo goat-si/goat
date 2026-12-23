@@ -153,6 +153,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
     schema_file::<FleetMachine>(&mut files, "FleetMachine");
     schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<HostAgentLoad>(&mut files, "HostAgentLoad");
+    schema_file::<HostOffloadDecision>(&mut files, "HostOffloadDecision");
+    schema_file::<HostOffloadRecommendation>(&mut files, "HostOffloadRecommendation");
+    schema_file::<ThreadOffloadPhase>(&mut files, "ThreadOffloadPhase");
+    schema_file::<ThreadOffloadResult>(&mut files, "ThreadOffloadResult");
     schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");

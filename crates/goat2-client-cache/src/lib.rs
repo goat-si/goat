@@ -26,6 +26,7 @@ pub mod kv;
 mod kv_store;
 pub mod legacy_import;
 mod model;
+mod saved_page;
 pub mod shell_cards;
 mod shell_store;
 pub mod sibling_store;
@@ -33,6 +34,8 @@ mod stats;
 mod store;
 mod writer;
 
+#[cfg(test)]
+mod saved_page_tests;
 #[cfg(test)]
 mod tests;
 
@@ -44,13 +47,15 @@ pub use model::{
     CacheWrite, CardQueryCursor, CardQueryFilter, ConsistencyViolation, Delta, KvEntry,
     LauncherCardSummary, MAX_DELTAS_PER_APPEND, MAX_KV_KEY_BYTES, MAX_KV_LIST_LIMIT,
     MAX_KV_VALUE_BYTES, MAX_OPS_PER_BATCH, MAX_PAYLOAD_BYTES_PER_WRITE, MAX_SHELL_CARDS_PAGE,
-    MAX_SHELL_CARDS_PER_WRITE, MachineCardSummary, PRIORITY_FLAG_ACTIVE_OVERRIDE,
+    MAX_SHELL_CARDS_PER_WRITE, MAX_THREAD_BASELINE_ORDINARY_SCOPES,
+    MAX_THREAD_BASELINE_TOTAL_BYTES, MachineCardSummary, PRIORITY_FLAG_ACTIVE_OVERRIDE,
     PRIORITY_FLAG_NEEDS_YOU, PRIORITY_FLAG_PINNED, PRIORITY_FLAG_PROVIDER_WAIT,
     PRIORITY_FLAG_REMOTE_DELEGATED, PRIORITY_FLAG_RUNNING, PRIORITY_FLAG_UNREAD,
     PRIORITY_FLAG_WOKE, PRIORITY_RESCUE_MASK, ProjectRootSummary, ReadClass, ScopeSnapshot,
     ShellCardKey, ShellCardRecord, ShellCardsPage, ShellSummary, Stamped, WriteClass, WriteReceipt,
     card_child_sort_rank, card_is_priority, effective_priority_flags,
 };
+pub use saved_page::{MAX_THREAD_PAGE_BYTES, SavedPage, SavedPageMeta};
 pub use sibling_store::{
     CONVERSATION_SCHEMA_VERSION, MAX_SIBLING_SCHEMA_VERSION, SHELL_STORE_FILENAME, SchemaHook,
     SiblingStoreLayout, configure_sibling_wal_connection, ensure_sibling_schema,

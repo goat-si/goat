@@ -24,7 +24,7 @@ import {
   type TerminalOutputCursor,
   type TerminalOutputUpdate,
   type TerminalSessionState,
-} from "@goat2/client-runtime/state/terminal-session";
+} from "@goat2/client/runtime/state/terminalSession";
 import {
   ExternalLinkIcon,
   PlusIcon as Plus,

@@ -3,6 +3,8 @@
 > **Status:** **2026-12-18 Recessed Precision Canon** — Owner-locked specification shipped on `goat2` (`#6234`, `#6249`, `#6260`, `#6277`, and Wave 3C offscreen orb pause gate). Supersedes the 2026-11-29 `FACE FINAL` static-head / flat-fill rule.
 > **Applies to:** `packages/goat2-client/src/shared/{botFaceHead.ts,botFaceMotion.ts}`, `packages/client-runtime/src/goatBot/{face.ts,faceHead.ts,faceMotion.ts}`, `packages/bot-face/src/shapes.ts`, `apps/web/src/components/goatBot/GoatBotFace.tsx`, `apps/web/src/face/`, `apps/mobile/src/features/goat-bot/GoatBotFace.tsx`, `apps/web/src/voice/{LiveVoiceOrbCanvas.tsx,liveVoiceOrb.css,orbMotion.ts,liveVoiceStateMachine.ts}`, and `apps/mobile/src/features/voice-input/LivePresenceOrb.tsx`.
 
+> `apps/mobile/` paths below refer to the archived React Native app (tag `archive-rn-mobile-legacy-20261223`).
+
 ---
 
 ## 1. Unified Seamless Obsidian 3D GOAT Bot
@@ -10,7 +12,7 @@
 ### 1.1 Identity & 2D Boundary (Owner Locked)
 
 - **Zero Medallion Backing:** Never draw a circle, plate, ring, or medallion behind any bot face anywhere inside the app.
-- **2D Brand Assets Stay 2D:** The macOS/desktop App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`apps/mobile/assets/widget/GoatMark.svg`, `packages/shared/src/goatMark.ts`) remain strictly **2D** — do not 3D-fy them.
+- **2D Brand Assets Stay 2D:** The macOS/desktop App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`packages/shared/src/goatMark.ts`) remain strictly **2D** — do not 3D-fy them.
 - **Member Bots:** Each member bot draws its own silhouette from `@goat2/bot-face` (`packages/bot-face/src/shapes.ts`, 16 shapes, 11 colours) in the shared `2 2 20 20` viewBox with white eyes at the shape's eye centres, no horns/tuft/snout, and no backing plate.
 
 ### 1.2 Seamless Contour & Matte Velvet Material (`FE-GRADIENT-02` Avatar Exemption)

@@ -5,7 +5,6 @@ import { useState } from "react";
 import { webT, useWebT, getWebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import type {
-  MergeCapabilities,
   PullRequestCheck,
   PullRequestCheckStatus,
   PullRequestChecksState,
@@ -39,16 +38,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { cn } from "../lib/utils";
 
 export type PullRequestMergeMethod = "merge" | "squash" | "rebase" | "fast-forward";
-
-export function allowedMergeMethods(capabilities?: MergeCapabilities): PullRequestMergeMethod[] {
-  if (!capabilities) return ["squash", "merge", "rebase"];
-  const methods: PullRequestMergeMethod[] = [];
-  if (capabilities.squash) methods.push("squash");
-  if (capabilities.merge) methods.push("merge");
-  if (capabilities.rebase) methods.push("rebase");
-  if (capabilities["fast-forward"]) methods.push("fast-forward");
-  return methods;
-}
 
 export function resolvePrStatePresentation(input: {
   readonly state: PullRequestState;

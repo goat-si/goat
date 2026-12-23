@@ -7,15 +7,3 @@ export interface BotNameRowDismissals {
   dismiss(environmentId: EnvironmentId, botId: string): void;
   subscribe(listener: () => void): () => void;
 }
-
-const MAX_KEPT = 200;
-
-// Stored lists hold these keys, so the format must not change.
-export const nameRowDismissalKey = (environmentId: EnvironmentId, botId: string) =>
-  JSON.stringify([environmentId, botId]);
-
-/** Adds keys as the newest, once each, and keeps the newest 200. */
-export function withNewestDismissal(list: ReadonlyArray<string>, keys: ReadonlyArray<string>) {
-  const added = new Set(keys);
-  return [...list.filter((key) => !added.has(key)), ...keys].slice(-MAX_KEPT);
-}

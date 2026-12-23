@@ -13,9 +13,20 @@ pub(super) async fn fleet(
     policy: Arc<push::PushPolicy>,
 ) {
     let mut last = None;
+    let policy_for_moves = goat2_host_service::offload_fleet::policy();
     loop {
         rx.borrow_and_update();
-        match host.fleet() {
+        let fleet = host.fleet().map(|fleet| {
+            fleet.map(|mut snapshot| {
+                goat2_host_service::offload_fleet::attach_plans(
+                    &mut snapshot,
+                    |node| host.offload_target_facts(node),
+                    &policy_for_moves,
+                );
+                snapshot
+            })
+        });
+        match fleet {
             Some(Ok(snapshot)) if last.as_ref() != Some(&snapshot) => {
                 send(
                     &tx,

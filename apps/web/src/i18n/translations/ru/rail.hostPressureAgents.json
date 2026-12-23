@@ -1,0 +1,17 @@
+{
+  "rail.hostPressureAgents.actionFailed": "Не получилось. Попробуйте ещё раз.",
+  "rail.hostPressureAgents.agentMetrics": "ЦП {cpu}% · {memory}",
+  "rail.hostPressureAgents.forceStop": "Остановить принудительно",
+  "rail.hostPressureAgents.heaviestAgentsTitle": "Самые ресурсоёмкие агенты",
+  "rail.hostPressureAgents.keepHere": "Оставить здесь",
+  "rail.hostPressureAgents.moveHint": "Остановит агента здесь и продолжит в новой ветке на {name}.",
+  "rail.hostPressureAgents.moveToHost": "Перенести на {name}",
+  "rail.hostPressureAgents.movedToHost": "{title}: работа продолжается на {name}",
+  "rail.hostPressureAgents.moving": "Переносится…",
+  "rail.hostPressureAgents.noIdleHost": "Сейчас ни на одной другой машине нет места для агента.",
+  "rail.hostPressureAgents.notMoved": "{title}: перенести не удалось",
+  "rail.hostPressureAgents.stop": "Остановить",
+  "rail.hostPressureAgents.stopping": "Останавливается…",
+  "rail.hostPressureAgents.tryAgain": "Попробовать ещё раз",
+  "rail.hostPressureAgents.unconfirmed": "{title}, возможно, выполняется на {name}"
+}

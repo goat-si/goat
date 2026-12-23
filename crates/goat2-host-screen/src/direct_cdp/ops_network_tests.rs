@@ -250,6 +250,7 @@ async fn an_attached_tab_is_asked_for_its_network_events_before_it_is_read() {
         external_tab_id: Some(7),
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + std::time::Duration::from_secs(20),
+        frame: None,
     };
     ensure_recording(&handle, RECORD_BUDGET).await.unwrap();
     let (target, method, params) = transport.recorded().pop().unwrap();
@@ -332,6 +333,7 @@ async fn only_a_new_document_ends_the_open_requests_of_an_attached_tab() {
         external_tab_id: Some(7),
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(20),
+        frame: None,
     };
     crate::direct_cdp::ops_routes::prepare_attached(&handle, "navigate").await;
     let asked = || {
