@@ -168,6 +168,10 @@ internal object OutboxAttachmentUploadHelper {
                 }
             }
         }
+        // A file is bound to the thread it goes up with, so one for another bot goes up without a thread (GoatBotTriggerEngine.kt).
+        val records = baseParams.optJSONArray("contextRecords")
+        val isRouted = records != null && (0 until records.length()).any { records.optJSONObject(it)?.optString("kind") == "bot" }
+        val uploadThreadId = if (isRouted) "" else rawThreadId
         for (att in pendingList) {
             if (!isSocketStillAttached()) {
                 return CoreValueResult.Failure("Host disconnected during attachment upload.", isUnavailable = true)
@@ -177,7 +181,7 @@ internal object OutboxAttachmentUploadHelper {
             val wire = try {
                 factory(socketId).upload(
                     environmentId = transportEnvId,
-                    threadId = rawThreadId,
+                    threadId = uploadThreadId,
                     attachment = effectiveAtt,
                     remoteMachine = remoteMachine,
                 )

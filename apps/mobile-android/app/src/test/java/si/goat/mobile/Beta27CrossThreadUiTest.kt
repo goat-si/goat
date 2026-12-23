@@ -11,6 +11,11 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.json.JSONArray
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.OutboxAttachmentUploadHelper
+import si.goat.mobile.core.media.LiveAttachmentUpload
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -249,6 +254,26 @@ class Beta27CrossThreadUiTest {
         assertTrue(GoatBotSendContextBridge.isRouted("env-hub", "env-hub::thr_goat"))
         GoatBotSendContextBridge.stage("env-hub", "thr_goat", JSONArray().put(JSONObject().put("kind", "thread")))
         assertFalse(GoatBotSendContextBridge.isRouted("env-hub", "thr_goat"))
+    }
+
+    @Test
+    fun aFileKeptForAnotherBotGoesUpWithoutThisChatsThread() = runTest(dispatcher) {
+        val threads = mutableListOf<String>()
+        val uploader = LiveAttachmentUpload(
+            openContent = { "note".byteInputStream() },
+            sign = { _, thread, _ -> threads += thread; error("Only the thread matters here") },
+            upload = { _, _, _, _ -> error("not reached") },
+        )
+        val file = ComposerAttachment("f", "note.txt", AttachmentKind.FILE, "4 B", mimeType = "text/plain", sizeBytes = 4L, uriString = "content://docs/note")
+        val kept = (OutboxAttachmentUploadHelper.encodeOfflineAttachments(listOf(file)) as CoreValueResult.Success).value.pendingLocal
+        for (records in listOf(buildBotSendContextRecords(ops, "Look"), JSONArray())) {
+            val params = JSONObject().put("threadId", "thr_goat").put("text", "Look").put("contextRecords", records)
+            OutboxAttachmentUploadHelper.prepareParamsForDispatch(
+                JSONObject().put("params", params).put(OutboxAttachmentUploadHelper.KEY_PENDING_ATTACHMENTS, kept), params,
+                "env-hub", "env-hub", "thr_goat", "s", { true }, { uploader }, null,
+            )
+        }
+        assertEquals(listOf("", "thr_goat"), threads)
     }
 
     // ---- "@" in a thread ----
