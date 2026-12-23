@@ -8,8 +8,10 @@ lane L2 and is unchanged.
 
 ## What changed
 
-- **Privacy manifest.** `Resources/PrivacyInfo.xcprivacy` declares no tracking, three API categories with four reasons, and the five
-  data types of the account. GOAT2Native and GOAT2ProductionCutover copy it to the root of the app.
+- **Privacy manifest.** `Resources/PrivacyInfo.xcprivacy` declares no tracking, four API categories with five reasons, and the five
+  data types of the account. GOAT2Native and GOAT2ProductionCutover copy it to the root of the app. The brief had three
+  categories. Disk space (E174.1) was added after review, because the SQLite in the Rust core calls statfs, fstatfs and fstatvfs.
+  E174.1 is the closest reason that Apple offers: SQLite mostly asks for the type of the file system, not for free space.
 - **Beta link.** The About page has no "Check beta builds" row. Only the production app ever showed it, so the row and its link
   code are gone instead of hidden.
 - **Legal links.** Legal, privacy, terms and security open on trygoat.ai. The old addresses are no longer allowed in the page.
@@ -18,7 +20,8 @@ lane L2 and is unchanged.
 - **Sign in with Apple.** Both buttons are drawn by the same code. Apple is first, so the text about the browser stays under Google.
   The title is "Sign in". It and "Delete account" use keys that the catalog already has in nine languages.
 - **Name.** The display name and bundle name of the two shipping apps are GOAT2, and so are the permission texts and the About title.
-  The Dev apps keep their names. The microphone text also names live voice calls, and speech recognition has a text.
+  The Dev apps keep their display names. All apps share one Info.plist, so the bundle name of a Dev app is now its display name.
+  The microphone text also names live voice calls, and speech recognition has a text.
 - **Bonjour.** `NSBonjourServices` is gone. Nothing in the app, its extensions or `goat2-client-core` browses for services.
 
 ## Verification
@@ -44,7 +47,19 @@ NOT RUN: simulator, real phone, archive, App Store Connect validation, the priva
 - The page trygoat.ai/account/delete/ tells people to delete the account in the app on a computer, or on a phone connected to one, and
   otherwise to write an email. Someone who only has the phone can therefore not finish the deletion there. Guideline 5.1.1(v)
   expects that they can start it themselves, so review may still object. It needs a web form or a call from the phone.
+- The same page says that the record keeps the email address, display name and sign-in identifier with no automatic expiry. Apple
+  expects the account and its personal data to be deleted, so the service needs a change too.
+- The legal page in the app runs no JavaScript, and Cloudflare hides email addresses on trygoat.ai behind JavaScript. The page
+  therefore shows "[email protected]" instead of the contact address. The browser button in its header opens
+  the page with the address. Turning off email protection for the legal pages fixes it.
 - The privacy policy also names push tokens, activity titles and usage events. The manifest has the five types of the brief. The
   privacy answers in App Store Connect should be checked against the policy.
 - Widget, share, watch and notification extensions still say "GOAT 2" and have no manifest. The shipping apps do not embed them.
   Other texts in the app and in the catalog also still say "GOAT 2".
+
+## Independent review
+
+Round 1 on `c5d3436248` by claude-opus-5-6 at high effort: FAIL, 1 P1, 2 P2, 2 P3. The P1 is the disk space category, confirmed in a
+debug build of the core library on this Mac and fixed with a test that failed first. The P2 findings are about the website and the
+service and are listed above. The P3 findings were wording and are fixed. The strict build, the
+full test run, the ratchets and check-discipline ran again after the fixes with the same results. The device builds did not.

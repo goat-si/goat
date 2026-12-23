@@ -17,7 +17,8 @@ struct Build29StoreComplianceTests {
 
     // MARK: - Privacy manifest
 
-    @Test func privacyManifestDeclaresEveryRequiredReasonAPI() throws {
+    /// Disk space is the SQLite of the Rust core, which calls statfs, fstatfs and fstatvfs. The rest is Swift code.
+    @Test func privacyManifestDeclaresTheKnownRequiredReasonAPIs() throws {
         let manifest = try plist("Resources/PrivacyInfo.xcprivacy")
         #expect(manifest["NSPrivacyTracking"] as? Bool == false)
         #expect((manifest["NSPrivacyTrackingDomains"] as? [String])?.isEmpty == true)
@@ -27,11 +28,12 @@ struct Build29StoreComplianceTests {
             let category = try #require(entry["NSPrivacyAccessedAPIType"] as? String)
             reasons[category] = try #require(entry["NSPrivacyAccessedAPITypeReasons"] as? [String])
         }
-        #expect(entries.count == 3)
+        #expect(entries.count == 4)
         #expect(reasons == [
             "NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1", "1C8F.1"],
             "NSPrivacyAccessedAPICategoryFileTimestamp": ["C617.1"],
             "NSPrivacyAccessedAPICategorySystemBootTime": ["35F9.1"],
+            "NSPrivacyAccessedAPICategoryDiskSpace": ["E174.1"],
         ])
     }
 
