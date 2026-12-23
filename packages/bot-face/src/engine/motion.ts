@@ -1,3 +1,9 @@
+// Parity-Pair: crates/goat2-bot-face/src/motion.rs
+// Parity-Pair: crates/goat2-bot-face/src/lids.rs
+// Parity-Pair: crates/goat2-bot-face/src/moves.rs
+// Parity-Pair: crates/goat2-bot-face/src/plans.rs
+// Parity-Pair: crates/goat2-bot-face/src/pose.rs
+// Parity-Pair: crates/goat2-bot-face/src/springs.rs
 // What a face does over time: which move comes next, the springs that carry it, and when it rests. The clock counts
 // whole steps, so the same calls give the same pose at any frame rate.
 import { clamp, finite, hashSeed, item, nearest, Random, Spring, trackAt, wrapDegrees } from "./math.ts";

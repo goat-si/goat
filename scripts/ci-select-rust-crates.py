@@ -73,6 +73,9 @@ PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_RELAY, PEN_CLI = (
 )
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
+    # goat2-bot-face embeds the rig and replays the golden files, and the phone library carries both.
+    ("packages/bot-face/rig/", ("goat2-bot-face", "goat2-client-ffi")),
+    ("packages/bot-face/fixtures/", ("goat2-bot-face", "goat2-client-ffi")),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),
