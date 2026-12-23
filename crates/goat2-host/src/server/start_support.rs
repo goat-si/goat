@@ -80,8 +80,7 @@ pub(crate) fn code_cell_scripts_router(
         .with_state(ScriptState { host, http_guard })
 }
 
-/// Driver kind (v1 ProviderDriverKind slug) -> factory; each gets a default instance named after
-/// it. The fake engine stands in for Codex alone.
+/// v1 ProviderDriverKind slug -> factory, each with a default instance of that name. Fake: Codex only.
 pub(super) fn built_in_factories(
     cfg: &HostConfig,
     data_dir: &std::path::Path,
