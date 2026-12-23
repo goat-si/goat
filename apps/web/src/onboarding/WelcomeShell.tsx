@@ -4,6 +4,7 @@ import { XIcon } from "../solarEntry.ts";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getReducedMotion } from "../hooks/useAppearancePrefs.ts";
+import { useDeadlinePassed } from "../hooks/useDeadline.ts";
 import { WelcomeFace } from "./welcomeFace.ts";
 import "./onboarding.css";
 
@@ -11,6 +12,8 @@ import "./onboarding.css";
 // Add a machine dialog, a picker) sits above it and keeps its focus; one already on the page belongs to the background.
 const FOCUS_LAYER = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
 
+/** The first moment of the greeting, asleep. */
+const ASLEEP_MS = 800;
 /** The happy face of the last step, as long as after any finished run. */
 const FINISHED_MS = 4000;
 
@@ -24,20 +27,18 @@ export function WelcomeShell({ children, stage, machineName, onClose, saving = f
   const t = useWebT();
   const dialog = useRef<HTMLDivElement>(null);
   const previousFocus = useRef(document.activeElement as HTMLElement | null);
-  const [waking, setWaking] = useState(() => stage === 0 && !getReducedMotion() && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  const [celebrated, setCelebrated] = useState(false);
+  const [wakeAt] = useState(() => (stage === 0 && !getReducedMotion() && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? Date.now() + ASLEEP_MS : null));
+  const waking = !useDeadlinePassed(wakeAt) && wakeAt !== null;
+  const [happyUntil, setHappyUntil] = useState<number | null>(null);
+  const celebrated = useDeadlinePassed(happyUntil);
+  if (stage === 4 && happyUntil === null) setHappyUntil(Date.now() + FINISHED_MS);
+  // The person went back before it was over: the last step starts it again.
+  if (stage !== 4 && happyUntil !== null && !celebrated) setHappyUntil(null);
   const [guide] = useState(() => new WelcomeFace());
-  const pause = waking ? 800 : stage === 4 && !celebrated ? FINISHED_MS : null;
   // oxlint-disable-next-line goat/react-effect-budget -- Tell the guide face, which draws outside React, what the flow does.
   useEffect(() => {
     guide.update(dialog.current, { stage, awake: !waking, failed, machines, agents });
   }, [guide, stage, waking, failed, machines, agents]);
-  // oxlint-disable-next-line goat/react-effect-budget -- Clear the browser timer that wakes the face or ends its happy face. News about agents or machines does not restart it.
-  useEffect(() => {
-    if (pause === null) return;
-    const timer = window.setTimeout(() => (waking ? setWaking(false) : setCelebrated(true)), pause);
-    return () => window.clearTimeout(timer);
-  }, [waking, pause]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep DOM focus inside the modal while it is open (a step change removes the focused control, issue 5616) and restore it when the modal closes.
   useEffect(() => {
     const node = dialog.current;
