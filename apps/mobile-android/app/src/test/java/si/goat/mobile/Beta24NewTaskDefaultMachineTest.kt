@@ -175,7 +175,11 @@ class Beta24NewTaskDefaultMachineTest {
         .put(provider("claude", "opus", "shared"))
 
     private fun provider(id: String, vararg models: String) = JSONObject().put("instanceId", id).put("driver", id)
-        .put("models", JSONArray(models.map { JSONObject().put("slug", it).put("name", it) }))
+        .put("models", JSONArray(models.map { JSONObject().put("slug", it).put("name", it).put("capabilities", JSONObject().put("optionDescriptors", JSONArray().put(effort(id)))) }))
+
+    /** Every host model describes its effort (the goat2-engine-claude and goat2-engine-codex catalogs). One it does not describe is not sent. */
+    private fun effort(provider: String) = JSONObject().put("id", if (provider == "claude") "effort" else "reasoningEffort").put("type", "select").put("label", "Reasoning")
+        .put("options", JSONArray(listOf("medium", "high").map { JSONObject().put("id", it).put("label", it.replaceFirstChar(Char::uppercase)) }))
 
     private val studioOptions get() = JSONObject().put(
         "machineNewThreadOptions",

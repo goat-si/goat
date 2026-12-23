@@ -40,13 +40,27 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.composer.ComposerInlineTokens
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 private val TITLE_WHITESPACE = Regex("""\s+""")
+private val TITLE_LINK = Regex("""(?<!!)\[([^\[\]\n]{1,512})]\([^()\s]{1,2048}\)""")
+
+/** The draft as the composer shows it: a mention or a file by its label, without the link behind it. */
+private fun withoutLinks(text: String): String {
+    if ("](" !in text) return text
+    val code = ComposerInlineTokens.codeRanges(text)
+    return TITLE_LINK.replace(text) { link ->
+        if (code.any { (from, to) -> link.range.first < to && link.range.last >= from }) return@replace link.value
+        val target = link.value.substring(link.groups[1]!!.range.last - link.range.first + 3, link.value.length - 1)
+        ComposerMentionLinks.labelFor(link.groupValues[1], target)
+    }
+}
 
 /** RN deriveUnsentThreadTitle (lib/projectThreadStartTurn.ts:91-108, threadTitle.ts normalizeTitleSeed). */
 fun newTaskPendingDraftTitle(state: NewTaskDraftState): String {
-    val text = state.text.trim().replace(TITLE_WHITESPACE, " ")
+    val text = withoutLinks(state.text).trim().replace(TITLE_WHITESPACE, " ")
     if (text.isEmpty() && state.attachments.isNotEmpty()) {
         val count = state.attachments.size
         return if (count == 1) "1 attachment" else "$count attachments"

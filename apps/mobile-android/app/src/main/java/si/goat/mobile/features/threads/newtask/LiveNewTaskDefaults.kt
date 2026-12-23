@@ -18,6 +18,7 @@ import si.goat.mobile.features.bots.LiveGoatBotModelSelection
 import si.goat.mobile.features.settings.AttachedLiveSettings
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.usage.ModelSwitchOptionsSanitizer
 
 /**
  * The defaults a new task starts with, read from what each computer already sends: the project's workspace and model
@@ -117,7 +118,10 @@ internal class LiveNewTaskDefaults(private val runtime: LiveGoatCoreClientRuntim
         val offered = models.firstOrNull { it.id == named.modelId && it.providerInstanceId == named.instanceId } ?: return null
         val descriptors = runtime.frames.usageAndCatalog.descriptorsFor(environmentId, named.instanceId, named.modelId)
         val effort = LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors)?.reasoningEffort.orEmpty()
-        return ComposerSelection(modelId = offered.id, modelLabel = offered.label, effort = effort, providerInstanceId = offered.providerInstanceId)
+        val options = ModelSwitchOptionsSanitizer.extractAllOptionSelections(JSONObject(raw).optJSONArray("options"))
+        return ComposerSelection(
+            modelId = offered.id, modelLabel = offered.label, effort = effort, providerInstanceId = offered.providerInstanceId, optionSelections = options,
+        )
     }
 
     private companion object {

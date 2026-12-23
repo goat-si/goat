@@ -2,17 +2,12 @@ package si.goat.mobile.features.threads.newtask
 
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.ui.platform.LocalContext
-import java.util.UUID
 import si.goat.mobile.core.models.NewTaskCatalog
 import si.goat.mobile.core.models.NewTaskEnvironment
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
 import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandEffect
-import si.goat.mobile.features.threads.AttachmentKind
-import si.goat.mobile.features.threads.attach.formatComposerAttachmentSize
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -86,6 +81,7 @@ import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.detail.WorktreePreparingHeader
+import si.goat.mobile.features.threads.detail.modelBlockText
 
 /**
  * RN `Thread` with draft params (NewTaskDraftRouteScreen.tsx, NewTaskDraftScreen.tsx): the new-thread draft the
@@ -210,12 +206,12 @@ fun NewTaskDraftScreen(
     }
     val context = LocalContext.current
     val pasteImages: (List<Uri>) -> Unit = { uris ->
-        val images = pastedImageAttachments(context, uris)
-        val overflow = controller.addAttachments(requestId, images)
-        alert = when {
-            images.size < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.")
-            overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
-            else -> alert
+        controller.addPastedImages(requestId, read = { pastedImageAttachments(context, uris) }) { images, overflow ->
+            alert = when {
+                images < uris.size -> NewTaskAlert("Could not paste image", "Images can be PNG, JPEG, GIF, WebP, HEIC, AVIF, BMP, TIFF or SVG, up to 10 MB.")
+                overflow > 0 -> NewTaskAlert("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
+                else -> alert
+            }
         }
     }
     // RN usePreventRemove while the first message is being saved.
@@ -373,7 +369,8 @@ fun NewTaskDraftScreen(
         }
         // RN disables Send while a guard blocks the start and says why (review finding 8, pass 6 N7-201).
         val sendGate = newTaskSendGate(state, project, catalog)
-        sendGate.reason?.let { reason ->
+        val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
+        sendBlockedReason?.let { reason ->
             Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
@@ -416,7 +413,7 @@ fun NewTaskDraftScreen(
             submitting = state.submitting,
             connected = connected,
             canSend = canSend,
-            sendBlockedReason = sendGate.reason,
+            sendBlockedReason = sendBlockedReason,
             selection = activeSelection,
             model = si.goat.mobile.features.threads.ComposerModelOption.resolve(
                 models = availableModels,
@@ -650,36 +647,3 @@ internal fun cyclableEnvironments(catalog: NewTaskCatalog): List<NewTaskEnvironm
 /** RN nextEnvironmentId (hardwareKeyboardCommands.ts:98-105). */
 internal fun nextEnvironment(environments: List<NewTaskEnvironment>, currentId: String): NewTaskEnvironment? =
     if (environments.size < 2) null else environments[(environments.indexOfFirst { it.environmentId == currentId } + 1) % environments.size]
-
-private const val MAX_PASTED_IMAGE_BYTES = 10L * 1024L * 1024L
-
-private val PASTEABLE_IMAGE_TYPES = setOf(
-    "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif",
-    "image/svg+xml", "image/bmp", "image/x-ms-bmp", "image/tiff", "image/avif",
-)
-
-/** Pasted images as draft attachments; a type or size the host cannot take is left out. */
-internal fun pastedImageAttachments(context: Context, uris: List<Uri>): List<ComposerAttachment> = uris.mapNotNull { uri ->
-    val type = runCatching { context.contentResolver.getType(uri) }.getOrNull()?.lowercase()?.replace("image/jpg", "image/jpeg")
-    if (type !in PASTEABLE_IMAGE_TYPES) return@mapNotNull null
-    var name: String? = null
-    var size = 0L
-    runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { row ->
-            if (row.moveToFirst()) {
-                name = row.getString(0)
-                size = if (row.isNull(1)) 0L else row.getLong(1)
-            }
-        }
-    }
-    if (size > MAX_PASTED_IMAGE_BYTES) return@mapNotNull null
-    ComposerAttachment(
-        id = "paste-${UUID.randomUUID()}",
-        name = name?.takeIf { it.isNotBlank() } ?: "pasted-image.${type!!.substringAfter('/')}",
-        kind = AttachmentKind.IMAGE,
-        sizeLabel = if (size > 0L) formatComposerAttachmentSize(size) else "",
-        uriString = uri.toString(),
-        mimeType = type,
-        sizeBytes = size,
-    )
-}

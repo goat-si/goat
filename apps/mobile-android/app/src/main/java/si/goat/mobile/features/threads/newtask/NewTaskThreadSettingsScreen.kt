@@ -89,15 +89,16 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     Column(Modifier.fillMaxWidth().background(colors.card).navigationBarsPadding()) {
         PickerEffortStage(
             model = model,
-            draft = selection,
+            picker = picker.forDisplay(model),
             onOpenModels = { navigator.navigate(GoatRoute.NewTaskModelPicker) },
             onEffort = { apply(picker.chooseEffort(it, model)) },
-            onMode = { apply(picker.chooseMode(it)) },
+            onMode = { apply(picker.chooseSpeedMode(it)) },
             onRuntimeMode = { modeLabel ->
                 apply(picker.chooseRuntimeMode(modeLabel))
                 flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))
             },
             onTogglePersistent = { apply(picker.togglePersistent(model)) },
+            onTrait = { trait, value -> apply(picker.chooseTrait(trait, value)) },
         )
         RuntimeChoice(state.runtimeMode, enabled = !state.submitting) { mode ->
             flow.controller.setRuntimeMode(state.requestId, mode)
@@ -142,7 +143,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     Column(Modifier.fillMaxSize().background(colors.card).statusBarsPadding().navigationBarsPadding()) {
         PickerModelStage(
             models = state.availableModels,
-            picker = picker,
+            picker = picker.forDisplay(activeModel),
             onSelectTab = { picker = picker.selectTab(it) },
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
@@ -151,7 +152,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
                 navigator.goBack()
             },
             onEffort = { effort -> commitDraft(picker.chooseEffort(effort, activeModel)) },
-            onMode = { mode -> commitDraft(picker.chooseMode(mode)) },
+            onMode = { mode -> commitDraft(picker.chooseSpeedMode(mode)) },
             onRuntimeMode = { modeLabel ->
                 commitDraft(picker.chooseRuntimeMode(modeLabel))
                 flow.controller.setRuntimeMode(state.requestId, pickerRuntimeModeToNewTaskRuntimeMode(modeLabel))

@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
+import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
 
 /**
  * Canonical Rust `ComposerContextRecord` wire representations matching
@@ -240,7 +242,8 @@ object NewTaskContextWireCodec {
 
     /**
      * Consumes staged records for [requestKey], prunes any staged `App` or `Thread` record no
-     * longer referenced in [text], merges inline `goat-thread://` mentions, and encodes to wire JSONArray.
+     * longer referenced in [text], merges inline `goat-thread://` mentions and the `thread:` and `app:` links a thread's
+     * composer writes, which arrive here by pasting, and encodes to wire JSONArray.
      */
     fun resolveStartThreadContextRecords(requestKey: String, text: String): JSONArray {
         val staged = NewTaskContextRecordsBridge.take(requestKey)
@@ -255,6 +258,17 @@ object NewTaskContextWireCodec {
         }
         for (threadRec in inlineThreads) {
             if (seenThreadIds.add(threadRec.threadId)) merged += threadRec
+        }
+        val seenApps = merged.mapNotNullTo(HashSet()) { (it as? NewTaskContextWireRecord.App)?.appBundleId }
+        for (record in ComposerContextWireCodec.collectReferencedContextRecords(text)) {
+            when (record) {
+                is ComposerContextWireRecord.App ->
+                    if (seenApps.add(record.appBundleId)) merged += NewTaskContextWireRecord.App(record.mentionId, record.appBundleId, record.name)
+                is ComposerContextWireRecord.Thread -> if (seenThreadIds.add(record.threadId)) {
+                    merged += NewTaskContextWireRecord.Thread(record.mentionId, record.threadId, record.title, record.machine?.nodeId, record.machine?.name)
+                }
+                else -> Unit
+            }
         }
         return encodeContextRecordsJson(merged)
     }
