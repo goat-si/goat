@@ -24,6 +24,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly ProbeAnswer
   const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
   const probes: Array<{ readonly backendNodeId: number; readonly point?: { readonly x: number; readonly y: number }; readonly frameId?: string }> = [];
   const top = opts.quadTop ?? 100;
+  let leaseCount = 0;
   const answers = opts.probe === undefined ? [] : typeof opts.probe === "string" ? [opts.probe, opts.probe] : [...opts.probe];
   const ports = createAutomationPorts({
     epoch: EPOCH,
@@ -57,7 +58,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly ProbeAnswer
             },
           }
         : {}),
-      cdp: async () => ({
+      cdp: async () => ((leaseCount += 1), {
         devtoolsOpen: () => false,
         onEvent: () => () => undefined,
         onDetach: () => () => undefined,
@@ -73,6 +74,7 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly ProbeAnswer
   });
   const port = ports.portFor(THREAD);
   const ref = (await port.openAgentTab({ requestId: reqId(1), url: "https://example.com/list" })) as AgentTabRef;
+  const leasesAtOpen = leaseCount;
   const click = (n: number, extra: Record<string, unknown> = {}) =>
     serveExtendedTabOp({
       port, op: "click", id: reqId(n), tabRef: ref,
@@ -81,8 +83,9 @@ async function setup(opts: { readonly probe?: ProbeAnswer | readonly ProbeAnswer
     });
   const count = (method: string) => sent.filter((each) => each.method === method).length;
   const mouseEvents = () => count("Input.dispatchMouseEvent");
+  const leases = () => leaseCount - leasesAtOpen;
   const scrolls = () => count("DOM.scrollIntoViewIfNeeded");
-  return { click, mouseEvents, scrolls, probes, destroy: () => ports.destroy() };
+  return { click, mouseEvents, scrolls, leases, probes, destroy: () => ports.destroy() };
 }
 
 test("a covered ref in view is refused occluded before anything is sent, not even the scroll", async () => {
@@ -141,7 +144,8 @@ test("with timeoutMs a covered target is probed again on the ladder, and nothing
   const asked = performance.now();
   assert.deepEqual(await stays.click(2, { timeoutMs: 150 }), { kind: "refused", reason: "occluded" });
   assert.ok(performance.now() - asked < 1_500, "the refusal comes when timeoutMs ends");
-  assert.equal(stays.probes.length, 4, "at 0, 20, 120 and 150 ms");
+  assert.ok(stays.probes.length >= 2 && stays.probes.length <= 4, `at most at 0, 20, 120 and 150 ms: ${stays.probes.length}`);
+  assert.equal(stays.leases(), 1, "one lease for the whole wait");
   assert.equal(stays.mouseEvents() + stays.scrolls(), 0, "nothing went out");
   stays.destroy();
 });

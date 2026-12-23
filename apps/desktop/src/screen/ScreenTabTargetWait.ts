@@ -1,5 +1,5 @@
 // How click and hover wait for their target with timeoutMs: until it is there, and for a click until nothing covers it.
-// Every wait of one request ends at the same time, on the shared retry ladder, and sends nothing to the page.
+// Every wait of one request ends at the same time, on the shared retry ladder, and sends no input to the page.
 import { retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { ObservedElement } from "../preview/automation/Observation.ts";
@@ -59,7 +59,8 @@ export async function resolveObservedElementForChecked(
 }
 
 /**
- * Waits for a layer over the target to go away, sending nothing. It ends before the click reads the page state its
+ * Waits for a layer over the target to go away, sending no input. One lease serves the whole wait, because every new one
+ * switches the page's focus emulation on and off, which the page can see. It ends before the click reads the page state its
  * result is compared with, so the layer leaving never counts as the click's effect.
  */
 export async function refuseWhileCovered(
@@ -74,13 +75,14 @@ export async function refuseWhileCovered(
 ): Promise<ScreenTabOutcome | null> {
   if (typeof port.probeClickTarget !== "function") return null;
   const covered = refused("occluded");
-  return retryOnLadder<ScreenTabOutcome | null>({
-    attempt: async () => {
-      if (now() >= deadline) return refused("expired");
-      const lease = await port.cdp(tabRef);
-      if (isRefusal(lease)) return refused(lease.reason);
-      try {
-        // The target may move while the layer leaves: its center is read for every try.
+  const lease = await port.cdp(tabRef);
+  if (isRefusal(lease)) return refused(lease.reason);
+  try {
+    return await retryOnLadder<ScreenTabOutcome | null>({
+      attempt: async () => {
+        if (now() >= deadline) return refused("expired");
+        // The target may move while the layer leaves: its center is read for every try. Without one (or without the
+        // lease, once a person takes over) the click itself finds out why.
         const quads = await lease.send("DOM.getContentQuads", {
           backendNodeId: node.backendNodeId,
           ...(node.frameId !== undefined ? { frameId: node.frameId } : {}),
@@ -89,12 +91,12 @@ export async function refuseWhileCovered(
         const center = Array.isArray(list) && list.length > 0 ? quadCenter(list[0]) : null;
         if (!center) return null;
         return (await clickTargetBlocked(port, lease, tabRef, target, { ...center, ...node }, deadline, true, button)) === "occluded" ? covered : null;
-      } finally {
-        lease.end();
-      }
-    },
-    retry: (stop) => stop === covered,
-    until,
-    now,
-  });
+      },
+      retry: (stop) => stop === covered,
+      until,
+      now,
+    });
+  } finally {
+    lease.end();
+  }
 }

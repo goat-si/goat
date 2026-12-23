@@ -66,12 +66,16 @@
       if (parsedAt === null) parsedAt = at;
       var quietLeft = args.quietMs - (at - lastAt);
       var ceilingLeft = args.noisyCeilingMs - (at - parsedAt);
-      if (quietLeft <= 0) confirmOnFrame();
+      if (quietLeft <= 0) {
+        // A hidden page draws no frames and gets its timers late, so the quiet time decides alone.
+        if (document.visibilityState === "hidden") finish("settled");
+        else confirmOnFrame();
+      }
       else if (ceilingLeft <= 0) finish("noisy");
       else if (left <= 0) finish("timeout");
       else timer = setTimeout(step, Math.min(quietLeft, ceilingLeft, left));
     }
-    // Work queued for the next frame still counts. A page that draws no frames is checked on a timer.
+    // Work queued for the next frame still counts. A visible page that draws no frames is checked on a timer.
     function confirmOnFrame() {
       var seen = mutations;
       var check = function () {
@@ -79,6 +83,8 @@
         clear();
         note(observer.takeRecords());
         if (mutations === seen) finish("settled");
+        else if (now() - parsedAt >= args.noisyCeilingMs) finish("noisy");
+        else if (now() - started >= args.timeoutMs) finish("timeout");
         else step();
       };
       frame = requestAnimationFrame(check);

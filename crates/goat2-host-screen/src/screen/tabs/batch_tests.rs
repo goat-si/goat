@@ -1113,3 +1113,40 @@ fn a_compacted_batch_still_says_the_page_never_settled() {
     );
     assert_eq!(payload["steps"][1]["value"], settle);
 }
+
+/// A dialog stops the settle step, and the agent is told to answer it (never to open the desktop app).
+#[tokio::test]
+async fn a_settle_step_stopped_by_a_dialog_says_to_answer_it() {
+    let r = relay();
+    let _desktop = FakeDesktop::attach(&r, move |req| match req {
+        ScreenTabRequest::DomSettle { .. } => Some(ScreenTabOutcome::Refused {
+            reason: ScreenTabRefusalReason::Unavailable,
+            receipt: None,
+        }),
+        other => default_desktop(other),
+    });
+    let out = run_cell(
+        &test_supervisor(&r),
+        "turn-settle-dialog",
+        "c-settle-dialog",
+        "const t = await screen.openTab({ url: 'https://example.com/' }); \
+         return await t.batch([{ method: 'click', args: { selector: '#ok' } }, { method: 'dom_settle' }, { method: 'observe' }]);",
+    )
+    .await;
+    let batch = &out.frame["value"];
+    assert_eq!(batch["halted"], json!(true), "{}", out.frame);
+    assert_eq!(batch["haltedAtStep"], json!(1), "{batch}");
+    assert_eq!(
+        batch["effect"],
+        json!("started"),
+        "the click before it went out: {batch}"
+    );
+    for told in [&batch["refusal"], &batch["steps"][1]] {
+        assert_eq!(told["code"], json!("unavailable"), "{told}");
+        let next = told["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("tab.dialog(") && !next.contains("desktop app"),
+            "{next}"
+        );
+    }
+}

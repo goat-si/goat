@@ -47,6 +47,31 @@ An independent reviewer read the plan against the code: 0 P0, 3 P1, 10 P2. Chang
 - Limits kept: a target covered only after the scroll is refused at once, the one repeated click of `{ checked }` has no
   hit test (as before), and closed shadow roots and frames are not watched. Clicks without `timeoutMs` do not retry.
 
+## Code review
+
+An independent reviewer read `22256c7170`: 0 P0, 0 P1, 5 P2, 3 P3. All are fixed.
+
+- The skill text says that changes inside frames are not seen, and a dialog refusal tells the agent to answer the dialog.
+- A hidden page settles from its quiet time alone. Its timers run late, so a second wait could pass the default timeout.
+- One lease serves the whole wait for a cover to leave. A lease per try switched focus emulation each time, which the page
+  can see.
+- A page that changes on every confirmation ends at the ceiling. An image map inside a label counts as interactive.
+- Timing tests no longer depend on a fast machine, and the burst test proves that the wait saw changes.
+
 ## Verification
 
-Recorded when the checks have run.
+Linux, Node 22.24, Chrome for Testing 159.0.8154.112 for the Rust browser tests.
+
+- `cargo test -p goat2-host-screen -p goat2-host-skills`: 1045 and 106 passed, 0 failed, 1 ignored (needs a signed-in
+  browser).
+- `cargo clippy -p goat2-host-screen -p goat2-host-skills -p goat2-screen-cell -p goat2-contracts --all-targets -- -D
+  warnings` and `cargo fmt --all -- --check`: exit 0.
+- Desktop `src/screen` and `src/preview/automation` tests: 534 passed, 0 failed, with real Chrome 157.
+- The cover test fails when the wait runs after the state is read (the click then reads `observed:dom_mutated`).
+- With Chrome 157, `a_function_wait_is_read_only_bounded_and_masked` fails. That browser reports
+  `document.getElementById(...)` as a possible side effect, also when asked directly over CDP. This change does not touch
+  that code, and the test passes on Chrome 159.
+- Already failing on the base commit: the page-script parity test of `packages/browser-core` (four scripts differ and two
+  exist only in Rust), five desktop tests in `BrowserSession.test.ts` and `compileCache.test.ts` on Node 22, and the
+  `host-core-src-lines` ratchet.
+- NOT RUN: macOS and Windows, the packaged desktop app, the attached Chrome engine, the whole workspace, CI.

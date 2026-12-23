@@ -63,6 +63,27 @@ describe("@goat2/browser-core", () => {
     expect(DOM_SETTLE_FUNCTION).toBe(readFileSync(join(rustJsDir, "dom_settle.js"), "utf8"));
   });
 
+  it("settles a hidden page from its quiet time alone, because it draws no frames", async () => {
+    let frames = 0;
+    let watching = false;
+    class Observer {
+      observe() { watching = true; }
+      disconnect() { watching = false; }
+      takeRecords() { return []; }
+    }
+    const settle = (visibilityState: string) => {
+      const page = { readyState: "complete", visibilityState, nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }) };
+      const build = new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", `return ${DOM_SETTLE_FUNCTION};`);
+      return build(page, Observer, () => (frames += 1), () => undefined)({ quietMs: 20, noisyCeilingMs: 600, timeoutMs: 1_500 }) as Promise<unknown>;
+    };
+    expect(await settle("hidden")).toEqual({ status: "settled", mutations: 0 });
+    expect(frames).toBe(0);
+    // A visible page asks for a frame, and one that never comes does not hold the answer back.
+    expect(await settle("visible")).toEqual({ status: "settled", mutations: 0 });
+    expect(frames).toBe(1);
+    expect(watching).toBe(false);
+  });
+
   it("contains zero electron or node:fs runtime imports in src/", () => {
     const files = collectTsFiles(srcRoot);
     expect(files.length).toBeGreaterThanOrEqual(10);

@@ -10,7 +10,7 @@ export type ClickTargetState = "visible" | "via_label" | "not_in_viewport" | "oc
 
 /** What takes a click inside a label for itself, so the label's control does not toggle. */
 const LABEL_INTERACTIVE_SELECTOR =
-  "a[href],button,input,select,textarea,summary,iframe,embed,object,audio[controls],video[controls],[tabindex],[contenteditable]:not([contenteditable=false])," +
+  "a[href],button,input,select,textarea,summary,iframe,embed,object,img[usemap],audio[controls],video[controls],[tabindex],[contenteditable]:not([contenteditable=false])," +
   ["button", "link", "checkbox", "radio", "switch", "tab", "option", "menuitem", "combobox", "textbox"].map((role) => `[role=${role}]`).join(",");
 
 /**
