@@ -42,7 +42,7 @@ await phone.swipe({ x: 200, y: 780 }, { x: 200, y: 360 }, { durationMs: 250, mot
 await phone.press("home");                           // "home" | "lock" | "volume_up" | "volume_down" | "back"
 await phone.openApp("com.apple.Preferences");        // launch/activate by bundle/package ID
 await phone.pressKey("enter");                       // keyboard key ("enter" | "delete" | "tab") or iOS key chord ("cmd+a", "cmd+c") when keyChords is advertised; press() is hardware
-await phone.waitFor("Sign in", { timeoutMs: 5000 }); // polls observe until shown -> { refId, snapshotId }; sends nothing
+await phone.waitFor("Sign in", { timeoutMs: 5000 }); // observes until shown (first again after 50 ms, no sleep needed) -> { refId, snapshotId }; sends nothing
 await phone.waitGone("Loading");                     // until gone from a complete, unlocked, uncurtained screen
 await phone.waitStable();                            // until the screen stops changing ({ stableMs?, timeoutMs? })
 await phone.fillSecret(secretHandle, "text", obs.ref(3)); // mode "keypad" | "ax_press" | "text"; target = the secure field (never echoes)

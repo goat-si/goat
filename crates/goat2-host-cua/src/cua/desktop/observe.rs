@@ -64,8 +64,10 @@ use within::*;
 /// v1 CELL_RESERVE_MS and MIN_CALL_MS (ComputerUseCallCaps.ts).
 pub const CELL_RESERVE_MS: i64 = 1_500;
 pub const MIN_CALL_MS: i64 = 250;
-/// v1 DesktopEvidence.ts SETTLE_MS.
+/// v1 DesktopEvidence.ts SETTLE_MS: the wait after an input nothing else is known about.
 const SETTLE_MS: i64 = 60;
+/// Quiet shown by the window's own events that stands in for that wait.
+const EVENT_QUIET_MS: u64 = 80;
 
 /// The driver as a read uses it. read and list_windows answer as v1's request did: a driver
 /// failure comes back classified (cua::desktop::driver_replies::driver_error), with its safety.
@@ -185,6 +187,15 @@ pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservatio
     retire(bound, observations);
     bound.shown_tree = None;
     bound.within_pages = None;
+}
+
+/// A settle after the last input watched the window's events for observed_quiet_ms without a
+/// change, so the next read need not wait for the input to land.
+pub fn note_event_quiet(bound: &mut BoundWindow, observed_quiet_ms: u64) {
+    if observed_quiet_ms >= EVENT_QUIET_MS {
+        bound.needs_settle_before_capture = false;
+        bound.input_driven_at = None;
+    }
 }
 
 /// v1 settleCaptureIfNeeded.

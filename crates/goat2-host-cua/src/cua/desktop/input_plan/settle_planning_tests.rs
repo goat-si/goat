@@ -6,6 +6,8 @@ fn wait_is_disabled_by_default_unless_verify_or_settle_requested() {
         json!({"verify":false}),
         json!({"fast":true}),
         json!({"waitForSettle":false}),
+        json!({"waitForSettle":{},"fast":true}),
+        json!({"waitForSettle":true}),
     ] {
         assert_eq!(
             without_window_watch("click", &Map::new(), args.as_object().unwrap())["post_action_wait"],
@@ -15,8 +17,7 @@ fn wait_is_disabled_by_default_unless_verify_or_settle_requested() {
     for args in [
         json!({"verify":true,"fast":true}),
         json!({"settle":true,"fast":true}),
-        json!({"waitForSettle":{},"fast":true}),
-        json!({"waitForSettle":true}),
+        json!({"waitForSettle":true,"verify":true}),
     ] {
         assert!(
             !without_window_watch("click", &Map::new(), args.as_object().unwrap())

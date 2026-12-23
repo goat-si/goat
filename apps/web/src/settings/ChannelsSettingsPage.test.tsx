@@ -714,6 +714,8 @@ describe("ChannelsSettingsMain", () => {
     await act(async () => { await Promise.resolve(); });
     expect(host.querySelector('[data-linked-channel-user="U_LINKED_A"]')).not.toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-linked-channel-user="U_LINKED_A"] button')?.click());
+    expect(botChannelPort.unlinkUser).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-unlink-confirm="U_LINKED_A"] [data-danger-button]')?.click());
     await act(async () => { await Promise.resolve(); });
 
     expect(load).toHaveBeenCalledTimes(2);
