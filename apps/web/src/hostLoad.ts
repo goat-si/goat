@@ -3,7 +3,7 @@
 // Everything comes from the fleet feed the host already sends (subscribe_fleet: each machine's HostSample with its
 // HostPressure and disk), this machine being the entry findLocalFleetMachine picks (no path and no lastSeenAt, crates/goat2-fleet/src/lib.rs:120).
 // Only critical pressure earns a warning: a machine that is merely busy is working as intended (upstream).
-import type { FleetSnapshot, HostFolderNotResponding, HostSample } from "@goat2/contracts-rs";
+import type { FleetSnapshot, HostAgentLoad, HostFolderNotResponding, HostOffloadRecommendation, HostSample } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { findLocalFleetMachine } from "./fleet/localMachine.ts";
 import { machineOnline } from "./fleet/machineState.ts";
@@ -53,6 +53,10 @@ export type StrainedMachine = {
   readonly diskFreeBytes: number;
   /** The machine's folders that do not answer, with the host's hint for each. */
   readonly folders: ReadonlyArray<HostFolderNotResponding>;
+  /** The agents using most there, heaviest first; empty from a host that does not measure them. */
+  readonly topAgents: ReadonlyArray<HostAgentLoad>;
+  /** Where one of them could move, or that none can; null from a host that does not plan. */
+  readonly offloadPlan: HostOffloadRecommendation | null;
 };
 
 /** A machine's current sample: online and fresh (a cached or offline reading is stale, not a current warning). */
@@ -79,6 +83,8 @@ export function strainedMachines(snapshot: FleetSnapshot | null, connected: bool
       kinds,
       diskFreeBytes: sample.disk.availableBytes,
       folders,
+      topAgents: sample.topAgents ?? [],
+      offloadPlan: sample.offloadPlan ?? null,
     }];
   });
 }

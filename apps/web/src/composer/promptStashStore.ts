@@ -7,6 +7,7 @@ import {
   hydrateLargePasteChip,
   type LargePasteChip,
 } from "./largePaste.ts";
+import { getLocalStorageSafe } from "~/lib/browserStorage.ts";
 
 export const PROMPT_STASH_STORAGE_KEY = "goat2:prompt-stash:v1";
 export const MAX_STASH_ENTRIES = 100;
@@ -22,16 +23,6 @@ export interface PromptStashEntry {
 interface PersistedPromptStashPayload {
   readonly version: 1;
   readonly entries: ReadonlyArray<PromptStashEntry>;
-}
-
-function getLocalStorageSafe(): Storage | null {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
-    if (typeof localStorage !== "undefined") return localStorage;
-  } catch {
-    // Restricted storage context
-  }
-  return null;
 }
 
 function sanitizeLargePaste(raw: unknown): LargePasteChip | null {

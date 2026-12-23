@@ -10,7 +10,6 @@ import {
   type BotChannelOp,
   type BotChannelResult as ContractBotChannelResult,
   type ChannelConnectionConfig as ContractChannelConnectionConfig,
-  type ChannelConnectionMode,
   type ChannelPlatform as ContractChannelPlatform,
 } from "@goat2/contracts-rs";
 
@@ -169,20 +168,4 @@ export function redactBotChannelSecrets(raw: string): string {
     .replace(DISCORD_TOKEN_RE, "[redacted]")
     .replace(TELEGRAM_TOKEN_RE, "[redacted]")
     .replace(HANDOFF_KV_RE, "$1=[redacted]");
-}
-
-/** Formats the one-time user link command for Slack/Discord/Telegram. */
-export function botChannelLinkCommand(
-  code: string,
-  platform?: ChannelPlatform,
-  mode?: ChannelConnectionMode,
-): string {
-  const clean = code.trim();
-  if (platform === "telegram") {
-    return `/start ${clean}`;
-  }
-  if (platform === "discord" && mode === "oauthManaged") {
-    return `/link ${clean}`;
-  }
-  return slackLinkCommand(code);
 }

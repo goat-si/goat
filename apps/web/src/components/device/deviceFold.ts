@@ -1,5 +1,6 @@
 import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
 import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
+import { isRecord } from "~/lib/records.ts";
 
 export type AndroidFoldPosture = "closed" | "opened";
 
@@ -17,9 +18,6 @@ export class AndroidFoldError extends Error {
     this.status = status;
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const parseFold = (payload: unknown): AndroidFoldState => {
   if (!isRecord(payload) || payload.ok !== true || !isRecord(payload.fold)) {

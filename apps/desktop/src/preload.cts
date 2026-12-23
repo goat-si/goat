@@ -135,6 +135,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
   PREVIEW_OPEN_LINK_CHANNEL: "desktop:preview-open-link",
   PREVIEW_AGENT_TAB_CHANNEL: "desktop:preview-agent-tab",
+  PREVIEW_AGENT_TAB_READY_CHANNEL: "desktop:preview-agent-tab-ready",
   PREVIEW_CAPTURE_SCREENSHOT_CHANNEL: "desktop:preview-capture-screenshot",
   PREVIEW_REVEAL_ARTIFACT_CHANNEL: "desktop:preview-reveal-artifact",
   PREVIEW_COPY_ARTIFACT_CHANNEL: "desktop:preview-copy-artifact",
@@ -175,6 +176,7 @@ const PREVIEW_CHANNELS = {
 } as const;
 const C = PREVIEW_CHANNELS;
 
+let agentTabListenerCount = 0;
 let permissionRequestListenerCount = 0;
 let promptRequestListenerCount = 0;
 
@@ -300,7 +302,20 @@ const preview: DesktopPreviewBridge = Object.freeze({
       } else if (action === "close" || action === "wake") listener({ action, threadKey, tabId });
     };
     ipcRenderer.on(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
-    return () => ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
+    agentTabListenerCount += 1;
+    if (agentTabListenerCount === 1) {
+      ipcRenderer.send(C.PREVIEW_AGENT_TAB_READY_CHANNEL, { active: true });
+    }
+    let unsubscribed = false;
+    return () => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
+      agentTabListenerCount = Math.max(0, agentTabListenerCount - 1);
+      if (agentTabListenerCount === 0) {
+        ipcRenderer.send(C.PREVIEW_AGENT_TAB_READY_CHANNEL, { active: false });
+      }
+    };
   },
   captureScreenshot: (tabId) => ipcRenderer.invoke(C.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, { tabId }),
   revealArtifact: (path) => ipcRenderer.invoke(C.PREVIEW_REVEAL_ARTIFACT_CHANNEL, { path }),

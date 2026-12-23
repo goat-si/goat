@@ -25,10 +25,13 @@ pub(crate) mod dynamic_secrets;
 pub(crate) mod egress;
 pub(crate) mod evaluate_guard;
 pub(crate) mod events;
+#[cfg(test)]
+mod external_tab_tests;
 pub(crate) mod fetch_fence;
 pub(crate) mod guard;
 pub mod lifecycle;
 pub(crate) mod network_record;
+pub(crate) mod oopif;
 pub(crate) mod ops;
 pub(crate) mod ops_download;
 pub(crate) mod ops_emulate;

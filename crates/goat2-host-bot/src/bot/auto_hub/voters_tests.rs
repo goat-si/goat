@@ -65,6 +65,8 @@ fn fleet_machine(
             },
             folders_not_responding: Vec::new(),
             availability,
+            top_agents: Vec::new(),
+            offload_plan: None,
         }),
         cached: None,
         work: None,

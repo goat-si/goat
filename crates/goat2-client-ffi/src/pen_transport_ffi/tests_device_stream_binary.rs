@@ -527,6 +527,7 @@ async fn active_ws_session_delivers_binary_device_stream_frames_and_rejects_bad_
         outbound_write_lock: Mutex::new(()),
         negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
         terminal_binary: Mutex::new(TerminalBinaryNegotiation::default()),
+        inbound: Arc::default(),
         relay: Mutex::new(None),
         redial_tx,
         redial_rx,

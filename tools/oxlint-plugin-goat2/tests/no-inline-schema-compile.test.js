@@ -81,7 +81,7 @@ ruleTester().run("no-inline-schema-compile", rule, {
       errors: [perFrame("new RegExp(…)", "the \"pointermove\" listener")],
     },
     {
-      filename: "apps/mobile/src/features/threads/Header.tsx",
+      filename: "apps/web/src/features/threads/Header.tsx",
       code: "function animate(q) { return useAnimatedStyle(() => ({ opacity: new RegExp(q).test(\"a\") ? 1 : 0 })); }",
       errors: [perFrame("new RegExp(…)", "the `useAnimatedStyle` callback")],
     },

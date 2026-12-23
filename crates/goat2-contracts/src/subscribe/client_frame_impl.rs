@@ -294,6 +294,9 @@ impl ClientFrame {
             | Self::HandoffWorktree {
                 client_request_id, ..
             }
+            | Self::OffloadThread {
+                client_request_id, ..
+            }
             | Self::EditQueued {
                 client_request_id, ..
             }

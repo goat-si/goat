@@ -247,8 +247,12 @@ impl GhCliPrDriver {
                 let _ = stdin.write_all(owned.as_bytes()).await;
             });
         }
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let mut stderr = child.stderr.take().expect("piped stderr");
+        let mut stdout = child.stdout.take().ok_or_else(|| {
+            GitActionError::Unavailable("Forge CLI stdout was not piped.".to_owned())
+        })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            GitActionError::Unavailable("Forge CLI stderr was not piped.".to_owned())
+        })?;
         let mut read_out = tokio::spawn(async move {
             let mut buf = Vec::new();
             (&mut stdout)

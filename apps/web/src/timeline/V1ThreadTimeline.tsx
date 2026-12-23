@@ -4,15 +4,14 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import { RunId, ThreadId, type AssistantCitation, type MessageId, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
+import { RunId, ThreadId, type AssistantCitation, type MessageId } from "@goat2/contracts";
 import type { HandoffTimelineRun } from "../components/chat/V2LifecycleRow.tsx";
 import { deriveHandoffTimelineRuns, useThreadStatusLineNode } from "./ThreadStatusLineBanner.tsx";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
 import type { InlineSkill } from "../composer/inlineSkills.ts";
-import type { ChatMessage } from "../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";
@@ -43,7 +42,6 @@ import { useMainComposer } from "../threads/mainComposer.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";
 import {
-  buildOptimisticUserMessages,
   insertOutboxStatusRows,
   OUTBOX_STATUS_PREFIX,
   OutboxBubbleStatus,
@@ -63,10 +61,10 @@ import {
   TimelineBranchContext, TimelineConversationLinkContext, TimelineCheckpointPendingContext, TimelineMessageForkContext,
   TimelineIsGitRepoContext, TimelineProjectedItemsContext, TimelineThreadContext, TimelineWorkspaceContext, TurnMemoryHiddenContext,
 } from "./threadContext.ts";
-import { hostFoldedTurnsByRunId, projectGoat2Lines, threadFindHistory, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { hostFoldedTurnsByRunId, threadFindHistory, qualifyHistoryId, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { timelineDecodeCache } from "./decodeCacheRegistry.ts";
 import { botChatRhythmFilter } from "./botChatRhythm.ts";
-import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
+import { createTimelineProjection } from "./timelineProjection.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -90,7 +88,7 @@ import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
+import { DefaultHtmlRenderRow, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
 import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../components/chat/liveVisualFollowUp.ts";
 import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
@@ -369,7 +367,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache, kept across mounts by decodeCacheRegistry.ts).
   const decodeCache = timelineDecodeCache(client, threadId);
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
+  const [projection] = useState(createTimelineProjection);
+  const projectedLines = projection.lines(webLocale, threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed);
   // Caches keyed on their arguments: React Compiler may cache these calls on the same arguments.
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
@@ -419,10 +418,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           return <DefaultHtmlRenderRow row={row} />;
         }
       : undefined);
-  const childProjected = useMemo(
-    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
-    [projectedLines, threadId, streaming, streamKinds, running],
-  );
+  const childProjected = projection.live(projectedLines, threadId, streaming, streamKinds, running);
   const [historyProjection] = useState(createForkHistoryProjection);
   const { childProjection, composed } = useRenderPhase(() => {
     const inheritedProjection = historyProjection.inheritedProjection(inherited?.segments, card?.forkedFrom != null);
@@ -456,16 +452,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const panelThreadRef = panelRawId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(panelRawId) === null ? machineThreadKey(panelRawId, card.machine) : panelRawId)) : threadRef;
   const panelThreadKey = scopedThreadKey(panelThreadRef);
 
-  // Kept as a memo: checkpointRollback.test.tsx (plain unit project, no compiler) holds the context's consumers at one
-  // render across streamed deltas, which a new map per render would break.
-  // ratchet-allow manual-memo-hooks -- prevents O(M) context re-render storm across timeline rows on every streaming token delta
-  const projectedItemsById = useMemo(() => {
-    const map = new Map<string, OrchestrationV2ProjectedTurnItem>();
-    for (const item of projectedLines.visibleTurnItems) {
-      map.set(item.sourceItemId, item);
-    }
-    return map;
-  }, [projectedLines.visibleTurnItems]);
+  // A context value: the same map while text streams, so the rows that read it do not render on every delta.
+  const projectedItemsById = projection.itemsById(projectedLines.visibleTurnItems);
 
   const cardRun = stopped ? null : cardActiveRun(card, lines);
   // Background work an ended turn left running parks it at idle: banner only, no Working/Thinking row (GOAT 1
@@ -754,15 +742,12 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   };
 
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
-  const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
-    () => (pending && pending.length > 0 ? buildOptimisticUserMessages(pending) : NO_OPTIMISTIC_MESSAGES),
-    [pending],
-  );
+  const optimisticMessages = projection.optimisticMessages(pending);
   const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
   // A steer sits below what showed before it and above what showed after it (steerOrder.ts), in a fork's ids too.
   const inheritedSegments = inherited?.segments;
-  const steerSources = steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inheritedSegments : null });
-  const entries = useSteerOrderedEntries(derivedEntries, steerSources, projected.activeRunId);
+  const steerFacts = projection.steerFacts(threadId, lines, projectedLines.itemOwners, projectedLines.activeRunId, running, firstSeen, composed ? inheritedSegments : null);
+  const entries = projection.steerOrdered(derivedEntries, steerFacts, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }

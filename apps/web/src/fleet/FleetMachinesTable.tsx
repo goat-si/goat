@@ -24,21 +24,11 @@ import { FleetVirtualList } from "./FleetVirtualList";
 import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-
-const FONT = '"SF Pro", system-ui, sans-serif';
+import { fleetText as text } from "./fleetType.ts";
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
-
-const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
-  boxSizing: "border-box",
-  color,
-  fontFamily: FONT,
-  fontSize: size,
-  lineHeight: `${line}px`,
-  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
-});
 
 /** A machine's decommission progress on its row (#4437): waiting on runs, running, stopped, done or aborted. */
 function DecommissionPillTag({ record }: { readonly record: MachineDecommissionRecord | undefined }) {
@@ -81,7 +71,7 @@ function DecommissionPillTag({ record }: { readonly record: MachineDecommissionR
   );
 }
 
-function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
+export function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0, display: "inline-block" }}>
       <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4z" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />

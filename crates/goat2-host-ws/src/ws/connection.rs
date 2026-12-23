@@ -1,5 +1,7 @@
 //! WebSocket connection lifecycle and frame dispatch.
 
+use super::flow_marks::FlowMarks;
+use super::writer::{Written, count_written, wire_len, write_queued};
 use super::*;
 
 mod dispatch;
@@ -83,6 +85,8 @@ pub(super) async fn connection(
         app.options.client_ws_zstd,
     )
     .with_adaptive_window(app.options.terminal_adaptive_window);
+    // What a phone has not confirmed reading; at its limit the writer arms below wait (flow_marks.rs).
+    let mut flow = FlowMarks::for_connection(&app.options, phone.is_some());
     let mut subs: HashMap<String, Sub> = HashMap::new();
     // The notification_dismissed forwarder, started by this connection's first set_client_presence.
     let mut dismiss_forwarder: Option<Sub> = None;
@@ -281,8 +285,10 @@ pub(super) async fn connection(
     );
     loop {
         terminal_rx.set_chunk(transport.vt_chunk());
-        // Tests only ([WriterPause]): every writer arm holds its frames.
-        let held = app.pause.as_ref().is_some_and(|p| p.held());
+        // Tests only ([WriterPause]): every writer arm holds its frames, as they do at the flow limit.
+        let paused = app.pause.as_ref().is_some_and(|p| p.held());
+        let full = flow.full();
+        let held = paused || full;
         // A lowering that landed while this task was busy is applied before anything else is
         // written (the select below is unbiased).
         if let Some(rx) = live_access_rx.as_mut()
@@ -358,6 +364,7 @@ pub(super) async fn connection(
                             if sink.send(Message::Text(text.into())).await.is_err() { break; }
                             continue;
                         }
+                        if let ClientFrame::Pong { at } = &frame { flow.answered(at, Instant::now()); continue; }
                         let send_trace = match &frame {
                             ClientFrame::SendInput { client_request_id, .. } => {
                                 let trace = crate::send_trace::SendTrace::new(client_request_id.clone());
@@ -740,55 +747,20 @@ pub(super) async fn connection(
                     _ => {}
                 }
             }
-            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if held => {
+            _ = async { if let Some(pause) = &app.pause { pause.resumed_or_tick().await } }, if paused => {
                 if let Some(pause) = &app.pause { pause.note_side(terminal_rx.len() + terminal_ctrl_rx.len()); }
             }
+            // Silent for the whole wait at the limit: this client does not answer pings, so it has no limit.
+            () = tokio::time::sleep_until(flow.gives_up_at().into()), if full => flow.give_up(),
             out = rx.recv(), if !held => {
                 let Some(out)=out else { break };
                 // Not a frame (never counted in the queue): every frame before it is written.
                 if out.is(AFTER_CARDS_SENT) { if !out.retired() { app.host.cards_caught_up(); } continue; }
-                let len=out.len();
-                // An ended subscription's frame is not written; the client never asked for it.
-                if out.retired() { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                let is_preview = matches!(out.body, Body::PreviewFrame { .. });
-                let (text, write_cancel, write_commit) = match out.body {
-                    // A relay request whose gate refuses is dropped unsent (its cell already ended it).
-                    Body::Relay { mut frame, gate, .. } => {
-                        let admitted = gate.admit(&mut frame).and_then(|deadline| serde_json::to_string(&frame).ok().map(|text| (text, WriteCancel::Relay(deadline))));
-                        match admitted { Some((text, cancel)) => (text, Some(cancel), None), None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; } }
-                    }
-                    // A live preview frame slot pops its single newest event right before writing,
-                    // dropping any JPEG whose control-state generation changed since admission and
-                    // cancelling an in-flight backpressured JPEG write if the gate closes mid-send.
-                    Body::PreviewFrame { slot } => {
-                        match slot.take_admitted() {
-                            Some(triple) => triple,
-                            None => { tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); continue; }
-                        }
-                    }
-                    body => (Outgoing { body, live: None }.into_text(), None, None),
-                };
-                let sent = if !is_preview && write_cancel.is_none() && transport.client_ws_zstd().is_enabled() {
-                    let mode = transport.client_ws_zstd();
-                    match super::client_compression::encode_outbound_off_runtime(text, mode).await {
-                        Some((text, packed)) => {
-                            let msg = match packed {
-                                Some(bytes) => Message::Binary(bytes.into()),
-                                None => Message::Text(text.into()),
-                            };
-                            sink.send(msg).await.map_err(|_| ())
-                        }
-                        None => Err(()),
-                    }
-                } else {
-                    write_frame_with_cancel(&mut sink, text, write_cancel).await
-                };
-                if sent.is_ok()
-                    && let Some(commit) = write_commit
-                {
-                    commit.confirm();
+                match write_queued(&mut sink, &tx, &transport, out).await {
+                    Written::Bytes(bytes) => if !count_written(&mut sink, &mut flow, bytes).await { break; },
+                    Written::Dropped => {}
+                    Written::Closed => break,
                 }
-                tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
             }
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             // With a binary grant terminal output is S2: taken only while the credit window has room,
@@ -845,12 +817,18 @@ pub(super) async fn connection(
                             transport.outbound_vt(within_frame_cap(text))
                         }
                     };
-                    if sink.send(msg).await.is_err() {
+                    let bytes = wire_len(&msg);
+                    if sink.send(msg).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await {
                         break;
                     }
                 }
             }
-            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            Some((value, live)) = terminal_ctrl_rx.recv(), if !held => {
+                if retired(&live) { continue; }
+                let text = within_frame_cap(value.to_string());
+                let bytes = text.len();
+                if sink.send(Message::Text(text.into())).await.is_err() || !count_written(&mut sink, &mut flow, bytes).await { break; }
+            }
             () = async {
                 if let Some(p) = phone.as_mut() {
                     p.wait_closed().await;

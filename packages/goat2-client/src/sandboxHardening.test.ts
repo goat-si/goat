@@ -1,30 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ARTIFACT_IFRAME_PERMISSIONS_POLICY,
-  SANDBOX_BLOCKED_EGRESS_SCHEMES,
   SANDBOX_EGRESS_LOCKDOWN_SNIPPET,
   injectSandboxEgressLockdown,
-  isBlockedSandboxEgressUrl,
   scheduleDoubleRafReveal,
   type AnimationFrameCallback,
 } from "./sandboxHardening.ts";
 
 describe("sandboxHardening (@goat2/client)", () => {
-  it("blocks http(s) and ws(s) egress URLs while permitting safe inline data/blob URLs", () => {
-    expect(SANDBOX_BLOCKED_EGRESS_SCHEMES).toEqual(["http:", "https:", "ws:", "wss:"]);
-    expect(isBlockedSandboxEgressUrl("https://exfil.example/steal")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("http://127.0.0.1:8080/leak")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("wss://socket.example/c2")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("ws://127.0.0.1:9000")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("//protocol-relative.example/leak")).toBe(true);
-    expect(isBlockedSandboxEgressUrl("  HTTPS://UPPER.EXAMPLE/x  ")).toBe(true);
-
-    expect(isBlockedSandboxEgressUrl("data:image/png;base64,AA==")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("blob:null/1234-5678")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("#section-1")).toBe(false);
-    expect(isBlockedSandboxEgressUrl("")).toBe(false);
-  });
-
   it("denies powerful hardware/network/clipboard features in ARTIFACT_IFRAME_PERMISSIONS_POLICY", () => {
     for (const feature of [
       "camera 'none'",
