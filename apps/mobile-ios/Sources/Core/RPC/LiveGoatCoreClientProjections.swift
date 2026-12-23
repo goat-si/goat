@@ -396,7 +396,7 @@ enum LiveGoatCoreClientProjections {
             }
             let latestAnswerExcerpt = BotStatusLine.sanitizedRosterExcerpt(rawExcerpt)
 
-            return BotRosterItem(
+            var item = BotRosterItem(
                 id: profile.id,
                 name: profile.name,
                 roleSummary: profile.roleSummary,
@@ -414,6 +414,8 @@ enum LiveGoatCoreClientProjections {
                     facesByRawID[raw].map { BotFaceFacts(conversation: $0, work: BotFaceFacts.Work(workersByRawID[raw] ?? [])) }
                 }
             )
+            item.chatThreadIDs = profile.openRawThreadIDs
+            return item
         }
     }
 

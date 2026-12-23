@@ -169,6 +169,11 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
             </div>
           ) : (
             <div data-projects-list="" style={{ display: "flex", flexDirection: "column" }}>
+              {isRemoteEnv ? (
+                <p data-projects-remote-hint="" style={{ ...text(12, MUTED), margin: 0, paddingBottom: 8 }}>
+                  {webT("settings.projects.remoteListHint", { machine: scope.label })}
+                </p>
+              ) : null}
               {sortedProjects.map((project, index) =>
                 canDrillDown ? (
                   <SettingsDrilldownRow

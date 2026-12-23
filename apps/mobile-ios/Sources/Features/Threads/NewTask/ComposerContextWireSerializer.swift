@@ -33,12 +33,12 @@ public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
 /// Typed representation of a Rust `ComposerContextRecord` (`crates/goat2-contracts/src/context.rs`).
 public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
     case app(mentionID: String, appBundleID: String, name: String?)
-    case thread(mentionID: String, threadID: String, title: String?, machine: ComposerContextWireMachine?)
+    case thread(mentionID: String, threadID: String, title: String?, machine: ComposerContextWireMachine?, bot: CrossThreadBot? = nil)
     case bot(mentionID: String, botID: String, name: String?)
 
     public var mentionID: String {
         switch self {
-        case .app(let id, _, _), .thread(let id, _, _, _), .bot(let id, _, _):
+        case .app(let id, _, _), .thread(let id, _, _, _, _), .bot(let id, _, _):
             return id
         }
     }
@@ -53,7 +53,7 @@ public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
             ]
             if let name, !name.isEmpty { dict["name"] = name }
             return dict
-        case .thread(let mentionID, let threadID, let title, let machine):
+        case .thread(let mentionID, let threadID, let title, let machine, let bot):
             var dict: [String: Any] = [
                 "kind": "thread",
                 "mentionId": mentionID,
@@ -61,6 +61,10 @@ public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
             ]
             if let title, !title.isEmpty { dict["title"] = title }
             if let machineObj = machine?.wireObject { dict["machine"] = machineObj }
+            if let bot {
+                dict["botId"] = bot.botID
+                dict["botName"] = ComposerContextWireSerializer.sanitizeLabel(bot.name)
+            }
             return dict
         case .bot(let mentionID, let botID, let name):
             var dict: [String: Any] = [
@@ -255,7 +259,8 @@ public enum ComposerContextWireSerializer {
                             mentionID: allocated.mentionID,
                             threadID: threadID,
                             title: cleanTitle,
-                            machine: machine
+                            machine: machine,
+                            bot: ComposerThreadMentionRegistry.shared.lookup(rawThreadID: threadID)?.bot
                         ))
                     }
                 },

@@ -6,7 +6,8 @@
 // option are dropdowns. Right, on the tray itself, the vertical effort fader with the Persistent (∞) switch on top.
 // A provider with several accounts is one rail icon: the list header switches between them (AccountSwitcher.tsx), and a
 // bar under the footer says when the chosen model runs on another account than the default.
-// A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx).
+// A provider that needs you says what is missing above its dimmed list, with one button (ModelPickerSetup.tsx), in its own
+// tab, in search and in Favorites. A provider that is ready but lists no models offers a refresh (NoModelsYet below).
 import "../i18n/groups/providers.ts";
 import { useRef, useState, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
@@ -16,11 +17,12 @@ import { useMinuteNow } from "../mux/minuteNow.ts";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { canOpenProviders, openProviders } from "./navigation.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { addedProviders, title, titleParts, iconOf } from "./view.ts";
+import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
+import { useAction, useProviderCall } from "./context.tsx";
 import { ModelPickerSetup, setupFirstLabel } from "./ModelPickerSetup.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
-import { FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
+import { Button, ErrorLine, FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 import { useAccountView, useProviderOrder } from "./providerOrder.ts";
 import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
@@ -129,7 +131,9 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   };
 
   type Row = { entry: ServerProviderEntry; model: ServerProviderModel };
-  type Section = { key: string; title: string; entry: ServerProviderEntry | null; need: ReturnType<typeof needsYou>; handoffHint: boolean; rows: Row[] };
+  // Rows with one setup strip above them, or rows that need none. Favorites mixes providers, so it can hold several.
+  type Block = { entry: ServerProviderEntry; need: NeedsYou | null; rows: Row[] };
+  type Section = { key: string; title: string; entry: ServerProviderEntry | null; handoffHint: boolean; blocks: Block[] };
   // Group starred models first within a provider tab while preserving catalog order.
   const sortStarredFirst = (entry: ServerProviderEntry, models: ReadonlyArray<ServerProviderModel>): Row[] => [
     ...models.filter((m) => favoriteSet.has(favoriteKey(entry.instanceId, m.slug))),
@@ -147,25 +151,32 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     for (const p of providers) {
       if (!matchesProviderLock(p, locked)) continue;
       const matched = p.probe.models.filter((m) => `${m.name} ${m.slug} ${title(p)}`.toLowerCase().includes(q));
-      if (matched.length === 0) continue;
-      sections.push({ key: p.instanceId, title: title(p), entry: p, need: null, handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, matched) });
+      const need = needsYou(p);
+      // A provider that needs a step may list no models yet: searching its name still finds the step.
+      const awaitsSetup = need !== null && p.probe.models.length === 0 && title(p).toLowerCase().includes(q);
+      if (matched.length === 0 && !awaitsSetup) continue;
+      sections.push({ key: p.instanceId, title: title(p), entry: p, handoffHint: switchesProviderWithHandoff(p), blocks: [{ entry: p, need, rows: sortStarredFirst(p, matched) }] });
     }
   } else if (active === "favorites" && !noProviders) {
     // Dedicated Favorites tab: always reachable even when empty; lists only starred models from unlocked providers.
-    const favRows: Row[] = [];
+    // The rows keep their order; a provider that needs a step has its strip right above its own dimmed rows.
+    const blocks: Block[] = [];
     for (const p of providers) {
       if (!matchesProviderLock(p, locked)) continue;
-      for (const m of p.probe.models) {
-        if (favoriteSet.has(favoriteKey(p.instanceId, m.slug))) favRows.push({ entry: p, model: m });
-      }
+      const rows = p.probe.models.filter((m) => favoriteSet.has(favoriteKey(p.instanceId, m.slug))).map((model) => ({ entry: p, model }));
+      if (rows.length === 0) continue;
+      const need = needsYou(p);
+      const above = blocks.at(-1);
+      if (above && (need === null ? above.need === null : sharesInstall(above, { entry: p, need }))) above.rows.push(...rows);
+      else blocks.push({ entry: p, need, rows });
     }
-    sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, need: null, handoffHint: false, rows: favRows });
+    sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, handoffHint: false, blocks });
   } else {
     // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
     const group = groups.find((g) => g.key === active);
     const p = group?.shown;
     if (group && p) {
-      sections.push({ key: p.instanceId, title: group.accounts.length > 1 ? titleParts(p).name : title(p), entry: p, need: needsYou(p), handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, p.probe.models) });
+      sections.push({ key: p.instanceId, title: group.accounts.length > 1 ? titleParts(p).name : title(p), entry: p, handoffHint: switchesProviderWithHandoff(p), blocks: [{ entry: p, need: needsYou(p), rows: sortStarredFirst(p, p.probe.models) }] });
     }
   }
 
@@ -266,7 +277,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                   <div style={headerStyle}>{s.title}</div>
                   {activeGroup && activeGroup.accounts.length > 1 && s.entry ? (
                     <AccountSwitcherPill account={s.entry} view={accountView} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => setAccountMenu((o) => !o)} />
-                  ) : s.entry && !s.need ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  ) : s.entry && needsYou(s.entry) === null ? <ProviderLoginBadge entry={s.entry} /> : null}
                 </div>
                 {s.handoffHint ? (
                   <div data-handoff-hint="" style={{ ...text(12, FAINT), marginTop: 2 }}>
@@ -274,42 +285,50 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                   </div>
                 ) : null}
               </div>
-              {s.need && s.entry ? <ModelPickerSetup key={s.entry.instanceId} entry={s.entry} need={s.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: s.key })} /> : null}
-              <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                {s.rows.map(({ entry, model }) => {
-                  const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
-                  const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
-                  const lockedOut = !matchesProviderLock(entry, locked);
-                  const blocked = lockedOut || needsYou(entry) !== null;
-                  const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
-                  // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
-                  return (
-                    <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
-                      style={{ opacity: blocked ? 0.5 : 1 }}>
-                      <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
-                        <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
-                          style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
-                          {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
-                          </span>
-                        </button>
-                      </HintTooltip>
-                      <ModelCapabilityPills model={model} />
-                      <button type="button" data-model-fav={fav ? "true" : "false"} aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
-                        onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
-                        style={{ alignItems: "center", background: "transparent", border: 0, cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", padding: 0, width: 18 }}>
-                        <Star filled={fav} size={12} />
-                      </button>
+              {s.blocks.map((b, at) => (
+                <div key={b.entry.instanceId} style={at > 0 ? { marginTop: 6 } : undefined}>
+                  {/* The strip names only the provider: with several accounts, Favorites says which one it is about. */}
+                  {b.need && s.key === "favorites" && (groupOf(b.entry.instanceId)?.accounts.length ?? 1) > 1 && b.rows.every((r) => r.entry === b.entry) ? (
+                    <div data-needs-you-account="" style={{ ...headerStyle, paddingBottom: 2, paddingInline: 8, paddingTop: 4 }}>{title(b.entry)}</div>
+                  ) : null}
+                  {b.need ? <ModelPickerSetup entry={b.entry} need={b.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} /> : null}
+                  {b.rows.length > 0 ? (
+                    <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.key === "favorites" ? [...new Set(b.rows.map((r) => title(r.entry)))].join(", ") : s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                      {b.rows.map(({ entry, model }) => {
+                        const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
+                        const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
+                        const lockedOut = !matchesProviderLock(entry, locked);
+                        const blocked = lockedOut || needsYou(entry) !== null;
+                        const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
+                        // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
+                        return (
+                          <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
+                            style={{ opacity: blocked ? 0.5 : 1 }}>
+                            <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
+                              <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
+                                style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
+                                {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
+                                </span>
+                              </button>
+                            </HintTooltip>
+                            <ModelCapabilityPills model={model} />
+                            <button type="button" data-model-fav={fav ? "true" : "false"} aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
+                              onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
+                              style={{ alignItems: "center", background: "transparent", border: 0, cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", padding: 0, width: 18 }}>
+                              <Star filled={fav} size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
-                {s.rows.length === 0 && !s.need ? (
-                  <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>
-                    {s.key === "favorites" ? t("providers.modelChip.starHint") : t("providers.modelChip.noModelsYet")}
-                  </div>
-                ) : null}
-              </div>
+                  ) : b.need === null ? (
+                    <NoModelsYet entry={b.entry} ownMachine={!remote && machine === null} onOpen={!remote && canOpenProviders() ? () => leaveFor({ instanceId: b.entry.instanceId }) : null} />
+                  ) : null}
+                </div>
+              ))}
+              {s.blocks.length === 0 ? <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>{t("providers.modelChip.starHint")}</div> : null}
             </div>
           ))}
           {orderError ? <div role="alert" style={{ ...text(12, "var(--signal-danger)"), padding: "4px 9px" }}>{t("providers.order.saveFailed", { error: localizeHostError(orderError) })}</div> : null}
@@ -353,6 +372,43 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         ) : null}
       </div>
       <EffortFaderColumn selection={selection} model={current} persistence={persistence} onPick={onPick} />
+    </div>
+  );
+}
+
+type SetupStep = { readonly entry: ServerProviderEntry; readonly need: NeedsYou | null };
+
+/** Two accounts of one provider that both wait for the same program: one install serves both. An account with its own
+ * program path is not helped by that install, so it keeps its own strip. */
+function sharesInstall(a: SetupStep, b: SetupStep): boolean {
+  return a.need === "install" && b.need === "install" && accountGroupKey(a.entry) === accountGroupKey(b.entry)
+    && ![a.entry, b.entry].some((e) => e.config?.includes("binaryPath"));
+}
+
+/**
+ * A provider that is ready but lists no models: says so, checks it again, or opens its page in Settings > Providers.
+ * A picker for another machine (ownMachine false) offers no refresh, because the call may go to this machine's host:
+ * ScopedProviderEntries keeps its port.
+ */
+function NoModelsYet({ entry, ownMachine, onOpen }: { entry: ServerProviderEntry; ownMachine: boolean; onOpen: (() => void) | null }) {
+  const t = useWebT();
+  const call = useProviderCall();
+  const act = useAction();
+  const canRefresh = ownMachine && entry.enabled && entry.probe.installed && providerState(entry).busy === null;
+  return (
+    <div data-no-models={entry.instanceId} style={{ display: "flex", flexDirection: "column", gap: 6, paddingBlock: "4px 10px", paddingInline: 8 }}>
+      <div style={text(12, MUTED)}>{t("providers.modelChip.noModelsYet")}</div>
+      {canRefresh || onOpen ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {canRefresh ? (
+            <Button actionId="refresh-models" disabled={act.busy !== null} onClick={() => void act.run("refresh-models", () => call("server.refreshProviders", { instanceId: entry.instanceId }))}>
+              {t(act.busy ? "providers.models.refreshing" : "providers.models.refresh")}
+            </Button>
+          ) : null}
+          {onOpen ? <Button actionId="open-providers" onClick={onOpen}>{t("providers.modelChip.openProviders")}</Button> : null}
+        </div>
+      ) : null}
+      <ErrorLine error={act.error} />
     </div>
   );
 }

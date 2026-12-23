@@ -274,7 +274,7 @@ pub(super) fn try_record_dropped_elements(obs: &mut Value, dropped: usize, max_b
 /// Returns `false` only if even the minimal envelope cannot fit within `max_bytes`.
 pub(super) fn truncate_observation_to_fit(
     obs: &mut Value,
-    lines: &[String],
+    lines: &[&str],
     max_bytes: usize,
 ) -> bool {
     let over_bytes = json_byte_len(obs) > max_bytes;
@@ -373,7 +373,7 @@ pub(super) fn truncate_observation_to_fit(
             room,
             OBSERVATION_TRUNCATION_MARKER,
         )
-        .unwrap_or_else(|| next.clone());
+        .unwrap_or_else(|| (*next).to_owned());
         put_rows(obs, &elements, lines, low, Some(&piece));
         if json_byte_len(obs) <= row_cap && !exceeds_snapshot_char_cap(obs) {
             kept = low + 1;
@@ -400,17 +400,11 @@ fn head_rows(kept: usize) -> usize {
 }
 
 /// Shows the first and last of `kept` rows, and `piece` of the row after the first ones.
-fn put_rows(
-    obs: &mut Value,
-    elements: &[Value],
-    lines: &[String],
-    kept: usize,
-    piece: Option<&str>,
-) {
+fn put_rows(obs: &mut Value, elements: &[Value], lines: &[&str], kept: usize, piece: Option<&str>) {
     let head = head_rows(kept);
     let tail = lines.len() - (kept - head);
     let first_out = head + usize::from(piece.is_some());
-    let mut rows: Vec<&str> = lines[..head].iter().map(String::as_str).collect();
+    let mut rows: Vec<&str> = lines[..head].to_vec();
     rows.extend(piece);
     let gap = match tail - first_out {
         0 => None,
@@ -419,7 +413,7 @@ fn put_rows(
         )),
     };
     rows.extend(gap.as_deref());
-    rows.extend(lines[tail..].iter().map(String::as_str));
+    rows.extend_from_slice(&lines[tail..]);
     obs["indexedText"] = json!(rows.join("\n"));
     let shown = [&elements[..first_out], &elements[tail..]].concat();
     obs["elements"] = Value::Array(shown);

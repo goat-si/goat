@@ -84,7 +84,10 @@ async fn clipboard_rig() -> ClipboardRig {
                 with open(count_path, "w") as f:
                     f.write(str(current + 1))
             is_paste = last == "paste" or (name != "invoke_menu" and ('"v"' in text or "+v\"" in text))
-            if is_paste and os.path.exists({dead_once:?}):
+            if name == "invoke_menu" and last == "locked":
+                # The pinned driver's answer for an item that stays disabled after it validated the menu.
+                send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"effect":"refused","status":"refused","code":"background_unavailable","dispatch":"validation_posted","dispatched":False,"keys_sent":True,"next_call":{{"tool":"get_window_state","arguments":{{"pid":42,"window_id":7}}}},"refusal":{{"code":"background_unavailable","message":"call bring_to_front"}}}},"call bring_to_front")}})
+            elif is_paste and os.path.exists({dead_once:?}):
                 os.remove({dead_once:?})
                 send({{"jsonrpc":"2.0","id":req_id,"result":err_result({{"effect":"refused","refusal":{{"code":"session_ended"}}}},"session ended")}})
             else:

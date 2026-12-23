@@ -13,6 +13,7 @@ struct GoatBotAttachmentStrip: View {
     let attachments: [ComposerAttachmentItem]
     let staticLayout: Bool
     let onRemove: (String) -> Void
+    var readFile: @Sendable (URL) -> Data? = GoatBotLocalImage.read
 
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
@@ -53,15 +54,18 @@ struct GoatBotAttachmentStrip: View {
 
     @ViewBuilder
     private func tile(_ item: ComposerAttachmentItem) -> some View {
-        let shape = RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous)
-        if item.mimeType.hasPrefix("image/"), let image = GoatBotLocalImage.load(item.localURI) {
-            image
-                .resizable()
-                .scaledToFill()
-                .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
-                .clipShape(shape)
+        if item.mimeType.hasPrefix("image/") {
+            GoatBotAttachmentPicture(uri: item.localURI, readFile: readFile) { fileTile(item) }
                 .accessibilityLabel(BotL10n.openItem(item.fileName, copyLocale))
-        } else if DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.fileName, localURI: item.localURI) {
+        } else {
+            fileTile(item)
+        }
+    }
+
+    @ViewBuilder
+    private func fileTile(_ item: ComposerAttachmentItem) -> some View {
+        let shape = RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous)
+        if DraftAttachmentMediaMIME.isVideo(mimeType: item.mimeType, fileName: item.fileName, localURI: item.localURI) {
             VStack(spacing: 4) {
                 Image(systemName: "play.rectangle.fill")
                     .font(.system(size: 22))
@@ -93,16 +97,82 @@ struct GoatBotAttachmentStrip: View {
     }
 }
 
+/// A picked photo in its tile. The file is read and decoded once, off the main thread, at the size of the tile.
+private struct GoatBotAttachmentPicture<Unreadable: View>: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.displayScale) private var displayScale
+    let uri: String
+    let readFile: @Sendable (URL) -> Data?
+    @ViewBuilder let unreadable: () -> Unreadable
+    @State private var picture: GoatCachedImage?
+    @State private var unreadableURI: String?
+
+    private var side: Int { Int((GoatBotFullMetrics.attachmentTile * displayScale).rounded(.up)) }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: GoatBotFullMetrics.attachmentRadius, style: .continuous)
+        Group {
+            if let picture = picture ?? GoatBotLocalImage.cached(uri, side: side) {
+                picture.swiftUIImage
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
+                    .clipShape(shape)
+            } else if unreadableURI == uri {
+                unreadable()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 22))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: GoatBotFullMetrics.attachmentTile, height: GoatBotFullMetrics.attachmentTile)
+                    .background(palette.groupedCard.color, in: shape)
+            }
+        }
+        .task(id: GoatBotLocalImage.key(uri, side: side)) {
+            let loaded = await GoatBotLocalImage.load(uri, side: side, read: readFile)
+            guard !Task.isCancelled else { return }
+            picture = loaded
+            unreadableURI = loaded == nil ? uri : nil
+        }
+    }
+}
+
 enum GoatBotLocalImage {
-    static func load(_ uri: String) -> Image? {
-        guard let url = URL(string: uri), let data = try? Data(contentsOf: url) else { return nil }
-        #if canImport(UIKit)
-        return UIImage(data: data).map { Image(uiImage: $0) }
-        #elseif canImport(AppKit)
-        return NSImage(data: data).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
+    static let read: @Sendable (URL) -> Data? = { try? Data(contentsOf: $0) }
+
+    static func key(_ uri: String, side: Int) -> String { "bot-attachment|\(side)|\(uri)" }
+
+    static func cached(_ uri: String, side: Int) -> GoatCachedImage? {
+        GoatImageCache.shared.cachedImage(forKey: key(uri, side: side))
+    }
+
+    /// The picture of a local file, large enough to fill a square of `side` pixels.
+    static func load(_ uri: String, side: Int, read: @Sendable (URL) -> Data? = read) async -> GoatCachedImage? {
+        if let known = cached(uri, side: side) { return known }
+        guard let url = URL(string: uri), let data = read(url) else { return nil }
+        return await GoatImageCache.shared.decode(
+            data: data, key: key(uri, side: side), maxPixelDimension: GoatPictureSize.filling(side: side).longerSide(of: data)
+        )
+    }
+}
+
+/// How large a picture has to be decoded for the place it is shown in, in pixels.
+enum GoatPictureSize: Hashable {
+    /// For places where people zoom.
+    case full
+    /// Fills a square and is cut off outside it.
+    case filling(side: Int)
+    /// As wide as its column and as high as it needs to be.
+    case fitting(width: Int)
+
+    func longerSide(of data: Data) -> Int? {
+        guard self != .full, let size = GoatImageCache.imagePixelSize(in: data), size.width > 0, size.height > 0 else { return nil }
+        let scale = switch self {
+        case .full: CGFloat(1)
+        case .filling(let side): CGFloat(side) / min(size.width, size.height)
+        case .fitting(let width): CGFloat(width) / size.width
+        }
+        return max(1, Int((max(size.width, size.height) * min(1, scale)).rounded(.up)))
     }
 }
 
