@@ -111,7 +111,10 @@ mod tests {
             tab_ref: tab(),
             direction: ScreenTabHistoryDirection::Back,
         };
-        let close = ScreenTabRequest::Close { tab_ref: tab() };
+        let close = ScreenTabRequest::Close {
+            tab_ref: tab(),
+            by_person: None,
+        };
         let blocked = |r: &ScreenTabRequest, page: Option<&str>| {
             refusal(&hosts, r, page).map(|v| v["error"]["code"].clone())
         };
@@ -143,6 +146,7 @@ mod tests {
             profile: None,
             expected_url: Some(url("https://allowed.org/page")),
             expected_origin: Some(url("https://www.example.com")),
+            mention_id: None,
         };
         assert_eq!(
             blocked(&claim_blocked_origin, None),

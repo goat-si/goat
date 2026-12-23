@@ -58,6 +58,8 @@ type State = {
   readonly open: (session: AgentBrowserSession) => void;
   readonly updateUrl: (id: string, url: string | null, title?: string | null) => void;
   readonly close: (id: string, threadId?: string) => void;
+  /** The host reports the tab in use again: the person's tab an agent gave back and later claimed once more. */
+  readonly reopened: (id: string, threadId: string) => void;
   /** Forgets a session whose tab stays open but is no longer the agent's (#5708 handoff); never marks it closed. */
   readonly release: (runtimeTabId: string) => void;
 };
@@ -144,6 +146,13 @@ export const useAgentBrowserSessions = create<State>()((set) => ({
         sessions,
         closedTabs: closedAdded ? trimClosedTabs(nextClosed) : state.closedTabs,
       };
+    }),
+  reopened: (id, threadId) =>
+    set((state) => {
+      const bare = extractRuntimeTabId(id);
+      const marks = [id, ...(bare ? [bare] : [])].flatMap((each) => [each, closedTabKey(threadId, each)]);
+      if (!marks.some((key) => key in state.closedTabs)) return state;
+      return { closedTabs: Object.fromEntries(Object.entries(state.closedTabs).filter(([key]) => !marks.includes(key))) };
     }),
   release: (runtimeTabId) =>
     set((state) => {

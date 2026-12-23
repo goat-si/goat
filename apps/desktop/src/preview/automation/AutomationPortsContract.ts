@@ -73,6 +73,14 @@ export interface AutomationTabSource {
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
+  /** Runtime ids of every Browser tab this desktop holds now, whoever opened it. */
+  listLiveTabs?(): ReadonlyArray<string>;
+  /** Unfreezes and unthrottles the page of a tab the agent just claimed. */
+  wakeGuest?(runtimeTabId: string): Promise<void>;
+  /** The agent let go of the tab: shows the person the dialogs its page still waits on. */
+  giveDialogsBack?(runtimeTabId: string): void;
+  /** The agent let go of the tab and its page is clear: the person's zoom and the hidden state apply again. */
+  restoreForPerson?(runtimeTabId: string): void;
   noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
   withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
   isIncidentalHumanInput?(runtimeTabId: string): boolean;
@@ -88,15 +96,18 @@ export interface AutomationTabSource {
   scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<"ok" | "devtools_open" | "unavailable" | null>;
   /** Offsets of the scrollable container under a point (see scrollOffsetsAtPointViaCdp). */
   scrollOffsetsAt?(runtimeTabId: string, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | "devtools_open" | "unavailable" | null>;
-  /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
-  navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
-  goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
-  goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
+  /**
+   * deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting), and the
+   * same when held() says that the agent no longer holds the tab.
+   */
+  navigate(runtimeTabId: string, url: string, deadlineAt?: number, held?: () => boolean): Promise<void>;
+  goBack(runtimeTabId: string, deadlineAt?: number, held?: () => boolean): Promise<void>;
+  goForward(runtimeTabId: string, deadlineAt?: number, held?: () => boolean): Promise<void>;
   /**
    * The guest reloads itself (webContents.reload / reloadIgnoringCache) and the promise waits for the commit. Never a CDP
    * Page.reload: on a <webview> guest that reloads the embedding window and destroys the guest.
    */
-  reload?(runtimeTabId: string, ignoreCache: boolean, deadlineAt?: number): Promise<void>;
+  reload?(runtimeTabId: string, ignoreCache: boolean, deadlineAt?: number, held?: () => boolean): Promise<void>;
   /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
   captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly dpr?: number; readonly pageScaleFactor?: number; readonly visualViewport?: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number }; readonly source?: import("../screencastCrop.ts").CaptureSource; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "transient_frame_navigation" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
   /** The paired person's own live frame (LiveFrameCapture.ts): the guest's pixels as a bounded JPEG, no CaptureRedaction. */

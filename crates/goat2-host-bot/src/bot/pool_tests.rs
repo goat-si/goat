@@ -1435,6 +1435,16 @@ async fn auto_hub_standby_follows_the_chosen_list_whoever_leads() {
 }
 
 #[tokio::test]
+async fn auto_hub_device_replacement_moves_the_hub_it_coordinates() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::replacement::tests::moves_the_hub_it_coordinates(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn auto_hub_idle_passes_send_no_heartbeats() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     crate::bot::auto_hub::tests::idle_passes_send_no_heartbeats(&hosts).await;

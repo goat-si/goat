@@ -143,7 +143,14 @@ async fn an_explicit_settle_runs_in_the_helper_and_keeps_the_agents_references()
     assert_eq!(asked["noisy_ceiling_ms"], 300);
     let reads = rig.sent("get_window_state");
     assert_eq!(asked["session"], reads[0]["session"], "recovery reads must match the wait's session");
-    assert_eq!(rig.sent("click")[0]["post_action_wait"], "none", "the host does the waiting");
+    if cfg!(target_os = "macos") {
+        assert_eq!(rig.sent("click")[0]["post_action_wait"], "none", "the host does the waiting");
+    } else {
+        assert!(
+            rig.sent("click")[0].get("post_action_wait").is_none(),
+            "post_action_wait is macOS-only (engine/input.rs only calls without_window_watch on macOS)"
+        );
+    }
     {
         let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
         let inner = rig.engine.inner.lock().await;

@@ -31,6 +31,8 @@ mod pen;
 mod phone_bot_model;
 #[path = "fleet_auto_hub/ready.rs"]
 mod ready;
+#[path = "fleet_auto_hub/replace_device.rs"]
+mod replace_device;
 
 const A: &str = "desktop-a";
 const B: &str = "desktop-b";
@@ -195,6 +197,18 @@ impl Desktop {
         };
 
         Self::install(host, main, planner, dir).await
+    }
+
+    /// A new installation nobody has talked to yet.
+    async fn fresh(device: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Self::open(device, dir.path(), 1).await;
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        Self::install(host, main, None, dir).await
     }
 
     async fn install(

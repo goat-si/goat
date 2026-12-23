@@ -10768,6 +10768,20 @@
       ],
       "type": "object"
     },
+    "EngineBackend": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "headless"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineChoice": {
       "description": "GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill\nand the work row; the host never switches engines without recording it here.",
       "properties": {
@@ -10776,6 +10790,17 @@
             "$ref": "#/$defs/EngineAttempt"
           },
           "type": "array"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineBackend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which browser served it, for the `builtin` engine. Absent for other engines and on older rows."
         },
         "device": {
           "description": "The machine the engine runs on.",
@@ -30711,8 +30736,12 @@
         },
         {
           "additionalProperties": false,
-          "description": "Close an agent tab (closeAgentTab).",
+          "description": "Close an agent tab (closeAgentTab). The desktop refuses an agent's close of a tab the person opened\n(`user_owned_tab`).",
           "properties": {
+            "byPerson": {
+              "description": "The person closes the tab from a live view. Set by the host only, never from an agent's call.",
+              "type": "boolean"
+            },
             "op": {
               "const": "close",
               "type": "string"
@@ -32072,7 +32101,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Claim an existing user tab in-place in an external browser engine (e.g. `chrome`) with\noptional origin/URL staleness guards (`stale_tab_mention`).",
+          "description": "Claim an existing user tab in-place, in an external browser engine (e.g. `chrome`) or in the\nDesktop browser (`builtin`), with optional origin/URL staleness guards (`stale_tab_mention`).",
           "properties": {
             "engine": {
               "$ref": "#/$defs/BrowserEngine"
@@ -32082,6 +32111,10 @@
             },
             "expectedUrl": {
               "$ref": "#/$defs/ScreenRelayUrl"
+            },
+            "mentionId": {
+              "$ref": "#/$defs/ScreenRelayTabId",
+              "description": "The person's @tab mention this claim answers. The host sets it only after it matched the mention\nto one of the turn's own binding hints; an agent cannot."
             },
             "op": {
               "const": "claim_external_tab",
@@ -32098,6 +32131,24 @@
             "op",
             "engine",
             "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only: a run finished. The desktop gives back every tab of the thread it claimed for a request up\nto and including `through` (the last one numbered when the run finished), and closes none of them.\nIgnored when `through` belongs to another attachment.",
+          "properties": {
+            "op": {
+              "const": "release_claimed_tabs",
+              "type": "string"
+            },
+            "through": {
+              "$ref": "#/$defs/ScreenRelayRequestId"
+            }
+          },
+          "required": [
+            "op",
+            "through"
           ],
           "type": "object"
         },
@@ -32166,6 +32217,8 @@
               "route",
               "unroute",
               "clear_storage",
+              "claim_external_tab",
+              "release_claimed_tabs",
               "dom_settle"
             ]
           },

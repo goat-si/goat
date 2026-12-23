@@ -46,7 +46,7 @@ export interface AutomationLeapfrogPort {
   unrouteTab?(requestId: string, ref: AgentTabRef, pattern: string | undefined, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number; readonly clearPending?: true }>;
 }
 
-interface LeapfrogTabRecord extends InspectTabRecord { readonly surfaceGeneration: number; readonly threadKey: string; readonly closed: boolean; lastEffectAt?: number; lastEffectStartedAt?: number }
+interface LeapfrogTabRecord extends InspectTabRecord { readonly surfaceGeneration: number; readonly threadKey: string; readonly closed: boolean; lastEffectAt?: number; lastEffectStartedAt?: number; readonly claim?: { readonly privateContents: ReadonlySet<number> } }
 
 export interface LeapfrogContext extends Omit<InspectContext, "live" | "requestEmulationClear" | "consoleErrorsOf"> {
   readonly live: (ref: AgentTabRef) => { readonly tab: LeapfrogTabRecord; readonly state: DesktopPreviewTabState } | AutomationRefusal;
@@ -262,7 +262,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
         // Only a download this tab started after the agent's latest page action began, each answering one wait.
         const since = (checked.tab.lastEffectStartedAt ?? checked.tab.lastEffectAt ?? 0) - DOWNLOAD_START_GRACE_MS;
         const candidates = downloadsFor(ref.tabId)
-          .filter((d) => d.startedAt >= since && !consumed.has(d.id))
+          .filter((d) => d.startedAt >= since && !consumed.has(d.id) && !(d.webContentsId !== null && checked.tab.claim?.privateContents.has(d.webContentsId)))
           .filter((d) => query.filename === undefined || d.filename.toLowerCase().includes(query.filename.toLowerCase()))
           .filter((d) => query.urlIncludes === undefined || agentDownloadUrl(d.url).includes(query.urlIncludes))
           .sort((a, b) => a.startedAt - b.startedAt);

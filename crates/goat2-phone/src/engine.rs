@@ -28,6 +28,7 @@ use crate::protocol::{
 
 const ESTOP_OP_TIMEOUT: Duration = Duration::from_millis(80);
 
+mod companion;
 mod estop;
 mod execution;
 mod execution_fill;
@@ -48,6 +49,10 @@ struct DeviceSession {
     wait_auth: WaitAuthController,
     last_observation: Option<Observation>,
     emergency_stopped: bool,
+    /// A companion phone that connects to this host. Its session outlives the connection.
+    companion: bool,
+    /// False while a companion phone is away.
+    online: bool,
 }
 
 struct EngineState {
@@ -64,6 +69,25 @@ impl EngineState {
             locks: ControlLockTable::new(),
             emergency_stopped: false,
             next_call_id: 1,
+        }
+    }
+
+    /// Tells the device's driver which control epoch may still reach the phone. Called in the
+    /// critical section of every epoch change.
+    fn sync_fence(&self, device_id: &str) {
+        if let Some(session) = self.sessions.get(device_id) {
+            let live = self
+                .locks
+                .get(device_id)
+                .filter(|l| l.allow_control && !l.paused && !session.emergency_stopped)
+                .map(|l| l.control_epoch);
+            session.driver.fence_control(device_id, live);
+        }
+    }
+
+    fn sync_all_fences(&self) {
+        for id in self.sessions.keys() {
+            self.sync_fence(id);
         }
     }
 
@@ -270,6 +294,8 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
+                companion: false,
+                online: true,
             },
         );
         Self {
@@ -329,6 +355,8 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
+                companion: false,
+                online: true,
             },
         );
     }
@@ -338,6 +366,7 @@ impl CommandEngine {
         state
             .sessions
             .values()
+            .filter(|s| s.online)
             .map(|s| s.descriptor.clone())
             .collect()
     }
@@ -346,9 +375,9 @@ impl CommandEngine {
         let state = self.state.lock().await;
         state
             .sessions
-            .keys()
-            .next()
-            .cloned()
+            .iter()
+            .find(|(_, s)| !s.companion)
+            .map(|(id, _)| id.clone())
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices registered".to_owned()))
     }
 
@@ -428,7 +457,9 @@ impl CommandEngine {
                 device_id: device_id.to_owned(),
             });
         }
-        state.locks.claim(device_id, owner)
+        let lease = state.locks.claim(device_id, owner)?;
+        state.sync_fence(device_id);
+        Ok(lease)
     }
 
     pub async fn grant_control(
@@ -450,7 +481,9 @@ impl CommandEngine {
         if !state.sessions.contains_key(device_id) {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
-        state.locks.grant_control(device_id, owner)
+        let lease = state.locks.grant_control(device_id, owner)?;
+        state.sync_fence(device_id);
+        Ok(lease)
     }
 
     pub async fn renew_control(
@@ -472,6 +505,7 @@ impl CommandEngine {
         let (epoch, driver) = {
             let mut state = self.state.lock().await;
             let epoch = state.locks.release(device_id, owner, expected_epoch)?;
+            state.sync_fence(device_id);
             let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));
             (epoch, driver)
         };
@@ -491,6 +525,7 @@ impl CommandEngine {
         let (epoch, driver) = {
             let mut state = self.state.lock().await;
             let epoch = state.locks.pause(device_id)?;
+            state.sync_fence(device_id);
             self.note_device_paused(device_id, true);
             let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));
             (epoch, driver)
@@ -508,6 +543,7 @@ impl CommandEngine {
         if let Some(session) = state.sessions.get_mut(device_id) {
             session.emergency_stopped = false;
         }
+        state.sync_fence(device_id);
         self.privacy_curtain.set_device_curtain(device_id, false);
         // Demote any global emergency stop / global curtain onto the remaining still-paused
         // devices so the resumed device is immediately usable while unresumed devices stay
@@ -590,6 +626,7 @@ impl CommandEngine {
             }
         }
         state.emergency_stopped = false;
+        state.sync_all_fences();
         self.clear_all_paused_devices();
         resumed
     }

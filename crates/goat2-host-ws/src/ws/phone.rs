@@ -41,6 +41,8 @@ use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
 use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
+#[path = "phone_android_bridge.rs"]
+mod android_bridge;
 #[path = "phone_denial.rs"]
 mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
@@ -544,6 +546,7 @@ pub fn phone_router_with_services_and_mode(
     };
     let device_preview_routes =
         device_preview::router(host.clone(), auth.clone(), host_data_dir, host_bound_port);
+    let android_bridge_routes = android_bridge::router(auth.clone(), services.devices.clone());
     let app = PhoneApp {
         host,
         phones,
@@ -640,7 +643,8 @@ pub fn phone_router_with_services_and_mode(
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
         .with_state(app)
         .merge(speech_routes)
-        .merge(device_preview_routes);
+        .merge(device_preview_routes)
+        .merge(android_bridge_routes);
     if let Some(media_gen_read) = media_gen_read_routes {
         router = router.merge(media_gen_read);
     }
