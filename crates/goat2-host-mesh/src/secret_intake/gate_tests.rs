@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::tests::{Keys, NOW};
+use super::tests::{Keys, NOW, answer_from_phone_3};
 use super::*;
 
 const SCOPE: &str = "project:p";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// After this no stored value is left.
+const LIFE_MS: i64 = 25 * 60 * 60 * 1000;
 
 fn host(dir: &std::path::Path) -> SecretIntake {
     SecretIntake::open_in(dir, Box::new(Keys))
@@ -50,12 +52,12 @@ fn after_a_start_a_value_waits_for_the_list_of_its_source() {
 
     burn(&first, "req_2", "hub_phone", Some("hub"));
     assert!(blocked(&first), "no snapshot yet");
-    first.compare_nodes(["someone else"], NOW);
+    first.compare_nodes(&listed(&["hub"]), NOW);
     assert!(!blocked(&first));
     drop(first);
 
     let second = host(dir.path());
-    second.compare_nodes([], NOW);
+    second.compare_nodes(&listed(&["hub"]), NOW);
     assert!(
         blocked(&second),
         "the phone list was not compared since the start"
@@ -66,7 +68,8 @@ fn after_a_start_a_value_waits_for_the_list_of_its_source() {
     assert!(!blocked(&second), "and revokes nobody");
     // The stored values have expired by then, so a machine whose Pen never answers is not blocked for good.
     drop(second);
-    assert_eq!(host(dir.path()).check_scope(SCOPE, NOW + DAY_MS), Ok(()));
+    assert!(host(dir.path()).check_scope(SCOPE, NOW + DAY_MS).is_err());
+    assert_eq!(host(dir.path()).check_scope(SCOPE, NOW + LIFE_MS), Ok(()));
 }
 
 #[test]
@@ -75,13 +78,15 @@ fn a_revoked_value_is_blocked_until_it_is_removed() {
     let first = host(dir.path());
     burn(&first, "req_1", "phone", None);
     burn(&first, "req_2", "phone", Some("hub"));
-    first.compare_nodes([], NOW);
+    first.compare_nodes(&listed(&["hub"]), NOW);
     first.compare_phones(Some(&listed(&[])), NOW);
     assert!(blocked(&first));
     assert_eq!(first.check_scope("project:q", NOW), Ok(()));
-    assert!(
-        first.check_scope(SCOPE, NOW + 10 * DAY_MS).is_err(),
-        "time does not unblock it"
+    assert!(first.check_scope(SCOPE, NOW + DAY_MS).is_err());
+    assert_eq!(
+        first.check_scope(SCOPE, NOW + LIFE_MS),
+        Ok(()),
+        "a project is not blocked for good when nothing can remove the value"
     );
     drop(first);
 
@@ -95,7 +100,7 @@ fn a_revoked_value_is_blocked_until_it_is_removed() {
         );
         calls.fetch_add(1, Ordering::SeqCst) > 0
     })));
-    second.compare_nodes([], NOW);
+    second.compare_nodes(&listed(&["hub"]), NOW);
     second.compare_phones(Some(&listed(&[])), NOW);
     assert!(!blocked(&second), "the second attempt removed it");
     second.compare_phones(Some(&listed(&[])), NOW);
@@ -107,10 +112,17 @@ fn a_revoked_machine_blocks_what_it_passed_on() {
     let dir = tempfile::tempdir().unwrap();
     let host = host(dir.path());
     host.compare_phones(Some(&listed(&[])), NOW);
-    host.compare_nodes([], NOW);
+    host.compare_nodes(&listed(&["hub"]), NOW);
     burn(&host, "req_1", "phone", Some("hub"));
     assert!(!blocked(&host));
-    host.compare_nodes(["hub"], NOW);
+    host.forget_nodes();
+    assert!(
+        blocked(&host),
+        "without a Pen session nobody hears of a revoke"
+    );
+    host.compare_nodes(&listed(&["hub"]), NOW);
+    assert!(!blocked(&host));
+    host.compare_nodes(&listed(&["another mesh"]), NOW);
     assert!(blocked(&host));
 }
 
@@ -130,43 +142,154 @@ fn a_failed_revoke_closes_the_gate_until_it_succeeds() {
     assert_eq!(host.ledger().unwrap().awaiting_removal().unwrap().len(), 1);
 }
 
+/// Real keys, but the lookup of the phone's key takes as long as the test wants.
+struct SlowKeys {
+    asked: std::sync::mpsc::Sender<()>,
+    go_on: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl IntakeKeys for SlowKeys {
+    fn host_identity(&self) -> Option<goat2_pen_proto::identity::PenIdentity> {
+        Keys.host_identity()
+    }
+    fn device_sign_pub(&self, id: &str, noise_pub: &str) -> Option<String> {
+        let found = Keys.device_sign_pub(id, noise_pub);
+        self.asked.send(()).unwrap();
+        self.go_on.lock().unwrap().recv().unwrap();
+        found
+    }
+}
+
 #[test]
-fn a_ledger_that_is_lost_blocks_everything_for_the_life_of_a_value() {
+fn a_phone_that_is_removed_during_its_answer_leaves_nothing_usable() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let (asked_tx, asked) = channel();
+    let (go_on, go_on_rx) = channel();
+    let host = SecretIntake::open_in(
+        dir.path(),
+        Box::new(SlowKeys {
+            asked: asked_tx,
+            go_on: std::sync::Mutex::new(go_on_rx),
+        }),
+    );
+    host.compare_nodes(&listed(&[]), NOW);
+    let (removed_tx, removed) = channel();
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            go_on.send(()).unwrap();
+            answer_from_phone_3(&host);
+        });
+        // The offer, and then the answer, which now holds its checked sender.
+        asked.recv().unwrap();
+        asked.recv().unwrap();
+        threads.spawn(|| {
+            host.compare_phones(Some(&listed(&[])), NOW);
+            removed_tx.send(()).unwrap();
+        });
+        assert!(
+            removed.recv_timeout(Duration::from_millis(200)).is_err(),
+            "it waits"
+        );
+        go_on.send(()).unwrap();
+        removed.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    assert!(blocked(&host));
+}
+
+#[test]
+fn a_ledger_that_is_lost_replaced_or_older_is_noticed_at_every_start() {
+    type Change = fn(&std::path::Path, &std::path::Path);
+    let changes: [(&str, Change); 5] = [
+        ("deleted", |ledger, _| std::fs::remove_file(ledger).unwrap()),
+        ("empty", |ledger, _| {
+            std::fs::remove_file(ledger).unwrap();
+            std::fs::write(ledger, "").unwrap();
+        }),
+        ("older copy", |ledger, copy| {
+            std::fs::remove_file(ledger).unwrap();
+            std::fs::copy(copy, ledger).unwrap();
+        }),
+        ("folder deleted", |ledger, _| {
+            std::fs::remove_dir_all(ledger.parent().unwrap()).unwrap();
+        }),
+        ("damaged", |ledger, _| {
+            std::fs::write(ledger, [b'x'; 8192]).unwrap();
+        }),
+    ];
+    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    for (what, change) in changes {
+        let dir = tempfile::tempdir().unwrap();
+        let path = BurnLedger::path(dir.path());
+        let copy = dir.path().join("copy");
+        let open = || {
+            let host = host(dir.path());
+            host.compare_phones(Some(&listed(&["phone"])), NOW);
+            host.compare_nodes(&listed(&[]), NOW);
+            host
+        };
+        drop(open());
+        std::fs::copy(&path, &copy).unwrap();
+        for _ in 0..2 {
+            let host = open();
+            assert_eq!(
+                host.check_scope("project:q", real_now),
+                Ok(()),
+                "{what}: an ordinary start"
+            );
+        }
+        change(&path, &copy);
+        for start in ["first", "second"] {
+            let host = open();
+            assert!(
+                host.check_scope("project:q", real_now).is_err(),
+                "{what}: {start} start"
+            );
+            let later = real_now + LIFE_MS + 60_000;
+            assert_eq!(
+                host.check_scope("project:q", later),
+                Ok(()),
+                "{what}: {start} start"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_loss_that_cannot_be_written_down_is_found_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
     let path = BurnLedger::path(dir.path());
-    let first = host(dir.path());
-    let both = |host: &SecretIntake| {
-        host.compare_phones(Some(&listed(&["phone"])), NOW);
-        host.compare_nodes([], NOW);
-    };
-    both(&first);
-    burn(&first, "req_1", "phone", None);
-    assert!(!blocked(&first));
-
-    // Deleted while the host runs, and then replaced by another file.
+    drop(host(dir.path()));
     std::fs::remove_file(&path).unwrap();
-    assert!(blocked(&first));
+    // The new file is made, and the marker cannot be replaced.
+    let mode = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    let first = host(dir.path());
+    mode(0o700).unwrap();
+    assert!(first.check_scope("project:q", real_now).is_err());
+    drop(first);
+    let second = host(dir.path());
+    second.compare_phones(Some(&listed(&[])), NOW);
+    second.compare_nodes(&listed(&[]), NOW);
+    assert!(second.check_scope("project:q", real_now).is_err());
+}
+
+#[test]
+fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = BurnLedger::path(dir.path());
+    let host = host(dir.path());
+    host.compare_phones(Some(&listed(&["phone"])), NOW);
+    host.compare_nodes(&listed(&[]), NOW);
+    burn(&host, "req_1", "phone", None);
+    assert!(!blocked(&host));
+    std::fs::remove_file(&path).unwrap();
+    assert!(blocked(&host));
     std::fs::write(&path, "").unwrap();
     #[cfg(unix)]
-    assert!(blocked(&first));
-    drop(first);
-    std::fs::remove_file(&path).unwrap();
-
-    let second = host(dir.path());
-    both(&second);
-    let real_now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
-    assert!(second.check_scope("project:q", real_now).is_err());
-    assert_eq!(
-        second.check_scope("project:q", real_now + DAY_MS + 60_000),
-        Ok(())
-    );
-    drop(second);
-
-    for file in ["secret-burn.sqlite-wal", "secret-burn.sqlite-shm"] {
-        let _ = std::fs::remove_file(path.with_file_name(file));
-    }
-    std::fs::write(&path, [b'x'; 8192]).unwrap();
-    let third = host(dir.path());
-    both(&third);
-    assert!(blocked(&third), "unreadable");
+    assert!(blocked(&host));
 }

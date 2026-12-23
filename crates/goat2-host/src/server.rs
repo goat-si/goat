@@ -605,12 +605,7 @@ async fn start_inner(
         }),
     ));
     host.set_secret_intake(intake.clone());
-    let compare = Arc::downgrade(&intake);
-    phones.on_list_change(Box::new(move |listed| {
-        if let Some(intake) = compare.upgrade() {
-            intake.compare_phones(listed, goat2_host_ports::thread_rules::now_ms());
-        }
-    }));
+    intake.watch_phones(&phones);
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =

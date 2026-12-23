@@ -44,6 +44,8 @@ impl IntakeKeys for Keys {
 struct Asked {
     mesh: Mesh,
     intake: Arc<SecretIntake>,
+    /// B's own phones.
+    own_phones: Arc<Phones>,
     thread: ThreadId,
     caller: Caller,
     input: RequestSecretInput,
@@ -52,20 +54,26 @@ struct Asked {
 
 async fn asked() -> Asked {
     let mesh = Mesh::new().await;
-    let phones = json!({"phones": [{
-        "id": HUB_PHONE, "noisePub": text(identity(2).noise_pub()), "signPub": text(identity(2).sign_pub()),
-        "name": "Phone", "platform": "ios", "pairedAt": "2026-12-01T00:00:00Z",
-    }]});
-    let a_dir = mesh.a._dir.path();
-    std::fs::create_dir_all(a_dir.join("mesh")).unwrap();
-    std::fs::write(a_dir.join("mesh/phones.json"), phones.to_string()).unwrap();
-    let listed = mesh.a.host.phones_or_init(|| Arc::new(Phones::load(a_dir)));
-    assert!(listed.lists(HUB_PHONE, &text(identity(2).noise_pub())));
+    let pair = |test: &TestHost, id: &str, seed: u8| {
+        let phone = identity(seed);
+        let list = json!({"phones": [{
+            "id": id, "noisePub": text(phone.noise_pub()), "signPub": text(phone.sign_pub()),
+            "name": "Phone", "platform": "ios", "pairedAt": "2026-12-01T00:00:00Z",
+        }]});
+        let dir = test._dir.path();
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        std::fs::write(dir.join("mesh/phones.json"), list.to_string()).unwrap();
+        let phones = test.host.phones_or_init(|| Arc::new(Phones::load(dir)));
+        assert!(phones.lists(id, &text(phone.noise_pub())));
+        phones
+    };
+    pair(&mesh.a, HUB_PHONE, 2);
+    let own_phones = pair(&mesh.b, OWN_PHONE, 3);
 
     let intake = Arc::new(SecretIntake::open_in(mesh.b._dir.path(), Box::new(Keys)));
     let now = mesh.b.host.secret_now_ms();
-    intake.compare_phones(Some(&[OWN_PHONE.to_owned()].into()), now);
-    intake.compare_nodes([], now);
+    intake.watch_phones(&own_phones);
+    intake.compare_nodes(&["node-a".to_owned()].into(), now);
     assert!(mesh.b.host.set_secret_intake(intake.clone()));
 
     let (thread, caller) = running_thread_with_caller(&mesh.b).await;
@@ -93,6 +101,7 @@ async fn asked() -> Asked {
     Asked {
         mesh,
         intake,
+        own_phones,
         thread,
         caller,
         input,
@@ -295,6 +304,33 @@ async fn a_phone_of_this_machine_answers_directly() {
         .await;
     assert!(reply.unwrap().secret_receipt.is_some());
     assert!(!asked.is_open());
+    asked.mesh.close().await;
+}
+
+#[tokio::test]
+async fn an_answer_of_a_phone_that_was_removed_is_never_handed_out() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await
+        .unwrap();
+    // Without a Pen service in this test the removal is not confirmed by a node. It counts all the same.
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+    let host = &asked.mesh.b.host;
+    let again = asked.input.clone();
+    let reply = host.mcp().handoff_create(&asked.caller, again).await;
+    assert!(
+        !matches!(reply, SurfaceResult::Ok { .. }),
+        "the run got it: {reply:?}"
+    );
+    assert!(!format!("{reply:?}").contains(SECRET_CANARY));
+    let files = files_containing(asked.mesh.b._dir.path(), SECRET_CANARY);
+    let delivered = files
+        .iter()
+        .filter(|file| file.to_string_lossy().contains("files"));
+    assert_eq!(delivered.count(), 0, "{files:?}");
     asked.mesh.close().await;
 }
 

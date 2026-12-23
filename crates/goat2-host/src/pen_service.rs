@@ -629,7 +629,8 @@ async fn session(
     }
 
     let mut last_snapshot = first.clone();
-    compare_secret_sources(mesh.secret_intake.as_deref(), &last_snapshot);
+    let secret_sources = SecretSources(mesh.secret_intake.clone());
+    secret_sources.compare(&last_snapshot);
     sync_peer_access_and_paths(
         &access,
         &last_snapshot,
@@ -799,7 +800,7 @@ async fn session(
                 let newly_reachable =
                     mem_sync::snapshot_has_newly_reachable_member(&last_snapshot, &snapshot);
                 last_snapshot = snapshot;
-                compare_secret_sources(mesh.secret_intake.as_deref(), &last_snapshot);
+                secret_sources.compare(&last_snapshot);
                 sync_peer_access_and_paths(
                     &access,
                     &last_snapshot,

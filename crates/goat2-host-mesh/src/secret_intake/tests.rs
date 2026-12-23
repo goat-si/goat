@@ -134,6 +134,15 @@ fn sealed(
     (envelope, signed)
 }
 
+/// "phone_3" answers req_1 of thr_1.
+pub(super) fn answer_from_phone_3(host: &SecretIntake) {
+    let ids = ids("thr_1", "req_1");
+    let offer = host.open(&ids.request(), &phone("phone_3"), NOW).unwrap();
+    let (envelope, _) = sealed(&offer, "phone_3", &person(3));
+    let value = host.receive(&ids.submission(&envelope), &phone("phone_3"), NOW);
+    assert_eq!(value.unwrap().as_slice(), VALUE);
+}
+
 fn corrupt(envelope: &SealedSecretEnvelope) -> SealedSecretEnvelope {
     let mut bad = envelope.clone();
     let mut cipher = URL_SAFE_NO_PAD.decode(&bad.ciphertext).unwrap();

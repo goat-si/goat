@@ -154,14 +154,29 @@ pub fn dispatch_raft_delivery(
 // Moved down to goat2-host-ws with the temporary web session setup; the Pen service loop keeps calling it here.
 pub use crate::ws::pen_delivery::dispatch_delivery;
 
-/// Blocks and removes the secrets that a machine revoked in this fresh snapshot passed on.
-pub(super) fn compare_secret_sources(
-    intake: Option<&goat2_host_mesh::secret_intake::SecretIntake>,
-    snapshot: &goat2_mesh::pen::Snapshot,
-) {
-    if let Some(intake) = intake {
-        let revoked = snapshot.revoked.iter().map(|r| r.node_id.as_str());
-        intake.compare_nodes(revoked, goat2_host_ports::thread_rules::now_ms());
+/// Compares the machines that passed on secrets with each fresh snapshot of one Pen session. The comparison ends with
+/// the session.
+pub(super) struct SecretSources(
+    pub(super) Option<Arc<goat2_host_mesh::secret_intake::SecretIntake>>,
+);
+
+impl SecretSources {
+    pub(super) fn compare(&self, snapshot: &goat2_mesh::pen::Snapshot) {
+        if let Some(intake) = &self.0 {
+            let mut members = member_ids(snapshot);
+            for revoked in &snapshot.revoked {
+                members.remove(&revoked.node_id);
+            }
+            intake.compare_nodes(&members, goat2_host_ports::thread_rules::now_ms());
+        }
+    }
+}
+
+impl Drop for SecretSources {
+    fn drop(&mut self) {
+        if let Some(intake) = &self.0 {
+            intake.forget_nodes();
+        }
     }
 }
 

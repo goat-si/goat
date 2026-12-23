@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::{BurnedRequest, IntakeError, RevokedSource, SecretIntake};
 
@@ -16,6 +17,8 @@ pub type RemoveAnswer = Box<dyn Fn(&BurnedRequest) -> bool + Send + Sync>;
 pub(super) struct Compared {
     phones: AtomicBool,
     nodes: AtomicBool,
+    /// The machines of the mesh, from the last snapshot.
+    members: Mutex<Option<BTreeSet<String>>>,
 }
 
 impl SecretIntake {
@@ -36,6 +39,17 @@ impl SecretIntake {
         }
     }
 
+    /// Compares with this machine's phones now and after every change of their list.
+    pub fn watch_phones(self: &Arc<Self>, phones: &crate::phones::Phones) {
+        let intake = Arc::downgrade(self);
+        phones.on_list_change(Box::new(move |listed| {
+            if let Some(intake) = intake.upgrade() {
+                let now_ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis());
+                intake.compare_phones(listed, i64::try_from(now_ms).unwrap_or(i64::MAX));
+            }
+        }));
+    }
+
     /// Compares with the phones of this machine. None: the list could not be read, which says nothing about who was
     /// removed. Call it after the start and after every change of the list.
     pub fn compare_phones(&self, listed: Option<&BTreeSet<String>>, now_ms: i64) {
@@ -43,27 +57,48 @@ impl SecretIntake {
             self.compared.phones.store(false, Ordering::SeqCst);
             return;
         };
+        // First, because it waits for an answer that is being taken: its row is then among the sources, and later
+        // answers see the new list.
+        self.drop_offers(|slot| slot.node.is_some() || listed.contains(&slot.device));
         let done = burn.phone_sources().and_then(|sources| {
             sources
                 .difference(listed)
                 .try_for_each(|id| self.revoke(RevokedSource::Device(id), now_ms).map(|_| ()))
         });
-        self.drop_offers_of_unlisted(listed);
         self.compared.phones.store(done.is_ok(), Ordering::SeqCst);
         self.remove_revoked(now_ms);
     }
 
-    /// Applies the revoked machines of a fresh Pen snapshot.
-    pub fn compare_nodes<'a>(&self, revoked: impl IntoIterator<Item = &'a str>, now_ms: i64) {
-        if self.burn.is_none() {
+    /// Compares with the machines of this mesh, from a fresh Pen snapshot. One that was revoked or belongs to another
+    /// mesh is not among them.
+    pub fn compare_nodes(&self, members: &BTreeSet<String>, now_ms: i64) {
+        *self.members() = Some(members.clone());
+        let Some(burn) = &self.burn else {
             return;
-        }
-        let mut done = true;
-        for id in revoked {
-            done &= self.revoke(RevokedSource::Node(id), now_ms).is_ok();
-        }
-        self.compared.nodes.store(done, Ordering::SeqCst);
+        };
+        self.drop_offers(|slot| slot.node.as_ref().is_none_or(|node| members.contains(node)));
+        let done = burn.node_sources().and_then(|sources| {
+            sources
+                .difference(members)
+                .try_for_each(|id| self.revoke(RevokedSource::Node(id), now_ms).map(|_| ()))
+        });
+        self.compared.nodes.store(done.is_ok(), Ordering::SeqCst);
         self.remove_revoked(now_ms);
+    }
+
+    /// The Pen session ended, so nobody would hear of a revoke any more.
+    pub fn forget_nodes(&self) {
+        self.compared.nodes.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the last snapshot, if there was one, has this machine.
+    pub(super) fn may_be_member(&self, node: &str) -> bool {
+        self.members().as_ref().is_none_or(|all| all.contains(node))
+    }
+
+    fn members(&self) -> std::sync::MutexGuard<'_, Option<BTreeSet<String>>> {
+        let members = self.compared.members.lock();
+        members.unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Installs the removal once. Until then revoked values stay blocked.

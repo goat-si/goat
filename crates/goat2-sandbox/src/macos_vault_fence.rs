@@ -114,6 +114,8 @@ pub fn compile_vault_fence_profile(plan: &FencePlan) -> Result<String, SandboxEr
             "(deny {operation})\n(allow {operation} (target same-sandbox))\n"
         ));
     }
+    // Process numbers alone. Without them lsof fails even for the agent's own processes.
+    out.push_str("(allow process-info-listpids)\n");
     for port in &plan.denied_loopback_ports {
         out.push_str(&format!(
             "(deny network-outbound (remote ip \"*:{port}\"))\n"

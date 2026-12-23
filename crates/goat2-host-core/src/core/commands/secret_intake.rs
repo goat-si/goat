@@ -6,9 +6,9 @@
 #![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, MachinePath, MachineRef, RequestOpened, RequestOutcome,
-    SealedSecretEnvelope, SecretIntakeOffer, SecretIntakeReply, SecretReceipt,
-    SecretReceiptOutcome, SecretRequestAnswer, SecretRouteTrust,
+    AgentSurfaceErrorCode, MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope,
+    SecretIntakeOffer, SecretIntakeReply, SecretReceipt, SecretReceiptOutcome, SecretRequestAnswer,
+    SecretRouteTrust,
 };
 use goat2_host_mesh::secret_intake::{
     Ingress, IntakeError, IntakeRequest, SecretIntake, Submission,
@@ -105,8 +105,8 @@ async fn without_offer(
             let (name, path) = links
                 .and_then(|links| links.name_and_path(&machine.node_id))
                 .unwrap_or_else(|| (machine.name.clone(), None));
-            let locked = path == Some(MachinePath::Relay)
-                && secret_route::pen_locked(&host.inner.opts.data_dir).await;
+            let locked =
+                path.is_some() && secret_route::pen_locked(&host.inner.opts.data_dir).await;
             secret_route::passed_on(viewer, &me, &name, path.as_ref(), locked)
         }
     };

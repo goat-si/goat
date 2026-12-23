@@ -3,17 +3,19 @@
 //! Rows are never deleted: an old row is what refuses a replay after a clock change.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use goat2_thread_store::sqlite_space;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::IntakeError;
 
-/// How long the host keeps a stored answer (goat2-host-secrets SECRET_REF_TTL_MS).
-const VALUE_LIFE_MS: i64 = 24 * 60 * 60 * 1000;
+/// Longer than the host keeps any stored answer: 24 hours (goat2-host-secrets SECRET_REF_TTL_MS), and for a sign-in
+/// code some minutes more.
+const VALUE_LIFE_MS: i64 = 25 * 60 * 60 * 1000;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS burned(
@@ -31,6 +33,7 @@ CREATE TABLE IF NOT EXISTS burned(
   PRIMARY KEY(request_id, thread_id, target_node_id));
 CREATE INDEX IF NOT EXISTS burned_scope ON burned(scope) WHERE discarded_at IS NULL;
 CREATE TABLE IF NOT EXISTS lost(at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger(id TEXT NOT NULL, opens INTEGER NOT NULL);
 ";
 
 /// The request a sealed answer uses up. The origin is stored but is not part of the key, so
@@ -82,14 +85,22 @@ impl BurnLedger {
 
     /// Whether this machine ever had a ledger, also when it is gone now.
     pub fn existed(data_dir: &Path) -> bool {
-        let path = Self::path(data_dir);
-        marker(&path).exists() || path.exists()
+        marker(data_dir).exists() || Self::path(data_dir).exists()
     }
 
     /// Opens or creates the ledger. Any setting that would weaken durability refuses.
     pub fn open(data_dir: &Path) -> Result<Self, IntakeError> {
         let path = Self::path(data_dir);
-        let (conn, file) = open_connection(&path).map_err(|error| {
+        let opened = match open_connection(data_dir, &path) {
+            Err(error) if error.is_damaged() => {
+                tracing::warn!(%error, "the record of used secret requests is damaged; it is set aside");
+                set_aside(&path)
+                    .map_err(OpenError::from)
+                    .and_then(|()| open_connection(data_dir, &path))
+            }
+            opened => opened,
+        };
+        let (conn, file) = opened.map_err(|error| {
             tracing::warn!(%error, "the record of used secret requests did not open");
             IntakeError::LedgerUnavailable
         })?;
@@ -161,6 +172,18 @@ impl BurnLedger {
         })
     }
 
+    /// Linked machines that passed on values which are not revoked.
+    pub fn node_sources(&self) -> Result<BTreeSet<String>, IntakeError> {
+        self.read(|conn| {
+            conn.prepare(
+                "SELECT DISTINCT source_node FROM burned
+                 WHERE source_node IS NOT NULL AND revoked_at IS NULL AND discarded_at IS NULL",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+    }
+
     /// Blocks every value from this source. The caller removes the values afterwards.
     pub fn revoke(&self, source: RevokedSource<'_>, now_ms: i64) -> Result<usize, IntakeError> {
         let (matches, id) = match source {
@@ -215,8 +238,8 @@ impl BurnLedger {
         .map(|_| ())
     }
 
-    /// Whether the scope may hold a value from a revoked source: one that is marked and not removed, or, while the list
-    /// of its kind of source was not compared, any that has not expired. After an earlier ledger was lost, every scope
+    /// Whether the scope may hold a value from a revoked source that has not expired: one that is marked and not
+    /// removed, or any while the list of its kind of source was not compared. After an earlier ledger was lost, every scope
     /// is blocked until the values of that time have expired.
     pub fn is_blocked(
         &self,
@@ -230,8 +253,8 @@ impl BurnLedger {
         self.read(|conn| {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lost WHERE at > ?4) OR EXISTS(SELECT 1 FROM burned
-                 WHERE scope = ?1 AND discarded_at IS NULL AND (revoked_at IS NOT NULL
-                   OR (burned_at > ?4 AND CASE WHEN source_node IS NULL THEN NOT ?2 ELSE NOT ?3 END)))",
+                 WHERE scope = ?1 AND discarded_at IS NULL AND burned_at > ?4 AND (revoked_at IS NOT NULL
+                   OR CASE WHEN source_node IS NULL THEN NOT ?2 ELSE NOT ?3 END))",
                 params![scope, phones_compared, nodes_compared, recent],
                 |row| row.get(0),
             )
@@ -291,6 +314,29 @@ enum OpenError {
     Setting(&'static str),
 }
 
+impl OpenError {
+    fn is_damaged(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        matches!(self, Self::Sql(error)
+            if matches!(error.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase)))
+    }
+}
+
+/// Keeps a damaged ledger for a look at it. The new one then finds a marker that is not its own.
+fn set_aside(path: &Path) -> std::io::Result<()> {
+    for end in ["-wal", "-shm", ""] {
+        let mut from = path.as_os_str().to_owned();
+        from.push(end);
+        let mut to = path.with_extension("damaged").into_os_string();
+        to.push(end);
+        match std::fs::rename(&from, &to) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 type FileId = (u64, u64);
 /// Without a stable file number only a missing file is noticed.
@@ -311,12 +357,36 @@ fn file_id(path: &Path) -> std::io::Result<FileId> {
     }
 }
 
-/// Stays when the ledger is lost, so that a new one knows it is not the first.
-fn marker(ledger: &Path) -> PathBuf {
-    ledger.with_extension("created")
+/// Names the ledger that belongs to this data folder. It lies outside the ledger's folder, so that it stays when that
+/// one is lost.
+fn marker(data_dir: &Path) -> PathBuf {
+    data_dir.join("secret-burn.current")
 }
 
-fn open_connection(path: &Path) -> Result<(Connection, FileId), OpenError> {
+/// The ledger's id, how often it was opened, and its file number. The device number can change with a restart of the
+/// machine, so it is left out.
+fn marker_text(id: &str, opens: i64, file: FileId) -> String {
+    #[cfg(unix)]
+    let file = file.1;
+    #[cfg(not(unix))]
+    let file = {
+        let () = file;
+        0
+    };
+    format!("{id} {opens} {file}")
+}
+
+/// Whether the opened ledger is the one the marker names, and not an older copy of it.
+fn is_marked(marker: &str, id: &str, opens: i64, file: FileId) -> bool {
+    let marked = marker
+        .split(' ')
+        .nth(1)
+        .and_then(|opens| opens.parse::<i64>().ok());
+    // The ledger may be ahead, when the host ended before it wrote the marker.
+    marked.is_some_and(|marked| marked <= opens && marker == marker_text(id, marked, file))
+}
+
+fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId), OpenError> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(OpenError::Setting("path"));
     };
@@ -324,7 +394,12 @@ fn open_connection(path: &Path) -> Result<(Connection, FileId), OpenError> {
     // The data folder may be reached through a link, which NOFOLLOW would refuse. The file itself may not be one.
     let dir = &dir.canonicalize()?;
     let path = &dir.join(name);
-    let lost = !path.exists() && marker(path).exists();
+    let marker = marker(data_dir);
+    let marked = match std::fs::read_to_string(&marker) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
     create_owner_only(path)?;
     let conn = Connection::open_with_flags(
         path,
@@ -349,19 +424,59 @@ fn open_connection(path: &Path) -> Result<(Connection, FileId), OpenError> {
         set_and_check(&conn, "fullfsync", 1)?;
         set_and_check(&conn, "checkpoint_fullfsync", 1)?;
     }
-    conn.execute_batch(SCHEMA)?;
+    let file = file_id(path)?;
+    let mut conn = conn;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    let known: Option<(String, i64)> = tx
+        .query_row("SELECT id, opens FROM ledger", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    let lost = match (&marked, &known) {
+        (None, None) => false,
+        (Some(marked), Some((id, opens))) => !is_marked(marked, id, *opens, file),
+        _ => true,
+    };
+    let (id, opens) = match known {
+        Some((id, opens)) if !lost => (id, opens + 1),
+        _ => (uuid::Uuid::new_v4().simple().to_string(), 1),
+    };
     if lost {
         tracing::warn!(
-            "the record of used secret requests was lost; secrets are blocked until the old ones expire"
+            "the record of used secret requests was lost or replaced; secrets are blocked until the old ones expire"
         );
         let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
             .unwrap_or(i64::MAX);
-        conn.execute("INSERT INTO lost(at) VALUES(?1)", params![now_ms])?;
+        tx.execute("INSERT INTO lost(at) VALUES(?1)", params![now_ms])?;
     }
-    create_owner_only(&marker(path))?;
+    tx.execute("DELETE FROM ledger", [])?;
+    tx.execute(
+        "INSERT INTO ledger(id, opens) VALUES(?1, ?2)",
+        params![id, opens],
+    )?;
+    tx.commit()?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
-    Ok((conn, file_id(path)?))
+    // Last: until the loss is on disk, the old marker shows it again at the next start.
+    write_marker(&marker, &marker_text(&id, opens, file))?;
+    Ok((conn, file))
+}
+
+/// Replaces the marker in one step.
+fn write_marker(marker: &Path, text: &str) -> std::io::Result<()> {
+    let next = marker.with_extension("next");
+    let _ = std::fs::remove_file(&next);
+    let mut file = create_owner_only(&next)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&next, marker)?;
+    #[cfg(unix)]
+    if let Some(dir) = marker.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 fn set_and_check(conn: &Connection, name: &'static str, value: i64) -> Result<(), OpenError> {
@@ -376,7 +491,7 @@ fn set_and_check(conn: &Connection, name: &'static str, value: i64) -> Result<()
 
 /// Creates the file for this user only, and refuses a link in its place. SQLite gives its
 /// side files the same mode.
-fn create_owner_only(path: &Path) -> std::io::Result<()> {
+fn create_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -390,5 +505,6 @@ fn create_owner_only(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    file.sync_all()
+    file.sync_all()?;
+    Ok(file)
 }

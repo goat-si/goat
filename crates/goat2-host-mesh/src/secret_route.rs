@@ -48,9 +48,10 @@ pub fn passed_on(
             ..trust(Kind::HubWebRelayed, target)
         };
     }
+    // The answer opens its own Pen stream, which may take a relay although the link that is up now is direct. So the
+    // report never promises a direct one.
     match path {
-        Some(MachinePath::Direct) => trust(Kind::DirectEncrypted, target),
-        Some(MachinePath::Relay) => SecretRouteTrust {
+        Some(MachinePath::Direct | MachinePath::Relay) => SecretRouteTrust {
             pen_lock_required: Some(true),
             pen_lock_enabled: Some(pen_locked),
             ..trust(Kind::PenRelaySealed, target)
@@ -104,7 +105,7 @@ mod tests {
             ),
             (
                 passed_on(Viewer::LocalWindow, me, target, direct, false),
-                Kind::DirectEncrypted,
+                Kind::PenRelaySealed,
                 "target",
             ),
             (

@@ -90,11 +90,15 @@ fn a_ledger_that_cannot_be_written_or_read_refuses() {
     );
     drop(ledger);
 
-    std::fs::write(BurnLedger::path(dir.path()), [b'x'; 8192]).unwrap();
+    // A damaged one is set aside, and the new one blocks what may still be stored.
+    let path = BurnLedger::path(dir.path());
+    std::fs::write(&path, [b'x'; 8192]).unwrap();
+    let new = BurnLedger::open(dir.path()).unwrap();
     assert_eq!(
-        BurnLedger::open(dir.path()).err(),
-        Some(IntakeError::LedgerUnavailable)
+        std::fs::read(path.with_extension("damaged")).unwrap(),
+        [b'x'; 8192]
     );
+    assert_eq!(new.is_blocked("project:p", true, true, NOW), Ok(true));
 }
 
 #[cfg(unix)]

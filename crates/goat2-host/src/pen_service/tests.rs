@@ -322,12 +322,23 @@ async fn a_snapshot_that_revokes_a_machine_blocks_what_it_passed_on() {
     use goat2_host_mesh::secret_intake::{BurnId, BurnSource, HostKeys, SecretIntake};
     const BAD_HUB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
     const GOOD_HUB: &str = "cccccccccccccccccccccccccc";
+    fn with_member(line: &str, node_id: &str) -> String {
+        let member = format!(r#""members":[{{"nodeId":"{node_id}","noisePub":"k","name":"Hub"}},"#);
+        line.replace(r#""members":["#, &member)
+    }
     let (_dir, data, _events) = fake_pen_with_outage(
         |n| match n {
-            0 => (vec![snapshot_line(1, "https://first.example")], true),
+            0 => {
+                let line = snapshot_line(1, "https://first.example");
+                (
+                    vec![with_member(&with_member(&line, GOOD_HUB), BAD_HUB)],
+                    true,
+                )
+            }
             _ => {
                 let revoked = format!(r#""revoked":[{{"nodeId":"{BAD_HUB}","name":"Hub"}}]"#);
                 let line = snapshot_line(9, "https://second.example");
+                let line = with_member(&line, GOOD_HUB);
                 (vec![line.replace(r#""revoked":[]"#, &revoked)], false)
             }
         },

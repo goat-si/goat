@@ -9,7 +9,6 @@ mod gate;
 mod keys;
 mod wire;
 
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -296,10 +295,10 @@ impl SecretIntake {
         self.ledger()?.revoke(source, now_ms)
     }
 
-    fn drop_offers_of_unlisted(&self, listed: &BTreeSet<String>) {
+    fn drop_offers(&self, keep: impl Fn(&DeviceSlot) -> bool) {
         let mut offers = self.lock();
         for slots in offers.values_mut() {
-            slots.retain(|slot, _| slot.node.is_some() || listed.contains(&slot.device));
+            slots.retain(|slot, _| keep(slot));
         }
         offers.retain(|_, slots| !slots.is_empty());
     }
@@ -317,6 +316,9 @@ impl SecretIntake {
             } => {
                 if proxied_hop != 0 {
                     return Err(IntakeError::Forwarded);
+                }
+                if !self.may_be_member(node_id) {
+                    return Err(IntakeError::UnknownDevice);
                 }
                 (
                     device_id,
