@@ -304,6 +304,9 @@ pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
 /// for global provider settings under `ManageSettings`, and in `PeerRpcBody::UiThreadPanel` for
 /// thread-scoped workspace hooks under `ControlThreads`).
 pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks/1";
+/// Peer applies one account edit at a time to its own account settings (UiPatchProviderAccounts, ManageSettings).
+/// A host sends it only to a peer that advertises this.
+pub const MESH_CAP_MULTI_ACCOUNT_SETTINGS: &str = "multi_account_settings/1";
 /// Peer accepts pull request watch policy updates without dropping the field.
 pub const MESH_CAP_UI_WATCH_POLICY: &str = "ui_remote_settings.watch_policy/1";
 /// Peer takes a person's attachments for its own threads or new remote starts (`ui_attachment_offer` and `ui_attachment_chunk` on `/mesh/rpc`).
@@ -512,6 +515,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
+    MESH_CAP_MULTI_ACCOUNT_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_OPENCODEX_CHILD_LINK,

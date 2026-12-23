@@ -48,6 +48,7 @@ pub(super) const STRICTLY_LOCAL_UI_ONLY_METHODS: &[&str] = &[
     "prepare_acp_registry_agent",
     "list_acp_registry_sessions",
     "set_provider_instance",
+    "patch_provider_accounts",
     "delete_provider_instance",
     "run_storage_cleanup",
     "respond_worktree_cleanup_preview",

@@ -399,6 +399,7 @@ pub async fn handle_peer_rpc_body(
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiThreadPanel { .. }
         | PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
         | PeerRpcBody::UiProjects { .. }
         | PeerRpcBody::UiProviderFlow { .. }
         | PeerRpcBody::PhoneCall { .. }) => {

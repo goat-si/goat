@@ -255,6 +255,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
         | Command::PatchMcpServer { .. }
+        | Command::PatchProviderAccounts { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,

@@ -255,6 +255,9 @@ pub(super) async fn open_scoped_peer_rpc(
             goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
         ),
         supports_ui_remote_storage: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
+        supports_multi_account_settings: has(
+            goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS,
+        ),
         supports_ui_remote_skills_mcp: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
         supports_ui_remote_mcp_edit: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
         supports_ui_remote_codex_hooks: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS),

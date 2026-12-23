@@ -655,6 +655,30 @@ macro_rules! client_frame_host_settings {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Change one entry of a driver's account settings: its default account, one account's pause, its account
+            /// order or one account's name. The machine that owns the accounts applies it to its present settings, so
+            /// edits of different accounts sent at the same time all stay (update_settings replaces whole maps).
+            /// Answered with providerAccounts. Only sent when host_status.multiAccountSettings is true.
+            PatchProviderAccounts {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                /// The driver kind every account of the edit must belong to, for example codex.
+                driver: String,
+                edit: crate::ProviderAccountEdit,
+                /// Target another Pen-linked machine. One that is too old answers remote_outdated.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             /// Fire-and-forget client surface presence heartbeat used by the host presence registry
             /// and held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.
             SetClientPresence {

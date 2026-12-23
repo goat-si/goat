@@ -175,8 +175,6 @@ mod usage;
 mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
-use workspace::{WorkspaceInventory, merge_workspace};
-
 use auth::{idle_auth, valid_sign_in_url};
 use instances::{
     is_secret_config_storage_key, merged_config, partition_instance_secrets, prepare_home, save,
@@ -185,6 +183,7 @@ use launch::plan_mode_support;
 pub use lifecycle::SetupRefusal;
 use refresh::{is_timed_out_marker, row_skills, unknown_auth};
 use usage::{forget_usage, wire_usage_in};
+use workspace::{WorkspaceInventory, merge_workspace};
 
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;

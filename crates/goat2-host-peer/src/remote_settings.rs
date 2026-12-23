@@ -192,6 +192,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         }
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
+        | ClientFrame::PatchProviderAccounts { machine, .. }
         | ClientFrame::RemoveMcpServer { machine, .. }
         | ClientFrame::UpsertMcpServer { machine, .. }
         | ClientFrame::ForgeProviders {
@@ -279,6 +280,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         }
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
+        | ClientFrame::PatchProviderAccounts { machine, .. }
         | ClientFrame::RemoveMcpServer { machine, .. }
         | ClientFrame::UpsertMcpServer { machine, .. }
         | ClientFrame::ForgeProviders {

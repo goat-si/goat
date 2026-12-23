@@ -3407,6 +3407,18 @@ export const client_frame__patch_mcp_server = {
   "type": "patch_mcp_server"
 } satisfies ClientFrame;
 
+export const client_frame__patch_provider_accounts = {
+  "clientRequestId": "c",
+  "driver": "codex",
+  "edit": {
+    "instanceId": "codex_work",
+    "kind": "set_paused",
+    "paused": true
+  },
+  "reqId": "r",
+  "type": "patch_provider_accounts"
+} satisfies ClientFrame;
+
 export const client_frame__permission_guide_already_granted = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {

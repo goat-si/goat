@@ -452,9 +452,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // remote dispatch and this machine's remote live access.
         PeerRpcBody::PhoneCall { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
-        PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
-            PeerCapability::ManageSettings
-        }
+        PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderInstance { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. } => PeerCapability::ManageSettings,
         // Another machine sets this machine's own cordon/drain state (#4438): owner-trusted full
         // peers only, the same trust as changing this machine's settings.
         PeerRpcBody::MachineDrain { .. } => PeerCapability::ManageSettings,

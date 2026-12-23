@@ -169,6 +169,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         bot_cache_keepwarm: false,
         machine_identity: false,
         thread_find: false,
+        multi_account_settings: false,
         conversation_branching: false,
         dev_import: Some(DevImportStatus {
             available: true,

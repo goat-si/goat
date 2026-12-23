@@ -235,6 +235,7 @@ impl PeerRpcBody {
             | Self::UiSettings { .. }
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
+            | Self::UiPatchProviderAccounts { .. }
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::OpencodexChildLink { .. }

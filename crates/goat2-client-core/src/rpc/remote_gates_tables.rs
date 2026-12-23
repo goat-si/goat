@@ -239,6 +239,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "merge_back",
     "open_project_folder",
     "patch_mcp_server",
+    "patch_provider_accounts",
     "persistence_control",
     "pin_thread",
     "pre_compact_fork",

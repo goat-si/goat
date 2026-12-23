@@ -226,6 +226,8 @@ pub struct PeerRpcClient {
     pub supports_ui_remote_provider_flows: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE].
     pub supports_ui_remote_storage: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS].
+    pub supports_multi_account_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
     pub supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
@@ -475,7 +477,9 @@ pub(crate) use ui_control::*;
 
 mod ui_panel;
 pub(crate) use ui_panel::*;
-pub use ui_panel::{ui_remote_patch_provider_instance, ui_remote_settings};
+pub use ui_panel::{
+    ui_remote_patch_provider_accounts, ui_remote_patch_provider_instance, ui_remote_settings,
+};
 
 mod peer_launch;
 pub use peer_launch::*;

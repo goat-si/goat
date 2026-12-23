@@ -310,6 +310,20 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "ui_patch_provider_accounts",
+            PeerRpcRequest::new(
+                "req-ui-patch-accounts",
+                PeerRpcBody::UiPatchProviderAccounts {
+                    client_request_id: "cid-patch-accounts".into(),
+                    driver: "codex".into(),
+                    edit: goat2_contracts::ProviderAccountEdit::SetPaused {
+                        instance_id: ProviderInstanceId::from("codex"),
+                        paused: true,
+                    },
+                },
+            ),
+        ),
+        (
             "ui_projects",
             PeerRpcRequest::new(
                 "req-ui-projects",

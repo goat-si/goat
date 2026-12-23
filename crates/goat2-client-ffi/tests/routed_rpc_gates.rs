@@ -195,6 +195,10 @@ fn ffi_routed_rpc_fails_closed_on_local_only_pen_id_and_outdated_host_gates() {
     assert!(parsed_flags.remote_bots);
     assert!(!parsed_flags.remote_memory);
     assert_eq!(parsed_flags.remote_storage_supported, Some(false));
+    assert_eq!(parsed_flags.multi_account_settings_supported, Some(false));
+    let current = r#"{"type":"host_status","multiAccountSettings":true}"#;
+    let current = wire_parse_remote_gate_flags_json(current.into()).expect("current status");
+    assert_eq!(current.multi_account_settings_supported, Some(true));
     assert_eq!(
         wire_check_remote_command_gate(
             "git_delete_branch".into(),

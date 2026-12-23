@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
+use crate::ProviderInstanceId;
 use crate::settings::provider_order;
 
 /// Most drivers one of the account maps may name.
@@ -23,6 +24,57 @@ pub enum RunningSessionSwitchPolicy {
     Restart,
     /// Keep running sessions on the account they started with.
     Keep,
+}
+
+/// Longest account name set_display_name takes, in characters.
+pub const MAX_ACCOUNT_NAME_CHARS: usize = 128;
+
+/// One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so
+/// edits of different accounts sent at the same time all stay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProviderAccountEdit {
+    /// The account new work of the driver uses when it names none. A paused or disabled account is refused.
+    SetDefault { instance_id: ProviderInstanceId },
+    /// Pause or resume one account.
+    SetPaused {
+        instance_id: ProviderInstanceId,
+        paused: bool,
+    },
+    /// The order the driver's other accounts are tried in, whole. An empty list clears it.
+    SetOrder {
+        #[schemars(length(max = 128))]
+        instance_ids: Vec<ProviderInstanceId>,
+    },
+    /// Name one account. An empty name clears it.
+    SetDisplayName {
+        instance_id: ProviderInstanceId,
+        #[schemars(length(max = 128))]
+        display_name: String,
+    },
+}
+
+/// The account settings of one driver right after a patch_provider_accounts edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAccounts {
+    pub driver: String,
+    /// The account new work uses when it names none: the person's choice, else the driver's first account.
+    /// Absent when there is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_instance_id: Option<ProviderInstanceId>,
+    pub order: Vec<ProviderInstanceId>,
+    pub paused: Vec<ProviderInstanceId>,
+    /// The new name after set_display_name. Absent when it was cleared and for the other edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
 }
 
 /// One instance id per driver.

@@ -709,6 +709,11 @@ threadFind?: boolean,
  */
 conversationBranching?: boolean,
 /**
+ * True when this host answers patch_provider_accounts, for its own accounts and for those of another
+ * machine. Omitted when false, as a host before this field sends.
+ */
+multiAccountSettings?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
