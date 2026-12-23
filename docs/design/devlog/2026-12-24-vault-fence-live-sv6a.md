@@ -78,8 +78,33 @@ Base: `3c7479401e`. Paths are below `crates/`.
 - The live tests did not work on this Mac at first. launchd holds back jobs that start on load, and Rosetta is missing. The
   tests now ask launchd for the start and name the processor type, so that the unfenced control works.
 - Tests that failed before the fix: a link into another data folder, a link above the own folder, the own folder inside another
-  one, and planted files.
+  one, planted files, a link through `/System/Volumes/Data` (plan and live), an unreadable data folder, and a link that
+  makes the host's own worktrees read-only.
 
 ## Checks
 
-RESULTS_PENDING
+On mac-studio, macOS 26.6.2 arm64, with `goat2` at `f3d262c8ad` merged:
+
+- Live Seatbelt tests (`cargo test -p goat2-sandbox --test vault_fence_macos`): 12 passed.
+- Tests of the changed crates: all passed except those below. `goat2-host` ran with `--lib`, `serve_first` and
+  `remote_thread_view` only (145 passed).
+  - `rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env` in `goat2-sandbox` fails on this Mac without
+    these changes too (3 of 3 runs on `3c7479401e`).
+  - The hub test `three_voter_cluster_enforces_…` and `wire_budget_scenarios` each failed once in the full run and passed 3 of
+    3 times alone.
+  - Three terminal tests expected no `HC_SOCKET`. They were adapted and pass.
+- The smoke test against the real terminal server (`hc` 0.1.22): passed, with an empty `HC_SOCKET` in the shell.
+- Clippy for the workspace, formatting, line budgets, parity, the list of secret readers (46 rows), web card tests and web type
+  check: passed.
+
+## Reviews
+
+Two rounds by an independent Opus 5.6 reviewer.
+
+1. `09c0b9ba86`: failed with one P1. macOS has a second name for every folder, and a planted link through it showed hidden
+   folders again. Fixed in `a712ce2288` with the P2 and P3 findings.
+2. `a712ce2288`: passed. 192 fenced probe runs with other names and links kept every hidden file closed. Its P3 findings are
+   fixed in `77dd15ae1c`. Its P2 finding, a second mount of the same disk on Linux, is older and is on the SV-6B list.
+
+NOT RUN: a fenced program on Linux, crash dump protection in a release build, a real read of another program's memory, a key
+store that hangs or asks a person, Windows, the phone apps, the other integration tests of `goat2-host`, and the `ci:*` jobs.
