@@ -10,7 +10,8 @@ lane L2 and is unchanged.
 
 - **Privacy manifest.** `Resources/PrivacyInfo.xcprivacy` declares no tracking, four API categories with five reasons, and the five
   data types of the account. GOAT2Native and GOAT2ProductionCutover copy it to the root of the app. The brief had three
-  categories. Disk space (E174.1) was added after review, because the SQLite in the Rust core calls statfs, fstatfs and fstatvfs.
+  categories. Disk space (E174.1) was added after review, because the Rust core calls statfs and
+  fstatfs in SQLite, and fstatfs and fstatvfs in rustix.
   E174.1 is the closest reason that Apple offers: SQLite mostly asks for the type of the file system, not for free space.
 - **Beta link.** The About page has no "Check beta builds" row. Only the production app ever showed it, so the row and its link
   code are gone instead of hidden.
@@ -63,3 +64,6 @@ Round 1 on `c5d3436248` by claude-opus-5-6 at high effort: FAIL, 1 P1, 2 P2, 2 P
 debug build of the core library on this Mac and fixed with a test that failed first. The P2 findings are about the website and the
 service and are listed above. The P3 findings were wording and are fixed. The strict build, the
 full test run, the ratchets and check-discipline ran again after the fixes with the same results. The device builds did not.
+
+Round 2 on `c0ea0cc866` by the same reviewer: PASS, 0 P0/P1/P2, 1 P3. The P3 was that fstatvfs comes from rustix and not from SQLite. The
+comment and this file now say so. After that only the strict build and the seven tests of this suite ran again.
