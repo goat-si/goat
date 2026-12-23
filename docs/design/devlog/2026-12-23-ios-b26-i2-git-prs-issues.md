@@ -1,0 +1,45 @@
+# iOS Build 26, lane I2: Git, pull requests and issues
+
+Branch `goat2_ios_b26_i2_git_prs_issues`, based on `goat2` at `2f3c2e15df`. No PR: the coordinator integrates the branch.
+
+## What changed
+
+| Item | Result |
+|---|---|
+| DV-07 | Re-run all checks, enter and leave the merge queue, dismiss a review with a reason, start a workflow with its inputs. Each action shows only where the host, the viewer and the phone may use it. |
+| D4-NEW-09 | Merge sends the head commit that was on screen. Auto-merge and merge-queue repositories send none. |
+| D4-NEW-10 | The list keeps one cursor per project. A project that fails to load more keeps its cursor. |
+| DV-05 | Label and assignee pickers in the issue edit sheet. |
+| DV-08 | Remote branches section, search and checkout. |
+| RP-09 | Publish to GitHub in the Git sheet when the repository has no remote. |
+| RP-10 | Optional title, description, base branch and draft in the Create PR sheet. Empty fields are not sent. |
+| D4-NEW-19 | Handoff, branch switch and publish wait 120 seconds. |
+| D4-NEW-21 | The pull request detail, its Guide and its discussions use the catalog in 9 languages. |
+| I-05, I-06 | Pull request and issue links in descriptions, comments, reviews and guides open in the app. The Issues sheet closes before the pull request opens. |
+| I-24, I-26 | A link picks the tab and row it names. Bitbucket pull request links open in the app. |
+| Publish from New project | `publish_repository` sends `cwdOnlyIntent` and the signed-in account. The coordinator approved this fix in `Features/Library/LiveGoatCoreClient+Projects.swift`. |
+
+## Decisions
+
+- The host replaces all labels or assignees and takes at most 30. An issue with more keeps them: the pickers stay off, because saving would drop the rest.
+- Buttons that say "Open on GitHub" still open the browser. Only links in written text open in the app.
+- A linked comment shows even when the saved filter hides it. The saved filter does not change.
+- Merge method names (Squash, Rebase) stay as Git terms in every language.
+- Older tests that looked for English literals in the source now look for the text key. The Bitbucket link in the "opens in the browser" tests became an Azure DevOps link.
+
+## Open points
+
+- The New project page cannot create or publish against a live host yet: the live client returns no `newProjectsRoot` and no publish targets. The request is fixed and tested, and the page still needs that data.
+- Links in Markdown tables and small text need the `openURL` change that lane I4 owns in `Features/Threads/Detail`.
+- The relative time in the header ("Updated 3d") comes from the shared date formatter and is not translated in every language. The Code, Tests and Docs labels of the change breakdown are English.
+- The files sheet, the list filters, the edit form and the reviewer and label pickers keep some English. They are separate screens outside D4-NEW-21.
+
+## Checks
+
+- Baseline `swift test` before any edit had 3 failures: `Build20FfiWire1CoreSupervisorTests.testCGateR1_P1_3_WatchdogRespectsHealthyExponentialBackoffWithoutClobbering`, `Build24BotsTests.testTheWorkDotStopsWhenTheAppGoesAway`, `Build24IntegrationTests.testTheThreadsTabShowsNoMadeUpFace`.
+- `swift build --build-tests`: 0 warnings.
+- `GOAT2Native` Debug Simulator build at `2088b69823`: succeeded, 0 warnings.
+- `check-native-mobile-ratchets`: 0 / 0. `check-discipline`: 0 findings.
+- Detail rendered headless in German, Korean and Russian. German and Korean were looked at.
+- NOT RUN: `check:ratchets` for the whole repository, because this worktree has no `node_modules` and the disk was close to the 40 GB limit.
+- NOT RUN: the new actions against a live host or on a booted Simulator.
