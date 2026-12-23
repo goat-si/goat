@@ -90,3 +90,19 @@ The watchdog line in the same run: `workingSet=553 MiB, privateBytes=71 MiB (3 o
 
 NOT RUN: macOS and Windows. The private reading of main and the windows on macOS follows Electron's documentation.
 NOT RUN: GPU surface sizes before and after a hibernated tab; the tests cover the limit the watchdog sets.
+
+## Checks & Review
+
+Observed at `6e5064b19e`; later commits change only this entry and one assertion in `lowMemoryWatchdog.test.ts`.
+
+- Desktop suite: 2294 of 2310 pass, 8 skipped. The 8 that fail or are cancelled are in `compileCache`, `BrowserSession`,
+  `stopComputerUse` and `updaterAsarFs` tests and fail the same way at the baseline on this machine (Node 22).
+- Web unit suite, run at `b13407a7fa` (web sources unchanged since): 10379 of 10388 pass, 3 skipped. The 6 failures are in
+  `developerSettings`, `ProofTimelineCard` and `liveVoiceV2` tests and are the same at the baseline.
+- Chromium: `idleMemoryReclaim.browser.test.tsx` 5 of 5. Without the settle tasks its flush test fails.
+- With the old sources in place, the new flush, preload and warm-limit tests fail.
+- Both typechecks, `pnpm lint:oxlint`, `check:frontend`, `check:parity` and `check:ratchets` pass.
+- Independent plan audit: two blockers, both folded into the plan (separate probe ids with a sender check; the status
+  answers the published level). Code review: no P0 or P1 in either round, its two P2 findings fixed.
+
+NOT RUN: CI. NOT RUN: the other Chromium tests.

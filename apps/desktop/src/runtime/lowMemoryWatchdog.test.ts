@@ -433,6 +433,7 @@ describe("Desktop H-23 low-memory watchdog", () => {
   it("is wired to Electron's metrics, main's own private bytes and the windows' preloads", () => {
     const source = readFileSync(new URL("../mainSubsystemInstall.ts", import.meta.url), "utf8");
     assert.match(source, /readAppMetrics: \(\) => app\.getAppMetrics\(\)/u);
+    assert.match(source, /readPrivateBytes: \(report\) => Promise\.allSettled\(/u, "one failed reading keeps the others");
     assert.match(source, /process\.getProcessMemoryInfo\(\)\.then\(\(memory\) => report\(process\.pid, memory\.private \* 1024\)\)/u);
     assert.match(source, /windowPrivateBytes\.read\(report\)/u);
     assert.match(source, /ipcMain\.on\(IPC_CHANNELS\.RENDERER_MEMORY_SAMPLE, onRendererMemorySample\)/u);
