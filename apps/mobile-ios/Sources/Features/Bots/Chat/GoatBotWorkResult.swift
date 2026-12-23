@@ -26,28 +26,60 @@ public struct GoatBotWorkResult: Sendable, Equatable, Hashable {
     var plainText: String { report.isEmpty ? title : title + "\n\n" + report }
 }
 
+/// What a worker reported to its bot (`child.reported`).
+public struct GoatBotWorkReport: Sendable, Equatable {
+    let threadID: String
+    let runID: String?
+    let outcome: GoatBotWorkResult.Outcome
+    let summary: String
+    var isUsed = false
+}
+
 /// Finds the results among a bot chat's `user.notified` lines. The host writes them itself when a bot does not report in time
 /// (guards/promise_and_reports.rs format_child_fallback, scheduler runner/watch.rs). A bot can write the same words, so words
 /// alone never make a result: the line names the work (`work`), or it is the host's own fallback and repeats the summary of a
 /// `child.reported` line before it. Any doubt leaves the line a message, because it may be the only answer the person gets.
 struct GoatBotWorkResultFold {
-    private struct Report {
-        let threadID: String
-        let runID: String?
-        let outcome: GoatBotWorkResult.Outcome
-        let summary: String
-        var isUsed = false
-    }
-
-    private var reports: [Report] = []
+    private var reports: [GoatBotWorkReport]
     private let botMachineID: String?
 
-    init(botMachineID: String?) { self.botMachineID = botMachineID }
+    init(botMachineID: String?, reports: [GoatBotWorkReport] = []) {
+        self.botMachineID = botMachineID
+        self.reports = reports
+    }
+
+    /// The reports that explain no line yet. The line can be on a newer page.
+    var openReports: [GoatBotWorkReport] { reports.filter { !$0.isUsed } }
+
+    /// The reports among the lines of the saved history that lie before the page: the host writes the line minutes after the
+    /// report, so a page can start between the two.
+    mutating func recordEarlier(_ lines: [[String: Any]], before page: [[String: Any]]) {
+        guard let start = page.lazy.compactMap({ LiveGoatCoreClientProjections.uint64Value($0["seq"]) }).first else { return }
+        for line in lines where line["type"] as? String == "child.reported" {
+            guard let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]), seq < start else { continue }
+            record(line)
+        }
+    }
+
+    /// Whether the host wrote the line itself for work that no known report explains.
+    static func isHostLine(_ entry: [String: Any]) -> Bool {
+        words(entry["kind"])?.lowercased() == "result" && words(entry["source"])?.lowercased() == "fallback" && !(entry["work"] is [String: Any])
+    }
+
+    /// Folds the held lines that a report of an older page explains.
+    static func folding(_ rows: [GoatBotChatRow], with reports: [GoatBotWorkReport], botMachineID: String?) -> [GoatBotChatRow] {
+        guard !reports.isEmpty else { return rows }
+        var fold = GoatBotWorkResultFold(botMachineID: botMachineID, reports: reports)
+        return rows.map { row in
+            guard row.isHostLine, let result = fold.worker(row.text) else { return row }
+            return GoatBotChatRow(id: row.id, kind: .workResult(result), text: result.plainText, createdAt: row.createdAt)
+        }
+    }
 
     /// A `child.reported` line. Lines come in log order.
     mutating func record(_ entry: [String: Any]) {
         guard let threadID = Self.words(entry["childThreadId"]) else { return }
-        reports.append(Report(
+        reports.append(GoatBotWorkReport(
             threadID: threadID, runID: Self.words(entry["childRunId"]), outcome: Self.outcome(Self.words(entry["status"]) ?? ""),
             summary: (entry["summary"] as? String) ?? ""
         ))
@@ -66,7 +98,8 @@ struct GoatBotWorkResultFold {
     private mutating func named(_ work: [String: Any], text: String) -> GoatBotWorkResult? {
         let kind = Self.words(work["kind"])?.lowercased()
         guard kind == "child" || kind == "schedule", let title = Self.words(work["title"]),
-              let state = Self.words(work["state"])?.lowercased(), !Self.asksThePerson(state) else { return nil }
+              let state = Self.words(work["state"])?.lowercased(), !Self.asksThePerson(state),
+              GoatBotResultFooter.of(text) != .asks else { return nil }
         let threadID = Self.words(work["threadId"])
         if kind == "schedule" {
             let hostLine = Self.routine(text)
@@ -79,10 +112,13 @@ struct GoatBotWorkResultFold {
         let report = threadID.flatMap { id in
             reports.lastIndex { $0.threadID == id && (runID == nil || $0.runID == nil || $0.runID == runID) }
         }
-        if let report { reports[report].isUsed = true }
+        if let report {
+            reports[report].isUsed = true
+            guard GoatBotResultFooter.of(reports[report].summary) != .asks else { return nil }
+        }
         return GoatBotWorkResult(
             source: .worker, title: title, outcome: Self.outcome(state),
-            report: report.map { Self.trimmed(reports[$0].summary) } ?? Self.afterHead(of: text, title: title),
+            report: report.map { Self.said(reports[$0].summary) } ?? Self.afterHead(of: text, title: title),
             threadID: threadID, machineID: botMachineID
         )
     }
@@ -99,19 +135,35 @@ struct GoatBotWorkResultFold {
 
     private mutating func worker(_ text: String) -> GoatBotWorkResult? {
         for index in reports.indices.reversed() where !reports[index].isUsed {
-            let report = reports[index]
-            let said = Self.trimmed(Self.cut(report.summary))
-            let tail = " " + Self.hostWord(report.outcome) + (said.isEmpty ? "." : ": " + said)
-            guard text.hasSuffix(tail) else { continue }
-            let title = Self.trimmed(String(text.dropLast(tail.count)))
-            guard !title.isEmpty else { continue }
+            let report = reports[index], plain = GoatBotResultFooter.strippingEmpty(report.summary)
+            guard let title = Self.title(of: text, outcome: report.outcome, said: plain)
+                ?? Self.title(of: text, outcome: report.outcome, said: Self.said(report.summary)) else { continue }
             reports[index].isUsed = true
+            guard GoatBotResultFooter.of(report.summary) != .asks else { return nil }
             return GoatBotWorkResult(
-                source: .worker, title: title, outcome: report.outcome, report: Self.trimmed(report.summary),
+                source: .worker, title: title, outcome: report.outcome, report: Self.said(report.summary),
                 threadID: report.threadID, machineID: botMachineID
             )
         }
         return nil
+    }
+
+    /// The title of a "title state: words" line that repeats these words of the worker.
+    private static func title(of text: String, outcome: GoatBotWorkResult.Outcome, said: String) -> String? {
+        let words = trimmed(cut(said))
+        // Without words of the worker only the state would match, and a bot can write that too.
+        guard !words.isEmpty else { return nil }
+        let tail = " " + hostWord(outcome) + ": " + words
+        guard text.hasSuffix(tail) else { return nil }
+        let title = trimmed(String(text.dropLast(tail.count)))
+        // The host cuts a title at 80 characters.
+        guard !title.isEmpty, title.unicodeScalars.count <= 80, !title.contains(where: \.isNewline) else { return nil }
+        return title
+    }
+
+    /// The report as the host repeats it: without protocol text that leaked into it, and without a footer that asks nothing.
+    private static func said(_ summary: String) -> String {
+        GoatBotResultFooter.strippingEmpty(GoatBotPageProjection.sanitizeBotReplyText(summary))
     }
 
     /// The host's own line for a routine that said nothing: "Scheduled task 'X' completed." or "... failed: reason".

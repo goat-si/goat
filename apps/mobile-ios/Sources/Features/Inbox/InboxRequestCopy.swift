@@ -23,6 +23,13 @@ enum InboxRequestCopy {
         )
     }
 
+    static func changed(_ locale: Locale) -> String {
+        GoatL10n.sourceText(
+            "The request changed before your answer was sent. Check it and answer again.",
+            ko: "답변을 보내기 전에 요청이 바뀌었습니다. 확인한 뒤 다시 답해 주세요.", locale: locale
+        )
+    }
+
     static func ownerOnly(_ machine: String, _ locale: Locale) -> String {
         GoatL10n.sourceText("Answer this in GOAT on \(machine).", ko: "\(machine)의 GOAT에서 답해 주세요.", locale: locale)
     }

@@ -210,7 +210,7 @@ struct InboxRequestCard: View {
                 }
                 if presentation != .row {
                     Task {
-                        if await viewModel.respondApprovalNow(item: item, action: action, client: client) {
+                        if await viewModel.respondApprovalNow(item: item, action: action, client: client, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
@@ -220,6 +220,7 @@ struct InboxRequestCard: View {
                         action: action,
                         queue: queue,
                         client: client,
+                        shown: access.requestID,
                         onCommitted: onRefresh
                     )
                 }
@@ -268,7 +269,7 @@ struct InboxRequestCard: View {
                 if viewModel.canDismiss(item, client: client) {
                     Button {
                         Task {
-                            if await viewModel.dismissQuestion(item: item, using: client) { await onRefresh() }
+                            if await viewModel.dismissQuestion(item: item, using: client, shown: access.requestID) { await onRefresh() }
                         }
                     } label: {
                         Text(GoatL10n.sourceText("Dismiss without answering", ko: "답변하지 않고 닫기", locale: locale))
@@ -300,8 +301,9 @@ struct InboxRequestCard: View {
     }
 
     private func submitAnswers() {
+        let shown = access.requestID
         Task {
-            if await viewModel.submitAnswers(item: item, routes: routes) { await onRefresh() }
+            if await viewModel.submitAnswers(item: item, routes: routes, shown: shown) { await onRefresh() }
         }
     }
 
@@ -341,7 +343,7 @@ struct InboxRequestCard: View {
                 isEnabled: selected != nil && item.canOperate && !item.isPaused && !viewModel.inFlightItemIDs.contains(item.id)
             ) {
                 Task {
-                    if await viewModel.submitDecision(item: item, using: client) {
+                    if await viewModel.submitDecision(item: item, using: client, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
@@ -391,7 +393,7 @@ struct InboxRequestCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     Task {
-                        if await viewModel.submitSecret(item: item, routes: routes, declined: true) {
+                        if await viewModel.submitSecret(item: item, routes: routes, declined: true, shown: access.requestID) {
                             await onRefresh()
                         }
                     }
@@ -444,7 +446,7 @@ struct InboxRequestCard: View {
                     },
                     onComplete: {
                         Task {
-                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes) {
+                            if await viewModel.respondHandoff(item: item, response: .complete, routes: routes, shown: access.requestID) {
                                 await onRefresh()
                             }
                         }
@@ -462,13 +464,13 @@ struct InboxRequestCard: View {
                     title: waitingTitle(idle: "Review request", busy: "Opening…"),
                     isEnabled: !handoffDisabled
                 ) {
-                    Task { _ = await viewModel.openHandoff(item: item, routes: routes) }
+                    Task { _ = await viewModel.openHandoff(item: item, routes: routes, shown: access.requestID) }
                 }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
             InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
                 Task {
-                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes) {
+                    if await viewModel.respondHandoff(item: item, response: .decline, routes: routes, shown: access.requestID) {
                         await onRefresh()
                     }
                 }
@@ -476,7 +478,7 @@ struct InboxRequestCard: View {
             if handoff?.canCancel == true {
                 InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
                     Task {
-                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) {
+                        if await viewModel.respondHandoff(item: item, response: .cancel, routes: routes, shown: access.requestID) {
                             await onRefresh()
                         }
                     }

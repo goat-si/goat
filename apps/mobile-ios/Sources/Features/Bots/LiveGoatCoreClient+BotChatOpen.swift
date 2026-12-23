@@ -62,6 +62,11 @@ extension LiveGoatCoreClient {
         return Self.pageJSON(page, chatID: chatID) ?? raw
     }
 
+    /// The lines this phone has of the chat, older ones than the newest page included.
+    func savedBotLines(_ target: ConfirmedBotTarget, chatID: String) -> [[String: Any]] {
+        historyPages.cachedParsedPage(scopedThreadID: savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID))?.lines ?? []
+    }
+
     /// Whether the chat's page is still the short first one.
     func holdsShortBotPage(_ target: ConfirmedBotTarget, chatID: String) -> Bool {
         let scoped = savedPageScope(botEnvironmentID: target.botEnvironmentID, chatID: chatID)

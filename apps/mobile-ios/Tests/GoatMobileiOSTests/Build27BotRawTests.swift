@@ -22,10 +22,10 @@ final class Build27BotRawTests: XCTestCase {
         return line("user.notified", fields.merging(extra) { $1 })
     }
 
-    private func project(_ lines: [[String: Any]]) -> GoatBotChatSnapshot {
+    private func project(_ lines: [[String: Any]], earlier: [[String: Any]] = []) -> GoatBotChatSnapshot {
         GoatBotPageProjection.project(
             pageJSON: LiveGoatCoreClientProjections.encodeJSON(["lines": lines]), activeMarkdownOverride: nil,
-            botID: "studio::goat", chatID: "chat", canOperate: true
+            botID: "studio::goat", chatID: "chat", canOperate: true, earlierLines: earlier
         )
     }
 
@@ -58,7 +58,7 @@ final class Build27BotRawTests: XCTestCase {
     func testFailedAndStoppedWorkSaySo() {
         let found = results([
             report("a", "No disk space.", status: "failed"), notified("Build failed: No disk space."),
-            report("b", "", status: "interrupted"), notified("Deploy stopped."),
+            report("b", "Half done", status: "interrupted"), notified("Deploy stopped: Half done"),
         ])
         XCTAssertEqual(found.map { $0?.outcome }, [.failed, .stopped])
         XCTAssertEqual(found.map { $0?.title }, ["Build", "Deploy"])
@@ -72,6 +72,74 @@ final class Build27BotRawTests: XCTestCase {
         XCTAssertEqual(results([
             report("one", "Done"), report("two", "Done"), notified("Check finished: Done"), notified("Check finished: Done"),
         ]).map { $0?.threadID }, ["two", "one"], "one report explains one line")
+    }
+
+    /// Work that needs an answer stays open on the page, as the host's footer rule says.
+    func testAResultThatAsksThePersonIsNotFoldedAway() {
+        for footer in ["NEEDS INPUT: which branch should I deploy?", "- **입력 필요:** 배포해도 될까요?"] {
+            let said = "Ready.\n" + footer
+            let rows = project([report("w", said), notified("Deploy finished: " + said)]).rows
+            XCTAssertEqual(rows.map(\.kind), [.bot], footer)
+            XCTAssertNil(results([report("w", said), notified("Deploy finished: " + said, ["work": [
+                "kind": "child", "threadId": "w", "title": "Deploy", "state": "completed",
+            ]])])[0], footer)
+        }
+    }
+
+    func testAFooterThatAsksNothingIsLeftOut() {
+        for footer in ["NEEDS INPUT: none", "> `Needs input`: (none)", "입력 필요: 없음", "NEEDS INPUT"] {
+            let found = results([report("w", "Shipped.\n\n" + footer), notified("Deploy finished: Shipped.")])
+            XCTAssertEqual(found.first??.report, "Shipped.", footer)
+        }
+        XCTAssertEqual(GoatBotResultFooter.of("needs inputs from two teams"), .absent)
+        XCTAssertEqual(GoatBotResultFooter.of("NEEDS INPUT: none\nAll done"), .absent)
+    }
+
+    /// Only the last word would match, and a bot writes that too.
+    func testAReportWithoutWordsExplainsNoLine() {
+        let reply = "The builds ran.\n\nBoth of them are finished."
+        XCTAssertEqual(project([report("w", ""), notified(reply)]).rows.map(\.text), [reply])
+        XCTAssertEqual(results([report("w", "ok"), notified("First.\nSecond finished: ok")]), [nil])
+    }
+
+    /// The host writes the line minutes after the report, so a page can start between the two.
+    func testAResultStaysFoldedWhenThePageMovesPastItsReport() async throws {
+        let reported = report("w", "Shipped."), line = notified("Deploy finished: Shipped.")
+        XCTAssertEqual(project([line], earlier: [reported]).rows.first?.workResult?.threadID, "w")
+        XCTAssertEqual(project([line], earlier: [notified("x"), report("later", "Shipped.")]).rows.map(\.kind), [.bot], "a later report")
+
+        let folded = project([reported, line]).rows, raw = project([line]).rows
+        XCTAssertEqual(raw.map(\.kind), [.bot])
+        let kept = GoatBotFullViewModel.reconcileSnapshotRows(
+            existing: folded, incoming: raw, hasMoreHistory: true, turnRunning: false, hasLoadedOlderPages: false, baselineCounts: [:]
+        )
+        XCTAssertEqual(kept.map(\.workResult), folded.map(\.workResult))
+        let recognized = GoatBotFullViewModel.reconcileSnapshotRows(
+            existing: raw, incoming: folded, hasMoreHistory: true, turnRunning: false, hasLoadedOlderPages: false, baselineCounts: [:]
+        )
+        XCTAssertEqual(recognized.map(\.workResult), folded.map(\.workResult))
+    }
+
+    func testAnOlderPageExplainsALineOnScreen() {
+        let older = project([report("w", "Shipped."), report("ask", "Go?\nNEEDS INPUT: go?")])
+        XCTAssertEqual(older.workReports.map(\.threadID), ["w", "ask"])
+        let held = project([
+            notified("Deploy finished: Shipped."), notified("Check finished: Go?\nNEEDS INPUT: go?"),
+            notified("Deploy finished: Shipped.", source: "session"),
+        ]).rows
+        let rows = GoatBotWorkResultFold.folding(held, with: older.workReports, botMachineID: "studio")
+        XCTAssertEqual(rows.map { $0.workResult?.threadID }, ["w", nil, nil])
+        XCTAssertEqual(rows.map(\.id), held.map(\.id))
+    }
+
+    func testAQueuedPhotoWithoutWordsStays() {
+        let rows = project([["seq": 900, "at": "2026-12-23T05:00:00Z", "type": "checkpoint", "fold": ["queuedInputs": [[
+            "inputId": "in-9", "text": "", "source": ["kind": "user"],
+            "attachments": [["id": "att", "name": "IMG_1.png", "mimeType": "image/png", "kind": "image", "sizeBytes": 10]],
+        ]]]]]).rows
+        XCTAssertEqual(rows.map(\.id), ["in-9"])
+        XCTAssertEqual(rows.first?.attachments.map(\.id), ["att"])
+        XCTAssertEqual(rows.first?.text, "")
     }
 
     /// Any doubt leaves the message, because it may be the only answer the person gets.
