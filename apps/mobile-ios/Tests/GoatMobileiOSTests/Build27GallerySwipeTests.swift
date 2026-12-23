@@ -65,7 +65,7 @@ final class Build27GallerySwipeTests: XCTestCase {
     }
 
     /// A plain drag on a paged view takes sideways swipes from the pages, whatever its handler does. This finds one in a
-    /// gallery added later.
+    /// gallery added later, as long as it is in the same file. A gallery that can zoom also has to hold its pages still then.
     func testNoPagedViewHasADragThatCompetesWithItsPages() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -79,6 +79,9 @@ final class Build27GallerySwipeTests: XCTestCase {
             let drags = text.components(separatedBy: "DragGesture(").count - 1
             let masked = text.components(separatedBy: "including: MediaViewerPan.imagePanMask(").count - 1
             XCTAssertEqual(drags, masked, "\(file.lastPathComponent) has a drag that is on while its pages can turn")
+            if text.contains("MagnifyGesture(") {
+                XCTAssertTrue(text.contains(".scrollDisabled("), "\(file.lastPathComponent) turns pages while an image is zoomed")
+            }
         }
         XCTAssertTrue(Set(paged).isSuperset(of: [
             "ThreadMediaViewer.swift", "ImageLightboxView.swift", "MediaStudioViewer.swift", "ThreadReviewCommentImagePreview.swift",

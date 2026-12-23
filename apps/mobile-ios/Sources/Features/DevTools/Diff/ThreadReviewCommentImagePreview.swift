@@ -42,6 +42,7 @@ struct ThreadReviewCommentImagePreview: View {
             }
             #if os(iOS)
             .tabViewStyle(.page(indexDisplayMode: .never))
+            .scrollDisabled(isZoomed)
             #endif
             .offset(y: activeDragY)
             .mediaDismissPan(isEnabled: !isZoomed) { drag in

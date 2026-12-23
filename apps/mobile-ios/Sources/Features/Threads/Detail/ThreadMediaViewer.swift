@@ -250,10 +250,10 @@ struct ThreadMediaViewer: View {
             #endif
             .offset(y: dragOffset)
             // A PDF scrolls vertically itself; its page does not swipe to close.
-            .mediaDismissPan(isEnabled: !zoomed && current?.scrollsItself != true) { drag in
+            .mediaDismissPan(isEnabled: closesOnDrag) { drag in
                 switch drag {
-                case .changed(let translation) where !zoomed: dragOffset = translation
-                case .ended(let translation, _) where !zoomed && abs(translation) > 120: dismiss()
+                case .changed(let translation) where closesOnDrag: dragOffset = translation
+                case .ended(let translation, _) where closesOnDrag && abs(translation) > 120: dismiss()
                 default: withAnimation(.snappy) { dragOffset = 0 }
                 }
             }
@@ -268,6 +268,7 @@ struct ThreadMediaViewer: View {
     }
 
     private var current: ThreadMediaItem? { items.first { $0.id == index } }
+    private var closesOnDrag: Bool { !zoomed && current?.scrollsItself != true }
 
     @ViewBuilder
     private func page(_ item: ThreadMediaItem) -> some View {
