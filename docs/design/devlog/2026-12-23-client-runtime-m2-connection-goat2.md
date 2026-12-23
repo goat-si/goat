@@ -39,7 +39,52 @@ Nothing under `apps/mobile` changes.
   - The project equality and remote machine helpers go to Zone B, `runtime/goat2/shellLive.ts`, which re-exports the
     throttle by name so the old path keeps every name its callers import.
 - The `@goat2/client-runtime/goat2/shell-live` package export goes: web was its only importer.
+- `desktopLocalConnectionId` is deleted: nothing in the repository called or tested it, and as a budgeted file its new
+  home would have added an orphan export.
+- `@goat2/client/card-sync` is a new subpath, because `runtime/goat2/shellLive.ts` needs `makeLauncherOwnerIndex` and
+  Zone B may not import the barrel.
+- The throttle test splits: the shell interval and flush cases move beside the throttle, the thread interval case stays
+  in client-runtime with `threadMethod`.
+- Only the ceilings this move brought down are lowered. `check-ratchets --lower` offered others that upstream work had
+  already improved; they stay for their own lanes.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `refactor/migrate-client-runtime-m2-conn` | M2 lane | this slice | code head `755c6b2ed6` (2026-12-23) |
+
+## Verification Proofs
+
+On `755c6b2ed6` unless noted, Linux lane machine, base `aac231cf0d`:
+
+- Ratchets: `client-runtime-nonshim-prod-files` 353 -> 350, `deep-relative-package` 13 -> 12,
+  `v1-seam-pkg-v1-imports` 96 -> 95. `goat2-client-impure-imports` and `goat2-client-runtime-zone-impure-imports` stay 0.
+  `ts-orphan-exports-and-stubs` is 216 before and after. `node scripts/check-ratchets.ts` exit 0.
+- `node apps/web/scripts/check-entry-bundle.mjs`: passes, and every size equals the base (entry 4,689,609 B raw,
+  1,395,785 B gzip; the five first frames are equal too).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; `node scripts/check-frontend.ts --changed
+  origin/goat2` ok; `node scripts/check-surface-parity.ts` 0 findings; `pnpm lint:oxlint` and `check:i18n` exit 0.
+- `pnpm -r typecheck` exit 0 (on the code of `f4a6b6e78c`; the next commit changes only `scripts/ratchets.json`).
+- `@goat2/client` 291 files / 2767 tests pass.
+- `@goat2/client-runtime` (Node 26.12.1): 427 of 428 files, 5175 of 5176 tests. The one failure,
+  `goat2/threadMethod.memoryWarning.test.ts`, hit its 5 s timeout at load 9 on 4 cores. Run alone it passes 3 of 3 on
+  the head and 3 of 3 on the base.
+- Web unit, the folders around the moved client plus entry isolation, core parity and ratchets: 211 files / 1260 tests.
+- Mobile `hermesRuntimeSafety`, `startupModuleGraph` and `platformExportsCoverage`: 155 tests pass with a 6 GB heap. With
+  the default 2 GB heap the `hermesRuntimeSafety` worker ran out of memory; the base was not tried that way.
+- Text comparison of old and new files: only imports, comments, the timer handle type and the deleted helper differ.
+- Independent review (codex `anthropic/claude-opus-5-6`, high) on `755c6b2ed6`: PASS, no P0, P1 or P2. Its two P3s were
+  gaps in this entry, fixed here.
+
+NOT RUN: the full web unit suite and the web browser suite locally (`ci:web` runs them on the PR head).
+NOT RUN: the full mobile suite, a Metro bundle and a simulator or emulator boot (no `apps/mobile` file changed).
+NOT RUN: `cargo` (no Rust change).
 
 ## Open Gaps
 
-- 113 counted files stay in the six directories. They leave with the React Native app.
+- 113 counted files stay in the six directories: 104 only the React Native app reaches, 1 only its tests reach, 8 only
+  client-runtime itself reaches. The deletion of the app should take all of them.
+- `apps/web/src/perf/coordinatorStream.performance.browser.test.tsx` reads
+  `packages/client-runtime/src/goat2/testing/longThreadFixture.ts` by relative path. The ratchet does not count test
+  fixtures, so it stays here; it needs a new home before client-runtime's `goat2/` folder is deleted.
