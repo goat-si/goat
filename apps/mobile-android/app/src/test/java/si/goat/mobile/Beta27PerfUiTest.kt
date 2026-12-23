@@ -122,15 +122,14 @@ class Beta27PerfUiTest {
             Composer.setTracer(tracer)
             try {
                 val pieces = 5
-                repeat(pieces) {
-                    Thread.sleep(60) // One flush of the parser.
+                repeat(pieces) { i ->
                     markdown += " word"
-                    settle()
+                    settleUntil { texts().any { "Last" + " word".repeat(i + 1) in it } }
                 }
                 println("B27 blocks drawn for $pieces pieces: ${drawn.filterKeys { "Rich" in it || "Markdown" in it || "Paragraph" in it }}")
                 assertTrue("The words arrived", texts().any { "Last word word word word word" in it })
                 assertTrue("The document is composed for each piece", drawn.getValue("RichMarkdownDocument") >= pieces)
-                assertEquals("Only the last paragraph", drawn.getValue("RichMarkdownDocument"), drawn.getValue("RichBlockView"))
+                assertEquals("Only the last paragraph, once for each piece", pieces, drawn.getValue("RichBlockView"))
                 for (still in listOf("RichListView", "RichQuoteView", "RichTableView")) assertEquals(still, null, drawn[still])
             } finally {
                 counts = false
