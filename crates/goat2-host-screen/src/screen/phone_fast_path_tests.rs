@@ -770,3 +770,81 @@ async fn an_unchanged_observe_step_does_not_renew_refs() {
     assert_eq!(run.value["haltReason"], "stale_snapshot");
     assert_eq!(phone.sent("act").len(), 1);
 }
+/// A phone whose launch outcome is lost and whose sidecar never accepts an observation as clean.
+/// "background" is what the reads of the host itself add to the screen.
+fn lost_launch(background: Value, sidecar_tainted: bool) -> Phone {
+    let snaps = std::sync::atomic::AtomicU64::new(0);
+    Phone::new(move |method, params| match method {
+        "observe" if params.get("background").is_some() => screen(params, &background),
+        "observe" => {
+            let n = snaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut reply = screen(params, &json!({}));
+            reply["result"]["snapshotId"] = json!(format!("snap-{n}"));
+            reply["result"]["detail"]["snapshotId"] = json!(format!("snap-{n}"));
+            reply
+        }
+        "act" if params["command"].to_string().contains("com.example.lost") => {
+            json!({ "ok": false, "error": { "code": "launch_timeout", "message": "no answer" } })
+        }
+        "act" if sidecar_tainted => {
+            json!({ "ok": false, "error": { "code": "tainted_session", "message": "tainted" } })
+        }
+        "clear_taint" => json!({ "ok": false, "error": {
+            "code": "taint_clear_requires_clean_observation",
+            "message": "cannot clear session taint from a locked, unknown-lock, or secure-screen observation"
+        } }),
+        _ => usual(method, params),
+    })
+}
+
+async fn press_home(phone: &Phone) -> Result<PhoneReply, PhoneError> {
+    phone
+        .call(PhoneMethod::PhonePress, json!({ "button": "home" }))
+        .await
+}
+
+#[tokio::test]
+async fn a_fresh_observation_ends_the_taint_of_a_lost_launch() {
+    let lose = json!({ "bundleId": "com.example.lost" });
+    let phone = lost_launch(json!({}), false);
+    phone.observe(json!({})).await;
+    let lost = phone.call(PhoneMethod::PhoneOpenApp, lose.clone()).await;
+    assert!(
+        !matches!(&lost, Ok(reply) if reply.effect != Effect::Unknown),
+        "the launch outcome is unknown: {lost:?}"
+    );
+    let refused = press_home(&phone).await.unwrap_err();
+    assert_eq!(refused.code(), "tainted_session");
+    let seen = phone.observe(json!({})).await;
+    assert!(seen.get("sessionTainted").is_none(), "{seen}");
+    press_home(&phone).await.expect("the taint is gone");
+
+    // Its own second read must prove the screen clear, and the observation says when it did not.
+    for unclear in [
+        json!({ "locked": null }),
+        json!({ "locked": true }),
+        json!({ "secureScreenDetected": true }),
+        json!({ "privacyCurtainActive": true }),
+        json!({ "surfaceAttested": null }),
+    ] {
+        let phone = lost_launch(unclear.clone(), false);
+        phone.observe(json!({})).await;
+        let _ = phone.call(PhoneMethod::PhoneOpenApp, lose.clone()).await;
+        let seen = phone.observe(json!({})).await;
+        assert_eq!(seen["sessionTainted"], json!(true), "{unclear}: {seen}");
+        assert_eq!(
+            seen["taintReason"], "taint_clear_requires_clean_observation",
+            "{unclear}"
+        );
+        let refused = press_home(&phone).await.unwrap_err();
+        assert_eq!(refused.code(), "tainted_session", "{unclear}");
+    }
+
+    // A sidecar that holds a taint of its own still refuses the input.
+    let phone = lost_launch(json!({}), true);
+    phone.observe(json!({})).await;
+    let _ = phone.call(PhoneMethod::PhoneOpenApp, lose).await;
+    phone.observe(json!({})).await;
+    let refused = press_home(&phone).await.unwrap_err();
+    assert_eq!(refused.code(), "tainted_session");
+}

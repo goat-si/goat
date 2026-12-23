@@ -15,6 +15,9 @@ pub(super) fn claims_unchanged(receipt: &CommandReceipt) -> bool {
         && !receipt.detail.get("elements").is_some_and(Value::is_array)
 }
 
+/// The sidecar's refusal to clear a taint because it judges the observation locked or unknown.
+pub const TAINT_CLEAR_REFUSED_CODE: &str = "taint_clear_requires_clean_observation";
+
 fn proves_a_clear_screen(detail: &Value) -> bool {
     let clear = |key: &str| detail.get(key) == Some(&Value::Bool(false));
     clear("locked")
@@ -70,6 +73,27 @@ impl Goat2PhoneAdapter {
             options.if_changed_since = None;
         }
         without_unchanged(self.observe_frame(target, &options).await)
+    }
+
+    /// Whether the host's own taint of `device_id` ends although the sidecar refused to clear.
+    ///
+    /// A sidecar can judge the caller's clean observation as "locked or unknown" every time, which
+    /// kept a session tainted forever after one lost answer. A second, read-only look must then
+    /// prove the screen clear. A taint the sidecar holds itself stays, and it still refuses input.
+    pub(super) async fn host_taint_may_end(&self, device_id: &str, refused: &PhoneError) -> bool {
+        if !refused.to_string().contains(TAINT_CLEAR_REFUSED_CODE)
+            || self.privacy_curtain.is_active(device_id)
+        {
+            return false;
+        }
+        let target = CommandTarget::new(device_id);
+        let Ok(receipt) = self.sidecar.observe_background(&target).await else {
+            return false;
+        };
+        receipt.verdict == CommandVerdict::Confirmed
+            && proves_a_clear_screen(&receipt.detail)
+            && detect_sensitive_surface_leak(&self.sensitive_denylist, &receipt.detail).is_none()
+            && !self.privacy_curtain.is_active(device_id)
     }
 
     async fn may_compare_with(&self, device_id: &str, base: &str) -> bool {

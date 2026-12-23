@@ -746,6 +746,7 @@ mod idempotency;
 mod input;
 mod live_evidence;
 mod observe_options;
+pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;
 mod resume;
 mod state;

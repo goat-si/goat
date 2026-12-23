@@ -349,6 +349,7 @@ impl Goat2PhoneEngine {
         // cannot prevent a clean observation from clearing taint.
         let flag_false =
             |val: &Value, key: &str| val.get(key).and_then(Value::as_bool) == Some(false);
+        let mut taint_reason = "screen_not_clear";
         if let Some(snapshot_id) = confirmed_snapshot
             && !curtain_before.active
             && !curtain_after.active
@@ -361,12 +362,24 @@ impl Goat2PhoneEngine {
                 .clear_taint(&binding.device_id, &snapshot_id)
                 .await
         {
+            taint_reason = taint_clear_reason(&err);
             tracing::warn!(
                 target: "goat2_host_screen::screen::phone_port::engine",
                 device_id = %binding.device_id,
                 error = %err,
                 "failed to clear phone session taint after clean observation"
             );
+        }
+        // Input stays refused on a tainted session: say so here, or the caller observes forever.
+        if self
+            .adapter
+            .is_tainted(&binding.device_id)
+            .await
+            .unwrap_or(false)
+            && let Some(obj) = reply.value.as_object_mut()
+        {
+            obj.insert("sessionTainted".into(), json!(true));
+            obj.insert("taintReason".into(), json!(taint_reason));
         }
 
         // Check full element list and privacy curtain before maxElements or byte truncation can

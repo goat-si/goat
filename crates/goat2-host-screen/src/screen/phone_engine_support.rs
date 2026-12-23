@@ -190,6 +190,20 @@ pub(super) fn unknown_phone_error(raw: &str) -> PhoneError {
     .with_detail(token)
 }
 
+/// Why an observation left the session tainted, as `taintReason` in its reply.
+pub(super) fn taint_clear_reason(err: &goat2_phone::PhoneError) -> &'static str {
+    match err {
+        goat2_phone::PhoneError::StaleSnapshot { .. } => "stale_snapshot",
+        err if err
+            .to_string()
+            .contains(goat2_phone::TAINT_CLEAR_REFUSED_CODE) =>
+        {
+            goat2_phone::TAINT_CLEAR_REFUSED_CODE
+        }
+        _ => "taint_clear_failed",
+    }
+}
+
 /// An observation that kept the caller's snapshot instead of returning a new one.
 pub(super) fn is_unchanged(value: &Value) -> bool {
     value.get("unchanged") == Some(&Value::Bool(true))

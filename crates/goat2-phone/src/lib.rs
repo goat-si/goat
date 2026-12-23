@@ -68,8 +68,8 @@ mod wait_tests;
 
 pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime, PauseSource,
-    PlatformDiscoveryError, SwipeRequest, command_payload_fingerprint, idempotency_key,
-    select_preferred_device_id,
+    PlatformDiscoveryError, SwipeRequest, TAINT_CLEAR_REFUSED_CODE, command_payload_fingerprint,
+    idempotency_key, select_preferred_device_id,
 };
 pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use assertion::{AssertVerdict, ScreenAssertion};

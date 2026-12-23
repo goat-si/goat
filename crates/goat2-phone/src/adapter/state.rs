@@ -414,10 +414,14 @@ impl Goat2PhoneAdapter {
             clearing_taint_id = Some(taint.taint_id);
         }
         if self.use_sidecar_for(device_id).await {
-            if self.has_active_sidecar().await {
-                self.sidecar
+            if self.has_active_sidecar().await
+                && let Err(err) = self
+                    .sidecar
                     .clear_taint(device_id, observed_snapshot_id)
-                    .await?;
+                    .await
+                && !(clearing_taint_id.is_some() && self.host_taint_may_end(device_id, &err).await)
+            {
+                return Err(err);
             }
         } else if self.engine.has_local_device(device_id).await {
             self.engine
