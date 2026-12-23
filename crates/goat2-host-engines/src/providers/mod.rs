@@ -168,6 +168,7 @@ mod refresh;
 pub mod routes;
 mod secrets_wal;
 pub mod settings;
+pub mod transfer_facts;
 use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;
 mod usage_account;

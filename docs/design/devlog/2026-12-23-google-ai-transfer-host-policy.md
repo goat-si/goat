@@ -221,6 +221,17 @@ The PR is not ready until all eight are in, because a partial set would look enf
   `--test generated --test roundtrip --test golden_fixtures --test frozen_v1` 62 passed.
   `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean for both crates.
 - Nothing enforces the policy yet: no host code calls the classifier or the store.
+- Slice 1, probe field and provider facts, run on 2026-12-23: `goat2-engine-opencode` 496 passed,
+  `goat2-engine-sdk` 202 passed (its `--lib` tests need `cargo build -p goat2-engine-sdk --bins` first),
+  `gemini_api` in `goat2-engine-api` 3 passed, `transfer_facts` in `goat2-host-engines` 7 passed.
+- Open in slice 1:
+  - OpenCode and Pi keys cannot be attested yet. A key in the environment is not proof of the key in
+    use, since the engine may prefer one from its own files. These instances stay blocked.
+  - ACP registry agents do not list their model providers, so they stay blocked with
+    `gemini_key_not_ruled_out`.
+  - An API-key sign-in to Codex or Claude has no readable key or account, so a key swapped outside GOAT
+    does not change the fingerprint.
+  - A provider list restored from the disk cache has to be told apart from a finished check.
 - There is no baseline run. It was stopped because editing started before it had finished building.
 - NOT RUN: the other `goat2-contracts` tests, `pnpm check:ratchets`, `pnpm check:parity`,
   `scripts/check-discipline.ts`, TypeScript type checks.
