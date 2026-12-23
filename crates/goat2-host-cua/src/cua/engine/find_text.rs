@@ -454,7 +454,7 @@ impl CuaAppEngine {
             .clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn set_window_text_override(&self, fake: Option<WindowTextFake>) {
         *self
             .window_text_override
