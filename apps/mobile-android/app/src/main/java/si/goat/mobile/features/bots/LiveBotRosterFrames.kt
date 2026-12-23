@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.BotRunStatus
 import si.goat.mobile.core.models.BotSummary
@@ -41,6 +42,9 @@ internal data class LiveBotProfile(
     val defaultWorkMachineId: String? = null,
     /** The fast reply settings as sent; null when the bot has none, or when a relaying computer left them out. */
     val fastRouting: JSONObject? = null,
+    /** The backup models exactly as sent, options and consent included. The computer leaves an empty list and a false flag out. */
+    val approvedFallbacks: JSONArray = JSONArray(),
+    val excludeSharedMemory: Boolean = false,
 )
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
@@ -96,6 +100,8 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
         finalConfirm = row.optBoolean("finalConfirm", false),
         defaultWorkMachineId = row.string("defaultWorkMachineId"),
         fastRouting = row.optJSONObject("fastRouting"),
+        approvedFallbacks = row.optJSONArray("approvedFallbacks") ?: JSONArray(),
+        excludeSharedMemory = row.optBoolean("excludeSharedMemory", false),
     )
 }
 

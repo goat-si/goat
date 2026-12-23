@@ -222,6 +222,7 @@ class Beta9SettingsKoDesignFixesTest {
                         .put("botId", "goat")
                         .put("role", "main")
                         .put("name", "GOAT Bot")
+                        .put("sessionThreadId", "thr-bot-main")
                         .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
                 )
                 .toString(),

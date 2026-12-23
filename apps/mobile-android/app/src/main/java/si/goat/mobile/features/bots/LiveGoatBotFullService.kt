@@ -39,6 +39,7 @@ import si.goat.mobile.features.bots.chat.GoatBotTaskSearchResult
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.work.LiveBotWorkTasks
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settings.text
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import java.util.UUID
@@ -49,6 +50,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
@@ -719,7 +721,8 @@ internal class LiveGoatBotFullService(
             },
             onSetOverride = { pendingModelOverride = it },
             onClearOverrideIfGeneration = { gen -> if (pendingModelOverride?.generation == gen) pendingModelOverride = null },
-            onSetDeferred = { pendingDeferredSwitch = it },
+            onSetDeferred = { pendingDeferredSwitch = it }, pendingOverride = pendingModelOverride,
+            relayedModeRefusal = { settingsService.text(R.string.b25_bot_mode_direct_only, "Connect to this computer directly to change the permission mode.") },
             buildResult = { nextProfile -> buildSnapshot(route, nextProfile, allowClearOverride = false) },
         )
     }

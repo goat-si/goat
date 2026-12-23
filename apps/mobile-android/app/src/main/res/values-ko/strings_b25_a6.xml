@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_bot_mode_direct_only">권한 모드를 바꾸려면 이 컴퓨터에 직접 연결하세요.</string>
+</resources>
