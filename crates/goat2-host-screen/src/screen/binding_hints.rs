@@ -373,6 +373,7 @@ pub fn format_context_records_for_prompt_with_threads(
                 thread_id,
                 title,
                 machine,
+                ..
             } => {
                 let Some(machine) = machine else {
                     let mut line = format!(
@@ -515,12 +516,8 @@ mod tests {
             app_name: Some("Terminal".into()),
             window_title: Some("zsh".into()),
         };
-        let thread1 = ComposerContextRecord::Thread {
-            mention_id: "thr_1".into(),
-            thread_id: "thread-abc".into(),
-            title: Some("Earlier thread".into()),
-            machine: None,
-        };
+        let thread1 =
+            ComposerContextRecord::thread("thr_1", "thread-abc", Some("Earlier thread"), None);
         // Cross-kind collision with thread1 mention_id must not alias into a tab hint.
         let cross_kind_conflict = ComposerContextRecord::Tab {
             mention_id: "thr_1".into(),
@@ -630,12 +627,7 @@ mod tests {
                 app_name: Some("Terminal".into()),
                 window_title: Some("zsh \"main\" > out".into()),
             },
-            ComposerContextRecord::Thread {
-                mention_id: "thr_1".into(),
-                thread_id: "thr-7".into(),
-                title: Some("Fix <bug> & \"quote\"".into()),
-                machine: None,
-            },
+            ComposerContextRecord::thread("thr_1", "thr-7", Some("Fix <bug> & \"quote\""), None),
         ];
 
         let rendered = format_context_records_for_prompt(&records).expect("rendered");
@@ -665,15 +657,15 @@ mod tests {
 
     #[test]
     fn remote_thread_binding_hints_are_explicitly_empty_and_prompt_formatting_fails_closed() {
-        let remote = ComposerContextRecord::Thread {
-            mention_id: "thr_remote".into(),
-            thread_id: "t-shared".into(),
-            title: Some("Remote deploy".into()),
-            machine: Some(goat2_contracts::MachineRef {
+        let remote = ComposerContextRecord::thread(
+            "thr_remote",
+            "t-shared",
+            Some("Remote deploy"),
+            Some(goat2_contracts::MachineRef {
                 node_id: "peer-b".into(),
                 name: "Mac Studio".into(),
             }),
-        };
+        );
         let alias_tab = ComposerContextRecord::Tab {
             mention_id: "thr_remote".into(),
             tab_id: "t-hijack".into(),

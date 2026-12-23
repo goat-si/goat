@@ -206,6 +206,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             }
             | ClientFrame::RemoveGlobalSkill { .. }
             | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::PatchProviderAccounts { .. }
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
             | ClientFrame::ForgeProviders {
@@ -586,6 +587,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RescanGlobalSkills { req_id, .. }
                 | ClientFrame::RemoveGlobalSkill { req_id, .. }
                 | ClientFrame::PatchMcpServer { req_id, .. }
+                // One account edit: its own peer message, sent only to a machine that takes it.
+                | ClientFrame::PatchProviderAccounts { req_id, .. }
                 | ClientFrame::UpsertMcpServer { req_id, .. }
                 | ClientFrame::ForgeProviders { req_id, .. }
                 | ClientFrame::ForgeGithubApp { req_id, .. }

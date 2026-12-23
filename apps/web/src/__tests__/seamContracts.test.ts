@@ -39,8 +39,6 @@ const rustPathModuleSource = (path: string) => {
 describe("cross-language seam contracts", () => {
   it("uses the local environment only as a fallback, without confusing a node id", () => {
     expect(GOAT2_ENVIRONMENT_ID).toBe("goat2-local");
-    const bridge = source("packages/usage-model/src/v1Bridge.ts");
-    expect(bridge).toMatch(/hostId\?\.trim\(\)\s*\|\|\s*"goat2-local"/);
     expect("node-123".trim() || GOAT2_ENVIRONMENT_ID).toBe("node-123");
     expect("  ".trim() || GOAT2_ENVIRONMENT_ID).toBe(GOAT2_ENVIRONMENT_ID);
   });
@@ -87,7 +85,7 @@ describe("cross-language seam contracts", () => {
     expect(handlers["inventedCapability"]).toBeUndefined();
   });
 
-  it("keeps shared runtime desktop-only frames outside the phone allowlist", () => {
+  it("keeps desktop-only frames outside the phone allowlist", () => {
     const phone = rustPathModuleSource("crates/goat2-host-ws/src/ws/phone.rs");
     const policy = phone.split("// LocalUiOnly: explicit product & security boundaries")[1]?.split("=> PhoneFramePolicy::LocalUiOnly,")[0];
     expect(policy).toBeDefined();
@@ -95,13 +93,7 @@ describe("cross-language seam contracts", () => {
     const fullPolicy = phone.split("pub fn phone_frame_policy")[1]?.split("pub fn phone_frame_allowed_for_scopes")[0];
     expect(fullPolicy).toBeDefined();
     const classified = new Set([...fullPolicy!.matchAll(/ClientFrame::([A-Za-z0-9_]+)/g)].map(m => m[1]!.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()));
-    const dir = resolve(root, "packages/client-runtime/src/goat2");
-    const files = readdirSync(dir).filter(f => f.endsWith(".ts") && !f.endsWith(".test.ts"));
-    const frames = files.flatMap(f => [...source(`packages/client-runtime/src/goat2/${f}`).matchAll(/\.(?:subscribe|read|command)\(\s*\{\s*type:\s*"([a-z_]+)"/g)].map(m => `${f}:${m[1]}`));
-    expect(frames.length).toBeGreaterThan(10);
-    expect(frames.filter(frame => !classified.has(frame.split(":")[1]!))).toEqual([]);
-    // The runtime is shared by desktop and phone. These are the only frames it may construct
-    // while the paired-phone policy intentionally denies them; any new mismatch is a seam bug.
+    // The paired-phone policy intentionally denies these frames.
     // git_create_branch / git_checkout_branch are phone frames under source-control:write since
     // goat2_rp_phone_branch_ops (train 31b); branch delete stays desktop-only.
     // Webhook routine history (request payloads) and URL token rotation stay with the local owner UI.
@@ -112,8 +104,7 @@ describe("cross-language seam contracts", () => {
       "resume_computer_use",
       "rotate_webhook_token",
     ]);
-    const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
-    expect(denied).toEqual(desktopOnly);
+    expect([...desktopOnly].filter((frame) => !variants.has(frame))).toEqual([]);
     // slack_channel is classified per op (slack_channel_policy): the token-free ops reach a paired phone, while
     // configure, search token writes, and disconnect stay on the desktop.
     expect(classified.has("slack_channel")).toBe(true);
@@ -126,8 +117,7 @@ describe("cross-language seam contracts", () => {
     expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);
     expect(variants.has("update_scheduled_task")).toBe(false); // conditionally allowed
-    // Every webhook routine frame is LocalUiOnly on a phone, including test and replay, which the
-    // runtime builds outside the `.command({ type })` shape the scan above reads.
+    // Every webhook routine frame is LocalUiOnly on a phone, including test and replay.
     for (const frame of ["list_webhook_deliveries", "test_webhook_task", "replay_webhook_delivery", "rotate_webhook_token"]) {
       expect(variants.has(frame), frame).toBe(true);
     }

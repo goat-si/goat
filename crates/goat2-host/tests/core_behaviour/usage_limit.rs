@@ -417,6 +417,7 @@ async fn usage_limit_event_opens_card_and_clears_only_on_active_turn_output_or_s
         Some(NeedsYou {
             kind: RequestKind::UsageLimit,
             summary: "5-hour usage limit reached.".into(),
+            request_id: Some(reqs[0].request_id.clone()),
         })
     );
     assert_eq!(card.open_asks, 0);

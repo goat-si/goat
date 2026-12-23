@@ -41,6 +41,7 @@ fn fleet_card(m: usize, t: usize, seq: u64, needs_you: bool) -> ThreadCard {
         c.needs_you = Some(goat2_contracts::NeedsYou {
             kind: goat2_contracts::RequestKind::Approval,
             summary: format!("Approve task on node-{m:03}"),
+            request_id: None,
         });
         c.needs_you_at = Some(ts);
         c.open_asks = 1;
@@ -479,6 +480,7 @@ async fn host_status_and_phone_hello_advertise_fleet_thread_pages() {
     let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(status["type"], "host_status");
     assert_eq!(status["fleetThreadPages"], true);
+    assert!(status.get("secretIntake").is_none());
 
     let hello = phone_hello_for(&PhoneServices::default(), true, false);
     assert!(

@@ -394,11 +394,14 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     const before = written;
     const newest = Object.entries(drafts).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     const isBig = (entry: ComposerDraftEntry) => metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
+    // An older version never stands in for a draft addressed to another bot since: its text would go to the wrong one.
+    const canStandIn = (kept: ComposerDraftEntry | null | undefined, entry: ComposerDraftEntry) =>
+      kept === entry || (isBig(entry) && kept?.botTarget?.botId === entry.botTarget?.botId);
     const refs = new Map<string, Written>();
     for (const [key, value] of attempted) if (value.ref !== null) refs.set(key, value);
     for (const [key, entry] of Object.entries(drafts)) {
       const kept = trustedCommitted(key);
-      if (refs.has(key) || key === newest?.[0] || kept === undefined || (kept.entry !== entry && !isBig(entry))) continue;
+      if (refs.has(key) || key === newest?.[0] || kept === undefined || !canStandIn(kept.entry, entry)) continue;
       refs.set(key, refWritten(kept.ref));
     }
     const tries: Array<ReadonlyMap<string, Written>> = [];
@@ -406,9 +409,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       const [key, entry] = newest;
       tries.push(new Map(refs).set(key, inlineWritten(entry)));
       const kept = trustedCommitted(key);
-      if (kept !== undefined && (kept.entry === entry || isBig(entry))) tries.push(new Map(refs).set(key, refWritten(kept.ref)));
+      if (kept !== undefined && canStandIn(kept.entry, entry)) tries.push(new Map(refs).set(key, refWritten(kept.ref)));
       if (entry.largePastes.length > 0 && entry.text.length > 0) {
-        const stripped = JSON.stringify({ text: entry.text, largePastes: [], updatedAt: entry.updatedAt });
+        const stripped = JSON.stringify({ text: entry.text, largePastes: [], ...(entry.botTarget ? { botTarget: entry.botTarget } : {}), updatedAt: entry.updatedAt });
         tries.push(new Map(refs).set(key, { fragment: stripped, updatedAt: entry.updatedAt, ref: null }));
       }
     }

@@ -678,6 +678,12 @@ pub(super) async fn execute_9(
                 .map_err(mcp_server_refusal)?;
             Ok(CommandValue::default())
         }
+        Command::PatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+            ..
+        } => provider_accounts::box_local_edit(host, client_request_id, driver, edit).await,
         // On, off and dropped keys only (no command, argument, URL or secret text): read and written
         // under the MCP store's lock, deduped by request key like every command.
         Command::PatchMcpServer {

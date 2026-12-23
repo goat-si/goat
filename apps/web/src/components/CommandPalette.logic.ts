@@ -10,7 +10,7 @@ import {
   type SearchRange,
   type ThreadSearchSubject,
 } from "@goat2/shared/paletteSearch";
-import { threadSearchSubject } from "@goat2/client-runtime/state/thread-search";
+import { threadSearchSubject } from "~/threads/threadSearch.ts";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import {
   addProjectRemoteSourceLabel,

@@ -2440,3 +2440,56 @@ async fn long_cell_output_keeps_both_ends_and_a_full_access_agent_gets_the_file(
     assert_eq!(heard.len(), 2);
     assert!(heard[0]["log"].as_str().unwrap().contains("lines left out"));
 }
+
+/// A saved answer goes into the thread's folder, and only for an agent that may read it there.
+#[tokio::test]
+async fn a_saved_answer_is_for_a_full_access_agent_only() {
+    let (_dir, host, thread, _) = test_host_in_mode(None, RuntimeMode::ApprovalRequired);
+    let asking = McpHost::write_tool_output(host.mcp(), &thread, "mcp-1.txt", "줄");
+    assert_eq!(asking, None);
+
+    let (dir, host, thread, _) = test_host_in_mode(None, RuntimeMode::FullAccess);
+    let path = McpHost::write_tool_output(host.mcp(), &thread, "mcp-1.txt", "줄").unwrap();
+    let folder = dir.path().join("threads").join(thread.as_str());
+    assert!(path.starts_with(folder.join("scratch")));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "줄");
+}
+
+/// A code cell read memory into a global; a screen cell of the same process returns it.
+#[tokio::test]
+async fn a_screen_cell_of_a_thread_with_private_answers_gets_no_file() {
+    crate::screen::test_support::ensure_helper();
+    let (dir, host, thread, caller) = test_host_in_mode(None, RuntimeMode::FullAccess);
+    let long = async || {
+        let code = serde_json::json!({"code": "return 'row of text\\n'.repeat(2500)"});
+        let request = serde_json::from_value(code).unwrap();
+        let SurfaceResult::Ok { value, .. } = host.mcp().screen_run(&caller, request, true).await
+        else {
+            panic!("the cell did not answer")
+        };
+        value["shortened"][0].clone()
+    };
+    assert!(long().await["path"].is_string());
+    let files = || walk_files(&dir.path().join("tool-output"));
+    let before = files();
+    McpHost::mark_private_cells(host.mcp(), &thread);
+    let cut = long().await;
+    assert!(
+        cut["omittedLines"].is_u64() && cut.get("path").is_none(),
+        "{cut}"
+    );
+    assert_eq!(files(), before);
+    host.shutdown().await;
+}
+
+fn walk_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(kind) if kind.is_dir() => walk_files(&entry.path()),
+            _ => 1,
+        })
+        .sum()
+}

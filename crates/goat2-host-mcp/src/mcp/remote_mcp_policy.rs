@@ -82,6 +82,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.use"
             | "provider.check"
             | "provider.add"
             | "provider.remove"
@@ -209,6 +210,7 @@ impl RemoteMcpDispatcher {
             listen_sessions: Arc::new(ListenSessionTracker::default()),
             event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             exec_approval_gate: Arc::new(crate::mcp::exec_approval_gate::McpExecApprovalGate::new()),
+            private_threads: Default::default(),
             #[cfg(test)]
             producer_entry: None,
         };

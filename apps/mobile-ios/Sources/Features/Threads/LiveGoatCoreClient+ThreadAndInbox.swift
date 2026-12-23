@@ -126,6 +126,20 @@ extension LiveGoatCoreClient {
         configuration: ComposerConfiguration?,
         dispatchMode: ComposerDispatchMode
     ) async throws -> ComposerDispatchResult {
+        try await dispatchMessage(
+            threadID: threadID, text: text, attachments: attachments, configuration: configuration, dispatchMode: dispatchMode,
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    public func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode,
+        clientRequestID: String
+    ) async throws -> ComposerDispatchResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
@@ -138,7 +152,6 @@ extension LiveGoatCoreClient {
         let resolvedConfig = configuration ?? lock.withLock {
             composerConfigByScopedThread[scoped] ?? composerConfigByScopedThread[cacheScoped]
         }
-        let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
         noteMessageSent(clientRequestID: clientRequestID, threadID: threadID)
 

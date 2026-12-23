@@ -1,18 +1,6 @@
 {
   "description": "Rules that packages/goat2-client/runtime (runtime/clientRulesGolden.test.ts) and crates/goat2-client-core (tests/runtime_rules_golden.rs) must answer the same. GOAT2_UPDATE_GOLDEN=1 on the TypeScript test rewrites expect; a case with rustExpect is a recorded difference and difference says why.",
   "sections": {
-    "defaultBranchConfirmation": [
-      {"name":"commit on the default branch","input":{"action":"commit","isDefaultBranch":true},"expect":false},
-      {"name":"commit","input":{"action":"commit","isDefaultBranch":false},"expect":false},
-      {"name":"push on the default branch","input":{"action":"push","isDefaultBranch":true},"expect":true},
-      {"name":"push","input":{"action":"push","isDefaultBranch":false},"expect":false},
-      {"name":"create_pr on the default branch","input":{"action":"create_pr","isDefaultBranch":true},"expect":true},
-      {"name":"create_pr","input":{"action":"create_pr","isDefaultBranch":false},"expect":false},
-      {"name":"commit_push on the default branch","input":{"action":"commit_push","isDefaultBranch":true},"expect":true},
-      {"name":"commit_push","input":{"action":"commit_push","isDefaultBranch":false},"expect":false},
-      {"name":"commit_push_pr on the default branch","input":{"action":"commit_push_pr","isDefaultBranch":true},"expect":true},
-      {"name":"commit_push_pr","input":{"action":"commit_push_pr","isDefaultBranch":false},"expect":false}
-    ],
     "modelSelectionMatch": [
       {"name":"same","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"gpt"}},"expect":true},
       {"name":"other model","input":{"left":{"instanceId":"codex","model":"gpt"},"right":{"instanceId":"codex","model":"other"}},"expect":false},

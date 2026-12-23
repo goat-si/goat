@@ -48,8 +48,10 @@ import { readyPoolOwner, type HostStatus } from "../packages/goat2-client/src/ho
 import { MOBILE_APP_IDENTITY } from "../packages/goat2-client/src/shared/mobileAppIdentity.ts";
 import {
   LIVE_TURN_PROMPT,
+  mockScreenshotPng,
   replayScript,
   SEED_BOT_PROMPT,
+  SEED_GALLERY,
   SEED_PROJECT_TITLE,
   SEED_THREADS,
 } from "./lib/mobile-e2e/fixtures.ts";
@@ -538,6 +540,11 @@ function makeRepo(dir: string) {
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.writeFileSync(path.join(dir, "README.md"), "# goat-mobile-demo\n\nFixture project for paired mobile E2E runs.\n");
   fs.writeFileSync(path.join(dir, "src", "pairing.ts"), "export const RETRY_WINDOW_MS = 2_000;\n");
+  SEED_GALLERY.forEach((image, index) => {
+    const file = path.join(dir, image.path);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, mockScreenshotPng(720, 1280, index));
+  });
   const git = (...a: string[]) => run(["git", "-C", dir, "-c", "user.email=e2e@goat.invalid", "-c", "user.name=GOAT E2E", ...a]);
   git("init", "-q", "-b", "main");
   git("add", ".");

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { HostFrame } from "@goat2/contracts-rs";
 import { createHostForgePort } from "./forgePort.ts";
-import { makeHarness } from "./forgePortTestHarness.ts";
+import { makeHarness } from "./testing/forgePortTestHarness.ts";
 
 // Older hosts decode the diff frame with closed fields and refuse an unknown mergeProof, which would fail the whole
 // diff; the web asks for the hazard report only where the host says it understands it.

@@ -20,6 +20,7 @@ import type { HostClient } from "../host/client.ts";
 import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../host/wire.ts";
 import type { Goat2GitDiffFileContentsInput } from "../lib/diffFileContents.ts";
+import { trimOldest } from "../lib/boundedMap.ts";
 import { useTimelineThreadId } from "../timeline/threadContext.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
@@ -104,13 +105,32 @@ export function goat2DiffPreviewInput(input: {
 const lists = new Map<string, DiffList>();
 const listListeners = new Set<() => void>();
 const listKey = (input: ReviewDiffPreviewInput) => JSON.stringify(input);
+/** Lists kept after nothing shows them, so going back to a recent one is instant; each names every changed file. */
+export const MAX_KEPT_DIFF_LISTS = 32;
+const listReaders = new Map<string, number>();
+
+function listenToList(key: string | null, listener: () => void): () => void {
+  listListeners.add(listener);
+  if (key !== null) listReaders.set(key, (listReaders.get(key) ?? 0) + 1);
+  return () => {
+    listListeners.delete(listener);
+    if (key === null) return;
+    const left = (listReaders.get(key) ?? 1) - 1;
+    if (left > 0) listReaders.set(key, left);
+    else listReaders.delete(key);
+  };
+}
+
+function keepList(key: string, list: DiffList): void {
+  lists.delete(key);
+  lists.set(key, list);
+  trimOldest(lists, { max: MAX_KEPT_DIFF_LISTS, inUse: (held) => listReaders.has(held) });
+  for (const cb of [...listListeners]) cb();
+}
 
 export function useGoat2DiffList(input: ReviewDiffPreviewInput | undefined): DiffList | null {
   return useSyncExternalStore(
-    (cb) => {
-      listListeners.add(cb);
-      return () => listListeners.delete(cb);
-    },
+    (cb) => listenToList(input ? listKey(input) : null, cb),
     () => (input ? (lists.get(listKey(input)) ?? null) : null),
   );
 }
@@ -207,8 +227,7 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
     ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
     ignoreWhitespace: input.ignoreWhitespace ?? true,
   });
-  lists.set(listKey(input), list);
-  for (const cb of listListeners) cb();
+  keepList(listKey(input), list);
   return {
     cwd: input.cwd,
     generatedAt: DateTime.nowUnsafe(),
@@ -260,10 +279,7 @@ function refreshPatchOnNewRange(input: PatchInput, rerun: () => void) {
     signature = next;
     rerun();
   };
-  listListeners.add(onList);
-  return () => {
-    listListeners.delete(onList);
-  };
+  return listenToList(key, onList);
 }
 
 async function readDiffFileContents(

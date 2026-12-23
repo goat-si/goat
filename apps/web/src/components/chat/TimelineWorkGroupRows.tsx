@@ -5,14 +5,14 @@ import {
   getQuestionAnswerPreview,
   getQuestionTextPreview,
   hasQuestionAnswer,
-} from "@goat2/client-runtime/work-log/user-input";
+} from "~/timeline/workLogUserInput.ts";
 import { type ToolActivityIcon } from "@goat2/contracts";
+import { liveThoughtLine } from "@goat2/client/work-log";
 import {
-  liveThoughtLine,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
-} from "@goat2/client-runtime/work-log/presentation";
-import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
+} from "@goat2/client/runtime/work-log/presentation";
+import { resolveWorkGroupScrollAnchor } from "@goat2/client/work-log";
 import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
@@ -77,7 +77,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
-import type { WorkLogLineCounts } from "@goat2/client-runtime/work-log/line-counts";
+import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,

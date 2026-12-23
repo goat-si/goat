@@ -1,0 +1,305 @@
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+
+/// By key id.
+type StoredKeys = HashMap<String, [u8; 32]>;
+
+/// A keyring that survives reopening the vault, for tests. `tier` is what `store` reports.
+#[derive(Clone, Default)]
+pub(crate) struct FakeKeyring {
+    pub keys: Arc<Mutex<StoredKeys>>,
+    pub refuses: Arc<AtomicBool>,
+    pub tier: Arc<Mutex<Option<KeychainTier>>>,
+    pub asked_tiers: Arc<Mutex<Vec<Option<KeychainTier>>>>,
+}
+
+impl FakeKeyring {
+    /// Fresh keys over the same store, as after a restart.
+    pub(crate) fn keys(&self) -> Option<Arc<VaultKeys>> {
+        Some(Arc::new(VaultKeys::new(Box::new(self.clone()))))
+    }
+
+    fn ready(&self) -> Result<(), KeyStoreUnavailable> {
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(KeyStoreUnavailable);
+        }
+        Ok(())
+    }
+}
+
+impl KeyStore for FakeKeyring {
+    fn kind(&self) -> VaultBackendKind {
+        VaultBackendKind::Keyring
+    }
+
+    fn load(
+        &self,
+        slot: KeySlot<'_>,
+        tier: Option<KeychainTier>,
+    ) -> Result<Option<VaultMasterKey>, KeyStoreUnavailable> {
+        self.ready()?;
+        self.asked_tiers.lock().unwrap().push(tier);
+        let keys = self.keys.lock().unwrap();
+        Ok(keys
+            .get(slot.key_id)
+            .and_then(|key| VaultMasterKey::from_slice(key)))
+    }
+
+    fn store(
+        &self,
+        slot: KeySlot<'_>,
+        key: &VaultMasterKey,
+    ) -> Result<Option<KeychainTier>, KeyStoreUnavailable> {
+        self.ready()?;
+        self.keys
+            .lock()
+            .unwrap()
+            .insert(slot.key_id.to_owned(), *key.expose_master_key());
+        Ok(*self.tier.lock().unwrap())
+    }
+
+    fn delete(
+        &self,
+        slot: KeySlot<'_>,
+        _: Option<KeychainTier>,
+    ) -> Result<(), KeyStoreUnavailable> {
+        self.ready()?;
+        self.keys.lock().unwrap().remove(slot.key_id);
+        Ok(())
+    }
+}
+
+fn chosen(
+    name: Option<&str>,
+    key: Option<&str>,
+    passphrase: Option<&str>,
+    keyring: bool,
+) -> String {
+    let backend = VaultBackend::from_settings(BackendSettings {
+        name: name.map(|n| Some(n.to_owned())),
+        key: key.map(|k| Zeroizing::new(k.to_owned())),
+        passphrase: passphrase.map(|p| Zeroizing::new(p.to_owned())),
+        has_system_keyring: keyring,
+    });
+    format!("{backend:?}")
+}
+
+#[test]
+fn a_backend_is_chosen_explicitly_or_from_a_system_keyring_and_never_guessed() {
+    let hex = "ab".repeat(32);
+    let phrase = "a long passphrase";
+    assert_eq!(chosen(None, None, None, true), "Keyring");
+    assert_eq!(chosen(Some("keyring"), None, None, false), "Keyring");
+    assert_eq!(
+        chosen(Some("external-provider-only"), None, None, true),
+        "ExternalProviderOnly"
+    );
+    assert_eq!(
+        chosen(Some("ephemeral-memory-only"), None, None, true),
+        "EphemeralMemory"
+    );
+    assert_eq!(
+        chosen(Some("env-key"), Some(&hex), None, true),
+        "EnvKey(<redacted>)"
+    );
+    assert_eq!(
+        chosen(Some("passphrase-kdf"), None, Some(phrase), true),
+        "PassphraseKdf(<redacted>)"
+    );
+    // Headless and unset, a name this build does not know, and missing or bad key material.
+    for (name, key, passphrase, keyring) in [
+        (None, None, None, false),
+        (None, Some(hex.as_str()), Some(phrase), false),
+        (Some(""), None, None, true),
+        (Some("plaintext"), None, None, true),
+        (Some("KEYRING"), None, None, true),
+        (Some("env-key"), None, Some(phrase), true),
+        (Some("env-key"), Some("abcd"), None, true),
+        (Some("env-key"), Some(&*"zz".repeat(32)), None, true),
+        (Some("passphrase-kdf"), Some(hex.as_str()), None, true),
+        (Some("passphrase-kdf"), None, Some("short"), true),
+    ] {
+        assert_eq!(
+            chosen(name, key, passphrase, keyring),
+            "Unconfigured",
+            "{name:?}"
+        );
+    }
+    let not_text = VaultBackend::from_settings(BackendSettings {
+        name: Some(None),
+        has_system_keyring: true,
+        ..Default::default()
+    });
+    assert!(matches!(not_text, VaultBackend::Unconfigured));
+    assert!(VaultBackend::Unconfigured.into_keys().is_none());
+    assert!(VaultBackend::ExternalProviderOnly.into_keys().is_none());
+}
+
+#[test]
+fn test_binaries_never_use_the_real_keyring() {
+    assert!(matches!(
+        VaultBackend::from_environment(),
+        VaultBackend::EphemeralMemory
+    ));
+}
+
+static STUCK: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn a_keyring_that_does_not_answer_is_given_up_on_and_not_asked_again() {
+    let (release, held) = mpsc::channel::<()>();
+    let slow = bounded(Duration::from_millis(50), &STUCK, move || {
+        let _ = held.recv();
+        Ok(1)
+    });
+    assert_eq!(slow, Err(KeyStoreUnavailable));
+    let started = std::time::Instant::now();
+    let refused = bounded(Duration::from_secs(60), &STUCK, || Ok(2));
+    assert_eq!(refused, Err(KeyStoreUnavailable));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    release.send(()).unwrap();
+    // The first call ends now; wait for its thread to say so.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while STUCK.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep polls a flag its own thread sets, for at most 10 s
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(bounded(Duration::from_secs(60), &STUCK, || Ok(3)), Ok(3));
+}
+
+static PANICS: AtomicUsize = AtomicUsize::new(0);
+
+#[test]
+fn a_keyring_call_that_panics_is_unavailable() {
+    let result: Result<u8, _> = bounded(Duration::from_secs(60), &PANICS, || panic!("driver"));
+    assert_eq!(result, Err(KeyStoreUnavailable));
+    assert_eq!(PANICS.load(Ordering::SeqCst), 0);
+}
+
+fn slot(dir: &Path) -> KeySlot<'_> {
+    KeySlot {
+        dir,
+        vault_id: "vault-1",
+        epoch: 1,
+        key_id: "k1",
+    }
+}
+
+fn passphrase(text: &str) -> WrappedKeyStore {
+    WrappedKeyStore::passphrase(HostSecret::new(text.to_owned()))
+}
+
+#[test]
+fn a_wrapped_key_opens_only_with_its_own_secret_slot_and_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = VaultMasterKey::from_slice(&[9; 32]).unwrap();
+    let env = |byte: u8| WrappedKeyStore::env_key(HostSecret::new([byte; 32]));
+    for (right, wrong) in [
+        (
+            passphrase("correct horse battery"),
+            passphrase("correct horse batterz"),
+        ),
+        (env(1), env(2)),
+    ] {
+        right.store(slot(dir.path()), &key).unwrap();
+        let loaded = right.load(slot(dir.path()), None).unwrap().unwrap();
+        assert!(loaded.same_as(&key));
+        assert!(wrong.load(slot(dir.path()), None).is_err());
+
+        let other = KeySlot {
+            vault_id: "vault-2",
+            ..slot(dir.path())
+        };
+        assert!(right.load(other, None).is_err());
+
+        let path = dir.path().join("vault-key-1-k1.wrapped");
+        let file = std::fs::read(&path).unwrap();
+        assert!(!file.windows(4).any(|w| w == [9; 4]));
+        // Method, parameters, salt and envelope: nothing can be changed. The salt is only worth
+        // one Argon2 run here.
+        for at in [8, 9, 12, 16, 20, 21, 40, file.len() - 1] {
+            let mut changed = file.clone();
+            changed[at] ^= 1;
+            std::fs::write(&path, &changed).unwrap();
+            assert!(right.load(slot(dir.path()), None).is_err(), "byte {at}");
+        }
+        std::fs::write(&path, &file[..20]).unwrap();
+        assert!(right.load(slot(dir.path()), None).is_err());
+        right.delete(slot(dir.path()), None).unwrap();
+        assert!(right.load(slot(dir.path()), None).unwrap().is_none());
+        right.delete(slot(dir.path()), None).unwrap();
+    }
+}
+
+// The format is on people's disks. These files were made outside this code (Node's crypto) with the
+// same inputs, and must open for as long as this version does.
+#[test]
+fn wrapped_keys_from_disk_keep_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault-key-1-k1.wrapped");
+    for (store, file) in [
+        (
+            WrappedKeyStore::env_key(HostSecret::new([1; 32])),
+            concat!(
+                "474f41544b45593100000000000000000000000000000102030405060708090a0b0c0d0e0f",
+                "474f4154564c5432000000020000000000000001000102030405060708090a0b",
+                "72d8a0f72e2f918e475b5ae621aab8bb4d4f52ff2aa9e540dda213518f608f5a",
+                "136018f521ea2ca5b6f4bfee7bc3e230"
+            ),
+        ),
+        (
+            passphrase("correct horse battery"),
+            concat!(
+                "474f41544b45593101000100000000000300000001000102030405060708090a0b0c0d0e0f",
+                "474f4154564c5432000000020000000000000001000102030405060708090a0b",
+                "0597737399e459122ff569da36e02c0ee503096dd932205da390f43846886d14",
+                "031b4282cc717c7e016fe14601b53303"
+            ),
+        ),
+    ] {
+        std::fs::write(&path, crate::vault::envelope::from_hex(file)).unwrap();
+        let key = store.load(slot(dir.path()), None).unwrap().unwrap();
+        assert_eq!(key.expose_master_key(), &[9; 32]);
+    }
+}
+
+#[test]
+fn master_keys_are_random_and_redacted() {
+    let one = VaultMasterKey::random().unwrap();
+    let two = VaultMasterKey::random().unwrap();
+    assert!(!one.same_as(&two));
+    assert_eq!(format!("{one:?}"), "VaultMasterKey(<redacted>)");
+}
+
+/// The real macOS login keychain code, against a throwaway keychain. Run it with
+/// `scripts`-free steps: a HOME of its own whose default keychain is a new one, then
+/// `GOAT2_TEST_SCRATCH_KEYCHAIN=1 cargo test -p goat2-host-secrets --lib -- --ignored scratch_keychain`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a HOME with a scratch default keychain"]
+fn scratch_keychain_round_trip_reports_its_tier() {
+    if std::env::var_os("GOAT2_TEST_SCRATCH_KEYCHAIN").is_none() {
+        panic!("refusing to touch the user's own keychain");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let slot = KeySlot {
+        dir: dir.path(),
+        vault_id: &id,
+        epoch: 1,
+        key_id: "scratch",
+    };
+    let keyring = SystemKeyring;
+    let key = VaultMasterKey::random().unwrap();
+    let tier = keyring.store(slot, &key).unwrap();
+    // This test binary has no keychain entitlement.
+    assert_eq!(tier, Some(KeychainTier::LoginKeychain));
+    assert!(keyring.load(slot, tier).unwrap().unwrap().same_as(&key));
+    let next = VaultMasterKey::random().unwrap();
+    keyring.store(slot, &next).unwrap();
+    assert!(keyring.load(slot, tier).unwrap().unwrap().same_as(&next));
+    keyring.delete(slot, tier).unwrap();
+    assert!(keyring.load(slot, tier).unwrap().is_none());
+    keyring.delete(slot, tier).unwrap();
+}

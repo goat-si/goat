@@ -11,8 +11,8 @@ use std::cmp::Reverse;
 
 use goat2_contracts::{
     ClientFrame, CommandError, CommandValue, GoatBotAlerts, HostSettings, McpSecretInput,
-    McpSecretSlot, McpServerConfig, McpServerInput, ProviderAuthInteraction, ProviderCodeMode,
-    ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionSelectionValue,
+    McpSecretSlot, McpServerConfig, McpServerInput, ProviderAccountEdit, ProviderAuthInteraction,
+    ProviderCodeMode, ProviderInstanceId, ProviderOptionDescriptor, ProviderOptionSelectionValue,
     ServerProviderEntry, ServerProviderSkill, ServerProviderSlashCommand, SnoozePreset,
     SnoozePresetDay, WorktreeCleanup, WorktreeKeepWhen,
 };
@@ -215,6 +215,9 @@ impl<'a> PeerSecretFilter<'a> {
     fn sanitize_auth_state(&self, auth_flow: &mut goat2_contracts::ProviderAuthState) {
         self.redact_opt(&mut auth_flow.flow_id);
         self.redact_opt(&mut auth_flow.message);
+        if let Some(failure) = auth_flow.failure.as_mut() {
+            self.redact_opt(&mut failure.alias);
+        }
         if let Some(url) = auth_flow.authorization_url.as_deref()
             && !self.is_identifier_safe(url)
         {
@@ -1670,6 +1673,32 @@ pub(crate) async fn execute_peer_patch_provider_instance(
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
+}
+
+/// One account edit from another machine, applied here under this host's command lock. The answer is the
+/// CommandValue the same edit gets on this machine, with this host's secrets taken out.
+pub(crate) async fn execute_peer_patch_provider_accounts(
+    host: &Host,
+    client_request_id: String,
+    driver: String,
+    edit: ProviderAccountEdit,
+) -> Result<Value, CommandError> {
+    let filter = PeerSecretFilter::new(host);
+    let edited = Box::pin(
+        goat2_host_core::core::commands::patch_provider_accounts_for_peer(
+            host,
+            client_request_id,
+            driver,
+            edit,
+        ),
+    )
+    .await
+    .map_err(|err| filter.redact_error(err))?;
+    let mut value =
+        serde_json::to_value(edited).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    crate::control::redact_host_value(host, &mut value);
+    filter.redact_value_strings(&mut value);
+    Ok(value)
 }
 
 #[cfg(test)]

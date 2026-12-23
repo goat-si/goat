@@ -525,6 +525,14 @@ async function buildPlatformHostArchive(
       await copyFile(penSrc, join(stageDir, penRel));
       if (options.platform === "linux") await chmod(join(stageDir, penRel), 0o755);
     }
+    const sandboxRels = rt.serverSandboxRelPaths(options.platform);
+    for (const rel of sandboxRels) {
+      const src = join(options.binDir, rel);
+      await assertRegularFile(src, `sandbox launcher ${rel} (build it with cargo build --release -p goat2-sandbox)`);
+      await assertPlatformBinaryArch(src, options.platform, options.arch, `sandbox launcher ${rel}`);
+      await copyFile(src, join(stageDir, rel));
+      await chmod(join(stageDir, rel), 0o755);
+    }
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -539,7 +547,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins, ...penRels],
+      binaries: [...expectedBins, ...penRels, ...sandboxRels],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -742,6 +750,14 @@ export async function packagePlatformRelease(
       await copyFile(penSrc, penDest);
       await assertPlatformBinaryArch(penDest, platform, arch, `desktop resource ${penName}`);
       if (platform === "linux") await chmod(penDest, 0o755);
+    }
+    for (const rel of rt.serverSandboxRelPaths(platform)) {
+      const src = join(binDir, rel);
+      await assertRegularFile(src, `desktop resource ${rel}`);
+      const dest = join(resBinDir, rel);
+      await copyFile(src, dest);
+      await assertPlatformBinaryArch(dest, platform, arch, `desktop resource ${rel}`);
+      await chmod(dest, 0o755);
     }
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {

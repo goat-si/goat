@@ -70,6 +70,8 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { CHAT_LANE_PADDING } from "./chatLanePadding.ts";
 import { LazyThreadFind } from "./LazyThreadFind.tsx";
+import { findableItems } from "./findableItems.ts";
+import { useOlderLinesReader } from "./olderLinesReader.ts";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
@@ -558,6 +560,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     scrollToEnd: handleScrollToEnd,
     isPostSendGuarded,
   } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
+  useOlderLinesReader(client, threadId, threadKey);
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
   // The bottom fade (lift-entry.css) hints at more conversation below; at the end, or while live follow pins the end,
   // it would only fade the last message (#6317).
@@ -780,7 +783,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={findableItems(projected.visibleTurnItems, rowsFilter)} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">

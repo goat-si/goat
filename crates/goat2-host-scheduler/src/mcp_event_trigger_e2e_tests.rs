@@ -846,6 +846,7 @@ async fn creating_a_thread_routine_subscribes_before_the_write_returns() {
     waiting.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "SECRET-SUMMARY".into(),
+        request_id: None,
     });
     waiting.open_asks = 1;
     let mut answered = fake_card("approval-thread");

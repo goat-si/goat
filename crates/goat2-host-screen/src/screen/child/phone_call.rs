@@ -74,11 +74,12 @@ impl CellState<'_> {
             && !matches!(
                 method,
                 screen::phone_port::PhoneMethod::PhoneEmergencyStop
+                    | screen::phone_port::PhoneMethod::PhoneReleaseControl
                     | screen::phone_port::PhoneMethod::PhoneReleaseHid
             )
             && let Some(halted_id) = cell_halted_by
         {
-            let response = not_run_response(*halted_id);
+            let response = phone_not_run_response(*halted_id);
             let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
             reply
                 .as_object_mut()

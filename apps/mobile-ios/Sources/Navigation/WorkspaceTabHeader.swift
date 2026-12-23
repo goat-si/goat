@@ -1,5 +1,18 @@
 import SwiftUI
 
+/// A second button of a tab header, left of the trailing one.
+public struct WorkspaceTabHeaderAction {
+    public let symbol: String
+    public let accessibilityLabel: String
+    public let action: () -> Void
+
+    public init(symbol: String, accessibilityLabel: String, action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.accessibilityLabel = accessibilityLabel
+        self.action = action
+    }
+}
+
 /// Shared `52pt` top header across Bots, Threads, Inbox, and Library tabs so tab switches never shift chrome.
 /// Mirrors `apps/mobile/src/features/workspace/WorkspaceTabHeader.tsx:21-91` 1:1 (zero full-width bottom divider)
 /// while preserving the single-generic `WorkspaceTabHeader<CenterContent>` public API signature.
@@ -15,6 +28,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
     /// False hides the trailing button and keeps its slot, so the centre stays centred (a tab hides an action whose
     /// destination is not registered).
     public let trailingVisible: Bool
+    public let secondaryAction: WorkspaceTabHeaderAction?
     @ViewBuilder public let center: () -> CenterContent
 
     public init(
@@ -22,6 +36,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         trailingSymbol: String,
         trailingAccessibilityLabel: String,
         trailingVisible: Bool = true,
+        secondaryAction: WorkspaceTabHeaderAction? = nil,
         onAccountTap: @escaping () -> Void,
         onTrailingTap: @escaping () -> Void,
         @ViewBuilder center: @escaping () -> CenterContent
@@ -30,6 +45,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         self.trailingSymbol = trailingSymbol
         self.trailingAccessibilityLabel = trailingAccessibilityLabel
         self.trailingVisible = trailingVisible
+        self.secondaryAction = secondaryAction
         self.onAccountTap = onAccountTap
         self.onTrailingTap = onTrailingTap
         self.center = center
@@ -64,36 +80,46 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
             center()
                 .frame(maxWidth: .infinity, alignment: .center)
 
-            if trailingVisible {
-            Button(action: onTrailingTap) {
-                ZStack(alignment: .trailing) {
-                    Image(systemName: trailingSymbol)
-                        .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(
-                            width: GoatTokens.Layout.headerActionButtonSize,
-                            height: GoatTokens.Layout.headerActionButtonSize
-                        )
-                        // RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
-                        .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
+            // The circles are 6 pt narrower than their touch areas, which is the gap between the two.
+            HStack(spacing: 0) {
+                if let secondaryAction {
+                    circleButton(secondaryAction.symbol, label: secondaryAction.accessibilityLabel, action: secondaryAction.action)
                 }
-                .frame(
-                    width: GoatTokens.Layout.minTouchTarget,
-                    height: GoatTokens.Layout.minTouchTarget,
-                    alignment: .trailing
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(trailingAccessibilityLabel)
-            } else {
-                Color.clear
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                    .accessibilityHidden(true)
+                if trailingVisible {
+                    circleButton(trailingSymbol, label: trailingAccessibilityLabel, action: onTrailingTap)
+                } else {
+                    Color.clear
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
+    }
+
+    private func circleButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack(alignment: .trailing) {
+                Image(systemName: symbol)
+                    .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
+                    .foregroundStyle(palette.icon.color)
+                    .frame(
+                        width: GoatTokens.Layout.headerActionButtonSize,
+                        height: GoatTokens.Layout.headerActionButtonSize
+                    )
+                    // RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
+                    .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
+            }
+            .frame(
+                width: GoatTokens.Layout.minTouchTarget,
+                height: GoatTokens.Layout.minTouchTarget,
+                alignment: .trailing
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -176,12 +202,15 @@ public struct WorkspaceSearchField: View {
     @Binding public var text: String
     /// RN `autoFocus`: the Threads field focuses as it opens (`ThreadsTabHeader.tsx:102-106`).
     public let autoFocus: Bool
+    /// What the clear button does after it emptied the field. Nil keeps the keyboard for the next words.
+    public let onClear: (() -> Void)?
     @FocusState private var isFocused: Bool
 
-    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false) {
+    public init(_ placeholder: String, text: Binding<String>, autoFocus: Bool = false, onClear: (() -> Void)? = nil) {
         self.placeholder = placeholder
         self._text = text
         self.autoFocus = autoFocus
+        self.onClear = onClear
     }
 
     public var body: some View {
@@ -207,7 +236,7 @@ public struct WorkspaceSearchField: View {
                 Button {
                     // RN clears and keeps the keyboard (`ThreadsTabHeader.tsx:109-112`).
                     text = ""
-                    isFocused = true
+                    if let onClear { onClear() } else { isFocused = true }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 18))

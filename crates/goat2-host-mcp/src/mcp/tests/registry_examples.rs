@@ -140,6 +140,7 @@ fn registry_examples_decode() {
                 "provider.set_default" => {
                     serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
                 }
+                "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(a).map(|_| ()),
                 "provider.check" => serde_json::from_value::<api::ProviderCheckArgs>(a).map(|_| ()),
                 "provider.add" => serde_json::from_value::<
                     goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,

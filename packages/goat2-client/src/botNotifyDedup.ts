@@ -658,8 +658,7 @@ const SEED_RUNS_KEPT = 32;
 const SEED_NOT_PERSON_KEPT = 256;
 /**
  * A replay starts at a checkpoint no older than the latest one the seed saw, so a span that ended before it can never
- * matter and is dropped; this cap only bounds a run that steers again and again with no checkpoint between (same in
- * client-runtime).
+ * matter and is dropped; this cap only bounds a run that steers again and again with no checkpoint between.
  */
 export const BOT_RESULT_SEED_RANGES_KEPT = 64;
 

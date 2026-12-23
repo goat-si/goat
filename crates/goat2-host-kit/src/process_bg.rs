@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 
+use goat2_engine_api::output_cap::cut_middle;
 use serde::{Deserialize, Serialize};
 
 pub use crate::win_handle_list::{
@@ -48,8 +49,9 @@ pub const MAX_LOG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_LINE_BUFFER_BYTES: usize = 64 * 1024;
 /// Maximum bytes forwarded per matched monitor event line (4 KiB).
 pub const MAX_MONITOR_LINE_BYTES: usize = 4 * 1024;
-/// Default tail bytes returned by `process.read`.
-pub const DEFAULT_READ_TAIL_BYTES: usize = 16 * 1024;
+/// Output bytes `process.run`, `process.stop` and `process.read` without `tailBytes` answer, start and end
+/// together.
+pub const DEFAULT_READ_OUTPUT_BYTES: usize = 16 * 1024;
 /// Maximum tail bytes returned by a single `process.read` call.
 pub const MAX_READ_TAIL_BYTES: usize = 64 * 1024;
 
@@ -59,8 +61,11 @@ pub const MONITOR_COALESCE_MS: u64 = 1_000;
 pub const MAX_MONITOR_WAKES_PER_PROCESS: usize = 50;
 /// Maximum lines packed into a single coalesced monitor wake.
 pub const MAX_MONITOR_LINES_PER_WAKE: usize = 25;
-/// Maximum characters of redacted output embedded directly in a wake message.
+/// Maximum characters of matched lines embedded directly in a monitor wake.
 pub const MAX_WAKE_EXCERPT_CHARS: usize = 4_000;
+/// Maximum characters of a finished command's output embedded directly in its wake, start and end together
+/// (by the output's average character, so Korean text is not cut to a third).
+pub const MAX_WAKE_OUTPUT_CHARS: usize = 4_000;
 /// Maximum characters allowed for a human-readable process label.
 pub const MAX_LABEL_CHARS: usize = 160;
 
@@ -141,7 +146,7 @@ pub fn clamp_timeout_ms(mode: ProcessMode, timeout_ms: Option<u64>) -> u64 {
 /// Clamp `tailBytes` for `process.read`.
 pub fn clamp_read_tail_bytes(tail_bytes: Option<usize>) -> usize {
     tail_bytes
-        .unwrap_or(DEFAULT_READ_TAIL_BYTES)
+        .unwrap_or(DEFAULT_READ_OUTPUT_BYTES)
         .clamp(1, MAX_READ_TAIL_BYTES)
 }
 
@@ -263,10 +268,43 @@ impl HeadTailBuffer {
         let tail_slice: Vec<u8> = self.tail.iter().copied().collect();
         let tail_start = skip_leading_utf8_continuation(&tail_slice);
         let tail_str = String::from_utf8_lossy(&tail_slice[tail_start..]);
-        format!(
-            "{head_str}\n\n[... {} bytes omitted ...]\n\n{tail_str}",
-            self.omitted_bytes
-        )
+        format!("{head_str}{}{tail_str}", dropped_marker(self.omitted_bytes))
+    }
+}
+
+/// What [HeadTailBuffer::render] puts where bytes were dropped.
+fn dropped_marker(bytes: u64) -> String {
+    format!("\n\n[... {bytes} bytes omitted ...]\n\n")
+}
+
+/// `output` (a [HeadTailBuffer::render]ed snapshot, redacted) within `max_bytes`: a third for the start,
+/// the rest for the end, where a command says how it failed. Answers the text and the bytes this cut
+/// left out, with those `dropped` before it added to the marker's count.
+pub fn fit_output(output: &str, max_bytes: usize, dropped: u64) -> (String, u64) {
+    let head = max_bytes / 3;
+    match cut_middle(output, head, max_bytes - head) {
+        Some(cut) => {
+            // The earlier marker stands for the dropped bytes: count those, not its text.
+            let earlier = dropped_marker(dropped);
+            let left_out = &output[cut.head.len()..output.len() - cut.tail.len()];
+            let marker = if dropped > 0 && left_out.contains(&earlier) {
+                earlier.len()
+            } else {
+                0
+            };
+            let omitted = ((cut.omitted_bytes - marker) as u64).saturating_add(dropped);
+            let gap = if cut.head.is_empty() || cut.head.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let text = format!(
+                "{}{gap}[... {omitted} bytes omitted ...]\n{}",
+                cut.head, cut.tail
+            );
+            (text, omitted)
+        }
+        None => (output.to_owned(), dropped),
     }
 }
 
@@ -313,9 +351,9 @@ pub struct CompletionWake<'a> {
     pub status: BgProcessStatus,
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
-    /// The output excerpt, already redacted.
+    /// The kept output, already redacted; the wake shows its start and end.
     pub redacted_output: &'a str,
-    /// Output bytes left out of the excerpt (`process.read` returns them).
+    /// Output bytes left out of `redacted_output` before.
     pub omitted_bytes: u64,
     pub log_path: Option<&'a str>,
 }
@@ -336,7 +374,14 @@ pub fn format_completion_wake(wake: &CompletionWake<'_>) -> String {
         Some(code) => code.to_string(),
         None => "none".to_owned(),
     };
-    let excerpt = truncate_chars(redacted_output.trim(), MAX_WAKE_EXCERPT_CHARS);
+    let output = redacted_output.trim();
+    let max_bytes = MAX_WAKE_OUTPUT_CHARS * output.len() / output.chars().count().max(1);
+    let mut fitted = fit_output(output, max_bytes, omitted_bytes);
+    if fitted.0.chars().count() > MAX_WAKE_OUTPUT_CHARS + 100 {
+        // The wide characters are in the omitted middle: a byte each at most for the shown ends.
+        fitted = fit_output(output, MAX_WAKE_OUTPUT_CHARS, omitted_bytes);
+    }
+    let (excerpt, omitted_bytes) = fitted;
     let mut msg = format!(
         "[Background process {status}] {label}\nprocessId: {process_id} | exitCode: {exit_str} | durationMs: {duration_ms}",
         status = status.as_str(),
@@ -482,5 +527,69 @@ mod tests {
         );
         assert!(ev.contains("[Background monitor event #3] Watch CI"));
         assert!(ev.contains("monitor wake limit reached"));
+    }
+
+    #[test]
+    fn a_failed_command_wakes_with_its_start_its_last_lines_and_every_omitted_byte() {
+        let output = format!("cargo test\n{}error: 오류 🚨\n", "ok ...\n".repeat(5_000));
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "tests",
+            status: BgProcessStatus::Failed,
+            exit_code: Some(101),
+            duration_ms: 1,
+            redacted_output: &output,
+            omitted_bytes: 1_000,
+            log_path: Some("/tmp/proc_1.log"),
+        });
+        assert!(wake.contains("exitCode: 101") && wake.contains("logPath: /tmp/proc_1.log"));
+        assert!(wake.contains("Output:\ncargo test\n"));
+        assert!(wake.ends_with("error: 오류 🚨"));
+        assert!(wake.len() < MAX_WAKE_OUTPUT_CHARS + 400);
+        let (shown, omitted) = fit_output(output.trim(), MAX_WAKE_OUTPUT_CHARS, 1_000);
+        let marker = format!("[... {omitted} bytes omitted ...]\n");
+        assert_eq!(
+            shown.len() - marker.len() + omitted as usize,
+            output.trim().len() + 1_000
+        );
+        assert!(wake.contains(&format!("outputOmittedBytes: {omitted} (call process.read")));
+    }
+
+    #[test]
+    fn a_wake_shows_as_many_korean_characters_as_latin_ones() {
+        let output = "가나다\n".repeat(5_000);
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "log",
+            status: BgProcessStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: 1,
+            redacted_output: &output,
+            omitted_bytes: 0,
+            log_path: None,
+        });
+        let shown = wake.chars().filter(|c| "가나다\n".contains(*c)).count();
+        assert!((3_900..=4_020).contains(&shown), "{shown}");
+
+        // A wide middle does not make room for longer plain ends.
+        let ends = "ok ...\n".repeat(2_000);
+        let mixed = format!("{ends}{}{ends}", "가".repeat(50_000));
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "log",
+            status: BgProcessStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: 1,
+            redacted_output: &mixed,
+            omitted_bytes: 0,
+            log_path: None,
+        });
+        assert!(wake.chars().count() < MAX_WAKE_OUTPUT_CHARS + 400);
+    }
+
+    #[test]
+    fn output_that_fits_is_answered_as_it_is() {
+        assert_eq!(fit_output("done\n", 100, 0), ("done\n".to_owned(), 0));
+        assert_eq!(fit_output("done\n", 100, 7), ("done\n".to_owned(), 7));
     }
 }

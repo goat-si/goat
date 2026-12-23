@@ -1,4 +1,4 @@
-import { fitImageAttachmentSize } from "@goat2/client-runtime/image-attachment-size";
+import { fitImageAttachmentSize } from "@goat2/client/image-attachment-size";
 import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/shared/imageDimensions";
 
 // Canvas work shared by the main thread and imageCompression.worker.ts, so it imports no UI code.

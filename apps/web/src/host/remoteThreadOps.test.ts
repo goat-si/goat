@@ -417,6 +417,10 @@ describe("HostClient remote thread guard", () => {
     const sent = transport.sent.filter((f) => f.type === "answer_secret_request");
     expect(sent[0]).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" } });
     expect(sent[1]).not.toHaveProperty("machine");
+
+    // The check of the connection has to reach the same machine as the answer.
+    void client.command({ type: "open_secret_intake", threadId: "t-remote", requestId: "q-1" });
+    expect(transport.sent.find((f) => f.type === "open_secret_intake")).toMatchObject({ threadId: "t-remote", machine: { nodeId: "mbp-hub" } });
     client.close();
   });
 

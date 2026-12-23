@@ -172,10 +172,14 @@ export function useComposerAttachmentUploads({
   threadId,
   machine = null,
   draftKey = null,
+  anyThread = false,
 }: {
   threadId: string | null;
   machine?: MachineRef | null | undefined;
   draftKey?: string | null | undefined;
+  /** The message may go to another thread than `threadId` (a bot picked as its recipient): files are minted unbound, as a
+   * new thread's are, and the host binds them to the thread that takes the message. */
+  anyThread?: boolean;
 }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
@@ -348,7 +352,7 @@ export function useComposerAttachmentUploads({
           startAttachmentUpload({
             environmentId: GOAT2_ENVIRONMENT_ID,
             image: entry.attachment,
-            ...uploadTarget(threadId, machine),
+            ...uploadTarget(anyThread ? null : threadId, machine),
           });
         }
       }
@@ -402,7 +406,7 @@ export function useComposerAttachmentUploads({
         startAttachmentUpload({
           environmentId: GOAT2_ENVIRONMENT_ID,
           image: attachment,
-          ...uploadTarget(threadId, machine),
+          ...uploadTarget(anyThread ? null : threadId, machine),
         });
       }
       write(latest.map((entry, at) => (at === index ? next : entry)));
@@ -464,7 +468,7 @@ export function useComposerAttachmentUploads({
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
       image: found.attachment,
-      ...uploadTarget(threadId, machine),
+      ...uploadTarget(anyThread ? null : threadId, machine),
     });
   };
 

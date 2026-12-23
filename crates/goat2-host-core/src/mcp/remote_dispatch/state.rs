@@ -172,6 +172,22 @@ impl SentLaunch {
         Self::pin_field(sent, host, "modelSelection", selection)
     }
 
+    /// Pins whether this launch left the account to the peer, and the provider it named. Decided after the handshake,
+    /// because only then it is known whether the peer can choose; a retry sends what the first attempt sent.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    pub fn pin_account_choice(
+        sent: Option<&Self>,
+        host: &Host,
+        selector: Option<goat2_contracts::AccountSelector>,
+    ) -> Result<Option<goat2_contracts::AccountSelector>, SurfaceResult> {
+        #[derive(Serialize, serde::Deserialize)]
+        struct Choice {
+            selector: Option<goat2_contracts::AccountSelector>,
+        }
+        let choice = Self::pin_field(sent, host, "accountChoice", Some(Choice { selector }))?;
+        Ok(choice.and_then(|choice| choice.selector))
+    }
+
     /// Returns any `workspaceStrategy` already pinned on this pending keyed launch reservation.
     pub fn pinned_workspace_strategy(&self, host: &Host) -> Option<WorkspaceStrategy> {
         let state = host

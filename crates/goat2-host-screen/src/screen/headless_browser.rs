@@ -53,6 +53,7 @@ mod config;
 mod discovery;
 mod fallback;
 mod lazy_install;
+mod listing;
 
 pub use self::client::HeadlessBrowser;
 use self::client::*;
@@ -69,6 +70,8 @@ use self::lazy_install::*;
 mod discovery_tests;
 #[cfg(test)]
 mod lazy_install_tests;
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]

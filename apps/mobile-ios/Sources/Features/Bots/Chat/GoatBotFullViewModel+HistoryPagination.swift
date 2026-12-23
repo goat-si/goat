@@ -35,10 +35,12 @@ extension GoatBotFullViewModel {
             for row in older.rows where seen.insert(row.id).inserted {
                 uniqueOlder.append(row)
             }
-            if !uniqueOlder.isEmpty {
-                hasLoadedOlderPages = true
-                replaceRows(uniqueOlder + rows)
-            }
+            // A line on screen can repeat a report that only this page has.
+            let held = GoatBotWorkResultFold.folding(
+                rows, with: older.workReports, botMachineID: HostScopedThreadID.parse(serviceBotID)?.environmentID
+            )
+            if !uniqueOlder.isEmpty { hasLoadedOlderPages = true }
+            if !uniqueOlder.isEmpty || held != rows { replaceRows(uniqueOlder + held) }
 
             if let nextCursor = older.oldestSeq, nextCursor < beforeSeq {
                 hasLoadedOlderPages = true
@@ -70,9 +72,11 @@ extension GoatBotFullViewModel {
         hasLoadedOlderPages: Bool,
         baselineCounts: [String: Int]
     ) -> [GoatBotChatRow] {
+        // A result once recognized stays one: the page can have moved past the report that explained it.
+        let results = Dictionary(existing.filter { $0.workResult != nil }.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         var reconciledLatest = reconcileOptimisticRows(
             existing: existing,
-            incoming: incoming,
+            incoming: results.isEmpty ? incoming : incoming.map { $0.workResult == nil ? results[$0.id] ?? $0 : $0 },
             baselineCounts: baselineCounts
         )
 
@@ -201,7 +205,7 @@ extension GoatBotFullViewModel {
             if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
                 next.removeAll { $0.id == "streaming-tail" }
             }
-            if row.kind == .bot && !row.isProactive {
+            if row.isBotMessage && !row.isProactive {
                 for idx in next.indices.reversed() {
                     if next[idx].kind == .user {
                         if next[idx].delivery == .sent {
@@ -338,7 +342,11 @@ extension GoatBotFullViewModel {
         feedIndexByRowID = index
         var listIndex: [String: Int] = [:]
         for (position, item) in chatListItems.enumerated() {
-            if case .row(let row, _) = item { listIndex[row.id] = position }
+            switch item {
+            case .row(let row, _): listIndex[row.id] = position
+            case .workResults(let rows, _): for row in rows { listIndex[row.id] = position }
+            case .dayStamp, .unreadDivider: break
+            }
         }
         chatListIndexByRowID = listIndex
     }

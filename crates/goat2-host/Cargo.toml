@@ -153,6 +153,8 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [dev-dependencies]
+# Seals an answer as a phone does (tests/remote_thread_view/sealed_answers.rs).
+goat2-pen-proto.workspace = true
 goat2-host-testkit.workspace = true
 goat2-host-peer = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }

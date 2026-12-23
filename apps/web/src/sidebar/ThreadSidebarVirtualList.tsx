@@ -4,7 +4,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
 import type { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
 import { LaunchGroupMore, MAX_LAUNCH_INDENT } from "./Goat2SidebarLaunchGroup.tsx";

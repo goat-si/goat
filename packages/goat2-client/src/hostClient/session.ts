@@ -23,6 +23,14 @@ function sidebarCache(cache: CacheStorage | null) {
       const saved: DisplaySnapshot = { ...snapshot, sidebarProjects: display.projects };
       cache.save(saved);
     },
+    ...(cache.saveLazily && {
+      saveLazily(build) {
+        cache.saveLazily?.(() => {
+          const snapshot = build();
+          return snapshot && ({ ...snapshot, sidebarProjects: display.projects } satisfies DisplaySnapshot);
+        });
+      },
+    }),
     clear() { display.projects = []; cache.clear?.(); },
   };
   return { display, storage };

@@ -7,7 +7,7 @@ struct ThreadsFilterRow: View {
     let machines: [MachineSummary]
     let selectedMachineName: String?
     let needsYouCount: Int
-    /// Nil hides the Terminals chip (RN: hidden while searching unless selected).
+    /// Running terminals. The chip shows no number for none, and stays in its place.
     let terminalsCount: Int?
     let showsTerminalsChip: Bool
     let terminalsSelected: Bool
@@ -26,25 +26,20 @@ struct ThreadsFilterRow: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: WorkspaceChipMetrics.spacing) {
                 WorkspaceMachinePill(machine: nil, machines: machines, selectedMachineName: selectedMachineName,
                                      needsYouCount: needsYouCount, isActive: selectedMachineName != nil,
                                      onTap: onMachines)
                 if showsTerminalsChip {
                     let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
                     let terminalsLabel = MobileFeatureL10n.string(.threadsTerminals, locale: effectiveLocale)
+                    let count = Self.terminalsBadge(terminalsCount)
                     Button(action: onToggleTerminals) {
-                        RNCompactChip(label: terminalsCount.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
-                                      isSelected: terminalsSelected, isGlass: true) {
-                            Image(systemName: "terminal")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(terminalsSelected ? palette.primaryForeground.color : palette.iconMuted.color)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        WorkspaceChipLabel(label: count.map { "\(terminalsLabel) \($0)" } ?? terminalsLabel,
+                                           systemImage: "terminal", isSelected: terminalsSelected)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(terminalsCount.map { "\(terminalsLabel), \($0)" } ?? terminalsLabel)
+                    .buttonStyle(WorkspaceChipStyle(isSelected: terminalsSelected, isGlass: true))
+                    .accessibilityLabel(count.map { "\(terminalsLabel), \($0)" } ?? terminalsLabel)
                     .accessibilityAddTraits(terminalsSelected ? .isSelected : [])
                 }
                 if !terminalsSelected { projectControl }
@@ -71,6 +66,8 @@ struct ThreadsFilterRow: View {
         }
     }
 
+    static func terminalsBadge(_ count: Int?) -> Int? { count.flatMap { $0 > 0 ? $0 : nil } }
+
     @ViewBuilder
     private var projectControl: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -78,10 +75,9 @@ struct ThreadsFilterRow: View {
         let label = selectedProjectLabel ?? allProjectsLabel
         if projects.count > Self.projectSheetThreshold {
             Button { projectSheetOpen = true } label: {
-                RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkspaceChipStyle(isSelected: selectedProject != nil, isGlass: true))
             .accessibilityLabel("Filter threads by project")
             // Shell hook (S1, P19Q-02): RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`).
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
@@ -99,12 +95,9 @@ struct ThreadsFilterRow: View {
                     .labelsHidden()
                 }
             } label: {
-                RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                WorkspaceChipLabel(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down")
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            .workspaceChipMenu(isSelected: selectedProject != nil, isGlass: true)
             .accessibilityLabel("Filter threads by project")
             .accessibilityValue(label)
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])

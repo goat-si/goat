@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-bot-face/src/size.rs
 // What a face does at each size. Kept apart from the rig, so a page of still faces can ask for its rule without loading
 // the engine. The generator copies FACE_SIZES into the rig, where the Rust engine reads it.
 import { finite, item } from "./math.ts";

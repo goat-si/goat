@@ -134,7 +134,7 @@ impl McpSurface {
             );
         }
         if args.model.is_some() || args.target.is_some() {
-            let resolved = match child_selection(self, &child, &args) {
+            let resolved = match child_selection(self, &child, &args, true) {
                 Ok(sel) => sel,
                 Err(e) => return *e,
             };

@@ -23,6 +23,7 @@ const DEFAULT_ANDROID_ABIS = ["armeabi-v7a", "arm64-v8a", "x86", "x86_64"];
  */
 const FINGERPRINT_CRATES = [
   "crates/goat2-client-ffi",
+  "crates/goat2-bot-face",
   "crates/goat2-contracts",
   "crates/goat2-client-core",
   "crates/goat2-client-cache",
@@ -36,6 +37,7 @@ const FINGERPRINT_CRATES = [
 const FINGERPRINT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
+  "packages/bot-face/rig/face-rig.json",
   "packages/contracts-rs/dict/goat2-hostframe-v1.dict",
   "pen/internal/relays/dev.txt",
   "pen/internal/relays/release.txt",

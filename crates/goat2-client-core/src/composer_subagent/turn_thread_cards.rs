@@ -76,6 +76,19 @@ pub struct TurnThreadTarget {
     pub model_label: Option<String>,
     /// Provider instance the thread was started on.
     pub provider_label: Option<String>,
+    /// The bot whose own chat a message reached.
+    #[serde(default)]
+    pub target_bot_id: Option<String>,
+    /// That bot's name when the message was sent.
+    #[serde(default)]
+    pub target_bot_name: Option<String>,
+    /// The thread is a bot's own chat. A thread a bot only started is not one.
+    #[serde(default)]
+    pub target_is_bot: bool,
+    /// The latest message this run sent there, on one line of at most
+    /// [goat2_contracts::MESSAGE_PREVIEW_MAX_CHARS] characters.
+    #[serde(default)]
+    pub message_preview: Option<String>,
 }
 
 /// Machine entry in the fleet for `TurnThreadCards` placement resolution.
@@ -305,6 +318,39 @@ struct CalledThread {
     title: Option<String>,
     model: Option<String>,
     provider: Option<String>,
+    bot: SentBot,
+    preview: Option<String>,
+}
+
+/// The bot a `thread.send` reached, as the stored row (`threadKind`, `botId`, `botName`) or the result
+/// itself (`targetKind`, `targetBotId`, `targetBotName`) names it.
+#[derive(Default)]
+struct SentBot {
+    id: Option<String>,
+    name: Option<String>,
+    is_bot: bool,
+}
+
+impl SentBot {
+    fn read(record: &JsonObject, result: &JsonObject) -> Self {
+        let field = |row: &str, own: &str| {
+            text_at(Some(record), row)
+                .or_else(|| text_at(Some(record), own))
+                .or_else(|| text_at(Some(result), own))
+        };
+        let kind = field("threadKind", "targetKind");
+        // A kind that says otherwise wins over a bot id: a bot's workers carry its id too.
+        if kind.as_deref().is_some_and(|kind| kind != "bot") {
+            return Self::default();
+        }
+        let id = field("botId", "targetBotId");
+        let name = field("botName", "targetBotName");
+        Self {
+            is_bot: kind.is_some() || id.is_some(),
+            id,
+            name,
+        }
+    }
 }
 
 struct ParsedCall {
@@ -379,6 +425,18 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
             _ if records.len() > 1 => own_title,
             _ => text_at(Some(&args), "title").or(own_title),
         };
+        let (bot, preview) = if kind == GoatThreadCallKind::Send {
+            // The host's preview has every registered secret removed, so it wins. A result from an
+            // older host has none, and then the call's own text stands in when the engine kept it.
+            let preview = text_at(Some(record), "messagePreview")
+                .or_else(|| text_at(Some(result), "messagePreview"))
+                .or_else(|| text_at(Some(&args), "text"))
+                .or_else(|| text_at(Some(&args), "message"))
+                .and_then(|text| goat2_contracts::message_preview(&text));
+            (SentBot::read(record, result), preview)
+        } else {
+            (SentBot::default(), None)
+        };
         let asked = requested.as_ref().map(|rows| rows[row]);
         let sources = [Some(record), started, asked, Some(&args)];
         threads.push(CalledThread {
@@ -388,6 +446,8 @@ fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<ParsedCall> {
             title,
             model: sources.iter().flatten().find_map(|o| model_of(o)),
             provider: sources.iter().flatten().find_map(|o| provider_of(o)),
+            bot,
+            preview,
         });
     }
     (!threads.is_empty()).then_some(ParsedCall {
@@ -466,6 +526,20 @@ fn merge_target(existing: &TurnThreadTarget, next: &TurnThreadTarget) -> TurnThr
             .provider_label
             .clone()
             .or_else(|| next.provider_label.clone()),
+        target_bot_id: existing
+            .target_bot_id
+            .clone()
+            .or_else(|| next.target_bot_id.clone()),
+        target_bot_name: existing
+            .target_bot_name
+            .clone()
+            .or_else(|| next.target_bot_name.clone()),
+        target_is_bot: existing.target_is_bot || next.target_is_bot,
+        // Items come in timeline order, so the later message is the one the card shows.
+        message_preview: next
+            .message_preview
+            .clone()
+            .or_else(|| existing.message_preview.clone()),
     }
 }
 
@@ -511,6 +585,10 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                         source_item_id: None,
                         model_label: owned(&item.target_model),
                         provider_label: owned(&item.target_provider_instance_id),
+                        target_bot_id: None,
+                        target_bot_name: None,
+                        target_is_bot: false,
+                        message_preview: None,
                     },
                 );
             }
@@ -543,6 +621,10 @@ pub fn collect_turn_thread_targets(items: &[TurnThreadItemInput]) -> Vec<TurnThr
                     },
                     model_label: thread.model,
                     provider_label: thread.provider,
+                    target_bot_id: thread.bot.id,
+                    target_bot_name: thread.bot.name,
+                    target_is_bot: thread.bot.is_bot,
+                    message_preview: thread.preview,
                 },
             );
         }

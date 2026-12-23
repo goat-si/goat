@@ -31,8 +31,8 @@ pub use envelope::{
 pub use mailbox_args::*;
 pub use mcp_args::*;
 pub use mcp_model_target::{
-    LAUNCH_MODEL_EXAMPLE, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE, TaskCreateTarget,
-    ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
+    LAUNCH_MODEL_EXAMPLE, LaunchModelSelection, SET_MODEL_EXAMPLE, TASK_TARGET_EXAMPLE,
+    TaskCreateTarget, ThreadModelSelectionPatch, model_shape_hint, with_model_shape_hint,
 };
 pub use remote_mcp_args::RemoteMcpHttpError;
 pub use reply_inbox::{
@@ -100,6 +100,9 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
     #[serde(default)]
     pub host: Option<String>,
+    /// This machine and every machine bound to it. Not together with host.
+    #[serde(default)]
+    pub all_hosts: Option<bool>,
 }
 
 /// Provider diagnosis arguments (v1 providerDiagnosis.ts:105-132), with optional Pen 2 `host`.

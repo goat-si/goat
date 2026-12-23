@@ -16,6 +16,7 @@ use crate::connect::{
 use super::service_cmd::{ServicePlatform, validate_label};
 
 mod access;
+mod accounts;
 mod board;
 mod connect;
 mod domains;
@@ -28,6 +29,8 @@ mod storage;
 mod thread;
 
 use access::*;
+use accounts::parse_provider_accounts;
+pub use accounts::{PolicyChange, ProviderCommand, SignInHandoff, provider_help};
 pub use board::BoardCommand;
 use board::*;
 use connect::*;
@@ -72,7 +75,16 @@ Commands:
   settings set <key> <value>
   config keys
   config export
-  provider list
+  provider list [--all-hosts] [--host <host>]
+  provider add <driver> --alias <name> [--login] [--host <host>]
+  provider login <id|driver:alias> [--handoff browser|aside] [--host <host>]
+  provider logout <id|driver:alias> [--host <host>]
+  provider use <driver> <id|alias> [--host <host>]
+  provider pause <id|driver:alias> --on|--off [--host <host>]
+  provider rename <id|driver:alias> <new-name> [--host <host>]
+  provider order <driver> <id1,id2,...> [--host <host>]
+  provider remove <id|driver:alias> [--yes] [--host <host>]
+  provider policy [--auto-switch on|off] [--exclude-api-keys on|off] [--codex-credits on|off] [--passive-only on|off] [--session-switch ask|restart|keep] [--host <host>]    (goat2 provider policy --help says what each does)
   provider enable <instance_id>
   provider disable <instance_id>
   provider update <instance_id> [--code-mode auto|off] [--enabled true|false]
@@ -365,7 +377,8 @@ pub enum CliCommand {
         key: String,
         value: String,
     },
-    ProviderList,
+    /// `goat2 provider` commands about accounts.
+    Provider(ProviderCommand),
     ProviderEnable {
         instance_id: String,
     },
@@ -589,6 +602,18 @@ where
         }
     }
 
+    if help
+        && let Some((head, tail)) = rest.split_first()
+        && matches!(head.as_str(), "provider" | "providers")
+    {
+        return Ok(ParsedCli {
+            json,
+            data_dir,
+            command: CliCommand::Provider(ProviderCommand::Help {
+                topic: tail.first().cloned(),
+            }),
+        });
+    }
     if help {
         return Ok(ParsedCli {
             json,

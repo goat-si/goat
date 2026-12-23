@@ -328,3 +328,54 @@ async fn a_second_host_is_refused_before_it_signals_anything() {
     let _ = engine.kill();
     first.shutdown().await;
 }
+
+/// The host compares its phone list at the start: a value from a phone may be used then, and nothing is blocked
+/// for want of a comparison.
+#[tokio::test]
+async fn a_started_host_has_compared_its_phones() {
+    use goat2_host_mesh::secret_intake::{BurnId, BurnSource};
+    let dir = super::test_support::private_tempdir();
+    let running = start(fake_host(dir.path())).await.unwrap();
+    let intake = running.host.secret_intake().unwrap();
+    let now_ms = goat2_host_ports::thread_rules::now_ms();
+    for (request_id, node) in [("own", None), ("linked", Some("hub"))] {
+        let id = BurnId {
+            request_id,
+            thread_id: "thr_1",
+            target_node_id: "me",
+            canonical_origin: None,
+        };
+        let source = BurnSource {
+            device: "phone",
+            key: "key",
+            node,
+        };
+        let ledger = intake.ledger().unwrap();
+        ledger
+            .check_and_burn(&id, request_id, &source, now_ms)
+            .unwrap();
+    }
+    assert_eq!(intake.check_scope("own", now_ms), Ok(()));
+    assert!(
+        intake.check_scope("linked", now_ms).is_err(),
+        "no Pen snapshot yet"
+    );
+    running.shutdown().await;
+}
+
+fn fake_host(data_dir: &std::path::Path) -> HostConfig {
+    HostConfig {
+        data_dir: data_dir.to_path_buf(),
+        port: 0,
+        ui_token: Some("t".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: HostOwner::App,
+        owner_id: None,
+    }
+}

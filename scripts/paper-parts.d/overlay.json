@@ -732,18 +732,6 @@
   "replace": "'var(--goat2-muted, #5D5D5D)'"
  },
  {
-  "part": "TaskRow",
-  "find": "'#0D0D0D'",
-  "nth": 0,
-  "replace": "'var(--goat2-ink, #0D0D0D)'"
- },
- {
-  "part": "TaskRow",
-  "find": "'#5D5D5D'",
-  "nth": 0,
-  "replace": "'var(--goat2-muted, #5D5D5D)'"
- },
- {
   "part": "TaskDoneIcon",
   "find": "\"#5D5D5D\"",
   "nth": 0,

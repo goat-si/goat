@@ -32,6 +32,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
 import { readDeviceRequestError } from "./deviceRequestError.ts";
 import { isRecord } from "~/lib/records.ts";
+import { retryUntilAnswered } from "./retryUntilAnswered.ts";
 
 export interface HostHttpConfig {
   readonly httpBase: string;
@@ -862,7 +863,7 @@ export const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(() => {
     if (!getActiveHostHttpConfig()) return Effect.never;
     return Effect.tryPromise({
-      try: (signal) => resolveHostDeviceHubAccess(environmentId, signal),
+      try: (signal) => retryUntilAnswered(() => resolveHostDeviceHubAccess(environmentId, signal), signal),
       catch: toCommandError,
     });
   }).pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`device-hub-access:${environmentId}`)),

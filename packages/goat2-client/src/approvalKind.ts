@@ -1,6 +1,6 @@
 // Parity-Pair: crates/goat2-client-core/src/domains/bot_session/approvals.rs
-// Host approval kinds narrowed to the request kinds a client's decision UI knows. Shared by the web inbox feed
-// (apps/web/src/inbox/feed.ts) and the phone's decisions (packages/client-runtime/src/goat2/decisionMethod.ts).
+// Host approval kinds narrowed to the request kinds a client's decision UI knows (the web inbox feed,
+// apps/web/src/inbox/feed.ts).
 
 export type ApprovalRequestKind = "command" | "file-read" | "file-change" | "mcp-elicitation" | "permission";
 

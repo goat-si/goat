@@ -627,11 +627,16 @@ mod tests {
         assert_eq!(misfit(schema, &json!({"title": "t"})), None);
         let missing = misfit(schema, &json!({})).unwrap();
         assert_eq!(missing.0, "title");
-        // modelSelection needs instanceId or its alias providerInstanceId (an anyOf of required keys).
-        let no_instance = json!({"title": "t", "modelSelection": {"model": "m"}});
-        let (arg, want) = misfit(schema, &no_instance).unwrap();
+        // modelSelection needs a model or a driver (an anyOf of required keys); the account may be left out.
+        let nothing = json!({"title": "t", "modelSelection": {"options": []}});
+        let (arg, want) = misfit(schema, &nothing).unwrap();
         assert_eq!(arg, "modelSelection");
-        assert!(want.contains("instanceId"), "{want}");
+        assert!(
+            want.contains("instanceId") && want.contains("driver"),
+            "{want}"
+        );
+        let by_driver = json!({"title": "t", "modelSelection": {"driver": "codex"}});
+        assert_eq!(misfit(schema, &by_driver), None);
         let alias =
             json!({"title": "t", "modelSelection": {"providerInstanceId": "codex", "model": "m"}});
         assert_eq!(misfit(schema, &alias), None);

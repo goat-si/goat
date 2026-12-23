@@ -9,7 +9,7 @@
 //    remote_dispatch.rs ui_thread_panel).
 // Every other thread-scoped frame reaches the client's own host, which does not have the thread: it refuses
 // (thread_not_found) or, when a local thread has the same id, acts on the WRONG thread. So each thread-scoped frame type
-// declares its remote behaviour here, and the clients (web HostClient.command, client-runtime dispatchGoat2Command)
+// declares its remote behaviour here, and the clients (web HostClient.command)
 // refuse an unsupported one with its reason before sending. A new thread-scoped ClientFrame without an entry fails the
 // typecheck (the mapped type below), and an "owner" entry for a frame without a machine field fails it too.
 import type { ClientFrame } from "./generated/ClientFrame.ts";
@@ -115,6 +115,10 @@ export const REMOTE_THREAD_OPS = {
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
   // remote_secret_answer, ui_thread_control.secret_answers/1).
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  // The machine that asked answers how a value would reach it, and only it can open a sealed one (goat2-host-core
+  // secret_intake.rs). Clients send these only to a host with host status secretIntake.
+  open_secret_intake: { remote: "owner", since: "remoteSecretAnswers", what: "Checking the connection for a secret request of" },
+  answer_secret_envelope: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   // Rewind, branch switch and the file restore that can go with a rewind run on the machine that owns the thread

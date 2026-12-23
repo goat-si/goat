@@ -90,6 +90,10 @@ extension LiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
             )
+            frames.livePreview.noteTabClosed(
+                environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID,
+                remoteNodeID: target.remoteMachine?.nodeID, tabID: trimmedTab
+            )
         } catch {
             throw Self.mapLiveViewError(error)
         }
@@ -135,7 +139,7 @@ extension CutoverGatedGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
             guard let caller = underlying as? any GoatCoreRemoteBrowserExtendedCalling else {
                 throw RemoteBrowserServiceError.refused(
                     reason: "not_available",
-                    message: "Close tab is not available on this connection."
+                    message: RemoteBrowserL10n.string(.closeTabUnavailable)
                 )
             }
             try await caller.liveViewCloseTab(
@@ -181,7 +185,7 @@ extension DeferredLiveGoatCoreClient: GoatCoreRemoteBrowserExtendedCalling {
         guard let caller = resolveForPenPairing() as? any GoatCoreRemoteBrowserExtendedCalling else {
             throw RemoteBrowserServiceError.refused(
                 reason: "not_available",
-                message: "Close tab is not available before pairing."
+                message: RemoteBrowserL10n.string(.closeTabUnavailable)
             )
         }
         try await caller.liveViewCloseTab(
@@ -225,7 +229,7 @@ extension LiveRemoteBrowserService {
         guard let resolved = resolveExtendedCaller() else {
             throw RemoteBrowserServiceError.refused(
                 reason: "not_available",
-                message: "Closing browser tabs is not available on this host."
+                message: RemoteBrowserL10n.string(.closeTabUnavailable)
             )
         }
         try await resolved.caller.liveViewCloseTab(

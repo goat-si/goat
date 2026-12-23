@@ -38,6 +38,8 @@ mod reply_wait;
 mod resend;
 #[path = "remote_dispatch_pen2/run_wait.rs"]
 mod run_wait;
+#[path = "remote_dispatch_pen2/start_accounts.rs"]
+mod start_accounts;
 #[path = "remote_dispatch_pen2/stop_cascade.rs"]
 mod stop_cascade;
 #[path = "remote_dispatch_pen2/thread_groups.rs"]
@@ -833,6 +835,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
+                        driver: None,
                         host: Some("peer-b".into()),
                         provider_instance_id: None,
                         model: None,
@@ -1974,6 +1977,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
+                        driver: None,
                         host: Some("unknown-peer".into()),
                         provider_instance_id: None,
                         model: None,
@@ -2323,12 +2327,12 @@ async fn a_persons_mention_reaches_a_remote_launch_only_from_an_unrestricted_ori
     .await;
     let mention = |id: &ThreadId, key: &str| ClientFrame::SendInput {
         machine: None,
-        context_records: Some(vec![goat2_contracts::ComposerContextRecord::Thread {
-            mention_id: "thread_1".into(),
-            thread_id: "thr_mentioned".into(),
-            title: Some("JOAT2GOAT".into()),
-            machine: None,
-        }]),
+        context_records: Some(vec![goat2_contracts::ComposerContextRecord::thread(
+            "thread_1",
+            "thr_mentioned",
+            Some("JOAT2GOAT"),
+            None,
+        )]),
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: id.clone(),
@@ -2587,6 +2591,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
+                        driver: None,
                         host: Some("peer-b".into()),
                         provider_instance_id: None,
                         model: None,
@@ -2643,6 +2648,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             scratch: Some(true),
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             workspace_strategy: None,
             message: None,
@@ -2996,6 +3002,7 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
             scratch: Some(true),
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             workspace_strategy: None,
             message: None,
@@ -3084,6 +3091,7 @@ async fn remote_launch_names_a_bound_launcher_by_its_device_id_stored_and_served
             scratch: Some(true),
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             workspace_strategy: None,
             message: None,
@@ -3312,6 +3320,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
+                        driver: None,
                         host: Some("peer-b".into()),
                         provider_instance_id: None,
                         model: None,
@@ -4014,6 +4023,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     host: None,
                     model: None,
                     target: Some(TaskCreateTarget {
+                        driver: None,
                         host: Some("peer-b".into()),
                         provider_instance_id: None,
                         model: None,
@@ -5705,15 +5715,15 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
         }
     };
 
-    let remote_record = goat2_contracts::ComposerContextRecord::Thread {
-        mention_id: "thread_1".into(),
-        thread_id: shared_id.as_str().to_owned(),
-        title: Some("Remote deploy on Mac Studio".into()),
-        machine: Some(MachineRef {
+    let remote_record = goat2_contracts::ComposerContextRecord::thread(
+        "thread_1",
+        shared_id.as_str().to_owned(),
+        Some("Remote deploy on Mac Studio"),
+        Some(MachineRef {
             node_id: "peer-b".into(),
             name: "Mac Studio".into(),
         }),
-    };
+    );
 
     // 1. Full peer: agent gets the remote thread's content labelled with Mac Studio, NEVER local.
     let tid_full = peer_a
@@ -5830,12 +5840,12 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
     peer_a.fake.finish_turn(&tid_offline, "ok");
 
     // 4. Local record (machine: None) keeps today's local behavior unchanged.
-    let local_record = goat2_contracts::ComposerContextRecord::Thread {
-        mention_id: "thread_local".into(),
-        thread_id: shared_id.as_str().to_owned(),
-        title: Some("Local thread on MacBook Pro".into()),
-        machine: None,
-    };
+    let local_record = goat2_contracts::ComposerContextRecord::thread(
+        "thread_local",
+        shared_id.as_str().to_owned(),
+        Some("Local thread on MacBook Pro"),
+        None,
+    );
     let tid_local = peer_a
         .host
         .command(start_with_records(
@@ -6143,6 +6153,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
             scratch: None,
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             interaction_mode: None,
             workspace_strategy: None,
@@ -6203,6 +6214,7 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             scratch: None,
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             interaction_mode: None,
             workspace_strategy: None,
