@@ -16,6 +16,8 @@
   "settings.devices.expiresIn": "Caduca en {time}",
   "settings.devices.inviteConnectionLost": "Se perdió la conexión con GOAT, así que este código de vinculación puede que ya no funcione. Elige «{action}» para mostrar uno nuevo.",
   "settings.devices.inviteEnded": "Este código de vinculación ya no funciona. Elige «{action}» para mostrar uno nuevo.",
+  "settings.devices.inviteExpired": "Este código de vinculación ha caducado.",
+  "settings.devices.inviteGenerateNew": "Generar un código nuevo",
   "settings.devices.inviteReplaced": "Un código de vinculación más reciente reemplazó a este. Elige «{action}» para mostrar uno nuevo.",
   "settings.devices.lanFailed": "Este equipo no pudo aceptar conexiones en esta red: {message}",
   "settings.devices.lanOfferAction": "Activar y vincular",
