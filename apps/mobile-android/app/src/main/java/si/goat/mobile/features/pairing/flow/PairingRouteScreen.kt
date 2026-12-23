@@ -172,7 +172,7 @@ fun PairingRouteScreen(
     val busyForCard = state.isSubmitting || state.penPairingActive
     val isScanning = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard
     val isFirstConnection = state.isFirstConnection == true
-    val room = rememberFirstConnectionRoom(isFirstConnection, isAtRest = state.showsOnlyWaysToConnect, isScanning)
+    val room = rememberFirstConnectionRoom(isFirstConnection, state.isAtRest, isScanning, hasLink = state.incomingPenLink != null)
     val greeting = room.greeting.takeIf { isFirstConnection }
     val showsFace = greeting != null
     var isTypingLink by remember { mutableStateOf(false) }

@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -84,6 +87,7 @@ class FirstConnectionFaceTest {
         override val connections: StateFlow<PairingConnectionsSnapshot> =
             MutableStateFlow(PairingConnectionsSnapshot(loaded = true, environments = environments))
         override suspend fun listPenMachines() = machines.await()
+        override suspend fun inspectPenInvite(payload: String) = "192.168.1.24:47021"
         override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome {
             onView(PenPairingView.Code("482913"))
             awaitCancellation()
@@ -97,6 +101,8 @@ class FirstConnectionFaceTest {
     private lateinit var view: ComposeView
     private var nanos = 0L
 
+    private var params by mutableStateOf(PairingRouteParams())
+
     /** [statusBar] and [navigationBar] are in dp, which is px here. */
     private fun open(host: PairingHost, heightFraction: Float = 1f, statusBar: Int = 0, navigationBar: Int = 0) {
         controller.setup()
@@ -108,7 +114,7 @@ class FirstConnectionFaceTest {
                 GoatNativeTheme {
                     // The app's navigation host keeps the page below the status bar.
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-                        PairingRouteScreen(host, PenChannel.RELEASE, PairingRouteParams(), isFormSheet = heightFraction < 1f, onClose = {}, Modifier.fillMaxHeight(heightFraction))
+                        PairingRouteScreen(host, PenChannel.RELEASE, params, isFormSheet = heightFraction < 1f, onClose = {}, Modifier.fillMaxHeight(heightFraction))
                     }
                 }
             }
@@ -256,6 +262,41 @@ class FirstConnectionFaceTest {
     private fun pair() {
         controller.get().getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", PEN_LINK))
         click("Paste pairing link")
+    }
+
+    /** The card counts with its height at rest. With the camera's height there would be no face here. */
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun theCameraDoesNotTakeTheRoomOfTheFace() {
+        shadowOf(RuntimeEnvironment.getApplication() as Application).grantPermissions(Manifest.permission.CAMERA)
+        open(Host(), statusBar = 40, navigationBar = 48)
+        assertTrue("the camera is on", text("Cancel scan").isNotEmpty())
+        assertEquals(96, checkNotNull(face()).size.height)
+    }
+
+    @Test @Config(qualifiers = "w411dp-h1200dp-mdpi") fun aPageThatOpensWithALinkGreetsThroughThePairing() {
+        params = PairingRouteParams(pen = PEN_LINK)
+        open(Host(), statusBar = 24, navigationBar = 24)
+        val before = places("Pair a machine")
+        click("Continue pairing")
+        assertTrue("pairing is on", text("Continue pairing").isEmpty() && text("Cancel").isNotEmpty())
+        assertEquals(before, places("Pair a machine"))
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aLinkThatTakesTheRoomGivesItBackWhenItIsCancelled() {
+        params = PairingRouteParams(pen = PEN_LINK)
+        open(Host(), statusBar = 24, navigationBar = 24)
+        assertEquals(1, text("Continue pairing").size)
+        assertEquals(null, face())
+        click("Cancel")
+        assertEquals(96, checkNotNull(face()).size.height)
+    }
+
+    @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aLinkThatComesLaterDoesNotMoveTheFace() {
+        open(Host(), statusBar = 24, navigationBar = 24)
+        val before = places("Pair a machine")
+        params = PairingRouteParams(pen = PEN_LINK)
+        settle()
+        assertEquals(1, text("Continue pairing").size)
+        assertEquals(before, places("Pair a machine"))
     }
 
     @Test @Config(qualifiers = "w393dp-h851dp-mdpi") fun aScreenThatLostRoomDuringPairingHasASmallerFaceAfterwards() {

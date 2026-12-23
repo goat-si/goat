@@ -88,10 +88,14 @@ internal class FirstConnectionRoom {
     var space: Space? = null
         private set
 
+    /** The card of an incoming link took its room when [greeting] was chosen. */
+    var hadLink = false
+        private set
+
     data class Space(val widthDp: Int, val heightDp: Int, val bottomInset: Int, val density: Float, val fontScale: Float)
 
     /** [isScanning] says that the camera is in the scan card, which makes it taller than at rest. */
-    fun decide(space: Space, isScanning: Boolean) {
+    fun decide(space: Space, isScanning: Boolean, hasLink: Boolean) {
         val page = page?.takeIf { it.isAttached } ?: return
         val content = content?.takeIf { it.isAttached } ?: return
         val card = scanCard?.takeIf { it.isAttached } ?: return
@@ -104,6 +108,7 @@ internal class FirstConnectionRoom {
             space.fontScale <= MAX_FONT_SCALE && cardEnd + it.height(density) + with(density) { it.visibleBelowCard.toPx() } <= fold
         }
         this.space = space
+        hadLink = hasLink
     }
 
     private fun GreetingSize.height(density: Density): Float =
@@ -113,10 +118,11 @@ internal class FirstConnectionRoom {
 /**
  * The sign in buttons and the whole scan card stay on screen without scrolling, or the face is smaller, or it is left out.
  * Decided once for a screen, its bars and a text size, so pairing, the camera and the keyboard do not change it. A screen
- * that changes during pairing is decided for when the page is at rest again.
+ * that changes during pairing is decided for when the page is at rest again. A page that opens with a link is decided for
+ * with its card, and again without it. A link that comes later changes nothing.
  */
 @Composable
-internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: Boolean, isScanning: Boolean): FirstConnectionRoom {
+internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: Boolean, isScanning: Boolean, hasLink: Boolean): FirstConnectionRoom {
     val room = remember { FirstConnectionRoom() }
     val density = LocalDensity.current
     val screen = LocalConfiguration.current
@@ -124,11 +130,12 @@ internal fun rememberFirstConnectionRoom(isFirstConnection: Boolean, isAtRest: B
         screen.screenWidthDp, screen.screenHeightDp, WindowInsets.navigationBars.getBottom(density), density.density, density.fontScale,
     )
     val scans by rememberUpdatedState(isScanning)
-    LaunchedEffect(isFirstConnection, isAtRest, space) {
-        if (!isFirstConnection || !isAtRest || room.space == space) return@LaunchedEffect
+    LaunchedEffect(isFirstConnection, isAtRest, space, hasLink) {
+        val isDecided = room.space == space && (hasLink || !room.hadLink)
+        if (!isFirstConnection || !isAtRest || isDecided) return@LaunchedEffect
         // The page has its new places after this frame.
         withFrameNanos { }
-        room.decide(space, scans)
+        room.decide(space, scans, hasLink)
     }
     return room
 }
@@ -160,9 +167,9 @@ internal val PairingRouteUiState.isReachingComputer: Boolean
 /** Pairing has begun, so nobody finds the face asleep, however early the first step comes. */
 internal val PairingRouteUiState.hasBegunPairing: Boolean get() = isSubmitting || penView != null
 
-/** No card about a pairing, a link or an error is above the ways to connect. */
-internal val PairingRouteUiState.showsOnlyWaysToConnect: Boolean
-    get() = !isSubmitting && displayedPenView == null && penError == null && incomingPenLink == null
+/** No card about a pairing or an error is above the ways to connect, and the card of a link has its height. */
+internal val PairingRouteUiState.isAtRest: Boolean
+    get() = !isSubmitting && displayedPenView == null && penError == null && incomingPenLink?.inspecting != true
 
 /** While both show the code, the face is awake and looks at the field for it (section 3.6). */
 internal fun PairingRouteUiState.greeting(isAwake: Boolean, hasCelebrated: Boolean): BotFaceState = when {
