@@ -15,7 +15,7 @@ import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
-} from "@goat2/client-runtime/state/provider-instance-display";
+} from "@goat2/client/runtime/state/providerInstanceDisplay";
 
 export { normalizeProviderAccentColor, shouldShowInstanceBadge };
 

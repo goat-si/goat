@@ -41,7 +41,7 @@ import {
 } from "@goat2/contracts";
 import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
 import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
-import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
+import type { WorkflowOpening } from "@goat2/client/runtime/state/subagentRuntime";
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";

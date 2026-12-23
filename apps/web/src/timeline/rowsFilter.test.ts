@@ -18,10 +18,11 @@ const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", 
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
-// parser at its own client-runtime module; map them back before comparing with the GOAT 1 bytes.
+// parser at its own client-runtime module, as P13-M1-A does the subagent runtime in @goat2/client; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client/runtime/state/subagentRuntime"', '"@goat2/client-runtime/state/subagentRuntime"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 

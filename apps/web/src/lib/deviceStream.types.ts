@@ -3,8 +3,8 @@
 // packages/client-runtime/src/device/stream.ts @ 916b5ccc1b2; Part 13 P13-2 moved them out of the stream seam so the viewer
 // reads them from the kit instead of the shell.
 import type { DevicePlatform } from "@goat2/contracts";
-import type { DuoPose } from "@goat2/client-runtime/device/duo-control";
-import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import type { DuoPose } from "@goat2/client/runtime/device/duoControl";
+import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
 
 export interface DeviceScreenSize {
   readonly width: number;

@@ -13,7 +13,7 @@ import {
 } from "@goat2/contracts";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import type { CommandOutputView } from "@goat2/client-runtime/state/command-output";
-import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
+import type { WorkflowOpening } from "@goat2/client/runtime/state/subagentRuntime";
 import { useEffect, useRef, createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
 import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";

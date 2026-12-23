@@ -1,5 +1,5 @@
 import { useWebT } from "~/device/webI18n";
-import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
 import type { DevicePermission, DeviceSummary, DeviceTextSize } from "@goat2/contracts";
 import { ChevronDownIcon as ChevronDown, XIcon as X } from "~/components/solar";
 import { useState } from "react";

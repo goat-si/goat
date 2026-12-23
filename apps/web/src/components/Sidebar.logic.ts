@@ -51,7 +51,7 @@ import type { ContextMenuItem, EnvironmentId, ThreadId } from "@goat2/contracts"
 import { isSideChatThread } from "@goat2/contracts";
 import { DEFAULT_CLIENT_SETTINGS, type SidebarProjectSortOrder } from "@goat2/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
-import { sortByRankThenPrompt } from "@goat2/client-runtime/state/thread-sort";
+import { sortByRankThenPrompt } from "@goat2/client/thread-sort";
 import { isInSidebarProjectScope, type SidebarProjectScopeInput } from "./sidebar/projectScope";
 import {
   effectiveSnoozed,
@@ -1323,7 +1323,7 @@ export function firstValidTimestampMs(
   return 0;
 }
 
-export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat2/client-runtime/state/thread-sort";
+export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@goat2/client/thread-sort";
 export {
   isThreadWorking as isSidebarThreadWorking,
   sortInboxThreadsByReturn,
@@ -1331,8 +1331,8 @@ export {
 } from "@goat2/client-runtime/state/thread-inbox";
 // Pinned-reorder key math and the keyed sort live in client-runtime
 // (state/thread-sort) so web and mobile compute identical pinned orders.
-export { pinOrderKeyBetween } from "@goat2/client-runtime/state/thread-sort";
-export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat2/client-runtime/state/thread-sort";
+export { pinOrderKeyBetween } from "@goat2/client/thread-sort";
+export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@goat2/client/thread-sort";
 
 const EMPTY_CONTENT_MATCH_KEYS: ReadonlySet<string> = new Set<string>();
 

@@ -12,7 +12,7 @@ interface URLSearchParams {
 }
 declare var URLSearchParams: {
   prototype: URLSearchParams;
-  new (init?: Record<string, string> | string): URLSearchParams;
+  new (init?: Record<string, string> | ReadonlyArray<readonly [string, string]> | string): URLSearchParams;
 };
 
 interface URL {

@@ -4,7 +4,7 @@ import {
   duoHoldOrientation,
   type DuoCommand,
   type DuoControlState,
-} from "@goat2/client-runtime/device/duo-control";
+} from "@goat2/client/runtime/device/duoControl";
 import type { DeviceScreenSize } from "~/device/stream.ts";
 import { DeviceDuoGlyph } from "./DeviceDuoGlyph";
 import { Button } from "~/components/ui/button";

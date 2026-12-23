@@ -1,4 +1,4 @@
-import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import type { DeviceHubAccess } from "@goat2/client/runtime/device/hubAccess";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";

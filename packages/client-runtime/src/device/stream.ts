@@ -455,6 +455,10 @@ export function createDeviceStreamClient(
   let peer: { connection: RTCPeerConnection; sessionId: string; video: HTMLVideoElement } | null =
     null;
   const duoControl = createDuoControl({
+    timers: {
+      setTimeout: (callback, ms) => setTimeout(callback, ms),
+      clearTimeout: (handle) => clearTimeout(handle),
+    },
     send(request) {
       if (
         !iosInputAdmitted ||

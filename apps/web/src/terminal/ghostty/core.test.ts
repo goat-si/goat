@@ -7,7 +7,7 @@ import {
   readTerminalOutputUpdate,
   terminalOutputText,
   type TerminalBufferState,
-} from "@goat2/client-runtime/state/terminal-session";
+} from "@goat2/client/runtime/state/terminalSession";
 
 import {
   terminalPromptNavigationData,

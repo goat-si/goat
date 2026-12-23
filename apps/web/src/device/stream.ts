@@ -10,12 +10,12 @@ import {
   createDuoControl,
   type DuoCommand,
   type DuoControlState,
-} from "@goat2/client-runtime/device/duo-control";
+} from "@goat2/client/runtime/device/duoControl";
 import { doubleTapHome } from "@goat2/client/device-home-button";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
-import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
+import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import type { DeviceScreenSize, DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
 
 // Part 13 P13-2: the screen and target shapes live in the kit, where the phone viewer feature reads them too.
@@ -555,6 +555,10 @@ export function createDeviceStreamClient(
     clearVideoFrameCallback: () => void;
   } | null = null;
   const duoControl = createDuoControl({
+    timers: {
+      setTimeout: (callback, ms) => setTimeout(callback, ms),
+      clearTimeout: (handle) => clearTimeout(handle),
+    },
     send(request) {
       if (
         !iosInputAdmitted ||

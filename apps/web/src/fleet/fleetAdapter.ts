@@ -9,7 +9,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { ProviderDriverKind, ProviderInstanceId, type EnvironmentId, type HostStatusEntry, type HostStatusMetrics } from "@goat2/contracts";
 import type { FleetAgent, FleetMachine, FleetSnapshot } from "@goat2/client-runtime/state/fleet";
-import { resolveProviderInstanceDisplayName } from "@goat2/client-runtime/state/provider-instance-display";
+import { resolveProviderInstanceDisplayName } from "@goat2/client/runtime/state/providerInstanceDisplay";
 import { UNKNOWN_FLEET_CONNECTION, type FleetConnection } from "@goat2/client-runtime/state/fleet-connection";
 import { fleetMachineHeat, NO_FLEET_HEAT, type FleetMachineHeat } from "@goat2/client-runtime/state/fleet-heat";
 import {
