@@ -70,6 +70,11 @@ export function createSecretRequestDraftStore(options?: {
     entries.delete(requestKey);
     emit();
   };
+  const expiring = (requestKey: string, draft: SecretRequestDraft): Entry => ({
+    draft,
+    expiresAt: now() + SECRET_REQUEST_DRAFT_TTL_MS,
+    cancelTimer: schedule(() => clear(requestKey), SECRET_REQUEST_DRAFT_TTL_MS),
+  });
 
   return {
     clear,
@@ -90,7 +95,8 @@ export function createSecretRequestDraftStore(options?: {
         return;
       }
       entries.get(requestKey)?.cancelTimer?.();
-      entries.set(requestKey, { draft, expiresAt: null, cancelTimer: null });
+      const held = holders.has(requestKey);
+      entries.set(requestKey, held ? { draft, expiresAt: null, cancelTimer: null } : expiring(requestKey, draft));
       emit();
     },
     hold: (requestKey) => {
@@ -114,11 +120,7 @@ export function createSecretRequestDraftStore(options?: {
       const entry = entries.get(requestKey);
       if (!entry) return;
       entry.cancelTimer?.();
-      entries.set(requestKey, {
-        draft: entry.draft,
-        expiresAt: now() + SECRET_REQUEST_DRAFT_TTL_MS,
-        cancelTimer: schedule(() => clear(requestKey), SECRET_REQUEST_DRAFT_TTL_MS),
-      });
+      entries.set(requestKey, expiring(requestKey, entry.draft));
     },
     subscribe: (listener) => {
       listeners.add(listener);

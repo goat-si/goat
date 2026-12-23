@@ -56,15 +56,15 @@ function trust(kind: string, more: Record<string, unknown> = {}): Reply {
 
 function makeHost(status: Record<string, unknown> | null, handlers: Record<string, Handler> = {}) {
   const sent: Array<Record<string, unknown>> = [];
-  const statusListeners = new Set<(status: unknown) => void>();
+  const statusListeners = new Set<(status: unknown, event: string) => void>();
   let current = status;
   const client = {
     getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
     subscribe: () => () => {},
     setDocumentHidden: () => {},
-    watchHostStatus: (cb: (status: unknown) => void) => {
+    watchHostStatus: (cb: (status: unknown, event: string) => void) => {
       statusListeners.add(cb);
-      cb(current);
+      cb(current, current ? "status" : "reset");
       return () => statusListeners.delete(cb);
     },
     command: async (body: Record<string, unknown>) => {
@@ -72,9 +72,9 @@ function makeHost(status: Record<string, unknown> | null, handlers: Record<strin
       return handlers[String(body.type)]?.(body) ?? { ok: true };
     },
   } as unknown as HostClient;
-  const setStatus = (next: Record<string, unknown> | null) => {
+  const setStatus = (next: Record<string, unknown> | null, event = next ? "status" : "reset") => {
     current = next;
-    for (const listener of statusListeners) listener(next);
+    for (const listener of statusListeners) listener(next, event);
   };
   const of = (type: string) => sent.filter((body) => body.type === type);
   return { client, sent, of, setStatus };
@@ -363,6 +363,84 @@ describe("the connection check", () => {
     expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
   });
 
+  it("names the machine from its own connection, never from the reply", async () => {
+    const host = makeHost(
+      { secretIntake: true },
+      { open_secret_intake: () => trust("direct_encrypted", { targetMachine: "Trusted laptop" }) },
+    );
+    await mount(host);
+    expect(route()).toBe("direct_encrypted");
+    expect(document.body.textContent).not.toContain("Trusted laptop");
+    expect(find("[data-secret-machine]")?.textContent).toBe("This device");
+  });
+
+  it("shows the address this page opened when the host is on another device", async () => {
+    const { jsdom } = globalThis as unknown as { jsdom: { reconfigure: (options: { url: string }) => void } };
+    const before = window.location.href;
+    jsdom.reconfigure({ url: "https://hub.example:8443/" });
+    try {
+      for (const [kind, copy] of [
+        ["direct_encrypted", "Encrypted direct to hub.example:8443"],
+        ["hub_web_relayed", "Only enter if you trust hub.example:8443"],
+      ] as const) {
+        const reply = trust(kind, { targetMachine: "Trusted laptop", hubName: "Trusted hub" });
+        await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => reply }));
+        expect(header().textContent).toContain(copy);
+        expect(document.body.textContent).not.toContain("Trusted");
+        cleanup?.();
+        cleanup = null;
+      }
+    } finally {
+      jsdom.reconfigure({ url: before });
+    }
+  });
+
+  it("locks when the sealed offer names another site than the request", async () => {
+    const offer = (canonicalOrigin?: string) => ({
+      ok: true,
+      value: {
+        secretIntake: {
+          routeTrust: { kind: "local", targetMachine: "x" },
+          offer: { meta: canonicalOrigin ? { canonicalOrigin } : {} },
+        },
+      },
+    });
+    for (const [named, locked] of [
+      ["https://evil.example", true],
+      [undefined, true],
+      ["https://app.example", false],
+    ] as const) {
+      const host = makeHost({ secretIntake: true }, { open_secret_intake: () => offer(named) });
+      await mount(host, entry({ siteOrigin: "https://app.example" }));
+      expect(route(), String(named)).toBe(locked ? "unverified" : "local");
+      if (locked) expect(header().textContent).toContain("two different sites");
+      type();
+      await submit();
+      expect(answers(host), String(named)).toHaveLength(locked ? 0 : 1);
+      cleanup?.();
+      cleanup = null;
+      secretRequestDrafts.clear(secretRequestDraftKey(THREAD, "req_1"));
+    }
+  });
+
+  it("treats a host that refuses the status feed as an older host", async () => {
+    const host = makeHost(null);
+    await mount(host);
+    expect(route()).toBe("checking");
+    await act(async () => host.setStatus(null, "error"));
+    expect(route()).toBe("not_reported");
+    type();
+    await submit();
+    expect(answers(host)).toHaveLength(1);
+  });
+
+  it("stays locked when a host that supported the check refuses the status feed", async () => {
+    const host = makeHost({ secretIntake: true }, { open_secret_intake: () => trust("local") });
+    await mount(host);
+    await act(async () => host.setStatus(null, "error"));
+    expect(route()).toBe("unverified");
+  });
+
   it("can be declined while it is locked", async () => {
     const host = makeHost({ secretIntake: true }, { open_secret_intake: () => ({ ok: false }) });
     await mount(host);
@@ -550,8 +628,8 @@ describe("after the answer", () => {
 describe("the words for a delivery", () => {
   it("say securely only over a route the host confirmed", async () => {
     for (const [kind, text] of [
-      ["local", "Delivered securely to Mac Studio"],
-      ["hub_web_relayed", "Delivered to Mac Studio"],
+      ["local", "Delivered securely to this device"],
+      ["hub_web_relayed", "Delivered to this device"],
     ] as const) {
       const host = makeHost({ secretIntake: true }, { open_secret_intake: () => trust(kind) });
       await mount(host, entry({ siteOrigin: "https://app.example" }));

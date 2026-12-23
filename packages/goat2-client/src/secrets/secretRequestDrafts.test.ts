@@ -47,6 +47,7 @@ describe("createSecretRequestDraftStore", () => {
 
   it("does not expire while the card is on screen, and restarts the limit on each switch", () => {
     const { store, advance, timers } = harness();
+    store.hold("t1:r1");
     store.write("t1:r1", draft);
     advance(SECRET_REQUEST_DRAFT_TTL_MS * 3);
     expect(store.read("t1:r1")).toEqual(draft);
@@ -56,6 +57,13 @@ describe("createSecretRequestDraftStore", () => {
     expect(timers.size).toBe(0);
     advance(SECRET_REQUEST_DRAFT_TTL_MS);
     expect(store.read("t1:r1")).toEqual(draft);
+  });
+
+  it("expires when no card is on screen to hold it", () => {
+    const { store, advance } = harness();
+    store.write("t1:r1", draft);
+    advance(SECRET_REQUEST_DRAFT_TTL_MS + 1);
+    expect(store.read("t1:r1")).toBe(EMPTY_SECRET_REQUEST_DRAFT);
   });
 
   it("expires by the clock even when the timer never ran", () => {

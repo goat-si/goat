@@ -20,21 +20,20 @@ const ROUTE_KEYS: Readonly<Record<SecretRequestActions["badge"]["tier"], WebTran
   unverified: "secret.route.unverified",
 };
 
-function hubName(route: SecretRouteState): string | undefined {
-  return route.type === "reported" ? route.trust.hubName : undefined;
+/** A hub that this page is connected to goes by its address. Only a hub further on is named by the host's reply. */
+function hubName(route: SecretRouteState, connectedHost: string | null): string | undefined {
+  return connectedHost ?? (route.type === "reported" ? route.trust.hubName : undefined);
 }
 
 export function SecretSystemHeader({
   actions,
   machineName,
   origin,
-  originConflict,
   access,
 }: {
   readonly actions: SecretRequestActions;
   readonly machineName: string;
   readonly origin: string | null;
-  readonly originConflict: boolean;
   readonly access: SecretAgentAccess;
 }) {
   const t = useWebT();
@@ -72,11 +71,11 @@ export function SecretSystemHeader({
           className={cn("mt-px size-3.5 shrink-0", badge.tone === "danger" && "text-destructive")}
         />
         <span>
-          {originConflict
+          {actions.originConflict
             ? t("secret.route.originConflict")
             : t(ROUTE_KEYS[badge.tier], {
                 machine: machineName,
-                hub: hubName(route) ?? t("secret.route.thisHub"),
+                hub: hubName(route, actions.connectedHost) ?? t("secret.route.thisHub"),
               })}
         </span>
       </p>

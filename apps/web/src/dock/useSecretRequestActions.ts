@@ -7,6 +7,7 @@ import { readSecretRouteTrust } from "@goat2/client/secret-request-extras";
 import {
   believableRouteTrust,
   canonicalSecretOrigin,
+  offerNamesOtherSite,
   routeNeedsReview,
   secretReceipt,
   secretRouteBadge,
@@ -56,8 +57,9 @@ function supportSubscriber(client: HostClient | null): Subscribe {
   let subscribe = subscribers.get(client);
   if (!subscribe) {
     subscribe = (onChange) =>
-      client.watchHostStatus((status) => {
-        const next = readSupport(status);
+      client.watchHostStatus((status, event) => {
+        // A host that refuses the feed is an older one. If it supported the check before, the card still locks.
+        const next = event === "error" ? NO_SUPPORT : readSupport(status);
         // Keep the old object while nothing changed, so React does not render again for every status.
         if (!sameSupport(supportByClient.get(client), next)) supportByClient.set(client, next);
         onChange();
@@ -132,6 +134,9 @@ async function openSecretIntake(client: HostClient, target: SecretRequestTarget)
     const trust = isRecord(intake) ? readSecretRouteTrust(intake.routeTrust, target.machine?.name ?? "") : null;
     if (trust === null) return { type: "failed" };
     if (target.machine) rememberSupport(client, target.machine.nodeId);
+    if (isRecord(intake) && offerNamesOtherSite(intake.offer, target.siteOrigin)) {
+      return { type: "failed", originConflict: true };
+    }
     const viewer = { forwarded: target.machine !== undefined, hostOnThisDevice: hostOnThisDevice() };
     return { type: "reported", trust: believableRouteTrust(trust, viewer) };
   } catch {
@@ -195,13 +200,15 @@ function routeCheckFor(client: HostClient, target: SecretRequestTarget): RouteCh
 }
 
 function targetKey(target: SecretRequestTarget): string {
-  return [target.threadId, target.requestId, target.machine?.nodeId ?? ""].join("\u0000");
+  return [target.threadId, target.requestId, target.machine?.nodeId ?? "", target.siteOrigin ?? ""].join("\u0000");
 }
 
 export interface SecretRequestTarget {
   readonly threadId: string;
   readonly requestId: string;
   readonly machine?: MachineRef | undefined;
+  /** The site on the card. A sealed offer for another site locks it. */
+  readonly siteOrigin?: string | undefined;
 }
 
 export interface SecretVaultSave {
@@ -213,6 +220,7 @@ export type SecretSendError =
   | "busy"
   | "route_locked"
   | "route_changed"
+  | "route_changed_after_save"
   | "name_taken"
   | "save_failed"
   | "decline_failed"
@@ -293,7 +301,7 @@ async function sendSecret(
     const failed = await saveToVault(context, save, answer.secret).catch(() => "save_failed" as const);
     if (failed) return { ok: false, error: failed };
     // Saving takes time, and the connection can change meanwhile.
-    if (!(await routeHolds())) return { ok: false, error: "route_changed" };
+    if (!(await routeHolds())) return { ok: false, error: "route_changed_after_save" };
   }
   try {
     await context.answer(answer);
@@ -331,6 +339,10 @@ export interface SecretRequestActions {
   /** Just after such a change nothing can be sent, so the second half of a double press cannot accept it. */
   readonly settling: boolean;
   readonly machine: MachineRef | undefined;
+  /** The address this page opened when its host is on another device. It names that host, whatever the host says. */
+  readonly connectedHost: string | null;
+  /** The request and the sealed offer name different sites. */
+  readonly originConflict: boolean;
   /** The vault of the machine that asked can take a new value. */
   readonly canSave: boolean;
   readonly trustHub: () => void;
@@ -370,7 +382,7 @@ export function useSecretRequestActions(input: {
   );
   const machine = input.machine ?? cardMachine;
   const support = useSecretHostSupport(client);
-  const target: SecretRequestTarget = { threadId, requestId, machine };
+  const target: SecretRequestTarget = { threadId, requestId, machine, siteOrigin: input.siteOrigin };
   const checkKey = targetKey(target);
   const check = client && support?.intake === true && active ? routeCheckFor(client, target) : null;
   const reported = useSyncExternalStore(check?.subscribe ?? noSubscribe, check?.read ?? readNothing, readNothing);
@@ -381,12 +393,13 @@ export function useSecretRequestActions(input: {
   const inFlight = useRef(false);
 
   const route: SecretRouteState = input.originConflict
-    ? { type: "failed" }
+    ? { type: "failed", originConflict: true }
     : support === null
       ? { type: "checking" }
       : support.intake
         ? (reported ?? { type: "checking" })
         : { type: "unsupported", forwarded: machine !== undefined, supportedBefore: supportedBefore(client, machine) };
+  const originConflict = route.type === "failed" && route.originConflict === true;
   const badge = secretRouteBadge(route);
   const inputLocked = badge.inputLocked && !(badge.canUnlock === true && trustedKey === checkKey);
 
@@ -409,7 +422,7 @@ export function useSecretRequestActions(input: {
       options,
     );
     inFlight.current = false;
-    const changed = !result.ok && result.error === "route_changed";
+    const changed = !result.ok && (result.error === "route_changed" || result.error === "route_changed_after_save");
     setChangedKey(changed ? checkKey : null);
     if (changed) {
       setSettling(true);
@@ -425,9 +438,11 @@ export function useSecretRequestActions(input: {
     routeChanged: changedKey === checkKey,
     settling,
     machine,
+    connectedHost: hostOnThisDevice() ? null : window.location.host,
+    originConflict,
     canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
     trustHub: () => setTrustedKey(checkKey),
-    retryRoute: check && !input.originConflict && route.type === "failed" ? () => void check.run() : null,
+    retryRoute: check && !originConflict && route.type === "failed" ? () => void check.run() : null,
     send,
   };
 }

@@ -41,7 +41,8 @@ function cardSubscriber(card: SecretCardOnScreen): Subscribe {
     else secretRequestDrafts.clear(requestKey);
     const unregister = takesPastedKey ? registerVisibleSecretCard({ threadId, requestKey, formId }) : null;
     return () => {
-      cardSubscribers.delete(id);
+      // A newer subscription of the same card may own the entry by now.
+      if (cardSubscribers.get(id) === subscribe) cardSubscribers.delete(id);
       unregister?.();
       if (pending) secretRequestDrafts.release(requestKey);
       unsubscribe();

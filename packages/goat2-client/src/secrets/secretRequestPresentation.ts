@@ -37,8 +37,8 @@ export type SecretRouteState =
       /** This machine supported the check before. Losing it looks like an attack, not an old version. */
       readonly supportedBefore: boolean;
     }
-  /** The host supports the check, but it failed. */
-  | { readonly type: "failed" }
+  /** The host supports the check, but it failed. With `originConflict` its reply names another site than the request. */
+  | { readonly type: "failed"; readonly originConflict?: true }
   | { readonly type: "reported"; readonly trust: SecretRouteTrust };
 
 export interface SecretRouteBadge {
@@ -97,7 +97,9 @@ export function believableRouteTrust(trust: SecretRouteTrust, viewer: SecretView
   const impossible =
     (trust.kind === "local" && (forwarded || !hostOnThisDevice)) ||
     // This device's own host may connect on to the target. A hub elsewhere can read what it passes on.
-    ((trust.kind === "direct_encrypted" || trust.kind === "pen_relay_sealed") && forwarded && !hostOnThisDevice) ||
+    ((trust.kind === "direct_encrypted" || trust.kind === "pen_relay_sealed" || trust.kind === "direct_unpinned_sas") &&
+      forwarded &&
+      !hostOnThisDevice) ||
     trust.kind === "hub_forwarded_sealed";
   return impossible ? { ...trust, kind: "unverified" } : trust;
 }
@@ -276,6 +278,20 @@ export function secretRequestOrigin(value: unknown): { readonly origin: string |
   const other = typeof source.origin === "string" && source.origin !== "" ? source.origin : undefined;
   const same = (canonicalSecretOrigin(site) ?? site) === (canonicalSecretOrigin(other) ?? other);
   return { origin: site ?? other, conflict: site !== undefined && other !== undefined && !same };
+}
+
+/**
+ * True when a sealed offer is for another site than the request. The site is in `offer.meta.canonicalOrigin`. A client
+ * that cannot seal gets no offer, and then there is nothing to compare.
+ */
+export function offerNamesOtherSite(offer: unknown, siteOrigin: string | undefined): boolean {
+  if (offer === undefined || offer === null) return false;
+  const meta: unknown = typeof offer === "object" ? (offer as { readonly meta?: unknown }).meta : undefined;
+  const named: unknown =
+    typeof meta === "object" && meta !== null ? (meta as { readonly canonicalOrigin?: unknown }).canonicalOrigin : undefined;
+  const site = typeof named === "string" && named !== "" ? named : undefined;
+  const wanted = siteOrigin || undefined;
+  return (canonicalSecretOrigin(site) ?? site) !== (canonicalSecretOrigin(wanted) ?? wanted);
 }
 
 /**

@@ -228,12 +228,28 @@ function isConventionalName(name: string): boolean {
 
 /** Words that name a secret on their own. KEY and TOKEN are also common in code. */
 const PHRASE_NAME_WORDS: ReadonlyArray<string> = ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET"];
-const CODE_CHARACTERS: ReadonlySet<string> = new Set("(){}[];,<>");
+const CODE_ENDINGS: ReadonlySet<string> = new Set("(){}[];,");
 
-/** True for a line of code such as "key = items.map((x) => x.id)" or "SORT_KEY=created_at". */
-function looksLikeCode(name: string, value: string): boolean {
-  if (!isConventionalName(name) && Array.from(value).some((char) => CODE_CHARACTERS.has(char))) return true;
+function hasDigit(text: string): boolean {
+  return Array.from(text).some((char) => isDigit(char.charCodeAt(0)));
+}
+
+/** True for "items.map((x)", "(x)", "getPassword();", "next;" and "=>". A password with punctuation is none of these. */
+function hasCodeShape(value: string): boolean {
+  if (value.includes("=>")) return true;
+  if (!CODE_ENDINGS.has(value.slice(-1))) return false;
+  const call = value.indexOf("(");
+  return !hasDigit(call === -1 ? value : value.slice(0, call));
+}
+
+/**
+ * True for a line of code such as "key = items.map((x) => x.id)" or "SORT_KEY=created_at". `spaced` means there are
+ * spaces around the "=", as in code and never in an .env file.
+ */
+function looksLikeCode(name: string, value: string, spaced: boolean): boolean {
+  if (!isConventionalName(name) && hasCodeShape(value)) return true;
   const upper = name.toUpperCase();
+  if (!spaced && isConventionalName(name) && upper.includes("API_KEY")) return false;
   if (PHRASE_NAME_WORDS.some((word) => upper.includes(word))) return false;
   return !looksRandom(value, 0, value.length) && value.length < 24 && (value.includes("_") || value.includes("."));
 }
@@ -338,7 +354,7 @@ export function scanPastedSecrets(text: string, stats?: PastedSecretScanStats): 
         isSecretName(name) &&
         valueEnd - valueStart >= MIN_ENV_VALUE_LENGTH &&
         !isReferenceValue(text, valueStart, valueEnd) &&
-        (assignment.quoted || !looksLikeCode(name, text.slice(valueStart, valueEnd)));
+        (assignment.quoted || !looksLikeCode(name, text.slice(valueStart, valueEnd), valueStart - assignment.nameEnd > 1));
       for (const token of lineTokens) {
         const isWholeValue = token.start === valueStart && token.end === valueEnd;
         // A Google browser key is meant to be public. Any other provider key here is a mistake worth catching.
@@ -384,8 +400,12 @@ export function readSingleSecretPaste(
   if (secrets.length > 1 || trimmed.includes("\n")) return null;
   const assignment = readEnvAssignment(trimmed, 0, trimmed.length);
   if (assignment === null || assignment.valueEnd <= assignment.valueStart) return null;
-  // Base64 can end in "=" and a password can hold one. Only a NAME_LIKE_THIS may become the name the agent sees.
-  if (!isConventionalName(assignment.name) || isKeyShaped(assignment.name)) return null;
+  // Base64 and Base32 can end in "=" and a password can hold one. Only a NAME_LIKE_THIS may become the name the agent
+  // sees, and one without an underscore must also be a word that names a secret.
+  const { name, valueStart, valueEnd } = assignment;
+  if (!isConventionalName(name) || isKeyShaped(name)) return null;
+  if (!name.includes("_") && !isSecretName(name)) return null;
+  if (Array.from(trimmed.slice(valueStart, valueEnd)).every((char) => char === "=")) return null;
   if (isReferenceValue(trimmed, assignment.valueStart, assignment.valueEnd)) return null;
   return {
     name: assignment.name,

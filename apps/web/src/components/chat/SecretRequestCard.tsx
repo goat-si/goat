@@ -100,6 +100,7 @@ const ERROR_KEYS: Readonly<Partial<Record<SecretSendError, WebTranslationKey>>> 
   decline_failed: "secret.error.decline",
   answer_failed: "secret.error.submit",
   answer_failed_after_save: "secret.error.savedNotSent",
+  route_changed_after_save: "secret.error.savedNotSent",
 };
 
 const KIND_KEYS: Readonly<Record<"login" | "card" | "code" | "secret", WebTranslationKey>> = {
@@ -232,12 +233,8 @@ function SecretRequestCardContent({
     };
   }, []);
 
-  // The page's own name for the machine comes before the one in the host's reply.
-  const knownMachine =
-    actions.machine?.name.trim() ||
-    (actions.route.type === "reported" ? actions.route.trust.targetMachine.trim() : "") ||
-    localMachineName?.trim() ||
-    null;
+  // From the page's own connection. The name in the host's reply is never shown: a host could give another machine's.
+  const knownMachine = actions.machine?.name.trim() || actions.connectedHost || localMachineName?.trim() || null;
   const machineName = knownMachine ?? t("secret.route.thisDevice");
   const machineInText = knownMachine ?? t("secret.route.thisDeviceInline");
   const label = agentTextLine(item.label);
@@ -275,7 +272,7 @@ function SecretRequestCardContent({
   const extras = hostFacts?.extras;
   const vaultSkip = extras?.vaultSkip ?? null;
   const choices = extras?.vaultChoices ?? [];
-  const origin = hostFacts?.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
+  const origin = actions.originConflict ? null : canonicalSecretOrigin(item.siteOrigin);
   const canInteract = !disabled && !submitting && Boolean(onSubmit || onDecline || client);
   const canEnter = canInteract && !actions.inputLocked;
   const isReference = (kind === "secret" || kind === "code") && isOnePasswordReference(draft.secret.trim());
@@ -412,7 +409,6 @@ function SecretRequestCardContent({
         actions={actions}
         machineName={machineName}
         origin={origin}
-        originConflict={hostFacts?.originConflict === true}
         access={secretAgentAccess(item.delivery)}
       />
 

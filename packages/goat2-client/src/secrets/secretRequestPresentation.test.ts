@@ -93,7 +93,13 @@ describe("believableRouteTrust", () => {
     expect(kindFor("local", false, false)).toBe("unverified");
     expect(kindFor("direct_encrypted", true, false)).toBe("unverified");
     expect(kindFor("pen_relay_sealed", true, false)).toBe("unverified");
-    expect(kindFor("hub_forwarded_sealed", true, true)).toBe("unverified");
+    expect(kindFor("direct_unpinned_sas", true, false)).toBe("unverified");
+    // This page seals nothing, so no connection makes that claim true.
+    for (const forwarded of [true, false]) {
+      for (const onThisDevice of [true, false]) {
+        expect(kindFor("hub_forwarded_sealed", forwarded, onThisDevice)).toBe("unverified");
+      }
+    }
   });
 
   it("keeps the claims that can be true", () => {

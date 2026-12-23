@@ -177,3 +177,40 @@ describe("names and values that look alike", () => {
     expect(values("API_TOKEN=abc123def456 and more")).toEqual(["abc123def456"]);
   });
 });
+
+describe("names and values that look alike", () => {
+  it("never turns a padded secret into its own public name", () => {
+    for (const secret of [
+      "JBSWY3DPEHPK3PXPJBSWY3DPEE======",
+      "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXPJBSW====",
+      "HUNTER2=ABC",
+      "MY_NAME===",
+    ]) {
+      expect(readSingleSecretPaste(secret), secret).toBeNull();
+    }
+    expect(readSingleSecretPaste("TOKEN=abc")).toEqual({ name: "TOKEN", value: "abc" });
+  });
+
+  it("finds passwords and keys that hold punctuation", () => {
+    for (const [line, value] of [
+      ["db_password=Xk9(fT2;qLm8", "Xk9(fT2;qLm8"],
+      ["password=Tr0ub4dor;3xyz", "Tr0ub4dor;3xyz"],
+      ["apiKey=Zx81kd93jfA7,qq", "Zx81kd93jfA7,qq"],
+      ["API_KEY=correct_horse.battery", "correct_horse.battery"],
+    ] as const) {
+      expect(found(line).map((span) => span.value), line).toEqual([value]);
+    }
+  });
+
+  it("still leaves code alone", () => {
+    for (const line of [
+      "api_key = settings.api_key",
+      "API_KEY = config.api_key",
+      "password = getPassword();",
+      "const token = next;",
+      "token = (request) => request.id",
+    ]) {
+      expect(found(line), line).toEqual([]);
+    }
+  });
+});
