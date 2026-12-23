@@ -371,8 +371,8 @@ fn fixture(name: &'static str) -> Fixture {
 async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     while !ready() {
-        assert!(tokio::time::Instant::now() < until, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(tokio::time::Instant::now() < until, "never: {what}"); // discipline-allow: test-wall-clock bounded wait for a state, no child process
+        tokio::time::sleep(Duration::from_millis(5)).await; // discipline-allow: test-fixed-sleep polling step of that bounded wait
     }
 }
 
