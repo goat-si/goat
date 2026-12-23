@@ -10,7 +10,7 @@ use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
-    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account, takes_work,
+    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account,
     worth_showing,
 };
 use super::*;
@@ -343,20 +343,21 @@ impl Providers {
                     health,
                     api_key: is_api_key(&auth)
                         || kind_of(&state, &i.instance_id).is_some_and(|kind| kind.api_key),
+                    being_checked: false,
                     offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
                 })
             })
             .collect()
     }
 
-    /// While the person has a subscription of selector's provider, new work costs nothing extra: an account that may
-    /// bill per use counts as a key until a check says otherwise, and the built-in slot, a default nobody chose, is
-    /// left out like every other key.
+    /// While the person has a subscription of selector's provider, new work costs nothing extra: the built-in slot, a
+    /// default nobody chose, is left out like every other key, and an account that may bill per use has to wait for its
+    /// check. A default the person chose is theirs to use either way.
     fn leave_out_paid(
         &self,
         selector: &AccountSelector,
         candidates: &mut Vec<AccountCandidate>,
-        default_chosen: bool,
+        chosen_default: Option<&str>,
     ) {
         let state = self.state.lock().expect("providers");
         let signed_out = |id: &str| {
@@ -375,16 +376,14 @@ impl Providers {
         if subscriptions.is_empty() {
             return;
         }
-        candidates.retain_mut(|c| {
+        candidates.retain(|c| chosen_default.is_some() || !c.api_key);
+        for c in candidates {
             let id = c.instance_id.as_str();
-            let unknown = !c.api_key
+            c.being_checked = !c.api_key
+                && chosen_default != Some(id)
                 && !kind_of(&state, id).is_some_and(|kind| kind.current)
                 && subscriptions.iter().any(|other| *other != id);
-            c.api_key |= unknown;
-            // A closed one starts nothing, and its limit still ends the search.
-            let ends_search = unknown && !takes_work(&c.health);
-            default_chosen || !c.api_key || ends_search
-        });
+        }
     }
 
     fn signed_in_accounts(&self) -> std::collections::HashSet<String> {
@@ -417,7 +416,8 @@ impl Providers {
             }
         }
         if settings.exclude_api_keys_from_auto_switch {
-            self.leave_out_paid(selector, &mut candidates, chosen_default.is_some());
+            let chosen = chosen_default.map(String::as_str);
+            self.leave_out_paid(selector, &mut candidates, chosen);
         }
         let order = settings
             .provider_account_order

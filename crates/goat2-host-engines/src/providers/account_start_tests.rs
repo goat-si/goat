@@ -78,6 +78,11 @@ impl Fixture {
         failed.auth = unknown_auth();
         self.set_probe(id, failed);
     }
+    fn switching(&self, on: bool) {
+        self.settings
+            .update(|s| s.automatic_account_switching = on)
+            .unwrap();
+    }
     fn check_again(&self, id: &str) {
         invalidate_probes(&mut self.providers.state.lock().unwrap(), id);
     }
@@ -230,6 +235,7 @@ fn work_leaves_a_used_up_default_only_when_the_person_allows_switching() {
                     .insert("codex".into(), vec!["home".into()]);
             })
             .unwrap();
+        f.switching(false);
         f.limit("work", text);
         let refused = f.start("gpt-6-luna").unwrap_err();
         assert_eq!(refused.reason, "no_open_account");
@@ -237,9 +243,7 @@ fn work_leaves_a_used_up_default_only_when_the_person_allows_switching() {
         assert!(refused.message.contains("automaticAccountSwitching"));
         assert!(!refused.message.contains("home"), "{}", refused.message);
         assert!(refused.retry_at.is_some());
-        f.settings
-            .update(|s| s.automatic_account_switching = true)
-            .unwrap();
+        f.switching(true);
         assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("home"));
         // Pauses are still respected on the way.
         f.pause(&["home"]);
@@ -254,6 +258,7 @@ fn an_unusable_default_is_passed_over_without_switching_but_not_the_limit_behind
     out.auth.status = ServerProviderAuthStatus::Unauthenticated;
     f.set_probe("codex", out);
     assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    f.switching(false);
     f.limit("work", "usageLimitExceeded");
     assert_eq!(f.start("gpt-6-luna").unwrap_err().reason, "no_open_account");
 }
@@ -271,14 +276,13 @@ fn accounts_not_checked_yet_do_not_stop_a_start() {
 fn a_used_up_default_whose_check_fails_still_stops_the_start() {
     for text in ["usageLimitExceeded", "retry after 90s"] {
         let f = fixture();
+        f.switching(false);
         f.limit("codex", text);
         f.check_fails("codex");
         let refused = f.start("gpt-6-luna").unwrap_err();
         assert_eq!(refused.reason, "no_open_account");
         assert!(refused.retry_at.is_some());
-        f.settings
-            .update(|s| s.automatic_account_switching = true)
-            .unwrap();
+        f.switching(true);
         assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
     }
 }
@@ -345,10 +349,56 @@ fn an_account_of_unknown_kind_is_not_used_while_a_subscription_is_signed_in() {
 fn a_used_up_default_of_unknown_kind_still_stops_the_start() {
     let f = fixture();
     f.providers.state.lock().unwrap().probes.remove("codex");
+    f.switching(false);
     f.limit("codex", "usageLimitExceeded");
     let refused = f.start("gpt-6-luna").unwrap_err();
     assert_eq!(refused.reason, "no_open_account");
     assert!(refused.retry_at.is_some());
+}
+
+#[test]
+fn an_account_of_unknown_kind_ends_the_search_unless_work_may_switch() {
+    let f = fixture();
+    f.signs_in("codex");
+    f.switching(false);
+    let refused = f.start("gpt-6-luna").unwrap_err();
+    assert_eq!(refused.reason, "no_open_account");
+    assert!(
+        refused.message.contains("codex is being checked"),
+        "{}",
+        refused.message
+    );
+    f.switching(true);
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("work"));
+    // Nowhere else to go: the one being checked is named.
+    f.pause(&["work", "home"]);
+    let refused = f.start("gpt-6-luna").unwrap_err();
+    assert!(
+        refused.message.contains("codex is being checked"),
+        "{}",
+        refused.message
+    );
+    // Also when it is not the default. Its own limit may have been forgotten with its old sign-in.
+    f.pause(&["codex"]);
+    f.signs_in("work");
+    f.switching(false);
+    let refused = f.start("gpt-6-luna").unwrap_err();
+    assert!(
+        refused.message.contains("work is being checked"),
+        "{}",
+        refused.message
+    );
+    f.switching(true);
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("home"));
+    // A default the person chose is theirs to use, whatever it bills.
+    f.pause(&[]);
+    f.settings
+        .update(|s| {
+            s.driver_default_accounts
+                .insert("codex".into(), "codex".into());
+        })
+        .unwrap();
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("codex"));
 }
 
 #[test]
@@ -380,7 +430,12 @@ fn how_an_account_signs_in_is_known_after_a_restart_and_until_its_settings_chang
             .apply_settings(&mut state, version, instances, secrets);
     };
     change(&|home| home.display_name = Some("Home".into()));
-    assert_eq!(kind("home"), known(false, true), "a name says nothing");
+    for key in ["codeMode", "autoCompactWindow"] {
+        change(&|home| {
+            home.config.insert(key.into(), "off".into());
+        });
+        assert_eq!(kind("home"), known(false, true), "{key} says nothing");
+    }
     change(&|home| home.environment = vec!["OPENAI_API_KEY".into()]);
     assert_eq!(kind("home"), known(false, false));
     assert_eq!(kind("work"), known(true, true));

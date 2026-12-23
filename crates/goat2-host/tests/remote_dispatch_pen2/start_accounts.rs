@@ -31,6 +31,12 @@ fn pause(host: &Host, ids: &[&str]) {
         .unwrap();
 }
 
+fn switching(host: &Host, on: bool) {
+    host.settings_store()
+        .update(|s| s.automatic_account_switching = on)
+        .unwrap();
+}
+
 fn launch(host: Option<&str>, model: serde_json::Value, key: Option<&str>) -> ThreadLaunchArgs {
     let mut args = serde_json::json!({
         "title": "Lane", "scratch": true, "message": "go", "notifyOnCompletion": false,
@@ -233,7 +239,7 @@ async fn a_callers_account_the_other_machine_does_not_have_is_no_obstacle() {
 }
 
 #[tokio::test]
-async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails() {
+async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails_or_is_pending() {
     let (a, b, _dialer) = two_peers().await;
     let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
@@ -243,15 +249,31 @@ async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails() {
         check(machine, "work", Some("authenticated")).await;
         check(machine, "codex", Some("authenticated")).await;
         provider_said(&machine.host, "codex", "usageLimitExceeded");
+        switching(&machine.host, false);
         let threads = machine.host.store().cards().len();
-        for failed in [false, true] {
-            if failed {
-                check(machine, "codex", None).await;
-            }
+        for then in ["", "its check fails", "its code mode changes"] {
+            // Held to the end of the round: the account's row says nothing about it meanwhile.
+            let _held = match then {
+                "its check fails" => {
+                    check(machine, "codex", None).await;
+                    None
+                }
+                "its code mode changes" => {
+                    check(machine, "codex", Some("authenticated")).await;
+                    let held = machine.fake.hold_probes();
+                    let off = Some(goat2_contracts::ProviderCodeMode::Off);
+                    let providers = machine.host.provider_registry();
+                    providers
+                        .patch_existing_instance(&machine.host, "codex", None, off)
+                        .unwrap();
+                    Some(held)
+                }
+                _ => None,
+            };
             let by_launch = refused(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
             let by_task = refused(mcp.task_create(&me, task(to, none.clone())).await);
             for (tool, error) in [("launch", by_launch), ("task", by_task)] {
-                let start = format!("{tool} to {to:?}, check failed: {failed}");
+                let start = format!("{tool} to {to:?}, then {then}");
                 assert_eq!(error.reason, "no_open_account", "{start}");
                 assert!(error.retryable, "{start}");
                 assert!(
@@ -264,13 +286,60 @@ async fn a_used_up_default_stops_unnamed_work_also_when_its_check_fails() {
             }
         }
         assert_eq!(machine.host.store().cards().len(), threads);
-        machine
-            .host
-            .settings_store()
-            .update(|s| s.automatic_account_switching = true)
-            .unwrap();
+        switching(&machine.host, true);
         let value = unwrap_ok(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
         assert_eq!(account_of(&machine.host, &value), "work");
+    }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+/// The built-in account signed in anew, so nobody knows yet whether it bills per use.
+#[tokio::test]
+async fn unnamed_work_waits_for_a_default_that_is_being_checked() {
+    let (a, b, _dialer) = two_peers().await;
+    let (_, me) = create_active_thread(&a.host, &a.fake, "me", "Me", RuntimeMode::FullAccess).await;
+    let mcp = a.host.mcp();
+    let none = serde_json::Value::Null;
+    for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
+        add_account(&machine.host, "work").await;
+        check(machine, "work", Some("authenticated")).await;
+        check(machine, "codex", Some("authenticated")).await;
+        let _held = machine.fake.hold_probes();
+        machine
+            .host
+            .command(ClientFrame::SetProviderInstance {
+                req_id: "r".into(),
+                client_request_id: "another-home".into(),
+                instance_id: "codex".into(),
+                driver: "codex".into(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: None,
+                config: serde_json::from_value(serde_json::json!({"homePath": "/tmp/another"}))
+                    .unwrap(),
+                environment: Vec::new(),
+                machine: None,
+            })
+            .await
+            .unwrap();
+        for (on, paused) in [(false, &[][..]), (true, &["work"])] {
+            switching(&machine.host, on);
+            pause(&machine.host, paused);
+            let by_launch = refused(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
+            let by_task = refused(mcp.task_create(&me, task(to, none.clone())).await);
+            for error in [by_launch, by_task] {
+                assert_eq!(error.reason, "no_open_account", "{to:?} {on}");
+                assert!(error.retryable, "{to:?} {on}: {error:?}");
+                assert!(
+                    error.message.contains("codex is being checked"),
+                    "{error:?}"
+                );
+            }
+        }
+        pause(&machine.host, &[]);
+        let value = unwrap_ok(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
+        assert_eq!(account_of(&machine.host, &value), "work", "switching is on");
     }
     a.host.shutdown().await;
     b.host.shutdown().await;

@@ -765,8 +765,10 @@ impl WalkCuts {
 pub struct AccountCandidate {
     pub instance_id: String,
     pub health: ProviderAccountHealth,
-    /// It bills per use, or it may while its kind is not known.
     pub api_key: bool,
+    /// It may bill per use, and only its next check can tell: nothing starts on it while the person has a
+    /// subscription.
+    pub being_checked: bool,
     /// The account has the model the session wants.
     pub offers_model: bool,
 }
@@ -776,6 +778,8 @@ pub struct AccountCandidate {
 pub struct AccountSelectionDecision {
     pub chosen_instance_id: Option<String>,
     pub skipped: Vec<(String, AccountClosedReason)>,
+    /// Passed over only until their next check ends.
+    pub being_checked: Vec<String>,
     pub diagnostic: Option<String>,
 }
 
@@ -792,14 +796,14 @@ pub fn is_limit(reason: &AccountClosedReason) -> bool {
 /// Picks the default account when it takes work, else the first open one in order, then in saved order.
 /// The default may be an API key account, since a person chose it; the others may not while
 /// exclude_api_keys is on. An account that lacks the wanted model, or shares its sign-in with one already
-/// passed over, is passed over too. Unless leave_limited is on, the search ends at the first account that its
-/// limits close: work moves past used-up limits only when the person lets it.
+/// passed over, is passed over too. Unless switching is on, the search ends at the first account that its limits
+/// close or that is being checked: work leaves such an account only when the person lets it.
 pub fn choose(
     default_id: &str,
     order: &[String],
     candidates: &[AccountCandidate],
     exclude_api_keys: bool,
-    leave_limited: bool,
+    switching: bool,
     mut visit: impl FnMut(&str) -> bool,
 ) -> AccountSelectionDecision {
     let ids = std::iter::once(default_id)
@@ -807,6 +811,7 @@ pub fn choose(
         .chain(candidates.iter().map(|c| c.instance_id.as_str()));
     let mut seen = BTreeSet::new();
     let mut skipped: Vec<(String, AccountClosedReason)> = Vec::new();
+    let mut being_checked = Vec::new();
     let mut api_keys = 0;
     let mut revisited = 0;
     let mut without_model = 0;
@@ -828,7 +833,7 @@ pub fn choose(
         if !takes_work(&candidate.health) {
             let reason = candidate.health.closed_reason.clone();
             let reason = reason.unwrap_or(AccountClosedReason::RateLimited);
-            let stays = !leave_limited && candidate.offers_model && is_limit(&reason);
+            let stays = !switching && candidate.offers_model && is_limit(&reason);
             skipped.push((id.to_owned(), reason));
             if stays {
                 break;
@@ -837,6 +842,13 @@ pub fn choose(
         }
         if !candidate.offers_model {
             without_model += 1;
+            continue;
+        }
+        if candidate.being_checked {
+            being_checked.push(id.to_owned());
+            if !switching {
+                break;
+            }
             continue;
         }
         let twin = |a: &AccountCandidate, b: &str| {
@@ -863,6 +875,7 @@ pub fn choose(
         return AccountSelectionDecision {
             chosen_instance_id: Some(id.to_owned()),
             skipped,
+            being_checked,
             diagnostic,
         };
     }
@@ -882,6 +895,7 @@ pub fn choose(
     AccountSelectionDecision {
         chosen_instance_id: None,
         skipped,
+        being_checked,
         diagnostic: Some(diagnostic),
     }
 }

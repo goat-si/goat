@@ -195,8 +195,8 @@ impl Providers {
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         {
             let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, instances, secrets);
-            invalidate_probes(&mut state, &next.instance_id);
+            let changed = self.apply_settings(&mut state, version, instances, secrets);
+            restart_row(&mut state, &next.instance_id, &changed);
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -317,8 +317,8 @@ impl Providers {
             .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
         {
             let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, instances, secrets);
-            invalidate_probes(&mut state, &next.instance_id);
+            let changed = self.apply_settings(&mut state, version, instances, secrets);
+            restart_row(&mut state, &next.instance_id, &changed);
             if next.driver == ACP_REGISTRY
                 && let Some(registry) = self.registry.get()
             {
@@ -450,9 +450,9 @@ impl Providers {
         }
         let refresh_targets = {
             let mut state = self.state.lock().expect("providers");
-            self.apply_settings(&mut state, version, next_instances.clone(), secrets);
+            let changed = self.apply_settings(&mut state, version, next_instances.clone(), secrets);
             for instance in &next_instances {
-                invalidate_probes(&mut state, &instance.instance_id);
+                restart_row(&mut state, &instance.instance_id, &changed);
                 if instance.driver == ACP_REGISTRY
                     && let Some(registry) = self.registry.get()
                 {
@@ -632,13 +632,14 @@ impl Providers {
 impl Providers {
     /// The in-memory half of a settings write, after both files are saved. The writer read
     /// `version` under the same writer mutex it still holds, so no other write came between.
+    /// Returns the instances that may be signed in as someone else afterwards.
     pub(super) fn apply_settings(
         &self,
         state: &mut State,
         version: u64,
         instances: Vec<ProviderInstance>,
         secrets: BTreeMap<String, BTreeMap<String, String>>,
-    ) {
+    ) -> Vec<String> {
         debug_assert_eq!(
             state.settings_version, version,
             "a provider settings write ran without the writer mutex"
@@ -657,22 +658,46 @@ impl Providers {
                 next.enabled = current.enabled;
             }
         }
-        // Another home, server or key can be another sign-in.
-        let signs_in_otherwise: Vec<String> = (instances.iter())
-            .filter(|next| {
-                let id = &next.instance_id;
-                let now = state.instances.iter().find(|i| i.instance_id == *id);
-                now.is_some_and(|now| {
-                    now.config != next.config || now.environment != next.environment
-                }) || state.secrets.get(id) != secrets.get(id)
-            })
+        let sign_in_may_change: Vec<String> = instances
+            .iter()
+            .filter(|next| sign_in_may_differ(state, next, &secrets))
             .map(|next| next.instance_id.clone())
             .collect();
-        for id in signs_in_otherwise {
-            account_select::kind_may_change(state, &id);
+        for id in &sign_in_may_change {
+            account_select::kind_may_change(state, id);
         }
         state.instances = instances;
         state.secrets = secrets;
+        sign_in_may_change
+    }
+}
+
+/// Whether next and its secrets can be signed in as someone else than the instance is now.
+fn sign_in_may_differ(
+    state: &State,
+    next: &ProviderInstance,
+    secrets: &BTreeMap<String, BTreeMap<String, String>>,
+) -> bool {
+    let id = &next.instance_id;
+    let Some(now) = state.instances.iter().find(|i| i.instance_id == *id) else {
+        return true;
+    };
+    let config = |i: &ProviderInstance| -> BTreeMap<String, String> {
+        let mut config = i.config.clone();
+        config.retain(|key, _| settings::may_change_sign_in(key));
+        config
+    };
+    config(now) != config(next)
+        || now.environment != next.environment
+        || state.secrets.get(id) != secrets.get(id)
+}
+
+/// The instance's row starts over after a settings write, and its account too when that may be another one now.
+fn restart_row(state: &mut State, instance_id: &str, sign_in_may_change: &[String]) {
+    if sign_in_may_change.iter().any(|id| id == instance_id) {
+        invalidate_probes(state, instance_id);
+    } else {
+        refresh::invalidate_row(state, instance_id);
     }
 }
 
