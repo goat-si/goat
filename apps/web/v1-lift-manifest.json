@@ -2031,8 +2031,6 @@
   "src/scopedThreadKey.ts",
   "src/searchRanking.test.ts",
   "src/searchRanking.ts",
-  "src/secrets/SecretRequestFields.tsx",
-  "src/secrets/SecretSystemHeader.tsx",
   "src/settings/PullRequestWatchPolicyCard.browser.test.tsx",
   "src/settings/bot/FastRepliesCacheCard.tsx",
   "src/settings/connectors/ConnectorApprovalCard.tsx",
