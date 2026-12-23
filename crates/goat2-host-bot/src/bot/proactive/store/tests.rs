@@ -304,3 +304,44 @@ fn proactive_store_reuses_one_connection_and_caches_firings() {
     );
     assert_eq!(store.connections_opened(), 1);
 }
+
+/// Channel changes and runs each keep their own newest 200 rows.
+#[test]
+fn audit_rows_of_runs_and_of_channel_changes_are_pruned_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    let count = |channels: bool| -> (i64, String) {
+        store
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*), MIN(printf('%05d', created_at_ms)) FROM proactive_audit_log
+                 WHERE (sources_json = ?1) = ?2",
+                params![CHANNEL_CHANGE, channels],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    for n in 0..210 {
+        store
+            .record_channel_changes("goat", &["Muted".into()], n)
+            .unwrap();
+    }
+    assert_eq!(count(true), (200, "00010".into()));
+    for n in 1_000..1_230 {
+        store
+            .record_audit(
+                "goat",
+                ProactiveBriefingKind::ContextualNudge,
+                ProactiveTriggerKind::Schedule,
+                ProactiveAuditOutcome::NothingToDo,
+                0,
+                &[],
+                "check",
+                n,
+            )
+            .unwrap();
+    }
+    assert_eq!(count(false), (200, "01030".into()));
+    assert_eq!(count(true), (200, "00010".into()));
+}

@@ -1,0 +1,258 @@
+//! `secret.fetch` on a whole host: the vault access checks, the approval of one exact request, and the
+//! way into the request rules. No test here reaches the network: every saved secret lacks a site, or
+//! the call is refused earlier. The vault is the file vault in the host's temporary data folder.
+
+use super::*;
+use crate::auth::{ACTIVE_OUTSIDE_CLIENT, ClientTokenGrant, ClientTokenMode};
+use crate::mcp::control_extended::{
+    fit_secret_fetch_reply, handle_host, handle_secret_fetch_when, run_ended,
+};
+use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+
+const PATH: &str = "secret.fetch";
+
+fn call_args() -> Value {
+    json!({
+        "secret": "SHOP_KEY",
+        "url": "https://api.example.invalid/v1/items?q=private-query",
+        "method": "POST",
+        "headers": {"Authorization": "Bearer {{secret}}", "X-Team": "private-header"},
+        "username": "login-ada",
+        "body": "private-body",
+        "timeoutMs": 5000,
+        "maxBytes": 1000,
+        "clientRequestId": "fetch-1",
+    })
+}
+
+fn save_secret_without_site(host: &Host) {
+    ManagedSecretsVault::open(host.options().data_dir.join("secrets"), system_clock())
+        .unwrap()
+        .create(CreateManagedSecretInput {
+            name: "SHOP_KEY".into(),
+            scope: goat2_contracts::SecretScope::Global,
+            domain: None,
+            description: None,
+            value: goat2_contracts::SecretPlaintext::new("shop-canary-value-123456"),
+        })
+        .unwrap();
+}
+
+async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
+    let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
+    let cwd = dir.path().display().to_string();
+    let (id, caller) = start_person_run(&host, &codex, "secret-fetch", mode, &cwd).await;
+    save_secret_without_site(&host);
+    (host, dir, id, caller)
+}
+
+async fn fetch(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    handle_host(host, caller, PATH, args)
+        .await
+        .expect("handled")
+}
+
+/// Calls as an agent does: a person approves the card, and the same call is made again.
+async fn fetch_approved(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let id = needs_human_id(fetch(host, caller, args.clone()).await, PATH);
+    resolve_request(host, &caller.thread_id, &id, RequestOutcome::Accept).await;
+    fetch(host, caller, args).await
+}
+
+/// Until agents run behind the vault fence, no mode lets one use a saved secret on its own.
+#[tokio::test]
+async fn full_access_asks_a_person_for_every_request() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+    resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
+    let mut next = call_args();
+    next["clientRequestId"] = json!("fetch-2");
+    let second = needs_human_id(fetch(&host, &caller, next.clone()).await, PATH);
+    assert_ne!(first, second);
+    assert_eq!(opened_grant_requests(&host, &id).len(), 2);
+    resolve_request(&host, &id, &second, RequestOutcome::Decline).await;
+    let (code, _, _) = err_parts(fetch(&host, &caller, next).await);
+    assert_eq!(code, ErrorCode::PermissionDenied);
+}
+
+#[tokio::test]
+async fn the_handler_reaches_the_request_rules_and_stops_at_a_secret_without_a_site() {
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (code, reason, message) = err_parts(fetch_approved(&host, &caller, call_args()).await);
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(reason, "host_not_allowed");
+    assert!(!message.contains("shop-canary"), "{message}");
+
+    // The other stable codes come from the same rules. A call that cannot be shown on a card is
+    // refused without one.
+    for (field, value, expected, asks) in [
+        ("url", json!("not a url"), "invalid_url", false),
+        (
+            "url",
+            json!("http://api.example.invalid/"),
+            "invalid_url",
+            true,
+        ),
+        ("method", json!("TRACE"), "method_not_allowed", false),
+        ("body", json!("{{secret}}"), "placeholder_refused", true),
+        ("secret", json!("NO_SUCH_KEY"), "host_not_allowed", true),
+        ("followRedirects", json!(true), "invalid_params", false),
+        ("timeoutMs", json!(1), "invalid_params", false),
+    ] {
+        let mut args = call_args();
+        args[field] = value;
+        let result = if asks {
+            fetch_approved(&host, &caller, args).await
+        } else {
+            fetch(&host, &caller, args).await
+        };
+        let (_, reason, _) = err_parts(result);
+        assert_eq!(reason, expected, "{field}");
+    }
+}
+
+#[tokio::test]
+async fn an_outside_client_is_refused_before_anything_else() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    let client = ClientTokenGrant {
+        token_id: "tok_outside".into(),
+        label: "outside".into(),
+        mode: ClientTokenMode::FullAccess,
+        scopes: vec![],
+    };
+    let refused = ACTIVE_OUTSIDE_CLIENT
+        .scope(Some(client), async {
+            let precheck =
+                crate::mcp::control_extended::precheck_write(&host, &caller, PATH, &call_args())
+                    .unwrap_err();
+            [precheck, fetch(&host, &caller, call_args()).await]
+        })
+        .await;
+    for result in refused {
+        let (code, reason, _) = err_parts(result);
+        assert_eq!(code, ErrorCode::Unauthenticated);
+        assert_eq!(reason, "thread_credential_required");
+    }
+    assert!(opened_grant_requests(&host, &id).is_empty());
+}
+
+#[tokio::test]
+async fn vault_use_turned_off_refuses_without_asking_a_person() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    let refused = handle_secret_fetch_when(&host, &caller, call_args(), |_, _| false).await;
+    let (code, reason, _) = err_parts(refused);
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(reason, "vault_use_disabled");
+    assert!(opened_grant_requests(&host, &id).is_empty());
+}
+
+#[tokio::test]
+async fn one_approval_covers_one_exact_request_and_shows_no_private_text() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    let first = needs_human_id(fetch(&host, &caller, call_args()).await, PATH);
+
+    let opened = host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::RequestOpened(opened) if opened.request_id.as_str() == first => Some(opened),
+            _ => None,
+        })
+        .expect("approval opened");
+    let shown = serde_json::to_string(&opened).unwrap();
+    for hidden in [
+        "private-query",
+        "private-header",
+        "private-body",
+        "login-ada",
+        "Bearer",
+        "/v1/items",
+        "shop-canary",
+    ] {
+        assert!(!shown.contains(hidden), "{hidden} in {shown}");
+    }
+    let context = opened.context.as_deref().unwrap_or_default();
+    for named in ["SHOP_KEY", "POST", "api.example.invalid"] {
+        assert!(context.contains(named), "{named} not in {context}");
+    }
+    assert!(!shown.contains("acceptForSession") && !shown.contains("accept_for_session"));
+
+    // Changing any part of the request asks again, before and after the approval.
+    resolve_request(&host, &id, &first, RequestOutcome::Accept).await;
+    let mut asked = std::collections::BTreeSet::from([first]);
+    let changes = [
+        ("secret", json!("OTHER_KEY")),
+        (
+            "url",
+            json!("https://api.example.invalid/v1/items?q=changed"),
+        ),
+        ("method", json!("PUT")),
+        ("headers", json!({"Authorization": "Token {{secret}}"})),
+        ("username", json!("login-grace")),
+        ("body", json!("changed-body")),
+        ("timeoutMs", json!(6000)),
+        ("maxBytes", json!(2000)),
+        // The same request once more is a new send, so a person is asked again.
+        ("clientRequestId", json!("fetch-2")),
+    ];
+    let expected = changes.len() + 1;
+    for (field, value) in changes {
+        let mut args = call_args();
+        args[field] = value;
+        asked.insert(needs_human_id(fetch(&host, &caller, args).await, PATH));
+    }
+    assert_eq!(asked.len(), expected);
+
+    // The approved request passes the gate and reaches the request rules.
+    let (_, reason, _) = err_parts(fetch(&host, &caller, call_args()).await);
+    assert_eq!(reason, "host_not_allowed");
+}
+
+#[tokio::test]
+async fn a_stopped_run_ends_the_wait_that_cancels_its_request() {
+    use futures_util::FutureExt as _;
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let mut events = host.subscribe_secret_events();
+    let mut ended = Box::pin(run_ended(&host, &caller, &mut events));
+    assert!(ended.as_mut().now_or_never().is_none(), "the run is live");
+    host.runtime_update(&id, |rt| rt.stopping = true);
+    ended.await;
+}
+
+#[test]
+fn a_long_body_is_cut_so_the_reply_keeps_its_status() {
+    use goat2_host_ports::mcp::outbound::{WRITE_RECEIPT_HARD_MAX_BYTES, tool_result_with_policy};
+    let reply = |body: String| {
+        json!({
+            "status": 201,
+            "headers": {"content-type": "text/plain"},
+            "finalUrl": "https://api.example.invalid/",
+            "body": body,
+            "truncated": false,
+        })
+    };
+    let mut short = reply("hello \"you\"\n".into());
+    let before = short.clone();
+    fit_secret_fetch_reply(&mut short);
+    assert_eq!(short, before);
+
+    // Plain text, text that doubles in JSON, text that grows six times, and wide characters.
+    for unit in ["a", "\"", "\u{1}", "한"] {
+        let mut long = reply(unit.repeat(1_048_576 / unit.len()));
+        fit_secret_fetch_reply(&mut long);
+        assert_eq!(long["truncated"], true, "{unit:?}");
+        let sent = tool_result_with_policy(SurfaceResult::ok(long), 8 * 1024, true).unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        let text = sent["content"][0]["text"].as_str().unwrap();
+        let text_len = text.len();
+        assert!(text_len <= WRITE_RECEIPT_HARD_MAX_BYTES, "{unit:?}");
+        assert!(
+            text_len > WRITE_RECEIPT_HARD_MAX_BYTES - 4096,
+            "{unit:?} {text_len}"
+        );
+        let sent: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(sent["value"]["status"], 201, "{unit:?}");
+    }
+}

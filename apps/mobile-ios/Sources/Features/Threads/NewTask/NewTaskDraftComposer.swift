@@ -141,6 +141,11 @@ struct NewTaskDraftComposer: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(SecretTextWarning(
+            scope: viewModel.secretScope, text: { viewModel.text },
+            onHide: { viewModel.text = ComposerSecretScanner.replacingSecrets(in: viewModel.text) { $0.suggestedName } },
+            onSend: { Task { await viewModel.send() } }
+        ))
         .modifier(
             NewTaskDraftAttachmentPickers(
                 viewModel: viewModel,
@@ -275,11 +280,11 @@ struct NewTaskDraftComposer: View {
         return VoiceDraftEndpoint(
             read: {
                 let cursor = store.isShown(owner) ? composerCursor : (viewModel.composerText as NSString).length
-                return VoiceDraftSnapshot(ownerKey: owner, text: viewModel.composerText, selectionStart: cursor, selectionEnd: cursor, revision: 0)
+                return NewTaskDictationCaret.snapshot(owner: owner, text: viewModel.composerText, cursorUTF16: cursor)
             },
             commit: { text, cursor in
                 guard store.isShown(owner) else { return viewModel.composerText = text }
-                commitTranscript(text, cursor)
+                commitTranscript(text, NewTaskDictationCaret.utf16Offset(in: text, afterCharacters: cursor))
             }
         )
     }
@@ -389,7 +394,8 @@ struct NewTaskDraftComposer: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
-        case .mediaStudio, .persistence:
+        // A key needs a thread whose agent can ask for it, so a new task does not offer one.
+        case .secret, .mediaStudio, .persistence:
             break
         }
     }

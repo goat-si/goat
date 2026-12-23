@@ -4,6 +4,7 @@
 // The composer and whole-screen declarations live in surfaces.composer.types.ts and surfaces.screens.types.ts.
 import type { ReactNode, ComponentType, HTMLAttributes, Ref, KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { El } from "./paper/parts";
+import type { WebTranslationKey } from "./i18n/index.ts";
 import type { ProviderPortShape } from "./providers/providerPortTypes.ts";
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
@@ -405,6 +406,8 @@ export interface DeveloperDiagnosticsData {
     readonly authStatus: "authenticated" | "unauthenticated" | "unknown" | (string & {});
   }> | null;
   readonly providersUnavailable: boolean;
+  /** This machine's Pen, on screen only (its detail can name file paths, so the copied snapshot leaves it out). */
+  readonly pen?: { readonly program: string; readonly noteKey: WebTranslationKey | null; readonly detail: string | null } | null | undefined;
   readonly sessionUptimeMs?: number | undefined;
   readonly capturedAt?: string | undefined;
 }

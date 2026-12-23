@@ -46,14 +46,28 @@ pub(super) fn truncate_read_page_to_fit(value: &mut Value, max_bytes: usize) {
     if empty_bytes >= max_bytes {
         return;
     }
-    // Replacement budget includes the 2 JSON quotes around `""` already counted in `empty_bytes`.
-    let text_json_budget = (max_bytes - empty_bytes) + 2;
-    let truncated =
-        truncate_str_to_json_bytes(&text_value, text_json_budget, OBSERVATION_TRUNCATION_MARKER)
-            .unwrap_or(text_value);
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("text".to_owned(), Value::String(truncated));
+    // Both ends of the page, as much of them as fits once escaped.
+    let mut room = max_bytes - empty_bytes;
+    while room >= 64 {
+        let Some(cut) = goat2_host_kit::output_spill::head_tail(&text_value, room) else {
+            // Only its escapes made it too long.
+            room = text_value.len().saturating_sub(1).min(room * 9 / 10);
+            continue;
+        };
+        value["text"] = Value::String(cut.joined());
+        if json_byte_len(value) <= max_bytes {
+            return;
+        }
+        room = room * 9 / 10;
     }
+    value["text"] = Value::String(
+        truncate_str_to_json_bytes(
+            &text_value,
+            max_bytes - empty_bytes + 2,
+            OBSERVATION_TRUNCATION_MARKER,
+        )
+        .unwrap_or(text_value),
+    );
 }
 
 pub(super) fn safe_observe_elements(return_bytes: usize) -> u32 {
@@ -329,137 +343,97 @@ pub(super) fn truncate_observation_to_fit(
         return true;
     }
 
-    let marker_chars = OBSERVATION_TRUNCATION_MARKER.chars().count();
-    let marker_with_nl_chars = marker_chars + 1;
-    let marker_bytes: usize = OBSERVATION_TRUNCATION_MARKER
-        .chars()
-        .map(json_char_bytes)
-        .sum();
-    let effective_byte_cap = max_bytes.saturating_sub(OMITTED_META_HEADROOM_BYTES);
-
-    // Binary search for the largest whole prefix `k` of (elements, lines) that fits BOTH
-    // the 14,000-char compressed snapshot cap (leaving room for `\n…[truncated]` when `mid < count`)
-    // AND `max_bytes`.
-    let mut lo = 0usize;
-    let mut hi = count;
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let candidate_text = lines[..mid].join("\n");
-        let char_budget = if mid < count {
-            COMPRESSED_SNAPSHOT_MAX_CHARS.saturating_sub(marker_with_nl_chars)
-        } else {
-            COMPRESSED_SNAPSHOT_MAX_CHARS
-        };
-        if candidate_text.chars().count() > char_budget {
-            hi = mid - 1;
-            continue;
-        }
-        obs["elements"] = Value::Array(elements[..mid].to_vec());
-        obs["indexedText"] = Value::String(candidate_text);
-        let byte_limit = if mid < count {
-            effective_byte_cap
-        } else {
-            max_bytes
-        };
-        if json_byte_len(obs) <= byte_limit {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    let k = lo;
-    let prev_text = lines[..k].join("\n");
-    let prev_chars = prev_text.chars().count();
-
-    // If the next element's text pushed us over (for example, a large article or CJK text block),
-    // try keeping that element and truncating `indexedText` on a UTF-8 char boundary when BOTH
-    // byte headroom and char headroom leave meaningful room beyond `prev_text`.
-    if k < count {
-        obs["elements"] = Value::Array(elements[..=k].to_vec());
-        obs["indexedText"] = Value::String(String::new());
-        let base_with_next = json_byte_len(obs);
-        let byte_cap_for_next = if dropped_tail + (count - (k + 1)) > 0 {
-            effective_byte_cap
-        } else {
-            max_bytes
-        };
-        if base_with_next <= byte_cap_for_next {
-            let avail_text_bytes = (byte_cap_for_next - base_with_next) + 2;
-            let min_useful_bytes = if k == 0 {
-                2
-            } else {
-                json_str_bytes(&prev_text) + 2 + marker_bytes + 16
-            };
-            let min_useful_chars = if k == 0 {
-                marker_chars + 1
-            } else {
-                prev_chars + 1 + marker_chars + 16
-            };
-            if avail_text_bytes >= min_useful_bytes
-                && COMPRESSED_SNAPSHOT_MAX_CHARS >= min_useful_chars
-            {
-                let candidate = lines[..=k].join("\n");
-                if let Some(fitted) = truncate_str_to_json_bytes_and_chars(
-                    &candidate,
-                    avail_text_bytes,
-                    COMPRESSED_SNAPSHOT_MAX_CHARS,
-                    OBSERVATION_TRUNCATION_MARKER,
-                ) {
-                    obs["indexedText"] = Value::String(fitted);
-                    if json_byte_len(obs) <= max_bytes && !exceeds_snapshot_char_cap(obs) {
-                        try_record_dropped_elements(
-                            obs,
-                            dropped_tail + (count - (k + 1)),
-                            max_bytes,
-                        );
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    // Otherwise keep the `k` whole elements and append a truncation marker when both byte & char
-    // budgets permit, strictly guaranteeing `chars().count() <= COMPRESSED_SNAPSHOT_MAX_CHARS`.
-    obs["elements"] = Value::Array(elements[..k].to_vec());
-    obs["indexedText"] = Value::String(String::new());
-    let base_k = json_byte_len(obs);
-    if base_k > max_bytes {
-        return false;
-    }
-    let dropped_here = dropped_tail + (count - k);
-    let target_total_bytes = if dropped_here > 0 && base_k <= effective_byte_cap {
-        effective_byte_cap
-    } else {
-        max_bytes
+    // The most rows whose head and tail fit both caps, with a line where the middle was.
+    let row_cap = max_bytes.saturating_sub(OMITTED_META_HEADROOM_BYTES);
+    let mut fits = |kept: usize| {
+        put_rows(obs, &elements, lines, kept, None);
+        json_byte_len(obs) <= row_cap && !exceeds_snapshot_char_cap(obs)
     };
-    let avail_text_bytes = (target_total_bytes - base_k) + 2;
-    let with_marker = if prev_text.is_empty() {
-        OBSERVATION_TRUNCATION_MARKER.to_owned()
-    } else {
-        format!("{prev_text}\n{OBSERVATION_TRUNCATION_MARKER}")
-    };
-    let final_text = if json_str_bytes(&with_marker) <= avail_text_bytes
-        && with_marker.chars().count() <= COMPRESSED_SNAPSHOT_MAX_CHARS
-    {
-        with_marker
-    } else if json_str_bytes(&prev_text) <= avail_text_bytes
-        && prev_text.chars().count() <= COMPRESSED_SNAPSHOT_MAX_CHARS
-    {
-        prev_text
-    } else {
-        truncate_str_to_json_bytes_and_chars(
-            &prev_text,
-            avail_text_bytes,
-            COMPRESSED_SNAPSHOT_MAX_CHARS,
+    let (mut low, mut high) = (0usize, count.saturating_sub(1));
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    // A row too long to fit whole (an article, a log) still shows how it begins.
+    put_rows(obs, &elements, lines, low, None);
+    let mut kept = low;
+    let next = &lines[head_rows(low)];
+    let room = COMPRESSED_SNAPSHOT_MAX_CHARS
+        .saturating_sub(obs["indexedText"].as_str().map_or(0, |t| t.chars().count()) + 1);
+    let mut piece_bytes = row_cap.saturating_sub(json_byte_len(obs));
+    let least = OBSERVATION_TRUNCATION_MARKER.len() + 16;
+    while piece_bytes > least && room > least {
+        let piece = truncate_str_to_json_bytes_and_chars(
+            next,
+            piece_bytes,
+            room,
             OBSERVATION_TRUNCATION_MARKER,
         )
-        .unwrap_or(prev_text)
-    };
-    obs["indexedText"] = Value::String(final_text);
-    if json_byte_len(obs) > max_bytes || exceeds_snapshot_char_cap(obs) {
-        return false;
+        .unwrap_or_else(|| next.clone());
+        put_rows(obs, &elements, lines, low, Some(&piece));
+        if json_byte_len(obs) <= row_cap && !exceeds_snapshot_char_cap(obs) {
+            kept = low + 1;
+            break;
+        }
+        piece_bytes = piece_bytes * 3 / 4;
     }
-    try_record_dropped_elements(obs, dropped_here, max_bytes);
+    if kept == low {
+        put_rows(obs, &elements, lines, low, None);
+    }
+    if json_byte_len(obs) > max_bytes {
+        obs["indexedText"] = json!("");
+        if json_byte_len(obs) > max_bytes {
+            return false;
+        }
+    }
+    try_record_dropped_elements(obs, dropped_tail + (count - kept), max_bytes);
     true
+}
+
+/// Of `kept` rows, how many come from the top; the rest come from the end.
+fn head_rows(kept: usize) -> usize {
+    kept - kept / 4
+}
+
+/// Shows the first and last of `kept` rows, and `piece` of the row after the first ones.
+fn put_rows(
+    obs: &mut Value,
+    elements: &[Value],
+    lines: &[String],
+    kept: usize,
+    piece: Option<&str>,
+) {
+    let head = head_rows(kept);
+    let tail = lines.len() - (kept - head);
+    let first_out = head + usize::from(piece.is_some());
+    let mut rows: Vec<&str> = lines[..head].iter().map(String::as_str).collect();
+    rows.extend(piece);
+    let gap = match tail - first_out {
+        0 => None,
+        left => Some(format!(
+            "{OBSERVATION_TRUNCATION_MARKER} {left} rows left out here"
+        )),
+    };
+    rows.extend(gap.as_deref());
+    rows.extend(lines[tail..].iter().map(String::as_str));
+    obs["indexedText"] = json!(rows.join("\n"));
+    let shown = [&elements[..first_out], &elements[tail..]].concat();
+    obs["elements"] = Value::Array(shown);
+}
+
+/// Keeps a shortened read's whole text for the cell's end, newest last, within a few MiB.
+pub(super) fn keep_long_read(reads: &mut Vec<(String, String)>, id: &str, text: String) {
+    const MAX_READS: usize = 8;
+    const MAX_BYTES: usize = 1024 * 1024;
+    if text.len() > MAX_BYTES {
+        return;
+    }
+    if reads.len() == MAX_READS {
+        reads.remove(0);
+    }
+    reads.push((id.to_owned(), text));
 }

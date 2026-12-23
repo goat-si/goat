@@ -44,7 +44,7 @@ public struct NewTerminalMachineRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if row.isDefault {
-                    Text("Default")
+                    Text(TerminalL10n.string(.defaultMachine))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
@@ -156,15 +156,15 @@ public struct NewTerminalMachineNoticeView: View {
 
             NewTerminalFolderChipsLayout(horizontalSpacing: 16, verticalSpacing: 4) {
                 if let primaryEnvironmentId {
-                    NewTerminalMachineActionButton(title: "Use this machine") {
+                    NewTerminalMachineActionButton(title: TerminalL10n.string(.useThisMachine)) {
                         onPick(primaryEnvironmentId)
                     }
                 }
-                NewTerminalMachineActionButton(title: "Choose machine") {
+                NewTerminalMachineActionButton(title: TerminalL10n.string(.chooseMachine)) {
                     isChoosing.toggle()
                 }
                 if canRetry {
-                    NewTerminalMachineActionButton(title: "Retry", action: onRetry)
+                    NewTerminalMachineActionButton(title: GoatL10n.string(.actionRetry), action: onRetry)
                 }
             }
 
@@ -347,7 +347,7 @@ public struct NewTerminalCustomFolderField: View {
     }
 
     public var body: some View {
-        let placeholder = "Or type a folder, e.g. ~/code/app"
+        let placeholder = TerminalL10n.string(.folderPlaceholder)
         TextField(
             placeholder,
             text: $text,
@@ -377,7 +377,7 @@ public struct NewTerminalCustomFolderField: View {
         .onTapGesture {
             isFocused = true
         }
-        .accessibilityLabel("Folder path")
+        .accessibilityLabel(TerminalL10n.string(.folderPath))
     }
 }
 
@@ -394,12 +394,12 @@ public struct NewTerminalUnattachedView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .accessibilityHidden(true)
 
-            Text("New terminal isn't available yet")
+            Text(TerminalL10n.string(.newUnavailableTitle))
                 .font(.headline)
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.center)
 
-            Text("This version of the app can't open terminals on your computer yet.")
+            Text(TerminalL10n.string(.newUnavailableMessage))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)

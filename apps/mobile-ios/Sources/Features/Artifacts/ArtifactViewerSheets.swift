@@ -10,6 +10,7 @@ import AppKit
 /// sandboxed web view (HTML and SVG), native chart, markdown, or source for the other kinds.
 struct ArtifactContentView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.openURL) private var openURL
     let model: ArtifactViewerModel
     let connected: Bool
     let connecting: Bool
@@ -53,14 +54,19 @@ struct ArtifactContentView: View {
             switch model.mode {
             case .sandboxedHTML:
                 LiveHtmlWebView(
-                    fragment: ArtifactsModel.sandboxDocument(kind: kind, text: text),
+                    fragment: text,
                     mode: kind == "svg" ? .svg : .liveHtml,
                     displayMode: .wide,
                     isFinal: true,
-                    chromeStyle: .card,
+                    chromeStyle: kind == "svg" ? .card : .document,
                     title: title,
-                    slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID)
+                    slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID),
+                    byteLimit: LiveHtmlSecurityPolicy.maxArtifactBytes,
+                    onOpenExternalURL: { openURL($0) },
+                    onShowSource: { model.showSource = true }
                 )
+                // Another version is another page: its errors and its scroll position are its own.
+                .id(model.version)
             case .chart:
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
             case .markdown:
@@ -68,6 +74,8 @@ struct ArtifactContentView: View {
                     // RN GoatBotMarkdown with no follow-up, prefill or thread (ArtifactsBrowser.tsx:726-732): cards with
                     // their own intents only; the host's buttons render disabled.
                     .environment(\.genUiHost, GenUiHostActions())
+            case .mermaid:
+                MermaidDiagramView(source: text, slotID: "artifact:" + (model.currentVersion?.versionId ?? model.route.artifactID))
             case .source:
                 ArtifactSourceTextView(text: text, kind: kind, title: title)
             }
@@ -85,13 +93,6 @@ struct ArtifactSourceTextView: View {
 
     var body: some View {
         let languageTag = ArtifactsModel.language(kind: kind, title: title)
-        let syntaxLanguage = SourceSyntaxLanguage.detect(languageTag: languageTag)
-        let highlighted = SourceCodeSyntaxHighlighter.attributedDocument(
-            text,
-            language: syntaxLanguage,
-            palette: palette,
-            isDark: colorScheme == .dark
-        )
         VStack(alignment: .leading, spacing: 12) {
             Text(ArtifactsModel.sourceLabel(kind: kind, title: title))
                 .font(.caption)
@@ -100,19 +101,30 @@ struct ArtifactSourceTextView: View {
                 .padding(.vertical, 4)
                 .background(palette.groupedCard.color)
                 .clipShape(Capsule())
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    Text(ArtifactsModel.lineNumbers(text))
-                        .font(.caption.monospaced())
-                        .monospacedDigit()
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.trailing)
-                        .accessibilityHidden(true)
-                    Text(highlighted)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("artifact-source-text")
-                }
+            // Past this size nothing is colored, so the lines are only laid out as they scroll into view.
+            if text.utf8.count > SourceCodeSyntaxHighlighter.maxHighlightedBytes {
+                LargeSourceTextView(text: text)
+            } else {
+                highlightedText(SourceSyntaxLanguage.detect(languageTag: languageTag))
+            }
+        }
+    }
+
+    private func highlightedText(_ language: SourceSyntaxLanguage) -> some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 16) {
+                Text(ArtifactsModel.lineNumbers(text))
+                    .font(.caption.monospaced())
+                    .monospacedDigit()
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityHidden(true)
+                Text(SourceCodeSyntaxHighlighter.attributedDocument(
+                    text, language: language, palette: palette, isDark: colorScheme == .dark
+                ))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("artifact-source-text")
             }
         }
     }
@@ -166,6 +178,7 @@ struct ArtifactViewerSheet: View {
                 case .share: shareRows
                 case .more: moreRows
                 case .versions: versionRows
+                case .edit: EmptyView()
                 }
                 if let error = model.actionError {
                     Text(error).foregroundStyle(palette.foreground.color)
@@ -200,6 +213,7 @@ struct ArtifactViewerSheet: View {
         case .share: return GoatL10n.string(.actionShare, locale: effectiveLocale)
         case .more: return "More"
         case .versions: return "Versions"
+        case .edit: return ArtifactL10n.string(.editText, locale: effectiveLocale)
         }
     }
 
@@ -272,6 +286,9 @@ struct ArtifactViewerSheet: View {
             .disabled(!model.writable || busy)
             Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { model.confirmDelete = false }
         } else {
+            Button(ArtifactL10n.string(.editText, locale: effectiveLocale)) { model.beginEditing() }
+                .disabled(!model.canEditText)
+                .accessibilityIdentifier("artifact-edit-text")
             Button("Rename") { model.beginRename() }
                 .disabled(!model.writable || busy)
             Button(model.artifact?.starred == true ? "Unstar" : "Star") { Task { await model.performStar() } }
@@ -290,6 +307,11 @@ struct ArtifactViewerSheet: View {
                 Button("v\(version.version)") { Task { await model.selectVersion(version.version) } }
                     .buttonStyle(.borderless)
                     .monospacedDigit()
+                    .accessibilityAddTraits(version.version == model.version ? .isSelected : [])
+                // A page that fills the screen has no version line above it.
+                if version.version == model.version {
+                    Image(systemName: "checkmark").foregroundStyle(palette.icon.color).accessibilityHidden(true)
+                }
                 Spacer(minLength: 0)
                 Button(version.pinned
                     ? GoatL10n.string(.threadsUnpin, locale: effectiveLocale)

@@ -102,6 +102,11 @@ extension ThreadDetailViewModel {
     func sendCardPrompt(_ prompt: String) async -> Bool {
         let text = GenUiValidator.jsTrimmed(prompt)
         guard !text.isEmpty else { return false }
+        // A card has its own fields and no way to ask first.
+        guard !ComposerSecretScanner.containsSecret(text) else {
+            sendErrorMessage = SecretVaultL10n.cardHoldsKey()
+            return false
+        }
         let sends = Self.cardSends.state(for: self)
         // A second tap on the same button while its message is on the way.
         guard sends.waiting.insert(text).inserted else { return false }
@@ -120,7 +125,7 @@ extension ThreadDetailViewModel {
         if isMachineOffline { return await queueCardPrompt(text) }
         ThreadRunStopCoordinator.shared.clear(for: self)
         let optimistic = ThreadMessageItem(
-            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: "Sending…",
+            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: ThreadDetailCopy.sending(),
             isStreaming: false, localTime: .sending
         )
         pendingOptimisticMessages.append(optimistic)

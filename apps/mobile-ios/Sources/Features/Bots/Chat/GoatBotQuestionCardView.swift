@@ -400,6 +400,12 @@ struct GoatBotQuestionCardsStack: View {
                         Task { await viewModel.dismissQuestion(request) }
                     }
                 )
+                .modifier(SecretTextWarning(
+                    scope: viewModel.questionSecretScope(request.requestID),
+                    text: { viewModel.resolvedQuestionAnswers(for: request).map(SecretAnswerText.joined) ?? "" },
+                    onHide: { viewModel.hideKeysInQuestion(request.requestID) },
+                    onSend: { Task { await viewModel.submitQuestion(request) } }
+                ))
             }
         }
     }

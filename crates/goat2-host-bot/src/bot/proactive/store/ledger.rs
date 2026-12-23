@@ -37,6 +37,46 @@ impl ProactiveStore {
         .map_err(|e| format!("get_watermark failed: {e}"))
     }
 
+    /// Forgets the reading position of every Slack and Discord channel outside `read` and dismisses
+    /// what was collected there and not sent yet. Left in place, old items would fill the list of
+    /// pending ones and come back when the channel is added again.
+    pub(crate) fn retire_channels(&self, read: &[String]) -> Result<(), String> {
+        let read = serde_json::to_string(read).map_err(|e| e.to_string())?;
+        let mut conn = self.connect()?;
+        let failed = |e: rusqlite::Error| format!("retire_channels failed: {e}");
+        let tx = conn.transaction().map_err(failed)?;
+        tx.execute(
+            "UPDATE proactive_dedup_ledger SET status = 'dismissed', snoozed_until_ms = NULL
+             WHERE source_kind IN ('slack', 'discord') AND status IN ('active', 'deferred', 'snoozed')
+               AND json_extract(payload_json, '$.muteSourceId') NOT IN (SELECT value FROM json_each(?1))",
+            params![read],
+        )
+        .map_err(failed)?;
+        tx.execute(
+            "DELETE FROM proactive_watermarks
+             WHERE source_kind IN ('slack_channel', 'discord_channel')
+               AND replace(source_kind, '_channel', ':') || source_id
+                   NOT IN (SELECT value FROM json_each(?1))",
+            params![read],
+        )
+        .map_err(failed)?;
+        tx.commit().map_err(failed)
+    }
+
+    pub(crate) fn delete_watermark(
+        &self,
+        source_kind: &str,
+        source_id: &str,
+    ) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "DELETE FROM proactive_watermarks WHERE source_kind = ?1 AND source_id = ?2",
+                params![source_kind, source_id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("delete_watermark failed: {e}"))
+    }
+
     pub fn upsert_watermark(&self, wm: &SourceWatermark) -> Result<(), String> {
         let conn = self.connect()?;
         let ties_json = serde_json::to_string(&wm.cursor_tie_ids)

@@ -44,7 +44,7 @@ function makeTempEnv(): { root: string; localBin: string; bundledBin: string; cl
   const bundledBin = join(root, "GOAT 2.app", "Contents", "Resources", "bin");
   mkdirSync(localBin, { recursive: true });
   mkdirSync(bundledBin, { recursive: true });
-  for (const name of ["goat2", "goat2-host", "goat2-pen"]) {
+  for (const name of ["goat2", "goat2-host", "goat2-pen", "goat2-pen-rust"]) {
     writeFileSync(join(bundledBin, name), `bundled-${name}`, { mode: 0o755 });
   }
   return {
@@ -191,7 +191,7 @@ function makeChannelEnv(): {
   const bin = (app: string) => join(resources(app), "bin");
   for (const app of ["GOAT 2 (Dev).app", "GOAT 2 (Nightly).app", "GOAT 2.app"]) {
     mkdirSync(bin(app), { recursive: true });
-    for (const name of ["goat2", "goat2-host", "goat2-pen"]) {
+    for (const name of ["goat2", "goat2-host", "goat2-pen", "goat2-pen-rust"]) {
       writeFileSync(join(bin(app), name), app + ":" + name, { mode: 0o755 });
     }
   }

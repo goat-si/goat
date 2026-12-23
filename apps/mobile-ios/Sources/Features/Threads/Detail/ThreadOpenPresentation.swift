@@ -33,6 +33,8 @@ public struct ThreadOpenFailure: Sendable, Equatable {
         case unreachable
         case signInRequired
         case deleted
+        /// The thread's machine runs a GOAT 2 that cannot show its threads elsewhere.
+        case outdated
         case hostError
     }
 
@@ -55,6 +57,8 @@ public struct ThreadOpenFailure: Sendable, Equatable {
             let text = details.lowercased()
             if refusal?.reason == "remote_unreachable" {
                 kind = .unreachable
+            } else if refusal?.reason == "remote_outdated" {
+                kind = .outdated
             } else if text.contains("thread"), text.contains("does not exist") {
                 // `StoreError::ThreadMissing` (crates/goat2-thread-store/src/error.rs) has no code of its own on the wire.
                 kind = .deleted
@@ -242,6 +246,7 @@ struct ThreadOpenPresentation: Equatable {
         case .offline, .unreachable: "wifi.slash"
         case .signInRequired: "person.crop.circle.badge.exclamationmark"
         case .deleted: "text.bubble"
+        case .outdated: "arrow.down.circle"
         case .hostError: "exclamationmark.triangle"
         }
         return Failure(

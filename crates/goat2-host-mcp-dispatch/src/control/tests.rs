@@ -24,6 +24,8 @@ use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
+mod secret_fetch;
+
 const VALID_PEN_NODE_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
 
@@ -2209,8 +2211,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         lan_connections: Some(false),
         public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
-        // Left out of the JSON while go (its default).
-        pen_impl: goat2_contracts::PenImplChoice::Rust,
+        // Left out of the JSON while rust (its default).
+        pen_impl: goat2_contracts::PenImplChoice::Go,
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
         model_favorites: vec![goat2_contracts::ModelFavorite {

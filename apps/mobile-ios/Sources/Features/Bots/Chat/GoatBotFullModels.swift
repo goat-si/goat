@@ -439,15 +439,17 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
 
     public let botID: String
     public let chatID: String
-    public let rows: [GoatBotChatRow]
+    public internal(set) var rows: [GoatBotChatRow]
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
+    /// Open requests only the person can finish: secrets, handoffs and messages held for a resend.
+    public let personRequests: [GoatBotPersonRequest]
     /// Pending bot proposals from `list_bot_proposals` (deduplicated against inline `.proposal` rows).
     public let proposals: [GoatBotProposal]
     /// Whether this phone pairing holds `orchestration:operate` to resolve proposals (`P2-3`).
     public let canResolveProposals: Bool
-    public let liveStatus: GoatBotLivePhase?
+    public internal(set) var liveStatus: GoatBotLivePhase?
     public let turnRunning: Bool
     /// The unread proactive briefing; only the main bot's main chat has one.
     public let briefing: GoatBotBriefing?
@@ -467,6 +469,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hasUnreadAtOpen: Bool
     /// Real collapsible tool-step stretches placed above bot replies or trailing at the bottom.
     public let activityPlacement: GoatBotActivityPlacement
+    /// The run has given its answer, so the text the agent still writes is not shown.
+    public let hidesLiveReply: Bool
 
     public init(
         botID: String,
@@ -486,10 +490,14 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activeWork: [GoatBotActiveWorkItem] = [],
         lastVisitedAt: Date? = nil,
         hasUnreadAtOpen: Bool = false,
-        activityPlacement: GoatBotActivityPlacement = .empty
+        activityPlacement: GoatBotActivityPlacement = .empty,
+        personRequests: [GoatBotPersonRequest] = [],
+        hidesLiveReply: Bool = false
     ) {
+        self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID
+        self.personRequests = personRequests
         self.rows = rows
         self.approvals = approvals
         self.questions = questions

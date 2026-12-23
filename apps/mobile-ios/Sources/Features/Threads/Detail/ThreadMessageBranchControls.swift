@@ -243,6 +243,8 @@ struct ThreadBranchEditSheetView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    let comments = ComposerReviewComments.chips(in: state.rewindEditedText)
+                    if !comments.isEmpty { ComposerContextChipsStripView(chips: comments) { state.removeComposerChip($0) } }
                     TextEditor(text: $state.composerText)
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foreground.color)
@@ -291,6 +293,11 @@ struct ThreadBranchEditSheetView: View {
         }
         .tint(palette.foreground.color)
         .interactiveDismissDisabled(state.isBranchMutating)
+        .modifier(SecretTextWarning(
+            scope: viewModel.rewindSecretScope, text: { state.rewindEditedText },
+            onHide: { state.rewindEditedText = ComposerSecretScanner.replacingSecrets(in: state.rewindEditedText) { $0.suggestedName } },
+            onSend: { Task { await viewModel.sendRewindEdit() } }
+        ))
         .onAppear { isEditing = true }
         .task(id: "\(state.pendingRewindRunID ?? "")|\(viewModel.canRestoreFilesWithRewind)") { await viewModel.loadRewindCheckpoint() }
     }
@@ -299,6 +306,7 @@ struct ThreadBranchEditSheetView: View {
     private func blockedReason(_ locale: Locale) -> String? {
         if viewModel.isMachineOffline { return ThreadBranchL10n.offline(locale) }
         if !viewModel.canShowBranchControls { return ThreadBranchL10n.notServed(locale) }
+        if viewModel.isRewindTargetReplaced { return ThreadDetailCopy.resendReplaced(locale) }
         return viewModel.isStreamingActive ? ThreadBranchL10n.stopFirst(locale) : nil
     }
 }
@@ -332,6 +340,7 @@ private struct ThreadBranchFileRestoreRow: View {
                     blockedLine(blocked.isEmpty ? ThreadBranchL10n.planBlocked(locale) : blocked, locale)
                 } else {
                     line(ThreadBranchL10n.plan(plan, locale))
+                    if !plan.files.isEmpty { ThreadRestorePreviewView(plan: plan) }
                 }
             }
         }

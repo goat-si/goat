@@ -1290,6 +1290,15 @@ pub trait McpHost: Send + Sync + 'static {
     /// Redact host vault secrets and live approval values from an untrusted JSON value before
     /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
     fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
+    /// Keeps the whole of a tool output that is too long to show, where this thread's agent can read
+    /// it. None when it may not read this machine's files, or nothing was saved.
+    fn save_long_output(
+        &self,
+        _thread: &ThreadId,
+        _text: &str,
+    ) -> Option<goat2_host_kit::output_spill::SavedOutput> {
+        None
+    }
     /// Live shared asset service for persisting generated media blobs under the host's index lock.
     fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
         None

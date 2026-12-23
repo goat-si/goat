@@ -37,6 +37,7 @@ private struct ThreadMcpAppRouteScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
+    @Environment(\.goatOpenWebLink) private var openWebLink
     let ref: GoatThreadRef
     let itemID: String
     let workspace: WorkspaceViewModel
@@ -166,7 +167,8 @@ private struct ThreadMcpAppRouteScreen: View {
                     reference: reference,
                     itemID: itemID,
                     openURL: { url in
-                        await withCheckedContinuation { continuation in
+                        if openWebLink?(url, nil) == true { return true }
+                        return await withCheckedContinuation { continuation in
                             openURL(url) { continuation.resume(returning: $0) }
                         }
                     }

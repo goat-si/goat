@@ -400,7 +400,8 @@ final class LiveLoopbackAssetServer: @unchecked Sendable {
         lock.withLock {
             var evictedEntries: UInt64 = 0
             var evictedBytes: UInt64 = 0
-            for (path, entry) in entriesByPath where entry.expiresAt <= now {
+            // Some iOS 27.2 betas lack Foundation's Date <= and >=, and calling one crashes. < and > are safe.
+            for (path, entry) in entriesByPath where !(now < entry.expiresAt) {
                 evictedEntries &+= 1
                 evictedBytes &+= UInt64(entry.data.count)
                 entriesByPath.removeValue(forKey: path)

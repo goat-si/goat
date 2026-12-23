@@ -68,10 +68,11 @@ export const SETTINGS_ACCESS = {
     "A person controls cross-surface notification delivery, quiet hours, and preview redaction.",
   ),
   // One dedicated writer besides Settings: `bot.proactive_update`, in the main bot's own chat and only
-  // in a run the person's own messages started. It cannot add, turn on or unmute a Slack or Discord
-  // channel (goat2-host-bot proactive/chat_tool.rs), so reading a new place stays with the person.
+  // in a run the person's own messages started. It also adds, removes and mutes the Slack and Discord
+  // channels the bot reads (goat2-host-bot proactive/chat_tool.rs). The host itself picks a few public ones
+  // once, when a platform is connected (proactive/discovery.rs). Neither grants posting.
   proactiveBot: person(
-    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only when the person asks in its own chat, and never opens a channel.",
+    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only in its own chat with the person, where it also picks the channels it reads. Reading never lets it post.",
   ),
   channelAutoPlacement: agent,
   responseStreamingMode: agent,

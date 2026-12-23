@@ -91,6 +91,7 @@ pub(crate) fn check_outside_client_policy(
             | "request.ask"
             | "handoff.create"
             | "handoff.withdraw"
+            | "secret.fetch"
             | "decision.request"
             | "decision.list"
             | "decision.read"

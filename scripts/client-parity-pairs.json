@@ -1,0 +1,598 @@
+{
+  "description": "Logic that the web and desktop client (packages/goat2-client) and the native mobile client (crates/goat2-client-core, crates/goat2-client-markdown) each implement. scripts/check-client-parity-pairs.ts, part of pnpm check:parity, holds both files to a Parity-Pair marker and every goldenFixture to a Rust and a TypeScript test. A pair without a fixture says why. An entry of intentionalDiffs that starts with Drift: is a difference nobody chose: settle it, then drop the entry.",
+  "pairs": [
+    {
+      "tsPath": "packages/goat2-client/src/threadSync.ts",
+      "rustPath": "crates/goat2-client-core/src/stream.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/thread-stream.json"
+    },
+    {
+      "tsPath": "packages/goat2-client/src/threadSync.ts",
+      "rustPath": "crates/goat2-client-core/src/cursor.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/thread-stream.json"
+    },
+    {
+      "tsPath": "packages/goat2-client/src/threadSync.ts",
+      "rustPath": "crates/goat2-client-core/src/feed_projection/pagination.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "replayGapAdvance",
+        "replayGapMerge"
+      ],
+      "intentionalDiffs": [
+        "Rust also drops a gap that breaks the ReplayGap wire rules; TypeScript trusts the decoded frame."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/liveLineWindow.ts",
+      "rustPath": "crates/goat2-client-core/src/stream.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript holds 1500 live lines per thread and cuts at a checkpoint before the newest turn; Rust holds 600 (6000 when a folded turn is expanded) and cuts by count."
+      ],
+      "reason": "The windows are different memory budgets for desktop and phone."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/hostStore.ts",
+      "rustPath": "crates/goat2-client-core/src/feed_projection/replay_gap.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript keeps the gap in the thread view; Rust keeps one bounded session per host and thread."
+      ],
+      "reason": "The gap arithmetic both call is held by replayGapMerge and replayGapAdvance in client-rules.json."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/hostStore.ts",
+      "rustPath": "crates/goat2-client-core/src/steer_order.rs",
+      "goldenFixture": "crates/goat2-client-core/src/steer_order/parity_vectors.json",
+      "intentionalDiffs": [
+        "hostStore.ts only marks what showed first; the order itself is packages/contracts-rs/src/steerOrder.ts, which the TypeScript test runs directly."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/queueFold.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/resend_fold.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/queue-fold.json",
+      "goldenSections": [
+        "chosen",
+        "random"
+      ],
+      "intentionalDiffs": [
+        "Rust also folds the card overlay and the switch blockers that the phone needs without a card store."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/queueTracker.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/resend_fold.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript writes the fold into per-input drafts; Rust returns snapshots."
+      ],
+      "reason": "The tracker folds every line through queueFold.ts, which queue-fold.json holds to the Rust projector."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/outbox.ts",
+      "rustPath": "crates/goat2-client-core/src/outbox_delivery/dispatch.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/outbox-delivery.json",
+      "goldenSections": [
+        "steps"
+      ],
+      "intentionalDiffs": [
+        "Rust sends one message of a thread at a time; TypeScript sends all queued ones in order on one socket.",
+        "Rust retries transient failures by itself and times out a send after 40 s; TypeScript waits for the person.",
+        "TypeScript withholds Resend after payload_too_large; Rust leaves that to the app.",
+        "TypeScript keeps a delivered entry as confirmed until its log line arrives; Rust lets it go at once. The vectors leave confirmed entries out.",
+        "TypeScript sends a resend at once while connected; Rust queues it for the next dispatch, which is the path the vectors run."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/outbox.ts",
+      "rustPath": "crates/goat2-client-core/src/outbox_delivery/uncertain.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/outbox-delivery.json",
+      "goldenSections": [
+        "steps"
+      ],
+      "intentionalDiffs": [
+        "Rust has a Check step for an uncertain send; TypeScript confirms it through createThreadConfirmationTracker."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/fleet.ts",
+      "rustPath": "crates/goat2-client-core/src/fleet_projector.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/fleet-projector.json",
+      "goldenSections": [
+        "frames"
+      ],
+      "intentionalDiffs": [
+        "sameFleetMembers leaves out route, version and cache state; the Rust projector reports every presentation change.",
+        "Drift: TypeScript prefers summary.counters over running and waiting; the Rust projector is given only running and waiting.",
+        "The wire frame is decoded for Rust in crates/goat2-client-ffi/src/fleet_ffi.rs, which these vectors do not run."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/cardSync.ts",
+      "rustPath": "crates/goat2-client-core/src/indexes/launcher.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "launcherOwner"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/threadIdentity.ts",
+      "rustPath": "crates/goat2-client-core/src/indexes/remote_id.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteThreadIdDecode",
+        "remoteThreadIdEncode"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/machineInterest.ts",
+      "rustPath": "crates/goat2-client-core/src/supervisor/machine_interest.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "machineInterest"
+      ],
+      "intentionalDiffs": [
+        "Rust also picks the phone's two sockets; TypeScript also ref-counts holds and sends the frames."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/backoff.ts",
+      "rustPath": "crates/goat2-client-core/src/supervisor/backoff.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "constants",
+        "reconnectBackoff"
+      ],
+      "intentionalDiffs": [
+        "Rust adds the wait a Pen over-cap refusal asks for."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/remoteCommandGates.ts",
+      "rustPath": "crates/goat2-client-core/src/rpc/remote_gates.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteOutdatedError"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/remoteCommandGates.ts",
+      "rustPath": "crates/goat2-client-core/src/rpc/remote_gates_tables.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteCommandTypes"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/remoteSettingsFeeds.ts",
+      "rustPath": "crates/goat2-client-core/src/rpc/remote_gates.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteOutdatedError"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/remoteStorageCleanup.ts",
+      "rustPath": "crates/goat2-client-core/src/rpc/remote_gates.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteOutdatedError"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/childSubagents.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/wakes.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "childWake"
+      ],
+      "intentionalDiffs": [
+        "Drift: only Rust reads the workspace preparation failed header."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/subagents.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/wakes.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript joins several wakes into one row; Rust projects one wake at a time."
+      ],
+      "reason": "Both classify a wake by the header that childWake in client-rules.json covers."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/prWatchWake.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/wakes.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "prWatchWake"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/remoteReports.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/remote_reports.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "remoteReports"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botNotifyDedup.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/turn_echo.rs",
+      "goldenFixture": "packages/goat2-client/src/botNotifyDedup.parity.json"
+    },
+    {
+      "tsPath": "packages/goat2-client/src/botNotifyDedup.ts",
+      "rustPath": "crates/goat2-client-core/src/mobile_ui_contracts/feed_rules.rs",
+      "goldenFixture": "packages/goat2-client/src/botNotifyDedup.parity.json"
+    },
+    {
+      "tsPath": "packages/goat2-client/src/cardSnooze.ts",
+      "rustPath": "crates/goat2-client-core/src/activity/rules.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript reads host card fields; Rust reads the phone's flattened inbox input, which has no open ask count, so more than one open ask wakes a snooze only in TypeScript."
+      ],
+      "reason": "The inputs differ in shape, so one vector file cannot drive both yet."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/usageLimitRecovery.ts",
+      "rustPath": "crates/goat2-client-core/src/feed_projection/usage_limit.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "usageLimitRecovery"
+      ],
+      "intentionalDiffs": [
+        "Rust also shows ChatGPT plan guidance for a failed run without a limit request, has a default summary, and reads the reset time and run id from more fields."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/usageLedger.ts",
+      "rustPath": "crates/goat2-client-core/src/usage_omitted/usage_collapse.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "usageLedgerScope"
+      ],
+      "intentionalDiffs": [
+        "Drift: TypeScript refuses an answer with a total that is no number or a machine without a name; Rust takes both.",
+        "Rust also reads one machine's answer, merges hubs and folds away machines without a reading."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/decisionProjection.ts",
+      "rustPath": "crates/goat2-client-core/src/feed_projection/requests.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Drift: TypeScript fills a blank question id, header or label from the other fields; Rust drops the question or option without an id or label and keeps blanks.",
+        "Rust fills in a missing required, multiSelect or allowCustomAnswer and drops option previews; TypeScript leaves a missing field out and keeps the preview."
+      ],
+      "reason": "The projected shapes differ until that drift is settled."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/approvalKind.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/approvals.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "approvalKind"
+      ],
+      "intentionalDiffs": [
+        "Drift: an unknown kind is a permission in TypeScript and a command in Rust.",
+        "Rust also accepts older spellings such as file and edit."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/composerTrigger.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/composer_triggers.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "composerTrigger"
+      ],
+      "intentionalDiffs": [
+        "Rust also finds mentions of up to three words and category prefixes such as @file:, which the web composer finds in apps/web."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/composerTrigger.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/composer_file_links.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "composerFileLink"
+      ],
+      "intentionalDiffs": [
+        "Drift: TypeScript adds ./ to more bare file names than Rust."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/composerTrigger.ts",
+      "rustPath": "crates/goat2-client-core/src/composer/triggers.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "This older phone entry point knows no pull request trigger and also reads mentions of several words."
+      ],
+      "reason": "composer_subagent/composer_triggers.rs is the canonical port and has the vectors."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/composerContext.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/context_serializer.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust writes the whole context envelope; TypeScript only cleans the fields and apps/web writes the envelope."
+      ],
+      "reason": "The Rust field rules are private and take their limits from goat2-contracts."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/searchRanking.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/composer_scoring.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust adds Unicode folding, Hangul initials, acronyms and weighted fields; TypeScript takes the base scores from each caller."
+      ],
+      "reason": "The score numbers are not comparable, only the order of match kinds is shared."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/followUpMode.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/turn_state.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "followUpMode"
+      ],
+      "intentionalDiffs": [
+        "Rust also handles a turn that takes no steer now and an answer to an open approval, which the web decides in useThreadRunControls.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/claudeCompaction.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/compaction.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "constants"
+      ],
+      "intentionalDiffs": [
+        "Only the token threshold is shared; the rest of the Rust module follows packages/client-runtime contextWindow.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/work-log/goatToolSummary.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/tool_failure.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust reads the failure from a whole log item; TypeScript takes the parsed tool output."
+      ],
+      "reason": "goatToolResultIndicatesFailure has no public counterpart in Rust to run the same input through."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/work-log/fileChangeDiff.ts",
+      "rustPath": "crates/goat2-client-core/src/usage_omitted/inline_diff.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript works on hunks parsed by the diff library; Rust parses the git patch text itself."
+      ],
+      "reason": "The inputs differ, so the 400-line limit and the path match are tested on each side."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/toolOutput.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/tool_failure.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "toolOutputFailure"
+      ],
+      "intentionalDiffs": [
+        "Rust scans at most 32768 UTF-16 units of an output."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/tool_failure.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript resolves the tool a call ran; Rust only decides whether it is a GOAT tool, and takes every goat_ and t3_ name."
+      ],
+      "reason": "UNPREFIXED_GOAT_TOOLS is a private copy of the names without a goat_ prefix: add a new one on both sides."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust knows only the tools that open or message a thread."
+      ],
+      "reason": "KNOWN_SUFFIXES is a private part of the TypeScript tool list."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/model.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/model_switch.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "modelSelectionMatch"
+      ],
+      "intentionalDiffs": [
+        "Rust treats fast mode off as unset; modelSelectionsEqual compares it as written.",
+        "Rust also maps options between providers."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/userMessage.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/wakes.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "legacyAutomation"
+      ],
+      "intentionalDiffs": [
+        "Drift: Rust ends the task name of an old automation message at the first ], TypeScript at the last one of the line."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/userMessage.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust reads host envelopes from the text and names what each one is; TypeScript takes the sender from the message's own fields."
+      ],
+      "reason": "The old automation prefix, the one rule on the text both have, is held by legacyAutomation in runtime-rules.json."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/threadSearch.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/conversation_find/find_text.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "threadSearch"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/appState/historySearch.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/conversation_find/wire.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "constants"
+      ],
+      "intentionalDiffs": [
+        "The shortest query is two characters in TypeScript and two UTF-16 units in Rust, and only Rust cuts it at 200 units."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/threadSort.ts",
+      "rustPath": "crates/goat2-client-core/src/workspace/filters.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust orders the phone's sections, ranks and pins in one comparison; TypeScript gives each list its own sort."
+      ],
+      "reason": "Only the rank and then the last prompt is shared."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/artifactPins.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/artifacts/projection.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "artifactPin",
+        "constants"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/pullRequestQuery.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/prs/query.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "pullRequestQuery"
+      ],
+      "intentionalDiffs": [
+        "Rust also reads the repo: and org: scopes of apps/web pullRequestSearch.logic.ts."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/state/gitActions.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/prs/gates.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "defaultBranchConfirmation"
+      ],
+      "intentionalDiffs": [
+        "Only the confirmation before an action on the default branch is shared; the other Rust gates have no copy in goat2-client."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/projections.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript adds the time zone and translated words; Rust gives English without a zone."
+      ],
+      "reason": "The label texts differ on purpose."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/scheduledTaskRun.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/projections.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "runStatus"
+      ],
+      "intentionalDiffs": [
+        "Rust also trims and lowercases the status and reads succeeded as completed; TypeScript handles succeeded only for old tasks without a last run."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/scheduledTasks/botRoutines.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/store.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust also lists the routines of a bot's other chat tabs; TypeScript lists one thread's."
+      ],
+      "reason": "The selection rule differs on purpose."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/terminalBinaryFrame.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/terminal/binary_frame.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "terminalFrame"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/dpopCommon.ts",
+      "rustPath": "crates/goat2-client-core/src/cloud_auth/validator.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust refuses plain http, credentials and control characters; TypeScript only strips the query and fragment."
+      ],
+      "reason": "The refusals differ, so only the stripped form of a plain https URL is common."
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/markdownFrontmatter.ts",
+      "rustPath": "crates/goat2-client-markdown/src/frontmatter.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "markdownFrontmatter"
+      ],
+      "intentionalDiffs": [
+        "The mask keeps UTF-8 byte offsets in Rust and UTF-16 offsets in TypeScript."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/codexArtifactTemplates.ts",
+      "rustPath": "crates/goat2-client-markdown/src/codex_directives.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "codexArtifactTemplate"
+      ],
+      "intentionalDiffs": [
+        "TypeScript also writes the English use prompt."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/markdownLinks.ts",
+      "rustPath": "crates/goat2-client-markdown/src/links.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "markdownFileLink"
+      ],
+      "intentionalDiffs": [
+        "Rust also blocks unsafe schemes and reads thread, citation and context links."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/shared/fileLinks.ts",
+      "rustPath": "crates/goat2-client-markdown/src/links.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "markdownFileLink"
+      ]
+    }
+  ],
+  "counterpartElsewhere": [
+    {
+      "rustPath": "crates/goat2-client-core/src/indexes/card.rs",
+      "counterpart": "packages/client-runtime/src/goat2/threadRegistry.ts",
+      "reason": "card-indexes.json holds the two together while client-runtime is being retired. Drift: childCardViewEqual compares persistencePausedRunId, view_equal does not, so a child row on the phone is not told when only the persistence pause changes. The fix adds the field to ChildCard in core and to its UniFFI record in goat2-client-ffi and changes the generated Swift and Kotlin bindings."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/steer_order.rs",
+      "counterpart": "packages/contracts-rs/src/steerOrder.ts",
+      "reason": "The order rule lives with the contracts; steerOrderGolden.test.ts in goat2-client runs the shared vectors through it."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/child_kind.rs",
+      "counterpart": "apps/web/src/sidebar/cardShell.ts",
+      "reason": "The subagent and launched-thread fold is app code on the web; goat2-client has no copy."
+    }
+  ]
+}

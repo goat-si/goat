@@ -523,7 +523,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 70] = [
         key: "penImpl",
         value_type: "enum",
         agent_writable: false,
-        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
+        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
     },
     SettingDescriptor {
         key: "publicWebhookBaseUrl",
@@ -741,7 +741,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "notifications" => "Cross-surface notification policy is person-only.",
         "proactiveBot" => {
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only when the person asks in its own chat, with bot.proactive_update, and never opens a channel."
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
         "driverDefaultAccounts" => {

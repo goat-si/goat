@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/resend_fold.rs
 // Id-level client queue tracker for platforms that render each input as a draft (the phone): the queue itself is the
 // shared fold (queueFold.ts, a port of crates/goat2-thread-store/src/fold.rs), and each line's effect on an input's
 // place in that fold (queued, carried by the active run, steering, steered, held, gone) is written into the input's

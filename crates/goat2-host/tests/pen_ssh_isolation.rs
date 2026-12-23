@@ -84,6 +84,7 @@ impl Machine {
             .env("HOME", &self.home)
             .env("PATH", self.path_var())
             .env("GOAT2_ENGINE", "fake")
+            .env("GOAT_PEN_IMPL", "go") // the fake is goat2-pen; a built goat2-pen-rust may lie beside this host
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

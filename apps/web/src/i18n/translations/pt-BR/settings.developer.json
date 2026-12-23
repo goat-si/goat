@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Não informado",
   "settings.developer.offForNewThreads": "Desativado para novas conversas",
   "settings.developer.outboxQueue": "Fila de saída",
+  "settings.developer.penRuns": "As conexões desta máquina usam {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Projetos",
   "settings.developer.providerTotals": "{enabled} ativados / {total} no total",
   "settings.developer.providersEmpty": "Nenhuma instância de provedor informada ainda.",

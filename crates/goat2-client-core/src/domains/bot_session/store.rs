@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/runtime/scheduledTasks/botRoutines.ts
 //! Stateful deterministic reducer for `MIG-08`: cold-start bot roster reconciliation (`IMG_3526`),
 //! GoatBotFull chat tabs, active thread resolution, routines, and pending approval cards.
 //!

@@ -31,6 +31,12 @@ public struct RichRustLiveHtmlDocument: Sendable, Equatable {
     public let isolatedBridgeScript: String?
 }
 
+/// The core's refusal of a text over its limit. The sizes are nil where the core left them out.
+public struct RichRustSizeRefusal: Sendable, Equatable {
+    public let actualBytes: Int?
+    public let maxBytes: Int?
+}
+
 /// Thin Swift facade over all 6 pure `wire_rich_ffi.rs` UniFFI functions.
 public enum RustRichContentBridge {
     private static let schemaVersion = 1
@@ -45,6 +51,11 @@ public enum RustRichContentBridge {
     private struct FfiSegmentsData: Decodable { let segments: [FfiSegment]; let endsInsideOpenFence: Bool }
     private struct FfiRouteFenceData: Decodable { let route: String; let kind: String; let language: String?; let meta: FfiFenceMeta }
     private struct FfiLiveHtmlData: Decodable { let html: String; let csp: String; let isolatedBridgeScript: String? }
+    private struct FfiSizeRefusal: Decodable {
+        struct Detail: Decodable { let code: String?; let actualBytes: Int?; let maxBytes: Int?; let exceededLimit: Bool? }
+        let schemaVersion: Int; let ok: Bool; let error: Detail?
+        let actualBytes: Int?; let maxBytes: Int?; let exceededLimit: Bool?
+    }
     private struct FfiNavDecisionData: Decodable { let action: String; let url: String? }
     private struct FfiChartPoint: Decodable {
         let x: Double; let y: Double; let label: String?
@@ -251,19 +262,51 @@ public enum RustRichContentBridge {
 
     static func encodeLiveHtmlOptions(
         mode: LiveHtmlRenderMode, palette: GoatColorPalette, colorScheme: ColorScheme, bridgeSecret: String,
-        fontScale: CGFloat, fullscreen: Bool, compact: Bool, isFinal: Bool, includeIsolatedBridgeScript: Bool
+        fontScale: CGFloat, fullscreen: Bool, compact: Bool, isFinal: Bool, includeIsolatedBridgeScript: Bool, surface: String? = nil
     ) -> String? {
         let clampedScale = Float(min(1.35, max(0.85, fontScale.isFinite ? fontScale : 1.0)))
         let tokens = Dictionary(
             LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme, fontScale: fontScale),
             uniquingKeysWith: { _, new in new }
         )
-        return encodeJSONObject([
+        var options: [String: Any] = [
             "schemaVersion": schemaVersion, "mode": rustRenderModeString(mode),
             "theme": ["mode": colorScheme == .dark ? "dark" : "light", "fontScale": clampedScale, "tokens": tokens],
             "bridgeNonce": bridgeSecret, "fullscreen": fullscreen, "compact": compact, "isFinal": isFinal,
             "includeIsolatedBridgeScript": includeIsolatedBridgeScript,
-        ])
+        ]
+        // Without a surface the core keeps the limit of a visual in a chat.
+        if let surface { options["surface"] = surface }
+        return encodeJSONObject(options)
+    }
+
+    /// The surface with the limit of an artifact.
+    static let artifactSurface = "artifact-document"
+
+    static func artifactOptions(palette: GoatColorPalette, colorScheme: ColorScheme) -> String? {
+        encodeLiveHtmlOptions(
+            mode: .liveHtml, palette: palette, colorScheme: colorScheme, bridgeSecret: "", fontScale: 1, fullscreen: true, compact: false,
+            isFinal: true, includeIsolatedBridgeScript: false, surface: artifactSurface
+        )
+    }
+
+    /// The core's answer for an HTML artifact; nil in a build without the core.
+    static func artifactEnvelope(html: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> String? {
+        #if canImport(GoatClientCore)
+        guard let options = artifactOptions(palette: palette, colorScheme: colorScheme) else { return nil }
+        return GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: html, optionsJson: options)
+        #else
+        return nil
+        #endif
+    }
+
+    /// The refusal in a `too_large` answer, with its sizes in the error or beside it; nil for every other answer.
+    static func decodeSizeRefusal(_ json: String) -> RichRustSizeRefusal? {
+        guard let answer = try? JSONDecoder().decode(FfiSizeRefusal.self, from: Data(json.utf8)),
+              answer.schemaVersion == schemaVersion, !answer.ok,
+              answer.error?.code == "too_large" || answer.error?.exceededLimit == true || answer.exceededLimit == true else { return nil }
+        return RichRustSizeRefusal(
+            actualBytes: answer.error?.actualBytes ?? answer.actualBytes, maxBytes: answer.error?.maxBytes ?? answer.maxBytes)
     }
 
     static func decodeLiveHtmlDocumentEnvelope(_ json: String) -> RichRustLiveHtmlDocument? {

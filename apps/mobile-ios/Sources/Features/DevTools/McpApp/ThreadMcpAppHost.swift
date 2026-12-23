@@ -42,6 +42,8 @@ struct ThreadMcpAppHostOptions {
     var onRequestTeardown: @MainActor () -> Void
     var onSizeChanged: @MainActor (_ width: Double?, _ height: Double?) -> Void
     var teardownTimeout: Duration = .seconds(2)
+    /// Whether the message being received came from the person's own tap in the app. Read while `receive` runs.
+    var isUserActive: @MainActor () -> Bool = { true }
 }
 
 /// The MCP Apps host for one app document: a port of RN `makeMcpAppHost` (`client-runtime/src/mcpApps/host.ts:172-490`,

@@ -17,13 +17,13 @@ import { Button, Toggle } from "../../providers/ui.tsx";
 import {
   formatProactiveDateTime,
   normalizeProactiveSettings,
-  parseCsvTokens,
-  proactiveOutcomeLabelKey,
+  proactiveAuditLabelKey,
   runProactiveAction,
   PROACTIVE_SETTINGS_ANCHOR,
   updateProactiveSettings,
   type ProactiveSettingsChange,
 } from "../../bot-home/proactiveClient.ts";
+import { isListedChannel, ProactiveChannelList } from "./ProactiveChannelList.tsx";
 import { ProactiveStatusHeader } from "./ProactiveStatusHeader.tsx";
 import { BotCard, InlineError } from "./ui.tsx";
 
@@ -73,8 +73,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
 
   const [timezoneDraft, setTimezoneDraft] = useState("");
   const [cooldownDraft, setCooldownDraft] = useState("30");
-  const [slackChannelsDraft, setSlackChannelsDraft] = useState("");
-  const [discordChannelsDraft, setDiscordChannelsDraft] = useState("");
   const [discordTokenDraft, setDiscordTokenDraft] = useState("");
   const [tokenBusy, setTokenBusy] = useState(false);
   const [tokenMessage, setTokenMessage] = useState<string | null>(null);
@@ -97,8 +95,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       setQuietHours(next.notifications?.quietHours);
       setTimezoneDraft(normalized.timezone ?? "");
       setCooldownDraft(String(normalized.nudgeCooldownMinutes));
-      setSlackChannelsDraft(normalized.sources.slackChannelIds.join(", "));
-      setDiscordChannelsDraft(normalized.sources.discordChannelIds.join(", "));
     });
     return stop;
   }, [client]);
@@ -148,8 +144,9 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
     settings.pausedUntilMs !== undefined && settings.pausedUntilMs > nowMs;
   const isPaused = settings.paused || isPausedUntil;
 
-  const commitSettings = async (change: ProactiveSettingsChange) => {
-    if (locked) return;
+  /** Whether the change was saved. */
+  const commitSettings = async (change: ProactiveSettingsChange): Promise<boolean> => {
+    if (locked) return false;
     setSaving(true);
     setError(null);
     const previous = settings;
@@ -160,6 +157,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       setSettings(previous);
       setError(res.errorMessage ?? tr("botHome.proactive.saveFailed"));
     }
+    return res.ok;
   };
 
   const levelLabel = (level: ProactiveLevel): string => {
@@ -228,16 +226,6 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
 
   const handleResume = () => {
     void commitSettings(({ pausedUntilMs: _old, ...rest }) => ({ ...rest, paused: false }));
-  };
-
-  const handleSaveSlackChannels = () => {
-    const idsList = parseCsvTokens(slackChannelsDraft);
-    void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, slackChannelIds: idsList } }));
-  };
-
-  const handleSaveDiscordChannels = () => {
-    const idsList = parseCsvTokens(discordChannelsDraft);
-    void commitSettings((latest) => ({ ...latest, sources: { ...latest.sources, discordChannelIds: idsList } }));
   };
 
   const handleDiscordTokenAction = async (token: string | undefined) => {
@@ -353,7 +341,8 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
 
   const mutedEntries: Array<{ readonly kind: ProactiveSourceKind; readonly id: string }> = [
     ...settings.mutedRepos.map((id) => ({ kind: "github" as const, id })),
-    ...settings.mutedChannels.map((id) => ({
+    // A listed channel is unmuted on its own row.
+    ...settings.mutedChannels.filter((id) => !isListedChannel(settings.sources, id)).map((id) => ({
       kind: (id.startsWith("discord:") ? "discord" : "slack") as ProactiveSourceKind,
       id,
     })),
@@ -681,21 +670,13 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               }
             />
           </div>
-          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <input
-              type="text"
-              aria-label={tr("settings.bot.proactive.slackChannelsLabel")}
-              data-proactive-slack-channels=""
-              value={slackChannelsDraft}
-              placeholder={tr("settings.bot.proactive.slackChannelsPlaceholder")}
-              disabled={disabled}
-              onChange={(e) => setSlackChannelsDraft(e.currentTarget.value)}
-              style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
-            />
-            <Button disabled={disabled} onClick={handleSaveSlackChannels}>
-              {tr("settings.bot.save")}
-            </Button>
-          </div>
+          <ProactiveChannelList
+            source="slack"
+            settings={settings}
+            disabled={disabled}
+            inputStyle={inputStyle}
+            onChange={commitSettings}
+          />
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -712,21 +693,13 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
               }
             />
           </div>
-          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <input
-              type="text"
-              aria-label={tr("settings.bot.proactive.discordChannelsLabel")}
-              data-proactive-discord-channels=""
-              value={discordChannelsDraft}
-              placeholder={tr("settings.bot.proactive.discordChannelsPlaceholder")}
-              disabled={disabled}
-              onChange={(e) => setDiscordChannelsDraft(e.currentTarget.value)}
-              style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
-            />
-            <Button disabled={disabled} onClick={handleSaveDiscordChannels}>
-              {tr("settings.bot.save")}
-            </Button>
-          </div>
+          <ProactiveChannelList
+            source="discord"
+            settings={settings}
+            disabled={disabled}
+            inputStyle={inputStyle}
+            onChange={commitSettings}
+          />
 
           <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 4 }}>
             <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
@@ -905,7 +878,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                   <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
                     <span style={{ color: "var(--fg-primary)", fontSize: 12, fontWeight: 500 }}>
                       {tr("settings.bot.proactive.auditHeadline", {
-                        outcome: tr(proactiveOutcomeLabelKey(entry.outcome)),
+                        outcome: tr(proactiveAuditLabelKey(entry)),
                         tokens: entry.tokenCostEst,
                       })}
                     </span>

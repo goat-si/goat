@@ -206,7 +206,8 @@ extension GoatBotFullViewModel {
         guard let row = rows.first(where: { $0.id == rowID }),
               !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if row.delivery == .queued {
-            return row.id.hasPrefix("local-") ? (sentAttachmentsByKey[rowID] ?? []).isEmpty : chatCanSend
+            // A message with files alone has no words to change; its text only names the files.
+            return row.id.hasPrefix("local-") ? (sentAttachmentsByKey[rowID] ?? []).isEmpty : chatCanSend && row.showsText
         }
         return canEdit(rowID: rowID)
     }
@@ -228,6 +229,7 @@ extension GoatBotFullViewModel {
             try await service.cancelQueued(botID: serviceBotID, chatID: chatID, inputID: rowID)
             guard captured == generation else { return }
             replaceRows(rows.filter { $0.id != rowID })
+            if queuedEdit?.rowID == rowID { cancelQueuedEdit() }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
@@ -235,7 +237,8 @@ extension GoatBotFullViewModel {
     }
 
     /// Edits a failed/waiting or queued user message back into the composer without clobbering an
-    /// unsent draft (`P1-5`). For server-queued inputs, cancels on the host first (single-flight per `rowID`).
+    /// unsent draft (`P1-5`). A message the host has queued stays there, with its files,
+    /// until the change is sent.
     public func editMessageAction(rowID: String) async {
         guard let row = rows.first(where: { $0.id == rowID }), canEditMessageAction(rowID: rowID) else { return }
         if hasDraft {
@@ -265,22 +268,7 @@ extension GoatBotFullViewModel {
             return
         }
         if row.delivery == .queued && !rowID.hasPrefix("local-") {
-            guard chatCanSend, let bot, let chatID else { return }
-            guard modelSwitchState.queuedActionsInFlight.insert(rowID).inserted else { return }
-            defer { modelSwitchState.queuedActionsInFlight.remove(rowID) }
-            let captured = generation
-            let originalText = row.draftText
-            let serviceBotID = canonicalServiceBotID(for: bot)
-            do {
-                try await service.cancelQueued(botID: serviceBotID, chatID: chatID, inputID: rowID)
-                guard captured == generation else { return }
-                replaceRows(rows.filter { $0.id != rowID })
-                composerText = originalText
-                requestComposerFocusForCustomAnswer()
-            } catch {
-                guard captured == generation, !(error is CancellationError) else { return }
-                banner = Self.message(for: error)
-            }
+            beginQueuedEdit(row)
             return
         }
         editTriggerAware(rowID: rowID)

@@ -77,6 +77,9 @@ public protocol GoatArtifactsClientProtocol: Sendable {
     func restoreArtifact(machineID: String, artifactID: String, version: Int, expectedVersion: Int) async throws -> ArtifactWrite
     func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?) async throws -> ArtifactWrite
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite
+    /// The same writes with a key for the request: the host answers a repeated key again and never writes twice.
+    func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite
+    func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String?, kind: String?) async throws -> ArtifactWrite
     func subscribeArtifactChanges(machineID: String) -> AsyncStream<ArtifactChangeEvent>
     func artifactCacheEpoch(machineID: String) -> UInt64
@@ -99,6 +102,12 @@ public extension GoatArtifactsClientProtocol {
     }
     func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String) async throws -> ArtifactWrite {
         throw ArtifactsClientError.unavailable
+    }
+    func createArtifact(machineID: String, title: String, kind: String, text: String, projectID: String?, threadID: String?, requestKey: String) async throws -> ArtifactWrite {
+        try await createArtifact(machineID: machineID, title: title, kind: kind, text: text, projectID: projectID, threadID: threadID)
+    }
+    func updateArtifact(machineID: String, artifactID: String, expectedVersion: Int, text: String, requestKey: String) async throws -> ArtifactWrite {
+        try await updateArtifact(machineID: machineID, artifactID: artifactID, expectedVersion: expectedVersion, text: text)
     }
     func promoteArtifact(machineID: String, threadID: String, path: String, title: String? = nil, kind: String? = nil) async throws -> ArtifactWrite {
         throw ArtifactsClientError.unavailable

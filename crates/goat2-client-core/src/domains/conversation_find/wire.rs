@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/appState/historySearch.ts
 //! Closed-schema wire builders (`find_in_thread`, `search_threads` / `history_search`),
 //! remote thread ID decoding, response parsers & `isOwnedAgent`/`waiting` filter projection.
 

@@ -361,7 +361,9 @@ extension GoatBotPageProjection {
         _ obj: [String: Any], isCheckpoint: Bool, canOperate: Bool, card: [String: Any]? = nil
     ) -> GoatBotApproval? {
         let kind = ((obj["kind"] as? String) ?? "").lowercased()
-        if isCheckpoint { guard !["question", "decision", "usage_limit"].contains(kind) else { return nil } }
+        if isCheckpoint {
+            guard !["question", "decision", "usage_limit"].contains(kind), !GoatBotPersonRequest.isPersonKind(kind) else { return nil }
+        }
         else { guard kind == "approval" || kind == "signin" else { return nil } }
         guard let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return nil }
         let itemObj = obj["item"] as? [String: Any], approvalObj = obj["approval"] as? [String: Any]
@@ -378,9 +380,13 @@ extension GoatBotPageProjection {
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
         let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
+        // Access to one app is the only request without choices of its own that may last for the conversation. A code
+        // cell's request stays a single call (dock/requests.ts:449-470).
+        let grantedApp = obj["codeCellApproval"] is [String: Any] ? nil : nonEmpty((obj["computerUseApp"] as? [String: Any])?["app"])
         return GoatBotApproval(
-            requestID: reqID, threadTitle: title, requestKind: requestKind, detail: detail, reason: reason,
-            options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate, mayOfferSession: false
+            requestID: reqID, threadTitle: title, requestKind: requestKind, appName: grantedApp.map { "Computer use: \($0)" },
+            detail: detail, reason: reason, options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate,
+            mayOfferSession: grantedApp != nil, isAppGrant: grantedApp != nil
         )
     }
 

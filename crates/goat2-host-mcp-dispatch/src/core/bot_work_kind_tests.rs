@@ -63,7 +63,11 @@ pub(crate) fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller
 /// Waits for a real launched thread's actor to bind its active run in runtime state,
 /// avoiding clobbering `host.runtime_table()` with a synthetic `run_id` that races with
 /// `actor::sync_runtime`.
-async fn wait_for_active_caller(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
+pub(crate) async fn wait_for_active_caller(
+    host: &Host,
+    thread: &ThreadId,
+    kind: ThreadKind,
+) -> Caller {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(rt) = host.runtime_of(thread)
@@ -102,7 +106,7 @@ async fn running_bot_caller(host: &Host, key: &str) -> Caller {
 }
 
 /// A person's follow-up `text` to `thread`, under client request id `key`.
-async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str) {
+pub(crate) async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str) {
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,

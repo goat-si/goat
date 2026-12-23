@@ -71,6 +71,8 @@ import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.Beta18NoReplySuppression
 import si.goat.mobile.core.rpc.TurnThreadCreatedTarget
+import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.SentSecretChips
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
@@ -132,8 +134,9 @@ internal fun ThreadUserMessageRow(
     val colors = GoatTheme.colors
     val haptic = LocalHapticFeedback.current
     val splitInstructions = remember(item.body) { StandingInstructionsParser.split(item.body) }
-    val displayBody = remember(splitInstructions) { ComposerContextDisplay.forDisplay(splitInstructions.text) }
-    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { item.body }) }
+    val secrets = remember(splitInstructions) { ComposerSecretReferences.strip(ComposerContextDisplay.forDisplay(splitInstructions.text)) }
+    val displayBody = secrets.text
+    val copyText = remember(displayBody, item.body) { ComposerContextDisplay.forCopy(displayBody.ifBlank { ComposerSecretReferences.readable(item.body) }) }
     val promptLink = remember(copyText) { ThreadPromptLink.linkForMessage(copyText) }
     var showPromptLinkMenu by remember(item.id) { mutableStateOf(false) }
     val actionsLabel = stringResource(R.string.b23t_message_actions)
@@ -184,6 +187,7 @@ internal fun ThreadUserMessageRow(
                         )
                     }
                 }
+                SentSecretChips(secrets.names)
                 if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
             }
         }

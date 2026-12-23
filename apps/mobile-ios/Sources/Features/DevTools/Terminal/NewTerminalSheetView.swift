@@ -86,7 +86,7 @@ public struct NewTerminalSheetView: View {
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        Text("New terminal")
+                        Text(TerminalL10n.string(.newTitle))
                             .font(.headline)
                             .foregroundStyle(palette.foreground.color)
                             .accessibilityAddTraits(.isHeader)
@@ -97,7 +97,7 @@ public struct NewTerminalSheetView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(palette.icon.color)
                         }
-                        .accessibilityLabel("Close")
+                        .accessibilityLabel(GoatL10n.string(.actionClose))
                     }
                 }
         }
@@ -136,14 +136,14 @@ public struct NewTerminalSheetView: View {
             Group {
                 switch viewModel.loadState {
                 case .idle, .loading:
-                    GoatLoadingSkeletonView(label: "Loading machines…")
+                    GoatLoadingSkeletonView(label: TerminalL10n.string(.loadingMachines))
 
                 case .unattached:
                     NewTerminalUnattachedView()
 
                 case .failed(let message):
                     GoatErrorStateView(
-                        title: "Couldn't load machines",
+                        title: TerminalL10n.string(.machinesFailed),
                         message: message,
                         onRetry: {
                             Task {
@@ -190,7 +190,7 @@ public struct NewTerminalSheetView: View {
                     }
 
                     if viewModel.isSearchVisible {
-                        GoatSearchField("Search machines", text: $bindable.query)
+                        GoatSearchField(TerminalL10n.string(.searchMachines), text: $bindable.query)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
@@ -198,7 +198,7 @@ public struct NewTerminalSheetView: View {
                     }
 
                     if !viewModel.recentMachines.isEmpty {
-                        sectionLabel("Recent")
+                        sectionLabel(TerminalL10n.string(.recent))
                         ForEach(viewModel.recentMachines) { row in
                             NewTerminalMachineRow(row: row) {
                                 viewModel.pickMachine(id: row.id, label: row.label)
@@ -224,7 +224,7 @@ public struct NewTerminalSheetView: View {
                     }
 
                     if viewModel.isSelectedMachineOnline, let machineLabel = viewModel.selectedMachineLabel {
-                        sectionLabel("Folder on \(machineLabel)")
+                        sectionLabel(TerminalL10n.format(.folderOn, machineLabel))
 
                         NewTerminalFolderChipsLayout(spacing: 8) {
                             ForEach(viewModel.folderChips) { chip in
