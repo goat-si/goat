@@ -150,7 +150,7 @@ internal class LiveGoatCoreClientRuntime(
 
     val frames = LiveGoatCoreClientFrames(
         workspaceFlow = workspaceFlow, threadFlows = threadFlows, streamingDeltaFlows = streamingDeltaFlows,
-        latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected,
+        latestSeqByThread = latestSeqByThread, defaultThreadSnapshot = ::defaultThreadSnapshot, isConnected = ::isConnected, isDirectlyConnected = ::isDirectlyConnected,
         onPhoneHelloConnected = ::handlePhoneHelloConnected,
         onFleetUpdated = { rebuildHostList(); remoteThreads.onFleetUpdated() },
         onThreadReset = { outboxSync.startOver(it) }, pairedHostsProvider = allHostsProvider,

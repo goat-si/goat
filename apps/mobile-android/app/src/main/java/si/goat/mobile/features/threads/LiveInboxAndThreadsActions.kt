@@ -242,12 +242,15 @@ internal class LiveInboxAndThreadsActions(
         val listing = inbox.find(wanted)
         val itemId = listing?.row?.itemId
         val loadedId = listing?.let(cards::card)?.loadedRequestId
+        // Neither the caller nor the list names a request and none is on screen, so nobody saw what this would answer.
+        if (listing != null && wanted.requestId == null && listing.row.requestId.isNullOrBlank() && loadedId == null) return refusal(InboxRefusal.NEEDS_LOADING)
         val found = inbox.answerTarget(wanted, loadedId)
         if (found == InboxRoute.Refused(InboxRefusal.NEEDS_LOADING) && itemId != null && loadedId == null) {
             return cards.withLoaded(itemId) { loaded -> dispatch(inbox.answerTarget(wanted, loaded), itemId, action, assumed, content, send) }
         }
         // A notification can name a request before the list of its computer is here. It names all of it, and the computer checks.
-        val isEarly = found == InboxRoute.Refused(InboxRefusal.NOT_FOUND) && !inbox.isCurrent(ref.environmentId) && ref.threadId.isNotBlank() && ref.requestId.isNotBlank()
+        val isWhole = ref.environmentId.isNotBlank() && ref.threadId.isNotBlank() && ref.requestId.isNotBlank()
+        val isEarly = isWhole && found == InboxRoute.Refused(InboxRefusal.NOT_FOUND) && !inbox.isCurrent(ref.environmentId)
         return dispatch(if (isEarly) InboxRoute.To(ref.environmentId, null, ref.threadId, ref.requestId) else found, itemId, action, assumed, content, send)
     }
 

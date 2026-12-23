@@ -61,6 +61,8 @@ internal class LiveGoatCoreClientFrames(
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val defaultThreadSnapshot: (String) -> ThreadDetailSnapshot,
     private val isConnected: (String) -> Boolean,
+    /** Without the computers that only a hub reaches. The client passes its own. */
+    isDirectlyConnected: (String) -> Boolean = isConnected,
     private val onPhoneHelloConnected: (String, String) -> Unit = { _, _ -> },
     private val onFleetUpdated: () -> Unit = {},
     private val onThreadReset: (String) -> Unit = {},
@@ -151,7 +153,7 @@ internal class LiveGoatCoreClientFrames(
     private val hostArtifactsEnabledByEnv = ConcurrentHashMap<String, Boolean>()
     private val terminalResumeByKey = ConcurrentHashMap<String, JSONObject>()
 
-    val inbox = LiveInboxLists(workspaceFlow, isConnected, ::localNodeIdToEnvironmentIdSnapshot, clockMs)
+    val inbox = LiveInboxLists(workspaceFlow, isDirectlyConnected, ::localNodeIdToEnvironmentIdSnapshot, clockMs)
     private val threadRequestTargets = ConcurrentHashMap<String, Pair<String, String>>()
     private val askQuestionIds = ConcurrentHashMap<String, String>()
 

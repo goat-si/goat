@@ -105,8 +105,9 @@ internal class LiveInboxCards(private val runtime: LiveGoatCoreClientRuntime) {
         val watch = Watch()
         synchronized(lock) {
             val card = _cards.value[itemId] ?: return
-            // A card that was read before and closed is followed again.
-            if (!apply(itemId, InboxEvent.Load) && (itemId in watches || card.request == null)) return
+            // A card that was read before, or closed while it was loading, is followed again.
+            val resumes = itemId !in watches && (card.request != null || card.track.phase == InboxPhase.LOADING)
+            if (!apply(itemId, InboxEvent.Load) && !resumes) return
             watches.put(itemId, watch)?.job?.cancel()
         }
         watch.job = runtime.scope.launch { follow(itemId, watch, again) }
