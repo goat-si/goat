@@ -1,4 +1,4 @@
-// Parity-Pair: packages/goat2-client/src/inboxRequests.ts
+// Parity-Pair: packages/goat2-client/src/testing/inboxRequestState.ts
 //! One request on screen, from its summary to its answer.
 //!
 //! The rules it keeps:
@@ -46,6 +46,8 @@ pub struct InboxRequestState {
     /// The request the list names. None for a summary that does not name one.
     pub listed_request_id: Option<String>,
     pub is_listed: bool,
+    /// The [super::InboxRow::readiness] of the newest list.
+    pub listed_readiness: InboxReadiness,
     /// The [super::InboxRow::revision] of the newest list.
     pub listed_revision: String,
     /// The revision that the request on screen belongs to.
@@ -155,6 +157,7 @@ fn listed(
     let was_listed = std::mem::replace(&mut state.is_listed, true);
     state.listed_request_id = request_id.cloned();
     state.listed_revision = revision.to_owned();
+    state.listed_readiness = readiness;
     // The answer on its way belongs to the request it names, whatever the list says meanwhile.
     if state.phase == P::Submitting {
         return true;
@@ -302,6 +305,13 @@ fn apply(state: &mut InboxRequestState, event: &InboxRequestEvent) -> bool {
                 state.answered_request_ids.drain(..extra);
             }
             state.phase = P::Resolved;
+            // The list moved on while the answer was on its way.
+            if is_gone(state)
+                && let Some(next) = state.listed_request_id.clone()
+            {
+                let revision = state.listed_revision.clone();
+                return listed(state, Some(&next), state.listed_readiness, &revision);
+            }
             let is_next = state.is_listed
                 && state.listed_request_id.is_none()
                 && state.revision != state.listed_revision;

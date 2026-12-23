@@ -1,4 +1,4 @@
-// Parity-Pair: packages/goat2-client/src/inboxFleet.ts
+// Parity-Pair: packages/goat2-client/src/testing/inboxFleet.ts
 //! The Inbox lists of every paired computer, kept apart, and the one list a person sees.
 
 use std::cmp::Ordering;
@@ -17,12 +17,13 @@ use crate::indexes::decode_remote_machine_thread_id;
 pub const MAX_INBOX_LIST_JSON_BYTES: usize = 32 * 1024 * 1024;
 
 /// How far a listed request is from being answered, before anything of its thread was read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxReadiness {
     /// The list holds the whole request.
     Ready,
     /// The list holds a summary or a shortened copy. The request itself is in its thread.
+    #[default]
     NeedsLoading,
     /// Only the app of the computer that asks takes this answer.
     OwnerOnly,
@@ -192,6 +193,19 @@ impl View<'_> {
             .then_with(|| self.environment_id.cmp(other.environment_id))
             .then_with(|| self.record.item_id.cmp(&other.record.item_id))
     }
+}
+
+/// False when an item id names another thread. A host writes `pending:<thread>:<request>` and `decision:<thread>:<request>`.
+fn fits_item(item_id: &str, thread_id: &str) -> bool {
+    ["pending:", "decision:"]
+        .iter()
+        .find_map(|prefix| item_id.strip_prefix(prefix))
+        .and_then(|rest| {
+            rest.strip_prefix(thread_id)
+                .map(|rest| rest.starts_with(':'))
+                .or(Some(false))
+        })
+        .unwrap_or(true)
 }
 
 /// A summary that another record already covers. The computer that asks speaks for its own threads, and of two hubs the one
@@ -436,7 +450,9 @@ impl InboxFleet {
 
         let mut found = match (request, item) {
             (Some(request), _) => {
-                let named = by_request(request);
+                let mut named = by_request(request);
+                named
+                    .retain(|view| item.is_none_or(|item| fits_item(item, &view.record.thread_id)));
                 // The item of a summary without a request id: its thread named the request.
                 if named.is_empty() {
                     by_item(true)

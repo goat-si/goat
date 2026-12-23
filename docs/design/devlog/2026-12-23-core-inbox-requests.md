@@ -48,6 +48,9 @@ Baseline `ca14ee31d9258f6f96d235be2ecc35e719cbda02` (`origin/goat2`, 2026-12-23)
   handoff that was taken over, a queued answer that was refused later). All nine are fixed, each with a shared vector or a
   test.
 - The `cxc` command is not installed on this machine, so the phases ran by hand and this entry is their record.
+- Review round 2 (independent, read-only, whole diff at `b864f4b77c`) returned PASS with no P0 or P1. Its two P2 and three P3
+  findings were fixed afterwards with vectors or tests. No reviewer has read those last changes, because two rounds are the
+  limit.
 
 ## Active Branches/SHAs
 

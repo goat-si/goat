@@ -12,8 +12,8 @@
 //! - [state] follows one request from its summary to its answer.
 //!
 //! Pure and synchronous. Secret values never enter this module: it names the kind of answer, and the app sends the value.
-//! TypeScript twins: `packages/goat2-client/src/inboxFleet.ts` and `inboxRequests.ts`, held together by
-//! `tests/fixtures/inbox-requests.json`.
+//! TypeScript twins: `packages/goat2-client/src/inboxRequests.ts`, and `inboxFleet.ts` and `inboxRequestState.ts` in
+//! `packages/goat2-client/src/testing/`, held together by `tests/fixtures/inbox-requests.json`.
 
 pub mod actions;
 pub mod fleet;

@@ -249,6 +249,12 @@ export function inboxFleetRows(fleet: InboxFleet): readonly InboxRow[] {
     .sort((a, b) => compare(b.createdAt, a.createdAt) || compare(a.itemId, b.itemId) || compare(a.key, b.key));
 }
 
+/** False when an item id names another thread. A host writes `pending:<thread>:<request>` and `decision:<thread>:<request>`. */
+function fitsItem(itemId: string, threadId: string): boolean {
+  const prefix = ["pending:", "decision:"].find((start) => itemId.startsWith(start));
+  return prefix === undefined || itemId.startsWith(prefix + threadId + ":");
+}
+
 function findIn(fleet: InboxFleet, all: readonly View[], wanted: InboxRequestRef): InboxRow | InboxAnswerRefusal {
   const remote = wanted.threadId ? decodeRemoteMachineThreadId(wanted.threadId) : null;
   const thread = remote?.threadId ?? wanted.threadId ?? "";
@@ -259,7 +265,7 @@ function findIn(fleet: InboxFleet, all: readonly View[], wanted: InboxRequestRef
 
   let found: readonly View[] = [];
   if (wanted.requestId) {
-    found = byRequest(wanted.requestId);
+    found = byRequest(wanted.requestId).filter((view) => fitsItem(wanted.itemId ?? "", view.record.threadId));
     // The item of a summary without a request id: its thread named the request.
     if (found.length === 0) found = byItem.filter((view) => view.record.requestId === null);
   } else if (wanted.itemId) {

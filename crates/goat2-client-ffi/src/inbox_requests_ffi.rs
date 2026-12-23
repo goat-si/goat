@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use goat2_client_core::inbox_requests as core;
 use serde_json::Value;
 
-/// Most lines one [inbox_open_requests] call may hold.
+/// Most bytes of lines one [inbox_open_requests] call may hold.
 const MAX_LINES_JSON_BYTES: usize = core::fleet::MAX_INBOX_LIST_JSON_BYTES;
 
 /// `From` both ways between an exported enum and the core's, for enums without data.
@@ -596,6 +596,7 @@ pub struct FfiInboxRequestState {
     pub request_id: Option<String>,
     pub listed_request_id: Option<String>,
     pub is_listed: bool,
+    pub listed_readiness: FfiInboxReadiness,
     pub listed_revision: String,
     /// The revision that the request on screen belongs to.
     pub revision: String,
@@ -612,6 +613,7 @@ impl From<core::InboxRequestState> for FfiInboxRequestState {
             request_id: state.request_id,
             listed_request_id: state.listed_request_id,
             is_listed: state.is_listed,
+            listed_readiness: state.listed_readiness.into(),
             listed_revision: state.listed_revision,
             revision: state.revision,
             answered_request_ids: state.answered_request_ids,
@@ -627,6 +629,7 @@ impl From<FfiInboxRequestState> for core::InboxRequestState {
             request_id: state.request_id,
             listed_request_id: state.listed_request_id,
             is_listed: state.is_listed,
+            listed_readiness: state.listed_readiness.into(),
             listed_revision: state.listed_revision,
             revision: state.revision,
             answered_request_ids: state.answered_request_ids,

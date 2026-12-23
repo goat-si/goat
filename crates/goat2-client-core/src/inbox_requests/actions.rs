@@ -1,4 +1,4 @@
-// Parity-Pair: packages/goat2-client/src/inboxRequests.ts
+// Parity-Pair: packages/goat2-client/src/testing/inboxRequestState.ts
 //! Which answers a request takes, and the host command that carries each one. The host refuses every other outcome
 //! (`crates/goat2-host-core/src/core/actor/resolve.rs`).
 

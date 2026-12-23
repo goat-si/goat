@@ -1,8 +1,6 @@
 // Parity-Pair: packages/goat2-client/src/inboxRequests.ts
 //! The open requests of a thread, and the one a listed summary stands for.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -109,6 +107,13 @@ pub struct InboxThreadRequest {
     pub item: Option<Value>,
 }
 
+/// An `item.completed` line. An engine that was started again can use an item id of an earlier run.
+struct LoggedItem<'a> {
+    run: &'a str,
+    id: &'a str,
+    item: &'a Value,
+}
+
 /// What the host takes for the approval of one script call.
 const ONE_CALL: [&str; 3] = ["accept", "decline", "cancel"];
 
@@ -129,14 +134,20 @@ fn array<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> &'a [Value] {
         .unwrap_or_default()
 }
 
-fn read(opened: &Value, items: &BTreeMap<String, &Value>) -> Option<InboxThreadRequest> {
+fn read(opened: &Value, items: &[LoggedItem<'_>]) -> Option<InboxThreadRequest> {
     let line = opened.as_object()?;
     let request_id = text(line, "requestId");
     let kind = InboxRequestKind::from_wire(&text(line, "kind"))?;
     let item_value = line
         .get("item")
         .filter(|item| item.is_object())
-        .or_else(|| items.get(&text(line, "itemId")).copied());
+        .or_else(|| {
+            let (run, id) = (text(line, "runId"), text(line, "itemId"));
+            items
+                .iter()
+                .rfind(|item| item.id == id && (run.is_empty() || item.run == run))
+                .map(|item| item.item)
+        });
     let item = item_value.and_then(Value::as_object);
     let object = |key: &str| {
         line.get(key).and_then(Value::as_object).or_else(|| {
@@ -255,7 +266,7 @@ pub fn open_requests(lines: &[Value]) -> Vec<InboxThreadRequest> {
     let mut ordered: Vec<&Value> = lines.iter().collect();
     ordered.sort_by_key(|line| line.get("seq").and_then(Value::as_u64).unwrap_or(u64::MAX));
     let mut open: Vec<(String, &Value)> = Vec::new();
-    let mut items: BTreeMap<String, &Value> = BTreeMap::new();
+    let mut items: Vec<LoggedItem<'_>> = Vec::new();
     let id_of = |value: &Value| value.as_object().map(|object| text(object, "requestId"));
     for line in ordered {
         match line.get("type").and_then(Value::as_str).unwrap_or_default() {
@@ -286,7 +297,11 @@ pub fn open_requests(lines: &[Value]) -> Vec<InboxThreadRequest> {
                 if let Some(item) = line.get("item")
                     && let Some(id) = item.get("id").and_then(Value::as_str)
                 {
-                    items.insert(id.to_owned(), item);
+                    let run = line
+                        .get("runId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    items.push(LoggedItem { run, id, item });
                 }
             }
             _ => {}

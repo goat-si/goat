@@ -161,7 +161,8 @@ fn an_open_request_is_ready_once_its_content_is_there() {
             .extend(extra.as_object().unwrap().clone());
         line
     };
-    let item = |item: Value| json!({"seq": 2, "type": "item.completed", "item": item});
+    let item =
+        |item: Value| json!({"seq": 2, "type": "item.completed", "runId": "run-1", "item": item});
     let approval = line(json!({"kind": "approval", "itemId": "i"}));
     assert_eq!(
         read(std::slice::from_ref(&approval)).readiness,
@@ -225,6 +226,17 @@ fn an_open_request_is_ready_once_its_content_is_there() {
         json!({"kind": "secret", "secret": {"kind": "login", "label": "Shop"}}),
     )]);
     assert_eq!(secret.facts.secret_kind.as_deref(), Some("login"));
+}
+
+/// An engine that was started again can use the same item id for another question.
+#[test]
+fn a_request_takes_the_item_of_its_own_run() {
+    let item = |run: &str, question: &str| json!({"type": "item.completed", "runId": run, "item": {"id": "i", "questions": [{"id": "q", "question": question}]}});
+    let asked = json!({"type": "request.opened", "requestId": "r", "runId": "run-1", "itemId": "i", "kind": "question", "summary": ""});
+    let lines = [item("run-1", "First?"), asked, item("run-2", "Second?")];
+    assert_eq!(open_requests(&lines)[0].open.texts, ["First?"]);
+    let elsewhere = open_requests(&lines[1..]).remove(0);
+    assert_eq!(elsewhere.readiness, InboxReadiness::NeedsLoading);
 }
 
 #[test]

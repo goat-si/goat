@@ -136,7 +136,8 @@ export interface InboxRequestState {
   /** The request the list names. Null for a summary that does not name one. */
   readonly listedRequestId: string | null;
   readonly isListed: boolean;
-  /** The row's revision in the newest list. */
+  /** The row's readiness and revision in the newest list. */
+  readonly listedReadiness: InboxReadiness;
   readonly listedRevision: string;
   /** The revision that the request on screen belongs to. */
   readonly revision: string;
@@ -176,6 +177,7 @@ export const INITIAL_INBOX_REQUEST_STATE: InboxRequestState = {
   requestId: null,
   listedRequestId: null,
   isListed: false,
+  listedReadiness: "needsLoading",
   listedRevision: "",
   revision: "",
   answeredRequestIds: [],
@@ -216,7 +218,7 @@ const movedOn = (state: InboxRequestState): InboxRequestState => ({
 const isOver = (phase: InboxRequestPhase): boolean => phase === "resolved" || phase === "stale" || phase === "ownerOnly" || phase === "unsupported";
 
 function listed(state: InboxRequestState, requestId: string | null, readiness: InboxReadiness, revision: string): InboxRequestState {
-  let next = { ...state, isListed: true, listedRequestId: requestId, listedRevision: revision };
+  let next = { ...state, isListed: true, listedRequestId: requestId, listedReadiness: readiness, listedRevision: revision };
   // The answer on its way belongs to the request it names, whatever the list says meanwhile.
   if (state.phase === "submitting") return next;
   if (requestId !== null && state.requestId !== requestId) {
@@ -288,6 +290,8 @@ function next(state: InboxRequestState, event: InboxRequestEvent): InboxRequestS
         isUnconfirmed: false,
         answeredRequestIds: state.requestId === null ? state.answeredRequestIds : [...state.answeredRequestIds, state.requestId].slice(-MAX_ANSWERED),
       };
+      // The list moved on while the answer was on its way.
+      if (isGone(state) && state.listedRequestId !== null) return listed(after, state.listedRequestId, state.listedReadiness, state.listedRevision);
       return state.isListed && state.listedRequestId === null && state.revision !== state.listedRevision ? movedOn(after) : after;
     }
     case "reopened": {
