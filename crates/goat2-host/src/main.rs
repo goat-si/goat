@@ -248,6 +248,10 @@ fn main() {
         )
         .init();
     }
+    // From the start, not only once a vault key is loaded. Debug builds can be inspected until then.
+    if !cfg!(debug_assertions) {
+        goat2_host::secrets::harden_process();
+    }
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     // Memory runs Bekko embeddings in `goat2-host --memory-embed-worker`, started on demand and
     // stopped when idle, so ONNX Runtime memory never stays in this process.

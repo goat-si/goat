@@ -139,6 +139,12 @@ impl TerminalService {
         options: OpenOptions,
     ) -> Result<TerminalInfo, TerminalError> {
         brain_holds()?;
+        let mut env = options.env;
+        if cfg!(unix) && std::env::var_os("HC_SOCKET").is_none_or(|set| set.is_empty()) {
+            // The core got it from this host (see [super::hc_process]) and hands it to every shell. There it would
+            // win over the HC_SESSION and folders of an `hc` or a development host. Empty counts as not set.
+            env.entry("HC_SOCKET".into()).or_default();
+        }
         let record = client
             .call(
                 "terminal.run",
@@ -146,7 +152,7 @@ impl TerminalService {
                     "argv": options.argv,
                     "cwd": goat2_engine_api::verbatim::plain_path(std::path::Path::new(cwd)),
                     "labels": options.labels,
-                    "env": options.env,
+                    "env": env,
                     "size": {"cols": cols, "rows": rows},
                     "no_parent": true,
                 }),

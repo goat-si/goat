@@ -1,7 +1,7 @@
 // HostClient layer 3: thread views and history pages, VCS reads, terminal opens, remote capability getters, agent cursors and browser tab owners.
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
-import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad, releaseOlderLines } from "../hostStore.ts";
+import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad, releaseOlderLines, type HostState } from "../hostStore.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
@@ -47,21 +47,51 @@ export abstract class HostClientThreads extends HostClientCommands {
       this.closedThreads = closed;
       const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
       // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
-      let state = dropToolOutput(this.snapshot.state, threadId);
-      for (const id of evicted) {
-        this.discardStreamDrafts(id);
-        delete threads[id];
-        state = dropToolOutput(state, id);
-      }
-      this.setState({ ...state, threads });
+      this.setState(this.withoutThreads({ ...dropToolOutput(this.snapshot.state, threadId), threads }, evicted));
     };
   }
 
-  /** The reader left the thread at its live end: older lines it had loaded are dropped again (hostStore.ts). */
-  releaseOlderLines(threadId: string): void {
+  /**
+   * Drops the lines of the oldest closed threads until `keep` of them are left, for a page that gives memory back. A thread a
+   * view shows stays, and so does one with history a reader loaded: its reader's place goes with releaseOlderLines first.
+   * While the host is away nothing goes: it could not send the lines again.
+   */
+  evictClosedThreads(keep: number): void {
+    const cut = this.closedThreads.length - Math.max(0, keep);
+    if (this.snapshot.connection !== "open" || cut <= 0) return;
+    const { threads } = this.snapshot.state;
+    const evicted = this.closedThreads.slice(0, cut).filter((id) => !this.watched.has(id) && !threads[id]?.loadedOlder);
+    if (evicted.length === 0) return;
+    this.closedThreads = this.closedThreads.filter((id) => !evicted.includes(id));
+    this.setState(this.withoutThreads(this.snapshot.state, evicted));
+  }
+
+  private withoutThreads(from: HostState, ids: readonly string[]): HostState {
+    if (ids.length === 0) return from;
+    let state = from;
+    const threads = { ...from.threads };
+    for (const id of ids) {
+      this.discardStreamDrafts(id);
+      delete threads[id];
+      state = dropToolOutput(state, id);
+    }
+    return { ...state, threads };
+  }
+
+  /**
+   * Drops the older lines a reader had loaded, once nobody reads them (hostStore.ts). "loading" while a page of them is on
+   * its way: nothing was dropped, and the caller asks again later. "none" when there was nothing to drop.
+   */
+  releaseOlderLines(threadId: string): "released" | "loading" | "none" {
     this.flushStreamDrafts();
     const next = releaseOlderLines(this.snapshot.state, threadId);
-    if (next !== this.snapshot.state) this.setState(next);
+    if (next !== this.snapshot.state) {
+      this.setState(next);
+      return "released";
+    }
+    const view = next.threads[threadId];
+    // The first page a reader asks for is on its way before any older line is held.
+    return view && (view.loadedOlder || view.pageReqId !== null || view.backfillReqId != null) ? "loading" : "none";
   }
 
   retryThreadView(threadId: string): void {

@@ -48,7 +48,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function makeClient(routeTrust: Record<string, unknown> | null): HostClient {
+function makeClient(routeTrust: Record<string, unknown> | null, items: Record<string, unknown> = {}): HostClient {
   const status = routeTrust ? { secrets: true, remoteSecrets: true, secretIntake: true } : { secrets: true };
   return {
     getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
@@ -58,7 +58,7 @@ function makeClient(routeTrust: Record<string, unknown> | null): HostClient {
       cb(status);
       return () => {};
     },
-    command: async () => ({ ok: true, value: { secretIntake: { routeTrust } } }),
+    command: async () => ({ ok: true, value: { secretIntake: { routeTrust, ...items } } }),
   } as unknown as HostClient;
 }
 
@@ -186,6 +186,20 @@ for (const theme of ["light", "dark"] as const) {
     checkDesign(host);
     await settle();
     await page.screenshot({ element: host, path: "../../../.vitest/secret-card-other-machine-" + theme + ".png" });
+  });
+
+  it("offers the saved items of the host's connection report (" + theme + ")", async () => {
+    const origin = "https://deploy.acme.example";
+    const vaultChoices = [
+      { id: "s1", name: "ACME_DEPLOY", origin, provider: "local_vault" },
+      { id: "s2", name: "ACME_DEPLOY_STAGING", origin, provider: "local_vault" },
+    ];
+    const client = makeClient({ kind: "local", targetMachine: "Mac Studio" }, { vaultChoices, vaultSkip: "account_choice" });
+    const host = await mount(theme, client, card(entry({ siteOrigin: origin })));
+    await expect.poll(() => host.querySelectorAll("[data-secret-vault-choice]").length).toBe(2);
+    checkDesign(host);
+    await settle();
+    await page.screenshot({ element: host, path: "../../../.vitest/secret-card-saved-" + theme + ".png" });
   });
 
   it("locks a hub that can read the value, on a narrow dock in Korean (" + theme + ")", async () => {

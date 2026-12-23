@@ -9,7 +9,7 @@ use goat2_contracts::{
     AgentSurfaceErrorCode, MachineRef, RequestOpened, RequestOutcome, SealedSecretEnvelope,
 };
 use goat2_host_mesh::secret_intake::command::{
-    Sender, intake_error, intake_reply, read_answer, receipt_reply, refusal,
+    Sender, intake_error, intake_reply, read_answer, receipt_reply, refusal, with_saved_items,
 };
 use goat2_host_mesh::secret_intake::{IntakeError, IntakeRequest, SecretIntake, Submission};
 use goat2_host_mesh::secret_route::{self, Viewer};
@@ -36,7 +36,17 @@ pub(super) async fn from_connection(
         SealedSender::Browser => Viewer::Unknown,
         SealedSender::WebSession | SealedSender::Phone { .. } => Viewer::OtherDevice,
     };
-    match (sender, target) {
+    let offer_for = match &frame {
+        Command::OpenSecretIntake {
+            thread_id,
+            request_id,
+            ..
+        } if target.is_none() && sender.may_pick_saved_item() => {
+            Some((thread_id.clone(), request_id.clone()))
+        }
+        _ => None,
+    };
+    let reply = match (sender, target) {
         (SealedSender::Phone { id, noise_pub }, None) => {
             Box::pin(handle_here(host, Sender::Phone { id, noise_pub }, frame)).await
         }
@@ -48,6 +58,20 @@ pub(super) async fn from_connection(
             }
         }
         (_, target) => without_offer(host, viewer, target.as_ref(), &frame).await,
+    }?;
+    match offer_for {
+        Some((thread_id, request_id)) => {
+            let opened = pending_request(host, &thread_id, &request_id)?;
+            let requests = host.secret_requests();
+            let items = requests.and_then(|requests| requests.saved_items());
+            let (Some(items), Some(secret)) = (items, &opened.secret) else {
+                return Ok(reply);
+            };
+            let site = secret.site_origin.as_deref();
+            let offer = items.offer(&thread_id, &secret.kind, site).await;
+            Ok(with_saved_items(reply, offer))
+        }
+        None => Ok(reply),
     }
 }
 
@@ -221,6 +245,7 @@ async fn answer(
     let from_peer = matches!(sender, Sender::Peer { .. });
     let other_vault = sender.is_machine_itself();
     let scope = if other_vault {
+        super::remote_vault::may_use_vault(host, &thread_id)?;
         secret_ledger::other_vault_scope(host, &thread_id)
     } else {
         secret_ledger::secret_scope(host, &thread_id)

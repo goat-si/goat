@@ -104,7 +104,7 @@ public struct PullRequestDetailView: View {
         ) {
             if let confirmation = viewModel.pendingConfirmation {
                 Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
-                    Task { await viewModel.confirmPendingAction() }
+                    Task { await viewModel.confirmPendingAction(confirmation) }
                 }
                 Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { viewModel.pendingConfirmation = nil }
             }

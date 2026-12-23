@@ -624,6 +624,8 @@ pub struct SecretRequests {
     held: Arc<HeldStore>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
+    /// The Vault items a person may pick ([SecretRequestAnswer::picks_saved_item]).
+    saved_items: Option<super::SavedItems>,
     /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
     admission: Arc<ReadAdmission>,
     salt: String,
@@ -701,6 +703,7 @@ impl SecretRequests {
             held,
             ledger,
             reader,
+            saved_items: None,
             admission,
             salt,
             turn_files,
@@ -710,6 +713,17 @@ impl SecretRequests {
         service.sweep();
         service.schedule_existing_files();
         Ok(service)
+    }
+
+    /// Let people answer with a saved Vault item.
+    #[must_use]
+    pub fn with_saved_items(mut self, items: super::SavedItems) -> Self {
+        self.saved_items = Some(items);
+        self
+    }
+
+    pub fn saved_items(&self) -> Option<&super::SavedItems> {
+        self.saved_items.as_ref()
     }
 
     #[cfg(test)]

@@ -27,6 +27,8 @@ impl SecretRequests {
             (_, SecretRequestAnswer::Decline) => true,
             (SecretRequestKind::Login, a) => matches!(a, SecretRequestAnswer::SaveLogin { .. }),
             (SecretRequestKind::Card, a) => matches!(a, SecretRequestAnswer::SaveCard { .. }),
+            // A saved item holds no codes.
+            (SecretRequestKind::Code, a) if a.picks_saved_item() => false,
             (SecretRequestKind::Code | SecretRequestKind::Secret, a) => matches!(
                 a,
                 SecretRequestAnswer::Save { .. } | SecretRequestAnswer::Reference { .. }
@@ -89,12 +91,16 @@ impl SecretRequests {
         }
         let reference_value = match &answer {
             SecretRequestAnswer::Reference { reference } => {
-                let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
-                let value = self
-                    .admission
-                    .read(reader, reference)
-                    .await
-                    .map_err(|()| Reason::ReferenceUnreadable)?;
+                let value = if answer.picks_saved_item() {
+                    let items = self.saved_items.as_ref();
+                    let items = items.ok_or(Reason::ReferenceUnreadable)?;
+                    let site = item.site_origin.as_deref();
+                    items.picked(&thread_id, &reference.reference, site).await
+                } else {
+                    let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
+                    self.admission.read(reader, reference).await
+                }
+                .map_err(|()| Reason::ReferenceUnreadable)?;
                 if value.expose().trim_matches(is_js_space).is_empty() {
                     return Err(Reason::ReferenceUnreadable.into());
                 }

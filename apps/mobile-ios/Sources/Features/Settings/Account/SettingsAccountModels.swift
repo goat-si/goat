@@ -112,8 +112,11 @@ public struct SettingsMeshDevice: Equatable, Sendable, Identifiable {
 public struct SettingsConfirm: Equatable, Sendable {
     public var title, message, confirmTitle, cancelTitle: String
     public var isDestructive: Bool
-    public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool) {
+    /// What the action applies to, when the question names one item of a list.
+    public var targetID: String?
+    public init(title: String, message: String, confirmTitle: String, cancelTitle: String, isDestructive: Bool, targetID: String? = nil) {
         self.title = title; self.message = message; self.confirmTitle = confirmTitle; self.cancelTitle = cancelTitle; self.isDestructive = isDestructive
+        self.targetID = targetID
     }
 }
 

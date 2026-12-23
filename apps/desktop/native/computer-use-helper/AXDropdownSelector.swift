@@ -339,7 +339,7 @@ final class AXLiveDropdown: AXDropdownPort {
     return list.map { unsafeBitCast($0, to: AXUIElement.self) }
   }
 
-  private static func frame(_ element: AXUIElement) -> CGRect? {
+  static func frame(_ element: AXUIElement) -> CGRect? {
     var position: CFTypeRef?
     var size: CFTypeRef?
     guard AXIPC.copy(element, kAXPositionAttribute, &position) == .success,

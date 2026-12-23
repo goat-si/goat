@@ -512,7 +512,7 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
     func testABotWithoutBindingsHasFullAccess() async throws {
         let (client, bridge, _) = makeClient()
         serveConnectors(bridge, bots: #"[{"botId":"free","name":"Free"},{"botId":"null","name":"Null","connectors":null},{"botId":"bare","name":"Bare","connectors":{"policyVersion":1}},{"botId":"some","name":"Some","connectors":{"defaultAccess":"read_only","connectors":{"gmail":{"access":"off"}}}}]"#)
-        guard case let .detailed(_, bots, _, _, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
+        guard case let .detailed(_, bots, _, _, _, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
         XCTAssertEqual(bots.map(\.defaultAccess), [.readWrite, .readWrite, .off, .readOnly], "the host reads bindings without a default as Off")
         XCTAssertEqual(bots.last?.connectorAccess, ["gmail": .off])
     }
@@ -520,7 +520,7 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
     func testAHeldActionIsNotAnEmail() async throws {
         let (client, bridge, _) = makeClient()
         serveConnectors(bridge, approvals: Self.externalAction)
-        guard case let .detailed(_, _, _, approvals, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
+        guard case let .detailed(_, _, _, approvals, _, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
         let approval = try XCTUnwrap(approvals.first)
         if case .draft = approval.details { XCTFail("a Linear issue must not be presented as an email send") }
         if case .install = approval.details { XCTFail("a Linear issue must not be presented as an install") }
@@ -533,7 +533,7 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
     func testTheHeldActionCardSaysWhatItAllows() async throws {
         let (client, bridge, _) = makeClient()
         serveConnectors(bridge, approvals: Self.externalAction)
-        guard case let .detailed(_, _, _, approvals, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
+        guard case let .detailed(_, _, _, approvals, _, _) = try await client.loadBotSettingsConnectors() else { return XCTFail("no details") }
         let approval = try XCTUnwrap(approvals.first)
         guard case let .externalAction(action) = approval.details else { return XCTFail("\(approval.details)") }
         XCTAssertEqual(action.expiresAt, Date(timeIntervalSince1970: 1_800_000_000))
@@ -581,7 +581,7 @@ final class Build25NewTaskConnectorsTests: XCTestCase {
     }
 
     private func names(_ model: SettingsBotConnectorsModel) -> [String]? {
-        guard case let .detailed(connectors, _, _, _, _)? = model.snapshot else { return nil }
+        guard case let .detailed(connectors, _, _, _, _, _)? = model.snapshot else { return nil }
         return connectors.map(\.displayName)
     }
 

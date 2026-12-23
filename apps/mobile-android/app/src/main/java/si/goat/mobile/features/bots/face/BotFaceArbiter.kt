@@ -41,9 +41,13 @@ internal class BotFaceArbiter {
 
     private class Claim(val rank: Int, val since: Long, val order: Long)
 
+    /** The engine of the face that moved last, [by] whom it was used and when its clock stopped. */
+    class Kept(val engine: BotFaceEngine, val rig: String, val seed: String, val by: Face, val stoppedNanos: Long)
+
     private val claims = LinkedHashMap<Face, Claim>()
     private var touched: Face? = null
     private var order = 0L
+    private var kept: Kept? = null
 
     var owner: Face? = null
         private set
@@ -62,6 +66,33 @@ internal class BotFaceArbiter {
         if (touched === face) touched = null
         claims.remove(face)
         settle()
+    }
+
+    /** The face is gone, and the engine it used last with it, unless another place of the same bot moves on with it. */
+    fun leave(face: Face) {
+        release(face)
+        kept?.takeIf { it.by === face }?.let {
+            kept = null
+            it.engine.close()
+        }
+    }
+
+    /**
+     * An engine knows when its bot last turned all the way round and which moves it has shown. A face that stops leaves it
+     * here, so it does not play the same again when it comes back. The screen has one engine, moving or kept.
+     */
+    fun keep(stopped: Kept) {
+        kept?.engine?.close()
+        kept = stopped
+    }
+
+    /** The kept engine when it is this bot's. Another bot starts its own, so the kept one is closed. */
+    fun takeKept(rig: String, seed: String): Kept? {
+        val last = kept ?: return null
+        kept = null
+        if (last.rig == rig && last.seed == seed) return last
+        last.engine.close()
+        return null
     }
 
     /** The person touches this face now. It keeps the motion until [endTouch]. */

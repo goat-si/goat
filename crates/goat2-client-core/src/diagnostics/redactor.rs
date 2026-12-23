@@ -1,11 +1,12 @@
+// Parity-Pair: packages/goat2-client/src/shared/secretText.ts
 use super::redact_common::{
     MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes,
-    has_unescaped_closing_quote, is_key_boundary_before, is_key_char, is_sensitive_key,
-    is_word_boundary_before, next_char_len, scan_escaped_quoted_value_fail_closed,
-    scan_json_container_fail_closed, scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws,
-    truncate_utf8,
+    has_unescaped_closing_quote, is_key_boundary_before, is_key_char, is_secret_variable,
+    is_sensitive_key, is_strong_secret_key, is_word_boundary_before, next_char_len,
+    scan_escaped_quoted_value_fail_closed, scan_json_container_fail_closed,
+    scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws, truncate_utf8,
 };
-use super::url_redact::{redact_http_headers, redact_urls_in_text};
+use super::url_redact::{redact_http_headers, redact_link_users, redact_urls_in_text};
 
 const AUTH_SCHEMES: &[&str] = &["bearer", "dpop", "basic"];
 
@@ -18,12 +19,33 @@ const KNOWN_SECRET_PREFIXES: &[&str] = &[
     "gho_",
     "ghu_",
     "ghs_",
+    "ghr_",
+    "glpat-",
     "g2h_",
+    "goat_mcp_",
     "pen1:",
+    "xoxa-",
     "xoxb-",
     "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "xapp-",
     "AKIA",
+    "ASIA",
+    "AIza",
+    "gsk_",
+    "xai-",
+    "tskey-",
+    "sk_live_",
+    "rk_live_",
+    "whsec_",
 ];
+
+/// Prefixes that also start ordinary names (npm_config_registry), with the length a key has at least.
+const LONG_SECRET_PREFIXES: &[&str] = &[
+    "npm_", "hf_", "ya29.", "lin_api_", "sk_test_", "rk_test_", "SG.",
+];
+const LONG_SECRET_BODY: usize = 20;
 
 /// Scrub all recognized secret classes from arbitrary diagnostic text deterministically in strict
 /// linear time (`O(n)`), bounding oversized inputs fail-closed.
@@ -39,7 +61,7 @@ pub fn redact_text(input: &str) -> String {
     let step1 = redact_pem_private_keys(&bounded);
     let step2 = redact_http_headers(&step1);
     let step3 = redact_auth_schemes(&step2);
-    let step4 = redact_urls_in_text(&step3);
+    let step4 = redact_link_users(&redact_urls_in_text(&step3));
     let step5 = redact_jwts(&step4);
     let step6 = redact_kv_secrets(&step5);
     redact_known_prefixes(&step6)
@@ -216,6 +238,19 @@ pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
             } else {
                 quote_end
             };
+            // A stray quote (24" monitor, password="x") pairs with the one that opens a value or a secret name: step
+            // over it.
+            let opens_secret = |quote: usize| {
+                let end = scan_quoted_value_fail_closed(bytes, quote);
+                match_quoted_kv(input, bytes, quote, end).is_some()
+            };
+            if has_closing
+                && (ends_with_secret_key(&input[pos + 1..inner_end]) || opens_secret(inner_end))
+            {
+                out.push('"');
+                pos += 1;
+                continue;
+            }
             out.push('"');
             let (scrubbed_inner, inner_steps) =
                 redact_unquoted_kv_in_slice(&input[pos + 1..inner_end]);
@@ -362,6 +397,17 @@ fn match_quoted_kv(
     }
 }
 
+fn ends_with_secret_key(text: &str) -> bool {
+    let text = text.trim_end();
+    let Some(before) = text.strip_suffix(['=', ':']) else {
+        return false;
+    };
+    let before = before.trim_end().trim_end_matches(['\'', '`', '*']);
+    let key = before.trim_end_matches(|c: char| c.is_ascii() && is_key_char(c as u8));
+    let key = &before[key.len()..];
+    is_sensitive_key(key) || is_secret_variable(key)
+}
+
 fn match_unquoted_kv(
     input: &str,
     bytes: &[u8],
@@ -369,24 +415,31 @@ fn match_unquoted_kv(
     key_end: usize,
 ) -> Option<(usize, usize, KvRedactionFormat)> {
     let key = &input[key_start..key_end];
-    if !is_sensitive_key(key) {
+    if !is_sensitive_key(key) && !is_secret_variable(key) {
         return None;
     }
-    let sep_pos = skip_ascii_ws(bytes, key_end);
-    if sep_pos >= bytes.len() {
-        return None;
-    }
-    let sep = bytes[sep_pos];
-    if sep != b'=' && sep != b':' {
-        return None;
-    }
-    let val_start = if sep == b':' {
-        if sep_pos + 1 >= bytes.len() || !bytes[sep_pos + 1].is_ascii_whitespace() {
-            return None;
+    // Quotes and Markdown around the key: 'password': x, **password**: x, **password:** x.
+    let skip = |mut at: usize, marks: &[u8]| {
+        while at < bytes.len() && marks.contains(&bytes[at]) {
+            at += 1;
         }
-        skip_ascii_ws(bytes, sep_pos + 1)
-    } else {
-        skip_ascii_ws(bytes, sep_pos + 1)
+        at
+    };
+    let sep_pos = skip_ascii_ws(bytes, skip(key_end, b"'`*"));
+    let val_start = match *bytes.get(sep_pos)? {
+        b'=' => skip_ascii_ws(bytes, skip(sep_pos + 1, b"*")),
+        b':' => {
+            let after = skip(sep_pos + 1, b"*");
+            let is_quoted = bytes[key_end] == b'\'';
+            if !bytes.get(after)?.is_ascii_whitespace() && !is_quoted && !is_strong_secret_key(key)
+            {
+                return None;
+            }
+            skip_ascii_ws(bytes, after)
+        }
+        // --password x
+        next if key.starts_with("--") && sep_pos > key_end && next != b'-' => sep_pos,
+        _ => return None,
     };
     if val_start >= bytes.len() {
         return None;
@@ -432,6 +485,16 @@ fn redact_known_prefixes(input: &str) -> String {
                         pos = end;
                         matched = true;
                         break;
+                    }
+                }
+            }
+            for prefix in LONG_SECRET_PREFIXES {
+                if !matched && bytes[pos..].starts_with(prefix.as_bytes()) {
+                    let end = scan_token_end(bytes, pos);
+                    if end >= pos + prefix.len() + LONG_SECRET_BODY {
+                        out.push_str(REDACTED_PLACEHOLDER);
+                        pos = end;
+                        matched = true;
                     }
                 }
             }

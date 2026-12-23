@@ -50,9 +50,20 @@ pub fn intake_reply(
             offer,
             route_trust,
             phone_vault_create: None,
+            vault_choices: None,
+            vault_skip: None,
         })),
         ..CommandValue::default()
     }
+}
+
+/// Adds the saved items that the person who asked can pick.
+pub fn with_saved_items(mut reply: CommandValue, items: goat2_host_secrets::Offer) -> CommandValue {
+    if let Some(intake) = reply.secret_intake.as_deref_mut() {
+        intake.vault_choices = (!items.choices.is_empty()).then_some(items.choices);
+        intake.vault_skip = items.skip;
+    }
+    reply
 }
 
 pub fn receipt_reply(request_id: RequestId) -> CommandValue {

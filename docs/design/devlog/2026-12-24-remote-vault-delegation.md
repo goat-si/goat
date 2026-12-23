@@ -39,6 +39,8 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
    rules decide there.
 10. **Every sending is recorded on the owner** in the remote audit log: the other machine, its thread, who approved and
     the outcome.
+11. **A thread that may not use personal vaults is offered nothing and gets nothing**, the same rule as for saved items of
+    its own machine (#7196). The asker checks it before it looks, and again before it opens a transferred value.
 
 ## Wiring
 
@@ -97,7 +99,8 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
 - C, on macOS:
   - Two hosts (`goat2-host --test remote_thread_view -- remote_vault sealed_answers`): 13 pass. On the loaded Mac
     (load 40 to 150) the 10 second limit in their shared setup often ran out before the tested code started. With that limit
-    raised to 90 seconds locally, not committed, all 13 passed twice in a row on the merged code.
+    raised to 90 seconds locally, not committed, all 13 passed twice in a row, and all 17 passed
+    after the merge with #7196.
   - `goat2-host-secrets` 296, `goat2-host-peer` 92, `goat2-host-mesh` (remote_vault, secret_intake) 36, generated contracts 7,
     `mcp_control_extended` 13. Clippy with warnings denied is clean for the changed crates and their tests.
   - `@goat2/client` 3730, web secrets and dock 68, the secret cards in a browser, iOS RemoteVaultTests 6, Android secrets 109.

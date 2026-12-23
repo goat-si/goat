@@ -188,6 +188,17 @@ pub enum SecretRequestAnswer {
     },
 }
 
+/// [SecretReference::provider] of an item in the Vault of the machine that asks. The reference is the item's id.
+pub const LOCAL_VAULT_PROVIDER: &str = "local_vault";
+
+impl SecretRequestAnswer {
+    /// Whether this names an item of the machine's own Vault. Only the window of that machine and its own phones may
+    /// send it: another machine could otherwise choose what the asking agent gets.
+    pub fn picks_saved_item(&self) -> bool {
+        matches!(self, Self::Reference { reference } if reference.provider == LOCAL_VAULT_PROVIDER)
+    }
+}
+
 impl std::fmt::Debug for SecretRequestAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let tag = match self {

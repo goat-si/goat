@@ -1,5 +1,6 @@
 //! remote_vault: what [goat2_host_mesh::remote_vault::host] needs from this host. It comes in like the sealed frames
 //! ([super::secret_intake]), because who may approve a sending depends on the connection.
+#![allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
 
 use goat2_contracts::{MachineRef, ManagedSecretEntry, RequestOpened, RequestOutcome};
 use goat2_host_mesh::phones::may_operate;
@@ -27,6 +28,16 @@ pub(super) async fn from_connection(
         SealedSender::WebSession | SealedSender::Browser => false,
     };
     Box::pin(host::from_connection(host, by_person, frame)).await
+}
+
+/// The rule of [crate::secrets::SavedItems] for this machine's items: a thread that may not use personal vaults is
+/// offered nothing and gets nothing.
+pub(super) fn may_use_vault(host: &Host, thread_id: &ThreadId) -> Result<(), CommandError> {
+    if crate::bot::capabilities::effective_thread_capabilities(host, thread_id).personal_vaults {
+        return Ok(());
+    }
+    let message = "This thread cannot access personal vaults";
+    Err(command_error(Reason::NotAllowed, message))
 }
 
 #[async_trait::async_trait]
@@ -62,6 +73,7 @@ impl VaultHost for Host {
         thread_id: &ThreadId,
         request_id: &RequestId,
     ) -> Result<RequestOpened, CommandError> {
+        may_use_vault(self, thread_id)?;
         pending_request(self, thread_id, request_id)
     }
     fn close_request(&self, thread_id: &ThreadId, request_id: &RequestId, option: String) -> bool {

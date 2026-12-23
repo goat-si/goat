@@ -495,3 +495,52 @@ async fn the_general_command_path_refuses_it() {
     assert!(two.is_open(&request));
     two.close().await;
 }
+
+#[tokio::test]
+async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() {
+    let mut two = Two::new().await;
+    let item = two.save("DEPLOY", "deploy.example");
+    let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    let opened = two.b.host.store().fold(&two.thread).unwrap().open_requests[0].clone();
+    let bot = goat2_host::bot::registry::create_bot(
+        &two.b.host,
+        "Guest".into(),
+        "test".into(),
+        serde_json::from_value(json!({"shape": "circle", "color": "blue", "goat": false})).unwrap(),
+        serde_json::from_value(json!({"instanceId": "codex", "model": "gpt-5"})).unwrap(),
+        goat2_contracts::BotRole::Member,
+    )
+    .unwrap();
+    let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+    caps.personal_vaults = false;
+    let frame = json!({"type": "update_bot", "reqId": "u", "clientRequestId": "u", "botId": bot.bot_id, "capabilities": caps});
+    let updated = two
+        .b
+        .host
+        .command(serde_json::from_value(frame).unwrap())
+        .await;
+    updated.unwrap();
+    // The same request in the bot's thread, as an outside program could have left it there.
+    let events = vec![goat2_contracts::LogEvent::RequestOpened(opened)];
+    two.b
+        .host
+        .store()
+        .append(&bot.session_thread_id, events)
+        .unwrap();
+    two.thread = bot.session_thread_id;
+
+    for (on, action) in [
+        (&two.b, json!({"type": "locate"})),
+        (&two.b, run_there(&item)),
+        (&two.a, json!({"type": "locate"})),
+        (&two.a, send_once(&item, SITE)),
+    ] {
+        let refused = two
+            .command(on, SealedSender::LocalWindow, &request, action.clone())
+            .await;
+        assert_eq!(reason(refused), "not_allowed", "{action}");
+    }
+    assert!(two.is_open(&request));
+    none_on_b(&two);
+    two.close().await;
+}

@@ -61,6 +61,9 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
     public let threadID: String?
     public let title: String?
     public let machine: MachineRef?
+    /// The bot whose own chat this thread is, when it was picked as a bot. The host reads it for display only.
+    public var botID: String?
+    public var botName: String?
 
     public static func app(mentionID: String, appBundleID: String, name: String?) -> ComposerWireContextRecord {
         ComposerWireContextRecord(
@@ -70,11 +73,11 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
     }
 
     public static func thread(
-        mentionID: String, threadID: String, title: String?, machine: MachineRef? = nil
+        mentionID: String, threadID: String, title: String?, machine: MachineRef? = nil, botID: String? = nil, botName: String? = nil
     ) -> ComposerWireContextRecord {
         ComposerWireContextRecord(
             kind: .thread, mentionID: mentionID, appBundleID: nil, name: nil,
-            threadID: threadID, title: title, machine: machine
+            threadID: threadID, title: title, machine: machine, botID: botID, botName: botName
         )
     }
 
@@ -88,6 +91,8 @@ public struct ComposerWireContextRecord: Sendable, Equatable, Hashable {
             var dict: [String: Any] = ["kind": "thread", "mentionId": mentionID, "threadId": threadID ?? ""]
             if let title, !title.isEmpty { dict["title"] = title }
             if let machine { dict["machine"] = ["nodeId": machine.nodeID, "name": machine.name] }
+            if let botID { dict["botId"] = botID }
+            if let botName { dict["botName"] = botName }
             return dict
         }
     }
@@ -119,6 +124,8 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
         public let title: String
         public let machineID: String?
         public let machineName: String?
+        /// The bot whose chat the thread is, once it was offered as one.
+        public var bot: CrossThreadBot?
     }
 
     private let lock = NSLock()
@@ -136,7 +143,8 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
             byRawID[key] = Entry(
                 rawThreadID: key, title: title,
                 machineID: resolvedMachineID?.isEmpty == false ? resolvedMachineID : nil,
-                machineName: machineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                machineName: machineName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                bot: byRawID[key]?.bot
             )
             order.removeAll { $0 == key }
             order.append(key)
@@ -144,6 +152,12 @@ public final class ComposerThreadMentionRegistry: @unchecked Sendable {
                 byRawID.removeValue(forKey: order.removeFirst())
             }
         }
+    }
+
+    /// Offers `bot` as a mention of its chat, so that the sent record names the bot.
+    func register(bot: CrossThreadBot, rawThreadID: String) {
+        register(rawThreadID: rawThreadID, title: bot.name, machineID: bot.machineID, machineName: nil)
+        lock.withLock { byRawID[ComposerRemoteThreadIDParser.parse(rawThreadID).rawThreadID]?.bot = bot }
     }
 
     public func lookup(rawThreadID: String) -> Entry? {
@@ -288,24 +302,27 @@ public enum ComposerContextSerializer {
                     guard curEnv.isEmpty ? parsedID.remoteNodeID != nil : nodeID != curEnv else { return nil }
                     return ComposerWireContextRecord.MachineRef(nodeID: nodeID, name: sanitizeLabel(registered?.machineName) ?? nodeID)
                 }()
+                let botID = sanitizeField(registered?.bot?.botID ?? ""), botName = botID == nil ? nil : sanitizeLabel(registered?.bot?.name)
                 if let safeThreadID = sanitizeField(rawThreadID), records.count < maxContextRecords {
                     let mentionID = makeValidMentionID(
                         raw: contextIDHint ?? "thread_\(safeThreadID)",
                         existingIndexByID: recordIndexByMentionID, records: records,
-                        candidate: { .thread(mentionID: $0, threadID: safeThreadID, title: title, machine: remoteMachine) },
+                        candidate: { .thread(mentionID: $0, threadID: safeThreadID, title: title, machine: remoteMachine, botID: botID, botName: botName) },
                         used: &usedMentionIDs, index: records.count
                     )
                     if recordIndexByMentionID[mentionID] == nil {
                         recordIndexByMentionID[mentionID] = records.count
-                        records.append(.thread(mentionID: mentionID, threadID: safeThreadID, title: title, machine: remoteMachine))
+                        records.append(.thread(
+                            mentionID: mentionID, threadID: safeThreadID, title: title, machine: remoteMachine, botID: botID, botName: botName
+                        ))
                     }
                 }
                 let escapedTitle = escapeReadableMarkdownLabel(title)
-                let encodedID = percentEncodeURIComponent(rawThreadID)
+                let encodedID = percentEncodeURIComponent(rawThreadID), noun = botID == nil ? "Thread" : "Bot"
                 if let remoteMachine {
-                    outParts.append("[Thread: \(escapedTitle)](thread:\(percentEncodeURIComponent(remoteMachine.nodeID)):\(encodedID))")
+                    outParts.append("[\(noun): \(escapedTitle)](thread:\(percentEncodeURIComponent(remoteMachine.nodeID)):\(encodedID))")
                 } else {
-                    outParts.append("[Thread: \(escapedTitle)](thread:\(encodedID))")
+                    outParts.append("[\(noun): \(escapedTitle)](thread:\(encodedID))")
                 }
             }
         }
@@ -494,7 +511,7 @@ public enum ComposerContextSerializer {
     /// The title in `[Thread: title](thread:id)`.
     static func title(ofSentThreadLabel label: String) -> String {
         var title = label.trimmingCharacters(in: .whitespaces)
-        if title.hasPrefix("Thread: ") { title.removeFirst("Thread: ".count) }
+        for noun in ["Thread: ", "Bot: "] where title.hasPrefix(noun) { title.removeFirst(noun.count); break }
         return title.replacingOccurrences(of: "&#91;", with: "[").replacingOccurrences(of: "&#93;", with: "]")
             .replacingOccurrences(of: "\\\\", with: "\\")
     }
