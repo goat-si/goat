@@ -67,6 +67,19 @@ fn page(name: &str, note: &str) -> EditRequest {
     }
 }
 
+fn open_vault(dir: &Path, backend: &Arc<RecordingBackend>) -> Arc<MemoryService> {
+    let (manifest, _) = build_mock_bekko_fixture();
+    let mm = BekkoModelManager::with_manifest_and_source(
+        dir.to_path_buf(),
+        true,
+        manifest,
+        Arc::new(ReqwestBekkoByteSource::with_client(reqwest::Client::new())),
+        Duration::from_secs(600),
+    );
+    mm.set_inference_backend(Arc::clone(backend) as Arc<dyn BekkoInferenceBackend>);
+    MemoryService::open_with_model_manager(dir.to_path_buf(), "home-mac", true, false, mm).unwrap()
+}
+
 /// A vault of [`FILES`] project files ([`page`]), fully indexed.
 async fn indexed_vault(dir: &Path) -> (Arc<MemoryService>, Arc<RecordingBackend>, u32) {
     let (manifest, files) = build_mock_bekko_fixture();
@@ -77,18 +90,8 @@ async fn indexed_vault(dir: &Path) -> (Arc<MemoryService>, Arc<RecordingBackend>
     for artifact in &manifest.artifacts {
         fs::write(model_dir.join(&artifact.filename), &files[&artifact.url]).unwrap();
     }
-    let mm = BekkoModelManager::with_manifest_and_source(
-        dir.to_path_buf(),
-        true,
-        manifest,
-        Arc::new(ReqwestBekkoByteSource::with_client(reqwest::Client::new())),
-        Duration::from_secs(600),
-    );
     let backend = Arc::new(RecordingBackend::default());
-    mm.set_inference_backend(Arc::clone(&backend) as Arc<dyn BekkoInferenceBackend>);
-    let svc =
-        MemoryService::open_with_model_manager(dir.to_path_buf(), "home-mac", true, false, mm)
-            .unwrap();
+    let svc = open_vault(dir, &backend);
     for i in 0..FILES {
         svc.write_file(page(&format!("p{i}"), &format!("Fact {i}.")))
             .await
@@ -277,6 +280,30 @@ async fn a_build_overtaken_by_an_edit_and_a_forget_embeds_only_the_difference() 
         .map(|name| format!("projects/{name}.md"))
         .collect();
     assert_eq!(indexed_paths(&svc), expected);
+}
+
+/// The stale count does not survive a restart; the files do. An edit whose build never ran is found by
+/// the next build, and a build with nothing to do leaves the model alone.
+#[tokio::test]
+async fn an_edit_from_before_a_restart_is_embedded_by_the_next_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    svc.write_file(page("p2", "Edited just before the restart."))
+        .await
+        .unwrap();
+    drop(svc);
+
+    let svc = open_vault(dir.path(), &backend);
+    assert_eq!(svc.model_manager().status().stale_files, 0);
+    sync(&svc).await;
+    let texts = backend.take_texts();
+    assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
+    assert!(texts.iter().all(|t| t.starts_with("projects/p2.md")));
+
+    let loads = backend.loads.load(Ordering::SeqCst);
+    sync(&svc).await;
+    assert!(backend.take_texts().is_empty());
+    assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
 }
 
 /// Two callers that both find the model cold used to start one worker each.

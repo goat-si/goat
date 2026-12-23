@@ -813,6 +813,46 @@ fn the_worker_runs_at_a_lower_priority_than_the_host() {
     );
 }
 
+/// A worker killed while idle (the OS short of memory, say) must not fail the next index build.
+#[tokio::test]
+async fn an_index_build_replaces_a_worker_that_died_while_idle() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let fake = Fake::new("ok");
+    let backend = fake.backend();
+    let mm = manager_with_helper(data.path(), &backend, Duration::from_secs(600));
+    let svc = super::super::service::MemoryService::open_with_model_manager(
+        data.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        mm,
+    )
+    .expect("open service");
+    svc.write_file(goat2_memory::EditRequest {
+        path: "projects/killed.md".to_owned(),
+        content: "# Killed\n\n## Current\n- The next build starts a new worker.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write");
+    svc.handle_semantic_action("rebuild")
+        .await
+        .expect("rebuild");
+    backend.kill_worker_for_test();
+
+    let status = svc
+        .handle_semantic_action("rebuild")
+        .await
+        .expect("a dead worker is replaced");
+    assert_eq!(status.state, MemorySemanticState::ReadyWarm);
+    assert_eq!(status.vector_build.expect("build").outcome, "committed");
+    assert_eq!(backend.spawn_count(), 2);
+}
+
 /// The reported idle problem: engine sessions that start one after another, without any embedding,
 /// kept the worker running. It must exit, stay gone, and come back for the next search.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -855,7 +895,9 @@ async fn session_starts_do_not_keep_an_idle_worker_and_a_search_brings_it_back()
             Duration::from_secs(20),
             || {
                 svc2.on_session_started();
-                b.worker_pid().is_none() && process_gone(first)
+                b.worker_pid().is_none()
+                    && process_gone(first)
+                    && svc2.model_manager().status().state == MemorySemanticState::ReadyUnloaded
             },
         );
     })

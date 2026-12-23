@@ -57,6 +57,9 @@ worker reached its own 240 s no-request limit while the host still counted it as
 9. **Forget and a damaged index:** a permanent forget deletes both index files when the index cannot be loaded, because
    the entries in it cannot be removed one by one.
 10. **Stale count** is cleared inside the build lock right after the commit, so two queued builds cannot clear it twice.
+11. **What needs a build** is read from the files: a build runs when the index does not hold exactly the current chunks.
+    The stale count alone misses an edit from before a restart. A build also checks that the worker is alive before it
+    embeds and starts a new one if it died while idle. (Both from the final review.)
 
 Thread measurement (M4 Max, `bekko_bench`, 400 chunks, nice 10, no spinning; vectors equal the baseline, cosine min
 0.999999, same top 10 in the same order for 116 of 116 probes at 1 and 2 threads):
@@ -90,9 +93,12 @@ Out of scope: the model, the chunker, search ranking, the full FTS rebuild after
 Plan audit (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 6 P2, 4 P3. All ten are folded into decisions 6, 8,
 9 and 10 and the build.
 
+Final review of d3d9d59dae (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 2 P2, 2 P3, all fixed (decision 11,
+one test race, one wrong count here).
+
 New tests: `semantic/tests.rs` (3: reuse, delete, model change, old index, damaged index, forget), `onnx_backend/tests.rs`
 (2: the thread choice, and the thread count of a child process with a real ONNX session), `service/vector_build/tests.rs`
-(8), `embed_helper/tests.rs` (2: nice value and idle exit with real child processes), one parser test, and an older payload
+(8), `embed_helper/tests.rs` (3: nice value, idle exit and a worker killed while idle, with real child processes), one parser test, and an older payload
 in the contract test. `idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm` encoded the behaviour that
 decision 8 removes; it now checks that turn recall warms the model and a session start does not.
 
@@ -116,5 +122,4 @@ NOT RUN: `cargo test --workspace` (crate-scoped).
 
 ## Open Gaps
 - The first change after the update embeds the whole vault once, because older indexes have no checksum.
-- A file edited while the model is missing, followed by a restart, stays without vectors until the next change (as before).
 - An external edit still rebuilds the whole FTS index (SQLite only, no model).

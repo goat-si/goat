@@ -12,7 +12,7 @@ const MAX_BUILD_PASSES: usize = 3;
 pub(super) enum VectorRebuildOutcome {
     /// Built in memory, then persisted and installed at a matching `mutation_epoch`.
     Committed { chunks: u32 },
-    /// The index is compatible and no files are stale.
+    /// The index is compatible and holds exactly the current chunks.
     UpToDate { chunks: u32 },
     /// Edits landed during every pass; nothing was written.
     Superseded,
@@ -31,8 +31,8 @@ struct BuildProgress {
 }
 
 /// Brings `.index/bekko-vectors.{bin,meta.json}` up to date and records the result in the semantic
-/// status. With `only_if_needed` it does nothing when no file is stale and copies the vectors of
-/// unchanged chunks; without it (the Rebuild action) it embeds every chunk.
+/// status. With `only_if_needed` it does nothing when the index matches the files and copies the vectors
+/// of unchanged chunks; without it (the Rebuild action) it embeds every chunk.
 ///
 /// Neither the store nor the embedder lock is held across the whole build:
 /// 1. Under `store`: snapshot the chunks, the `mutation_epoch` and the reusable vectors.
@@ -111,7 +111,10 @@ fn build_pass(
         let idx = s.vector_index();
         let stale = mm.status().stale_files;
         let same_model = idx.matches_model(&model.id, &model.sha256, model.dimension);
-        if only_if_needed && stale == 0 && idx.is_available() && same_model {
+        let chunks = s.collect_vector_chunks()?;
+        // The stale count starts at 0 with the host, so an edit from before a restart (made while the
+        // model was missing, say) shows only in the files themselves.
+        if only_if_needed && stale == 0 && idx.is_available() && same_model && idx.covers(&chunks) {
             let chunks = idx.chunk_count();
             mm.record_vector_rebuild_complete(chunks, 0);
             return Ok(VectorRebuildOutcome::UpToDate { chunks });
@@ -138,7 +141,7 @@ fn build_pass(
             s.root().to_path_buf(),
             s.mutation_epoch(),
             stale,
-            s.collect_vector_chunks()?,
+            chunks,
             from_index,
             reason,
         )
@@ -148,7 +151,10 @@ fn build_pass(
     let mut reuse = from_index;
     reuse.extend(std::mem::take(&mut progress.carried));
     let missing = reuse.missing(&chunks);
-    if !missing.is_empty() && !mm.is_vector_ready() {
+    if !missing.is_empty() {
+        // Counts as a use first, so the idle reaper cannot unload the model before the first batch. A
+        // warm model stays as it is; a worker that died while idle is started again.
+        mm.touch_used();
         mm.prewarm();
         if !mm.is_vector_ready() {
             return Ok(VectorRebuildOutcome::Skipped);
