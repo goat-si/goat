@@ -24,7 +24,7 @@ struct SettingsConnectorDetails: View {
         VStack(alignment: .leading, spacing: 20) {
             if bots.count > 1 {
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("BOT CONNECTOR SCOPE")
+                    sectionHeader(SettingsConnectorText.botScope.string(effectiveLocale))
                     SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
                         ForEach(bots) { bot in
                             let active = (selectedBot?.id == bot.id)
@@ -43,7 +43,7 @@ struct SettingsConnectorDetails: View {
 
             if !approvals.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("PENDING OWNER APPROVALS")
+                    sectionHeader(SettingsConnectorText.pendingApprovals.string(effectiveLocale))
                     ForEach(approvals) { approval in
                         SettingsConnectorApprovalRow(model: model, approval: approval)
                     }
@@ -53,12 +53,12 @@ struct SettingsConnectorDetails: View {
             // Installed connectors header row + Refresh pill (SettingsConnectors--default.png)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
-                    sectionHeader("INSTALLED CONNECTORS (\(connectors.count))")
+                    sectionHeader(SettingsConnectorText.installed.format(effectiveLocale, connectors.count))
                     Spacer(minLength: 8)
                     Button {
                         Task { await model.refresh() }
                     } label: {
-                        SettingsOutlinedPillLabel(title: "Refresh")
+                        SettingsOutlinedPillLabel(title: GoatL10n.string(.actionRefresh, locale: effectiveLocale))
                     }
                     .buttonStyle(.plain)
                     .disabled(model.busy)
@@ -66,7 +66,7 @@ struct SettingsConnectorDetails: View {
                 }
 
                 if connectors.isEmpty {
-                    Text("No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop.")
+                    Text(SettingsConnectorText.installedEmpty.string(effectiveLocale))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -91,7 +91,7 @@ struct SettingsConnectorDetails: View {
             // Built-in integrations: 4 separate 2-row cards (SettingsConnectors--default.png)
             if !builtIns.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("BUILT-IN INTEGRATIONS")
+                    sectionHeader(SettingsConnectorText.builtInSection.string(effectiveLocale))
                     VStack(spacing: 10) {
                         ForEach(builtIns) { item in
                             builtInCard(item)
@@ -103,7 +103,7 @@ struct SettingsConnectorDetails: View {
             // Standing grants: standalone card per grant
             if !grants.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("STANDING GRANTS")
+                    sectionHeader(SettingsConnectorText.standingGrants.string(effectiveLocale))
                     VStack(spacing: 10) {
                         ForEach(grants) { grant in
                             HStack(alignment: .center, spacing: 10) {
@@ -120,7 +120,7 @@ struct SettingsConnectorDetails: View {
                                 Button {
                                     Task { await model.perform(.revokeGrant(id: grant.id)) }
                                 } label: {
-                                    SettingsOutlinedPillLabel(title: "Revoke", compact: true)
+                                    SettingsOutlinedPillLabel(title: SettingsConnectorL10n.revoke(effectiveLocale), compact: true)
                                 }
                                 .disabled(model.busy)
                                 .opacity(model.busy ? 0.55 : 1)
@@ -180,6 +180,7 @@ struct SettingsConnectorDetails: View {
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
             .font(.caption.weight(.semibold))
+            .textCase(.uppercase)
             .tracking(0.5)
             .foregroundStyle(palette.foregroundMuted.color)
     }
@@ -192,11 +193,11 @@ struct SettingsConnectorDetails: View {
                     .font(.headline)
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
-                SettingsBadgePill(text: "Built-in", tone: .neutral)
+                SettingsBadgePill(text: SettingsConnectorText.builtIn.string(effectiveLocale), tone: .neutral)
             }
             HStack(alignment: .center, spacing: 8) {
                 SettingsBadgePill(
-                    text: item.connected ? "Connected" : "Not connected",
+                    text: (item.connected ? SettingsConnectorText.connected : .notConnected).string(effectiveLocale),
                     tone: item.connected ? .success : .neutral
                 )
                 Spacer(minLength: 8)
@@ -205,7 +206,7 @@ struct SettingsConnectorDetails: View {
                         model.openBuiltIn(platform: item.platform)
                     } label: {
                         SettingsOutlinedPillLabel(
-                            title: item.platform == "github" ? "Open Source Control" : "Open Channels"
+                            title: (item.platform == "github" ? ConnectAppsText.openSourceControl : .openChannels).string(effectiveLocale)
                         )
                     }
                 }
@@ -224,8 +225,9 @@ struct SettingsConnectorComputerSection: View {
     var body: some View {
         if !model.computers.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("COMPUTER")
+                Text(SettingsConnectorText.computer.string())
                     .font(.caption.weight(.semibold))
+                    .textCase(.uppercase)
                     .tracking(0.5)
                     .foregroundStyle(palette.foregroundMuted.color)
                 if model.computers.count == 1, let computer = model.computers.first {
@@ -251,7 +253,7 @@ struct SettingsConnectorComputerSection: View {
     }
 
     static func title(_ computer: SettingsConnectorComputer) -> String {
-        computer.connected ? computer.label : "\(computer.label) (offline)"
+        computer.connected ? computer.label : SettingsConnectorText.computerOffline.format(GoatL10n.activeLocale, computer.label)
     }
 }
 
@@ -282,21 +284,23 @@ enum SettingsConnectorStatus: Equatable {
             }
     }
 
-    var label: String {
+    var label: String { text.string() }
+
+    private var text: SettingsConnectorText {
         switch self {
-        case .pendingApproval: "Pending approval"
-        case .needsReconsent: "Needs re-consent"
-        case .needsSignIn: "Needs sign-in"
-        case .failed: "Failed"
-        case .expired: "Expired"
-        case .disabled: "Disabled"
-        case .refused: "Refused"
-        case .unreachable: "Unreachable"
-        case .degraded: "Degraded"
-        case .stopped: "Stopped"
-        case .connected: "Connected"
-        case .settingUp: "Setting up"
-        case .unknown: "Status unknown"
+        case .pendingApproval: .statusPending
+        case .needsReconsent: .statusReconsent
+        case .needsSignIn: .statusNeedsSignIn
+        case .failed: .statusFailed
+        case .expired: .statusExpired
+        case .disabled: .statusDisabled
+        case .refused: .statusRefused
+        case .unreachable: .statusUnreachable
+        case .degraded: .statusDegraded
+        case .stopped: .statusStopped
+        case .connected: .connected
+        case .settingUp: .statusSettingUp
+        case .unknown: .statusUnknown
         }
     }
 
@@ -325,6 +329,7 @@ struct SettingsConnectorItem: View {
     private var pending: Bool { connector.onboardingState == "pending_approval" }
 
     private var status: SettingsConnectorStatus { SettingsConnectorStatus(connector) }
+    private var usesGoogleClient: Bool { ConnectAppsGoogle.isWorkspaceApp(connectorID: connector.id, presetID: connector.catalogPresetID) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -350,7 +355,7 @@ struct SettingsConnectorItem: View {
                     Button {
                         Task { await model.perform(.reconsent(id: connector.id, expectedSurfaceHash: connector.surfaceHash ?? "")) }
                     } label: {
-                        SettingsPrimaryPillLabel(title: "Approve", compact: true)
+                        SettingsPrimaryPillLabel(title: SettingsConnectorText.approve.string(), compact: true)
                     }
                     .disabled(model.busy)
                 }
@@ -361,7 +366,7 @@ struct SettingsConnectorItem: View {
                             Task { await model.perform(.startOAuth(server: connector.id, mobileScheme: model.callbackScheme)) }
                         } label: {
                             SettingsPrimaryPillLabel(
-                                title: connector.onboardingState == "connected" ? "Re-authenticate" : "Sign in",
+                                title: (connector.onboardingState == "connected" ? SettingsConnectorText.reauthenticate : .signIn).string(),
                                 compact: true
                             )
                         }
@@ -371,7 +376,7 @@ struct SettingsConnectorItem: View {
                         Button {
                             Task { await model.perform(.revokeOAuth(server: connector.id)) }
                         } label: {
-                            SettingsOutlinedPillLabel(title: "Sign out", compact: true)
+                            SettingsOutlinedPillLabel(title: SettingsConnectorText.signOut.string(), compact: true)
                         }
                         .disabled(model.busy || pending)
                     }
@@ -380,14 +385,15 @@ struct SettingsConnectorItem: View {
                 Button {
                     Task { await model.toggle(connector) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: connector.enabled ? "Disable" : "Enable", compact: true)
+                    SettingsOutlinedPillLabel(title: (connector.enabled ? SettingsConnectorText.disable : .enable).string(), compact: true)
                 }
                 .disabled(model.busy || pending)
 
                 Button {
-                    showSecret.toggle()
+                    if usesGoogleClient { model.showGoogleSetup(connector.id) } else { showSecret.toggle() }
                 } label: {
-                    SettingsOutlinedPillLabel(title: showSecret ? "Hide secret" : "Set secret", compact: true)
+                    let text: SettingsConnectorText = usesGoogleClient ? .googleSetup : showSecret ? .hideSecret : .setSecret
+                    SettingsOutlinedPillLabel(title: text.string(), compact: true)
                 }
                 .disabled(model.busy)
 
@@ -402,7 +408,7 @@ struct SettingsConnectorItem: View {
             }
 
             if connector.oauthSupported && !model.canStartOAuth {
-                Text("Sign-in is not available for this app build. Use the production app or the manual callback below.")
+                Text(SettingsConnectorText.signInUnavailable.string())
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -411,13 +417,13 @@ struct SettingsConnectorItem: View {
             if let bot {
                 let currentAccess = bot.connectorAccess[connector.id] ?? bot.defaultAccess
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("\(bot.name) access:")
+                    Text(SettingsConnectorText.botAccess.format(GoatL10n.activeLocale, bot.name))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                     SettingsWrapFlowLayout(spacing: 6, lineSpacing: 6) {
-                        accessPill(title: "Off", value: .off, current: currentAccess, bot: bot)
-                        accessPill(title: "Read", value: .readOnly, current: currentAccess, bot: bot)
-                        accessPill(title: "Read & Write", value: .readWrite, current: currentAccess, bot: bot)
+                        accessPill(title: SettingsConnectorText.accessOff.string(), value: .off, current: currentAccess, bot: bot)
+                        accessPill(title: SettingsConnectorText.accessRead.string(), value: .readOnly, current: currentAccess, bot: bot)
+                        accessPill(title: SettingsConnectorText.accessReadWrite.string(), value: .readWrite, current: currentAccess, bot: bot)
                     }
                 }
             }
@@ -426,15 +432,15 @@ struct SettingsConnectorItem: View {
 
             if showSecret {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Write-only vault secret (never shown again)")
+                    Text(SettingsConnectorText.secretNote.string())
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
-                    TextField("Secret slot name", text: $slotName)
+                    TextField(SettingsConnectorText.secretSlot.string(), text: $slotName)
                         .settingsBorderedInput(useScreenBackground: false)
-                    SecureField("Enter secret value", text: Binding(get: { secret }, set: { secret = $0; saved = false }))
+                    SecureField(SettingsConnectorText.secretValue.string(), text: Binding(get: { secret }, set: { secret = $0; saved = false }))
                         .settingsBorderedInput(useScreenBackground: false)
                     if saved {
-                        Text("Stored securely.")
+                        Text(SettingsConnectorText.secretStored.string())
                             .font(.caption)
                             .foregroundStyle(palette.statusOnline.color)
                     }
@@ -454,7 +460,7 @@ struct SettingsConnectorItem: View {
                                 }
                             }
                         } label: {
-                            SettingsPrimaryPillLabel(title: "Save secret", compact: true)
+                            SettingsPrimaryPillLabel(title: SettingsConnectorText.secretSave.string(), compact: true)
                         }
                         .disabled(!canSave)
                         .opacity(canSave ? 1 : 0.5)
@@ -497,31 +503,31 @@ struct SettingsConnectorApprovalRow: View {
 
     var approveLabel: String {
         switch approval.details {
-        case .install: "Approve & install"
-        case .draft: "Approve & send"
-        case .externalAction: "Allow once"
+        case .install: SettingsConnectorText.approveInstall.string()
+        case .draft: SettingsConnectorText.approveSend.string()
+        case .externalAction: SettingsConnectorText.allowOnce.string()
         }
     }
 
     var titleText: String {
         switch approval.details {
-        case let .install(name, _, _, _, _, _, _, _, _): "Approve install: \(name)"
-        case .draft: "Email Draft-to-Send approval"
-        case let .externalAction(action): "Approve action: \(action.toolName)"
+        case let .install(name, _, _, _, _, _, _, _, _): SettingsConnectorText.titleInstall.format(GoatL10n.activeLocale, name)
+        case .draft: SettingsConnectorText.titleDraft.string()
+        case let .externalAction(action): SettingsConnectorText.titleAction.format(GoatL10n.activeLocale, action.toolName)
         }
     }
 
     var badgeText: String {
         switch approval.details {
-        case .install: "Human approval required"
-        case .draft: "Enforced even at Full Access"
+        case .install: SettingsConnectorText.badgeHuman.string()
+        case .draft: SettingsConnectorText.badgeEnforced.string()
         case let .externalAction(action):
             switch action.actionClass {
-            case "read_only": "Read only"
-            case "write": "Write"
-            case "external_send": "External send"
-            case "high_risk_one_shot": "High risk"
-            default: "Human approval required"
+            case "read_only": SettingsConnectorL10n.readOnly(GoatL10n.activeLocale)
+            case "write": SettingsConnectorL10n.write(GoatL10n.activeLocale)
+            case "external_send": SettingsConnectorL10n.externalSend(GoatL10n.activeLocale)
+            case "high_risk_one_shot": SettingsConnectorL10n.highRisk(GoatL10n.activeLocale)
+            default: SettingsConnectorText.badgeHuman.string()
             }
         }
     }
@@ -532,8 +538,8 @@ struct SettingsConnectorApprovalRow: View {
         return action.allowedScopes.compactMap { scope in
             switch scope {
             case .once: nil
-            case .standingGrantExact: action.target.map { ("Always allow for \($0)", scope) }
-            case .alwaysForThisBotReadOnly: ("Always allow for this bot", scope)
+            case .standingGrantExact: action.target.map { (SettingsConnectorText.alwaysTarget.format(GoatL10n.activeLocale, $0), scope) }
+            case .alwaysForThisBotReadOnly: (SettingsConnectorText.alwaysBot.string(), scope)
             }
         }
     }
@@ -541,15 +547,23 @@ struct SettingsConnectorApprovalRow: View {
     /// Why the host held a tool call (web `externalActionReason`).
     static func heldReason(_ reason: String) -> String {
         switch reason {
-        case "needs_approval": "This tool is set to ask for your approval every time."
-        case "auto_review_escalated": "Automatic review needs you to approve this action."
-        case "external_send": "This action sends something outside GOAT."
-        case "high_risk_one_shot": "This high-risk action can run only once with your approval."
-        case "protected_action":
-            "This tool can delete data, expose secrets, run commands, change access, or send or pay outside GOAT, so it always asks first."
-        case "": "This action was held for approval."
-        default: "This action was held for approval (\(reason))."
+        case "needs_approval": SettingsConnectorText.heldAsk.string()
+        case "auto_review_escalated": SettingsConnectorText.heldReview.string()
+        case "external_send": SettingsConnectorText.heldExternal.string()
+        case "high_risk_one_shot": SettingsConnectorText.heldRisk.string()
+        case "protected_action": SettingsConnectorText.heldProtected.string()
+        case "": SettingsConnectorText.heldDefault.string()
+        default: SettingsConnectorText.heldOther.format(GoatL10n.activeLocale, reason)
         }
+    }
+
+    private func line(_ text: SettingsConnectorText, _ values: String...) -> String {
+        values.count == 2 ? text.format(GoatL10n.activeLocale, values[0], values[1]) : text.format(GoatL10n.activeLocale, values[0])
+    }
+
+    private func originText(_ origin: SettingsConnectorApprovalOrigin) -> String {
+        guard let bot = origin.botName, !bot.isEmpty else { return line(.requestedThread, origin.threadID) }
+        return line(.requestedBy, bot, origin.role ?? "subagent")
     }
 
     var body: some View {
@@ -566,27 +580,27 @@ struct SettingsConnectorApprovalRow: View {
             }
 
             if let origin = approval.origin {
-                SettingsBadgePill(text: origin.displayText, tone: .neutral)
+                SettingsBadgePill(text: originText(origin), tone: .neutral)
             }
 
             switch approval.details {
             case let .install(_, serverURL, command, arguments, domains, scopes, read, write, send):
                 VStack(alignment: .leading, spacing: 4) {
                     if let serverURL { Text(serverURL) }
-                    if let command { Text("Command: \(([command] + arguments).joined(separator: " "))").font(.caption.monospaced()) }
-                    Text("Domains: \(domains.isEmpty ? "None" : domains.joined(separator: ", "))")
-                    if !scopes.isEmpty { Text("Scopes: \(scopes.joined(separator: ", "))") }
-                    Text("Tools: \(read.count) read, \(write.count) write, \(send.count) external send")
+                    if let command { Text(line(.command, ([command] + arguments).joined(separator: " "))).font(.caption.monospaced()) }
+                    Text(line(.domains, domains.isEmpty ? SettingsConnectorText.noDomains.string() : domains.joined(separator: ", ")))
+                    if !scopes.isEmpty { Text(line(.scopes, scopes.joined(separator: ", "))) }
+                    Text(SettingsConnectorText.toolCounts.format(GoatL10n.activeLocale, read.count, write.count, send.count))
                 }
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             case let .draft(from, to, cc, bcc, subject, body, attachments):
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("From: \(from)")
-                    Text("To: \(to.joined(separator: ", "))")
-                    if !cc.isEmpty { Text("Cc: \(cc.joined(separator: ", "))") }
-                    if !bcc.isEmpty { Text("Bcc: \(bcc.joined(separator: ", "))") }
-                    if !attachments.isEmpty { Text("Attachments: \(attachments.joined(separator: ", "))") }
+                    Text(line(.from, from))
+                    Text(line(.to, to.joined(separator: ", ")))
+                    if !cc.isEmpty { Text(line(.cc, cc.joined(separator: ", "))) }
+                    if !bcc.isEmpty { Text(line(.bcc, bcc.joined(separator: ", "))) }
+                    if !attachments.isEmpty { Text(line(.attachments, attachments.joined(separator: ", "))) }
                 }
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
@@ -627,7 +641,7 @@ struct SettingsConnectorApprovalRow: View {
                 Button {
                     Task { await decide(false) }
                 } label: {
-                    SettingsOutlinedPillLabel(title: "Deny", compact: true)
+                    SettingsOutlinedPillLabel(title: SettingsConnectorText.deny.string(), compact: true)
                 }
                 .disabled(model.busy)
 
@@ -647,11 +661,11 @@ struct SettingsConnectorApprovalRow: View {
     @ViewBuilder
     private func externalActionDetails(_ action: SettingsConnectorExternalAction) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(action.accountID.isEmpty ? "Connector: \(approval.connectorID)" : "Connector / account: \(approval.connectorID) / \(action.accountID)")
-            if let target = action.target { Text("Target: \(target)") }
-            Text("Why this was held: \(Self.heldReason(action.reason))")
+            Text(action.accountID.isEmpty ? line(.connectorLine, approval.connectorID) : line(.connectorAccount, approval.connectorID, action.accountID))
+            if let target = action.target { Text(line(.target, target)) }
+            Text(line(.whyHeld, Self.heldReason(action.reason)))
             if let expiresAt = action.expiresAt {
-                Text("Expires: \(expiresAt.formatted(date: .abbreviated, time: .shortened))")
+                Text(line(.expires, expiresAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: GoatL10n.activeLocale))))
             }
         }
         .font(.caption)
@@ -672,7 +686,7 @@ struct SettingsConnectorApprovalRow: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
-                .accessibilityLabel("Arguments: \(action.argumentsPreview)")
+                .accessibilityLabel(line(.arguments, action.argumentsPreview))
         }
     }
 

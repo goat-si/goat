@@ -81,6 +81,8 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var previewConnectorBots: [SettingsConnectorBot] = [
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
+    var previewConnectorBuiltIns: [SettingsConnectorBuiltIn] = []
+    var previewConnectorCatalog: SettingsConnectorCatalog = .empty
     var previewConnectorGrants: [SettingsConnectorGrant] = []
     var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
