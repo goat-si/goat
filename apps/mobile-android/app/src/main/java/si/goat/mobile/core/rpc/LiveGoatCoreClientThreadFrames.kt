@@ -398,8 +398,9 @@ internal class LiveGoatCoreClientThreadFrames(
         }
         val known = ThreadLogFactsStore.outcomesFor(rawThreadId)
         val hasOlder = rustApplied?.hasOlder ?: root.optBoolean("hasMore", false)
+        val written = live.logHolds(scopedId, past.items)
         threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }.update { current ->
-            (current ?: defaultThreadSnapshot(scopedId)).withHistory(past.items, past.runBoundaries, known, hasOlder)
+            (current ?: defaultThreadSnapshot(scopedId)).withoutRows(written).withHistory(past.items, past.runBoundaries, known, hasOlder)
         }
         if (reqId.isNotEmpty()) pendingBackfillWaiters.remove(reqId)?.deferred?.complete(minAppliedSeq)
     }

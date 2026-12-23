@@ -489,7 +489,8 @@ internal class LiveGoatCoreClientFrames(
                 val lines = if (type == "thread_event") listOfNotNull(root.optJSONObject("line"))
                 else collectJsonObjects(root.optJSONArray("lines") ?: return type)
                 val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
-                coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
+                val isOver = coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
+                if (isOver) threadFrames.clearRawStreamBuffer(scopedId)
             }
             "item_started" -> threadFrames.handleItemStarted(environmentId, root)
             "text_append" -> threadFrames.handleTextAppend(environmentId, root)

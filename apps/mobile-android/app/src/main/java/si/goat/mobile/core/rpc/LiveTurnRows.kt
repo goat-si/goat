@@ -59,7 +59,9 @@ internal fun ThreadDetailSnapshot.withLiveReasoning(rowId: String, runId: String
         outputPreview = text, status = ToolCallStatus.RUNNING, durationLabel = "", itemType = "reasoning",
     )
     val index = items.indexOfFirst { it.id == rowId }
-    val row = items.getOrNull(index)?.copy(toolCall = call) ?: ThreadFeedItem(
+    val shown = items.getOrNull(index)
+    if (shown != null && !shown.isReasoning) return if (isStreaming) this else copy(isStreaming = true) // What another item shows stays.
+    val row = shown?.copy(toolCall = call) ?: ThreadFeedItem(
         id = rowId, kind = ThreadMessageKind.TOOL, authorLabel = "Reasoning", body = "", timestampLabel = "now", toolCall = call,
         runId = runId, createdAtEpochMs = nowMs, isReasoning = true,
     )

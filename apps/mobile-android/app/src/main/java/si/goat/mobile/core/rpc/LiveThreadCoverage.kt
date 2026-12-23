@@ -72,11 +72,11 @@ internal class LiveThreadCoverage {
     /**
      * Takes live or replayed [lines]. The starts and ends of turns up to the newest received line only complete what is known about
      * those turns. A replay comes in several parts, and [apply] ends every open turn when another one starts, so an old turn would
-     * end the one that runs now.
+     * end the one that runs now. True when they say that the last turn is over, although newer lines came before.
      */
     fun accept(
         scopedId: String, lines: List<JSONObject>, flow: MutableStateFlow<ThreadDetailSnapshot?>?, nowMs: Long, apply: (List<JSONObject>) -> Unit,
-    ) {
+    ): Boolean {
         val known = newest(scopedId)
         val seqs = lines.map { it.optLong("seq", 0L) }.filter { it > 0L }
         val first = seqs.minOrNull()
@@ -87,17 +87,21 @@ internal class LiveThreadCoverage {
         if (hole != null) holes[scopedId] = hole
         seqs.maxOrNull()?.let { newest.merge(scopedId, it, ::maxOf) }
         val (old, fresh) = lines.partition { it.optLong("seq", 0L) in 1L..known && it.optString("type").lowercase() in RUN_LINES }
+        var isOver = false
         if (old.isNotEmpty()) {
             val runs = runsOf(old)
             // The end of a turn that these lines leave open follows, or the computer says what runs when it is done sending.
             flow?.update { shown ->
                 val all = ThreadPageMerge.olderRuns(shown?.runBoundaries ?: return@update null, runs, isStreaming = true, nowMs)
-                shown.copy(runBoundaries = all, isStreaming = all.openRun() != null)
+                val works = all.openRun() != null
+                isOver = !works
+                shown.copy(runBoundaries = all, isStreaming = works, items = if (works) shown.items else shown.items.withoutLiveText())
             }
         }
         if (fresh.isNotEmpty()) apply(fresh)
         if (hole != null) onHole?.invoke(scopedId, hole)
         else if (isFirstReplay) onJoined?.invoke(scopedId, lines.mapNotNullTo(HashSet()) { it.optJSONObject("item")?.optString("id")?.takeIf(String::isNotEmpty) })
+        return isOver && flow?.value?.isStreaming == false
     }
 
     private companion object {

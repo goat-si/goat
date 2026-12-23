@@ -336,6 +336,32 @@ class Beta25ActiveTurnReentryTest : Beta22ThreadSteerSyncHarness() {
     // ---- R6, R8, R12, R17: does it still work? ----
 
     @Test
+    fun r5_anEndThatArrivesBehindNewerLinesEndsTheLiveTextToo() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(append("rs-1", "Hm", 0, "reasoning_text"))
+        bridge.frame(append("a-1", "Hel", 0))
+        bridge.frame(event(9, """"type":"item.completed","runId":"r1","item":{"id":"a-0","type":"assistant_message","text":"Earlier"}"""))
+        bridge.frame(event(8, """"type":"run.finished","runId":"r1""""))
+        assertFalse(client.now().isStreaming)
+        assertEquals("Bot Chat draws this text below the messages", "", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        assertTrue(client.now().items.none { it.id == "a-1" || it.id == "rs-1" })
+    }
+
+    @Test
+    fun r12_linesLeftOutOfAResumeEndTheToolsTheyFinish() = open { bridge, client ->
+        running(bridge)
+        bridge.frame(started("cmd-1"))
+        bridge.frame(append("a-1", "Hel", 0))
+        val done = """{"seq":6,"at":"2026-12-20T10:00:06Z","type":"item.completed","runId":"r1","item":{"id":"cmd-1","type":"command_execution","status":"completed","command":"sleep 9"}}"""
+        val said = """{"seq":7,"at":"2026-12-20T10:00:07Z","type":"item.completed","runId":"r1","item":{"id":"a-1","type":"assistant_message","text":"Hello"}}"""
+        bridge.frame("""{"type":"history_backfill","threadId":"$raw","reqId":"bf-1","hasMore":false,"lines":[$done,$said]}""")
+        assertEquals(ToolCallStatus.SUCCEEDED, client.now().items.single { it.id == "cmd-1" }.toolCall?.status)
+        assertEquals("Hello", client.now().items.single { it.id == "a-1" }.body)
+        assertEquals("", client.runtime.streamingDeltaFlows.getValue(thread).value)
+        assertTrue("The turn goes on", client.now().isStreaming)
+    }
+
+    @Test
     fun r6_aLostConnectionDoesNotEndTheTurn() = open { bridge, client ->
         loaded(bridge)
         bridge.frame(event(5, """"type":"run.started","runId":"r1","inputIds":[]"""))

@@ -20,7 +20,7 @@
     <string name="b25_drop_refused">Не удалось добавить: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$s работает на компьютере %2$s и недоступен с этого телефона. Откройте его на том компьютере.</string>
     <string name="b25_work_locally_started">Этот тред уже начал работу, поэтому его сообщения остаются здесь.</string>
-    <string name="b25_work_locally_maybe">Возможно, работа уже началась в новом треде. Сначала проверьте список тредов. Чтобы всё равно запустить, снова нажмите «Работать локально».</string>
+    <string name="b25_work_locally_maybe">Возможно, работа уже началась в новом треде. Сначала проверьте список тредов. Чтобы всё равно запустить, снова нажмите «Work locally».</string>
     <plurals name="b25_restore_more">
         <item quantity="one">Ещё %d файл</item>
         <item quantity="few">Ещё %d файла</item>

@@ -433,9 +433,10 @@ internal class LiveGoatCoreClientOutboxSync(
             item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
             item.attachments.forEach { frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, it.id) }
         }
+        val written = frames.threadFrames.live.logHolds(scoped.compositeId, page.items)
         updateThread(scoped.compositeId) { current ->
             current.copy(
-                items = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.items, page.items.asReversed()),
+                items = LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()),
                 runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
             )
         }

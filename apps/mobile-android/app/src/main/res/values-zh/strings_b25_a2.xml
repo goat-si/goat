@@ -20,7 +20,7 @@
     <string name="b25_drop_refused">无法添加：%1$s</string>
     <string name="b25_localhost_elsewhere">%1$s 运行在 %2$s 上，此手机无法访问。请在那台电脑上打开。</string>
     <string name="b25_work_locally_started">此会话已经开始，因此消息会保留在这里。</string>
-    <string name="b25_work_locally_maybe">这可能已在新会话中开始。请先查看会话列表。如仍要启动，请再次点按“在本地工作”。</string>
+    <string name="b25_work_locally_maybe">这可能已在新会话中开始。请先查看会话列表。如仍要启动，请再次点按“Work locally”。</string>
     <plurals name="b25_restore_more">
         <item quantity="other">另有 %d 个文件</item>
     </plurals>

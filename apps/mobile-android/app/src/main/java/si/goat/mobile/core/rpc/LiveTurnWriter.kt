@@ -24,6 +24,7 @@ internal class LiveTurnWriter(
     }
 
     private fun openRunId(scopedId: String): String? = threadFlows[scopedId]?.value?.runBoundaries?.openRun()?.runId
+
     fun answer(scopedId: String, itemId: String): String? = text.entry(scopedId, itemId)?.takeIf { it.isAnswer }?.text
     fun isFinished(scopedId: String, itemId: String): Boolean = itemId.isNotEmpty() && text.isFinished(scopedId, itemId, openRunId(scopedId))
 

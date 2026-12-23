@@ -20,7 +20,7 @@
     <string name="b25_drop_refused">追加できませんでした: %1$s</string>
     <string name="b25_localhost_elsewhere">%1$sは%2$sで動作しており、この電話からは開けません。そのコンピュータで開いてください。</string>
     <string name="b25_work_locally_started">このスレッドはすでに開始しているため、メッセージはここに残ります。</string>
-    <string name="b25_work_locally_maybe">新しいスレッドですでに開始している可能性があります。先にスレッド一覧を確認してください。それでも開始するには、もう一度「ローカルで作業」をタップしてください。</string>
+    <string name="b25_work_locally_maybe">新しいスレッドですでに開始している可能性があります。先にスレッド一覧を確認してください。それでも開始するには、もう一度「Work locally」をタップしてください。</string>
     <plurals name="b25_restore_more">
         <item quantity="other">他%d件のファイル</item>
     </plurals>
