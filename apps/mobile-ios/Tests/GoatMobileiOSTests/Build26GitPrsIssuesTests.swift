@@ -132,6 +132,7 @@ final class Build26GitPrsIssuesTests: XCTestCase {
             bridge.base.emitInboundFrame(environmentID: Self.hubEnvID, socketID: socket, rawJSON: Self.json(frame))
         }
         await client.waitForDrainIdle()
+        bridge.base.rpcResponder = { _, _ in (true, "{}", nil) }
         return Harness(client: client, bridge: bridge)
     }
 
@@ -535,5 +536,131 @@ final class Build26GitPrsIssuesTests: XCTestCase {
 
     func testPickersKeepChosenValuesThatTheSearchDidNotReturn() {
         XCTAssertEqual(ForgeIssueCandidateChips.ordered(["bug", "ios"], selected: ["custom", "ios"]), ["custom", "ios", "bug"])
+    }
+    // MARK: - DV-07: re-run all, merge queue, dismiss review, start a workflow
+
+    func testForgeActionsSendExactlyWhatTheHostAccepts() async throws {
+        let harness = try await makeHarness()
+        let cases: [(PullRequestForgeAction, NSDictionary)] = [
+            (.rerunAllChecks(headSha: "abc1234"), ["action": "rerun-all-checks", "headSha": "abc1234"]),
+            (.enqueue(headSha: "abc1234"), ["action": "enqueue-merge-queue", "headSha": "abc1234"]),
+            (.dequeue(headSha: "abc1234"), ["action": "dequeue-merge-queue", "headSha": "abc1234"]),
+            (.dismissReview(reviewID: "PRR_1", message: "stale"), ["action": "dismiss-review", "reviewId": "PRR_1", "message": "stale"]),
+            (.dispatchWorkflow(headSha: "abc1234", workflowID: 12, inputs: ["env": "prod"]),
+             ["action": "dispatch-workflow", "headSha": "abc1234", "workflowId": 12, "workflowInputs": ["env": "prod"]]),
+        ]
+        for (action, expected) in cases {
+            try await harness.client.runPullRequestForgeAction(target: prTarget, action: action)
+            XCTAssertEqual(try XCTUnwrap(actionInputs(harness.bridge).last) as NSDictionary, expected)
+        }
+    }
+
+    private func forgeDetail(
+        actions: Set<PullRequestForgeActionKind> = Set(PullRequestForgeActionKind.allCases),
+        state: PrState = .open, isDraft: Bool = false, body: String = "", labels: [String] = [],
+        checkURL: String = "https://github.com/goat-si/goat/actions/runs/5/job/6",
+        queue: PullRequestMergeQueueState? = nil
+    ) -> PullRequestDetailRecord {
+        PullRequestDetailRecord(
+            entry: PullRequestListEntry(
+                environmentId: Self.hubEnvID, environmentLabel: "Hub", projectId: "proj-goat", repository: "goat-si/goat", number: 77,
+                host: "github.com", title: "T", url: "https://github.com/goat-si/goat/pull/77", state: state, isDraft: isDraft,
+                headBranch: "f", baseBranch: "goat2", headSha: "abc1234", labels: labels.map { PullRequestLabelItem(name: $0) }
+            ),
+            body: body,
+            checks: [PrCheckRunItem(checkID: "1", name: "CI", status: .completed, conclusion: .success, detailsURL: checkURL)],
+            capabilities: PullRequestCapabilities(forgeActions: actions), mergeQueue: queue
+        )
+    }
+
+    func testForgeActionsAreOfferedOnlyWhereTheyApply() {
+        typealias Rules = PullRequestForgeActionRules
+        XCTAssertTrue(Rules.canPerform(.rerunAllChecks, on: forgeDetail()))
+        XCTAssertFalse(Rules.canPerform(.rerunAllChecks, on: forgeDetail(actions: [])))
+        XCTAssertFalse(Rules.canPerform(.rerunAllChecks, on: forgeDetail(state: .merged)))
+        XCTAssertFalse(Rules.canPerform(.rerunAllChecks, on: forgeDetail(checkURL: "https://ci.example.com/goat-si/goat/actions/runs/5")))
+
+        let waiting = PullRequestMergeQueueState(enabled: true)
+        XCTAssertTrue(Rules.canPerform(.enqueue, on: forgeDetail(queue: waiting)))
+        XCTAssertFalse(Rules.canPerform(.dequeue, on: forgeDetail(queue: waiting)))
+        XCTAssertFalse(Rules.canPerform(.enqueue, on: forgeDetail(queue: nil)))
+        XCTAssertFalse(
+            Rules.canPerform(.enqueue, on: forgeDetail(queue: PullRequestMergeQueueState(enabled: true, autoMergeAllowed: true))),
+            "auto-merge is what joins the queue there"
+        )
+        let queued = PullRequestMergeQueueState(enabled: true, entryState: "QUEUED")
+        XCTAssertTrue(Rules.canPerform(.dequeue, on: forgeDetail(queue: queued)))
+        XCTAssertFalse(Rules.canPerform(.enqueue, on: forgeDetail(queue: queued)))
+
+        // The author asked to wait.
+        XCTAssertFalse(Rules.canPerform(.enqueue, on: forgeDetail(isDraft: true, queue: waiting)))
+        XCTAssertFalse(Rules.canPerform(.enqueue, on: forgeDetail(labels: ["Do not merge"], queue: waiting)))
+        XCTAssertFalse(Rules.canPerform(.enqueue, on: forgeDetail(body: "Intro\n**HOLD** until Friday", queue: waiting)))
+        XCTAssertTrue(Rules.canPerform(.enqueue, on: forgeDetail(body: "~~~\nHOLD\n~~~\n<!-- HOLD -->\nHOLDER", queue: waiting)))
+    }
+
+    func testForgeActionsNeedHostViewerAndPhonePermission() {
+        func parsed(host: [String], viewer: [String], reviewers: Bool = true, scope: Bool = true) -> Set<PullRequestForgeActionKind> {
+            LiveGoatCoreClient.parsePullRequestCapabilities(
+                ["pullRequestCapabilities": [
+                    "capabilities": ["actions": host], "viewerPermissions": ["actions": viewer, "requestReviewers": reviewers],
+                ]],
+                fallbackEntryCanWrite: true, scopeCanWrite: scope
+            ).capabilities.forgeActions
+        }
+        XCTAssertEqual(parsed(host: ["rerun-all-checks", "dismiss-review"], viewer: ["rerun-all-checks", "dismiss-review"]), [.rerunAllChecks, .dismissReview])
+        XCTAssertEqual(parsed(host: ["rerun-all-checks", "dispatch-workflow"], viewer: ["dispatch-workflow"]), [.dispatchWorkflow])
+        XCTAssertEqual(parsed(host: ["dismiss-review"], viewer: ["dismiss-review"], reviewers: false), [])
+        XCTAssertEqual(parsed(host: ["rerun-all-checks"], viewer: ["rerun-all-checks"], scope: false), [])
+    }
+
+    func testAForgeActionWaitsForConfirmationAndKeepsItsHead() async throws {
+        let harness = try await makeHarness()
+        let model = PullRequestDetailViewModel(
+            target: prTarget, coordinator: PullRequestCoordinatorStore(client: harness.client), detail: forgeDetail()
+        )
+        model.requestForgeAction(.rerunAllChecks)
+        XCTAssertTrue(actionInputs(harness.bridge).isEmpty)
+        XCTAssertNotNil(model.pendingForgeConfirmation)
+        await model.confirmForgeAction()
+        XCTAssertEqual(actionInputs(harness.bridge).last?["headSha"] as? String, "abc1234")
+        XCTAssertNil(model.pendingForgeConfirmation)
+        XCTAssertFalse(model.feedbackIsError)
+    }
+
+    func testDismissingAReviewNeedsAReason() async throws {
+        let harness = try await makeHarness()
+        let model = PullRequestDetailViewModel(
+            target: prTarget, coordinator: PullRequestCoordinatorStore(client: harness.client), detail: forgeDetail()
+        )
+        func review(_ state: String, _ kind: PullRequestCommentKind = .reviewSummary) -> PullRequestActivityComment {
+            PullRequestActivityComment(id: "PRR_1", kind: kind, body: "", reviewState: state)
+        }
+        XCTAssertTrue(model.canDismiss(review("APPROVED")))
+        XCTAssertTrue(model.canDismiss(review("changes_requested")))
+        XCTAssertFalse(model.canDismiss(review("DISMISSED")))
+        XCTAssertFalse(model.canDismiss(review("APPROVED", .issueComment)))
+        let blank = await model.dismissReview(id: "PRR_1", reason: "  \n")
+        XCTAssertFalse(blank)
+        XCTAssertTrue(actionInputs(harness.bridge).isEmpty)
+        let done = await model.dismissReview(id: "PRR_1", reason: " outdated ")
+        XCTAssertTrue(done)
+        XCTAssertEqual(actionInputs(harness.bridge).last?["message"] as? String, "outdated")
+    }
+
+    func testWorkflowInputsFollowTheirDeclaration() {
+        let workflow = PullRequestDispatchWorkflowItem(id: 12, name: "Release", inputs: [
+            .init(name: "env", description: "Where", kind: "choice", required: true, options: ["staging", "prod"]),
+            .init(name: "notes", description: "", kind: "string", required: false),
+            .init(name: "dry", description: "", kind: "boolean", required: true, defaultValue: "true"),
+        ])
+        var form = PullRequestWorkflowForm(workflow: workflow)
+        XCTAssertFalse(form.isReady, "env has no value yet")
+        form.set("env", "prod")
+        XCTAssertTrue(form.isReady)
+        XCTAssertEqual(form.payload, ["env": "prod", "dry": "true"], "an empty optional field is left out")
+        form.set("notes", "a\nb" + String(repeating: "x", count: 2_000))
+        XCTAssertEqual(form.payload["notes"]?.count, 1_024)
+        XCTAssertEqual(form.payload["notes"]?.contains("\n"), false)
     }
 }

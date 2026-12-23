@@ -69,6 +69,7 @@ public final class PullRequestDetailViewModel {
     public var activityKind: PullRequestActivityKindFilter = .all
     public var newestFirst: Bool = true
     public var pendingConfirmation: PullRequestActionConfirmation?
+    var pendingForgeConfirmation: PullRequestForgeConfirmation?
 
     public private(set) var detail: PullRequestDetailRecord?
     public private(set) var activity: PullRequestActivityRecord?
@@ -86,7 +87,7 @@ public final class PullRequestDetailViewModel {
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isLoadingMoreDiff = false
-    public private(set) var isPerformingAction = false
+    public internal(set) var isPerformingAction = false
     public private(set) var isGuideBusy = false
     public private(set) var isReloadingStack = false
     public private(set) var tabRefreshNonce = 0

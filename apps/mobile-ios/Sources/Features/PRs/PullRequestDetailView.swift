@@ -211,6 +211,7 @@ public struct PullRequestDetailView: View {
                             headSha: viewModel.detail?.entry.headSha ?? "",
                             canWrite: viewModel.canWrite,
                             refreshNonce: viewModel.coordinator.refreshNonce(for: viewModel.target) &+ viewModel.tabRefreshNonce,
+                            canDispatch: viewModel.canPerform(.dispatchWorkflow),
                             client: viewModel.coordinator.client
                         )
                     }

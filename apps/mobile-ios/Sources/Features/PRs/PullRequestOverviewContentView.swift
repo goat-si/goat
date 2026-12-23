@@ -60,6 +60,7 @@ public enum PullRequestMarkdownDescriptionParser {
 public struct PullRequestOverviewContentView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
+    @Environment(\.locale) private var environmentLocale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     public let viewModel: PullRequestDetailViewModel
@@ -76,6 +77,8 @@ public struct PullRequestOverviewContentView: View {
         self.showsIdentity = showsIdentity
     }
 
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
+
     private var canDrawDraftThread: Bool { PullRequestThreadNavigationHelper.canDrawDraft(navigator: navigator) }
 
     /// Prompted overview agent actions ("Fix failing checks", "Resolve conflicts") require a destination that
@@ -91,6 +94,7 @@ public struct PullRequestOverviewContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(PullRequestForgeConfirmationModifier(viewModel: viewModel, locale: locale))
         .sheet(item: $activeCheckLogItem) { check in
             PullRequestCheckLogSheetView(
                 target: viewModel.target,
@@ -180,9 +184,13 @@ public struct PullRequestOverviewContentView: View {
                 onApproveWorkflows: { viewModel.requestConfirmation(for: .approveWorkflows) },
                 onOpenChecks: { openURL($0) },
                 onFixFailingChecks: fixChecksHandler,
-                onViewCheckLog: checkLogHandler
+                onViewCheckLog: checkLogHandler,
+                onRerunAllChecks: viewModel.canPerform(.rerunAllChecks) && !viewModel.isPerformingAction
+                    ? { viewModel.requestForgeAction(.rerunAllChecks, locale: locale) } : nil
             )
-            hairline; reviewersRow(detail); hairline; branchRow(detail); hairline; mergeSplitRow(detail)
+            hairline; reviewersRow(detail); hairline; branchRow(detail); hairline
+            PullRequestMergeQueueRow(viewModel: viewModel, locale: locale)
+            mergeSplitRow(detail)
         }
         .goatCardStyle(palette)
     }
@@ -558,231 +566,4 @@ public struct PullRequestOverviewContentView: View {
     }
 
     private var hairline: some View { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
-}
-
-public struct PullRequestChecksRow: View {
-    @Environment(\.goatPalette) private var palette
-    public let checks: [PrCheckRunItem]
-    public let rollupState: PrCheckRollupState
-    public let checksUrl: String?
-    public let providerName: String
-    public let canApproveWorkflows: Bool
-    @Binding public var isExpanded: Bool
-    public let onApproveWorkflows: () -> Void
-    public let onOpenChecks: (URL) -> Void
-    public let onFixFailingChecks: (() -> Void)?
-    public let onViewCheckLog: ((PrCheckRunItem) -> Void)?
-
-    public init(
-        checks: [PrCheckRunItem], rollupState: PrCheckRollupState, checksUrl: String?, providerName: String,
-        canApproveWorkflows: Bool, isExpanded: Binding<Bool>, onApproveWorkflows: @escaping () -> Void,
-        onOpenChecks: @escaping (URL) -> Void, onFixFailingChecks: (() -> Void)? = nil,
-        onViewCheckLog: ((PrCheckRunItem) -> Void)? = nil
-    ) {
-        self.checks = checks; self.rollupState = rollupState; self.checksUrl = checksUrl; self.providerName = providerName
-        self.canApproveWorkflows = canApproveWorkflows; self._isExpanded = isExpanded
-        self.onApproveWorkflows = onApproveWorkflows; self.onOpenChecks = onOpenChecks
-        self.onFixFailingChecks = onFixFailingChecks; self.onViewCheckLog = onViewCheckLog
-    }
-
-    public static func sortPriority(for item: PrCheckRunItem) -> Int {
-        if item.status != .completed && item.conclusion == .pending { return 2 }
-        return switch item.conclusion {
-        case .failure, .timedOut: 0
-        case .actionRequired: 1
-        case .pending: 2
-        case .cancelled: 3
-        case .neutral: 4
-        case .skipped: 5
-        case .success: 6
-        }
-    }
-
-    private var sortedChecks: [PrCheckRunItem] {
-        checks.sorted {
-            let lp = Self.sortPriority(for: $0), rp = Self.sortPriority(for: $1)
-            return lp == rp ? $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending : lp < rp
-        }
-    }
-
-    public var body: some View {
-        let rollup = rollupVisual
-        return VStack(alignment: .leading, spacing: 0) {
-            Button { isExpanded.toggle() } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: rollup.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(rollup.tint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(rollupState.label).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
-                        if !checks.isEmpty { Text("\(checks.count) check\(checks.count == 1 ? "" : "s")").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits() }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
-                }
-                .padding(GoatTokens.Layout.cardPadding).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let onFixFailingChecks {
-                        GoatSecondaryButton("Fix failing checks", systemImage: "wrench", isFullWidth: true, action: onFixFailingChecks)
-                    }
-                    ForEach(sortedChecks) { check in
-                        let visual = checkVisual(for: check)
-                        Button {
-                            if let onViewCheckLog, check.detailsURL != nil {
-                                onViewCheckLog(check)
-                            } else if let raw = check.detailsURL, let url = URL(string: raw) {
-                                onOpenChecks(url)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: visual.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(visual.tint)
-                                Text(check.name).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Spacer(minLength: 4)
-                                if check.detailsURL != nil {
-                                    Image(systemName: onViewCheckLog != nil ? "doc.text" : "arrow.up.right")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(palette.iconMuted.color)
-                                }
-                            }
-                            .padding(.vertical, 2).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).disabled(check.detailsURL == nil)
-                    }
-                    if canApproveWorkflows { GoatPrimaryButton("Approve workflows", systemImage: "checkmark.shield", isFullWidth: true, action: onApproveWorkflows) }
-                    if let checksUrl, let url = URL(string: checksUrl) { GoatSecondaryButton("Open checks on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) { onOpenChecks(url) } }
-                }
-                .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.bottom, GoatTokens.Layout.cardPadding)
-            }
-        }
-    }
-
-    private var rollupVisual: (symbol: String, tint: Color) {
-        switch rollupState {
-        case .passing: ("checkmark.circle.fill", palette.statusOnline.color)
-        case .failing: ("xmark.circle.fill", palette.danger.color)
-        case .pending: ("clock.fill", palette.warning.color)
-        case .cancelled: ("slash.circle", palette.iconMuted.color)
-        case .empty: ("minus.circle", palette.iconMuted.color)
-        }
-    }
-
-    private func checkVisual(for item: PrCheckRunItem) -> (symbol: String, tint: Color) {
-        switch item.conclusion {
-        case .success: ("checkmark.circle.fill", palette.statusOnline.color)
-        case .failure, .timedOut: ("xmark.circle.fill", palette.danger.color)
-        case .actionRequired: ("exclamationmark.circle.fill", palette.warning.color)
-        case .pending: ("clock.fill", palette.warning.color)
-        case .cancelled, .neutral, .skipped: ("minus.circle", palette.iconMuted.color)
-        }
-    }
-}
-
-private struct PullRequestCheckLogSheetView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    let target: GoatPullRequestTarget
-    let check: PrCheckRunItem
-    let providerName: String
-    let loader: any PullRequestCheckLogLoading
-    let onOpenExternal: (URL) -> Void
-
-    @State private var isLoading = false
-    @State private var result: PullRequestCheckLogResult?
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading && result == nil {
-                    GoatLoadingSkeletonView(label: "Loading check log…", rowCount: 4)
-                } else if let errorMessage, result == nil {
-                    GoatErrorStateView(
-                        title: "Couldn't load check log",
-                        message: errorMessage,
-                        onRetry: { Task { await load() } }
-                    )
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                            if let detail = result?.detail, !detail.isEmpty {
-                                Text(detail)
-                                    .font(GoatTokens.Typography.caption)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            if let log = result?.log, !log.isEmpty {
-                                Text(log)
-                                    .font(GoatTokens.Typography.mono)
-                                    .foregroundStyle(palette.foreground.color)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(GoatTokens.Layout.cardPadding)
-                                    .background(palette.groupedCard.color)
-                                    .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                            } else {
-                                Text("No log output returned for this check run.")
-                                    .font(GoatTokens.Typography.body)
-                                    .foregroundStyle(palette.foregroundMuted.color)
-                            }
-                            if let raw = check.detailsURL, let url = URL(string: raw) {
-                                GoatSecondaryButton("Open on \(providerName)", systemImage: "arrow.up.right", isFullWidth: true) {
-                                    onOpenExternal(url)
-                                }
-                            }
-                        }
-                        .padding(GoatTokens.Layout.screenHorizontalPadding)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.sheet.color.ignoresSafeArea())
-            .navigationTitle(check.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(palette.foreground.color)
-                }
-            }
-        }
-        .presentationBackground(palette.sheet.color)
-        #if os(iOS)
-        .presentationDetents([.fraction(0.75), .large])
-        .presentationDragIndicator(.visible)
-        #endif
-        .task(id: check.id) { await load() }
-    }
-
-    private func load() async {
-        guard let url = check.detailsURL, !url.isEmpty else {
-            errorMessage = "This check run does not provide a log URL."
-            return
-        }
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            result = try await loader.loadPullRequestCheckLog(target: target, checkURL: url)
-        } catch {
-            let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = raw.isEmpty ? "Couldn't load the check log." : raw
-        }
-    }
-}
-
-private struct PullRequestFlowLayout: Layout {
-    var spacing: CGFloat = 6
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW = proposal.width ?? .infinity; var x: CGFloat = 0, y: CGFloat = 0, h: CGFloat = 0
-        for s in subviews { let sz = s.sizeThatFits(.unspecified); if x + sz.width > maxW, x > 0 { x = 0; y += h + spacing; h = 0 }; x += sz.width + spacing; h = max(h, sz.height) }
-        return CGSize(width: maxW.isFinite ? maxW : x, height: y + h)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, h: CGFloat = 0
-        for s in subviews { let sz = s.sizeThatFits(.unspecified); if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += h + spacing; h = 0 }; s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz)); x += sz.width + spacing; h = max(h, sz.height) }
-    }
 }

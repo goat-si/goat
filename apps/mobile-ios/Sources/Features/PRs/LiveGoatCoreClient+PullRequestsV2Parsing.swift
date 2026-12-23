@@ -367,7 +367,9 @@ extension LiveGoatCoreClient {
             canWrite: effectiveCanWrite, canWatch: scopeCanWatch, supportsStackActions: canRunStackActions,
             canApproveWorkflows: canApproveWorkflows, waitingWorkflowsCount: max(0, waitingWorkflows),
             canToggleFilesViewed: canToggleViewed,
-            reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve)
+            reviewPermissions: PRReviewPermissions(verdicts: effectiveVerdicts, canInlineComment: canInlineComment, canReply: canReply, canResolve: canResolve),
+            forgeActions: !scopeCanWrite ? [] : Set(effectiveActions.compactMap(PullRequestForgeActionKind.init(rawValue:)))
+                .subtracting((viewerObj?["requestReviewers"] as? Bool) == false ? [.dismissReview] : [])
         )
         return (capabilities, autoMergeMethod)
     }

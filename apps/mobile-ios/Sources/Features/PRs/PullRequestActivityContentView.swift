@@ -4,11 +4,15 @@ import SwiftUI
 /// Kept free of `ScrollView` so `ImageRenderer` snapshot tests can render it directly.
 public struct PullRequestActivityContentView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var environmentLocale
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     public let viewModel: PullRequestDetailViewModel
 
     @State private var expandedCommentIDs: Set<String> = []
+    @State private var reviewToDismiss: PullRequestActivityComment?
+
+    private var locale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: environmentLocale) }
 
     public init(viewModel: PullRequestDetailViewModel) {
         self.viewModel = viewModel
@@ -67,6 +71,10 @@ public struct PullRequestActivityContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $reviewToDismiss) { review in
+            PullRequestDismissReviewSheet(review: review, viewModel: viewModel, locale: locale)
+                .environment(\.goatPalette, palette)
+        }
     }
 
     // MARK: - Timeline Rail Rows
@@ -165,6 +173,17 @@ public struct PullRequestActivityContentView: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
+                if viewModel.canDismiss(comment) {
+                    Button(ForgeText.dismissConfirm.string(locale)) {
+                        viewModel.clearFeedback()
+                        reviewToDismiss = comment
+                    }
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.focus.color)
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isPerformingAction)
+                    .accessibilityLabel(ForgeText.dismissReview.string(locale))
+                }
                 if comment.canEdit && comment.kind != .reviewSummary {
                     Button("Edit") {
                         navigator?.navigate(

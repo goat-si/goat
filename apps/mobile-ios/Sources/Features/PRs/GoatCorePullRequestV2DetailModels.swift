@@ -124,6 +124,8 @@ public struct PullRequestCapabilities: Sendable, Equatable {
     public let waitingWorkflowsCount: Int
     public let canToggleFilesViewed: Bool
     public let reviewPermissions: PRReviewPermissions
+    /// Allowed by the host, the viewer and this phone.
+    public let forgeActions: Set<PullRequestForgeActionKind>
 
     public init(
         diff: Bool = true,
@@ -150,7 +152,8 @@ public struct PullRequestCapabilities: Sendable, Equatable {
         canApproveWorkflows: Bool = false,
         waitingWorkflowsCount: Int = 0,
         canToggleFilesViewed: Bool = true,
-        reviewPermissions: PRReviewPermissions = PRReviewPermissions()
+        reviewPermissions: PRReviewPermissions = PRReviewPermissions(),
+        forgeActions: Set<PullRequestForgeActionKind> = []
     ) {
         self.diff = diff
         self.comment = comment
@@ -177,6 +180,7 @@ public struct PullRequestCapabilities: Sendable, Equatable {
         self.waitingWorkflowsCount = waitingWorkflowsCount
         self.canToggleFilesViewed = canToggleFilesViewed
         self.reviewPermissions = reviewPermissions
+        self.forgeActions = forgeActions
     }
 }
 
