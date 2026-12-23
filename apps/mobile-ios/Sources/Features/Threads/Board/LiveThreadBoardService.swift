@@ -200,7 +200,7 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
         let membersRaw = try await live.performCanonicalRPC(
             environmentID: envID, method: "board_action",
             paramsJSON: Self.encodeBoardPayload([
-                "action": ["action": "members", "input": ["boardId": discoveredBoardID]],
+                "action": ["action": "members", "input": ["boardId": discoveredBoardID, "includeInactive": true]],
             ], remoteMachine: remoteMachine),
             clientRequestID: UUID().uuidString
         )
@@ -336,6 +336,12 @@ public final class LiveThreadBoardService: ThreadBoardServiceProtocol, @unchecke
             input["to"] = [target]
         } else {
             input["broadcast"] = true
+        }
+        if let replyToSeq = draft.replyToSeq {
+            guard let parent = live.frames.botSettings.boardEvents
+                .cachedSnapshot(environmentID: boardRoute.transportEnvironmentID, boardID: boardID)?
+                .posts.first(where: { $0.seq == replyToSeq }) else { throw ThreadBoardError.postNotFound }
+            input["replyTo"] = parent.id
         }
         let raw = try await live.performCanonicalRPC(
             environmentID: boardRoute.transportEnvironmentID,

@@ -195,6 +195,9 @@ pub(super) fn boxed_ui_thread_control<'a>(
             Ok(binding) => binding,
             Err(error) => return encode_ui_reply(req_id, Err(error)),
         };
+        if let Err(error) = Box::pin(validate_peer_branch(host, &frame)).await {
+            return encode_ui_reply(req_id, Err(error));
+        }
         // Keep each owner's receipts and fresh-read reservations separate from its local UI
         // and from every other authenticated peer. Inputs are length framed before hashing.
         match &mut frame {
@@ -230,6 +233,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 client_request_id, ..
             }
             | goat2_contracts::ClientFrame::ClearSession {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::RewindBranch {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::SwitchBranch {
                 client_request_id, ..
             }
             // ui_thread_control.mcp_apps/1: call_tool and update_model_context change state, so a peer's key
@@ -300,6 +309,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
             },
             other => other,
         };
+        // The actor reads the sender's access again before it writes files or the branch.
+        let branch_caller = matches!(
+            goat2_host_peer::thread_commands::forwarded_kind(&frame),
+            Some(goat2_host_peer::thread_commands::ThreadCommandKind::Branch)
+        )
+        .then(|| peer_caller(peer, access));
         let run = Box::pin(async {
             if from_phone {
                 Box::pin(crate::core::commands::handle_remote_phone_workspace(
@@ -310,9 +325,12 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 Box::pin(WsHost::command(host, frame)).await
             }
         });
-        let reply = match workspace_binding {
-            Some(binding) => Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await,
-            None => run.await,
+        let reply = match (workspace_binding, branch_caller) {
+            (Some(binding), _) => {
+                Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await
+            }
+            (None, Some(caller)) => Box::pin(caller.scope(run)).await,
+            (None, None) => run.await,
         };
         encode_ui_reply(req_id, reply)
     })
@@ -347,6 +365,19 @@ pub(super) fn route_peer_rpc_body<'a>(
         )),
         PeerRpcBody::UiSettings { frame } => Box::pin(handle_peer_rpc_ui_settings(
             host, peer, access, req_id, frame,
+        )),
+        PeerRpcBody::UiPatchProviderAccounts {
+            client_request_id,
+            driver,
+            edit,
+        } => Box::pin(handle_peer_rpc_patch_accounts(
+            host,
+            peer,
+            access,
+            req_id,
+            client_request_id,
+            driver,
+            edit,
         )),
         PeerRpcBody::UiProjects { frame } => Box::pin(handle_peer_rpc_ui_projects(
             host, peer, access, req_id, frame,
@@ -408,6 +439,44 @@ pub(super) fn route_peer_rpc_body<'a>(
             }
         }),
         body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
+    }
+}
+
+/// One change to this machine's account settings from another machine.
+async fn handle_peer_rpc_patch_accounts(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    client_request_id: String,
+    driver: String,
+    edit: goat2_contracts::ProviderAccountEdit,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to manage settings on this machine",
+            false,
+        );
+    }
+    let reply = crate::ws::remote_settings::execute_peer_patch_provider_accounts(
+        host,
+        client_request_id,
+        driver,
+        edit,
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The account edit result could not be encoded",
+            true,
+        ),
     }
 }
 

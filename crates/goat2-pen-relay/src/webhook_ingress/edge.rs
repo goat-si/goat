@@ -1,9 +1,9 @@
 //! The isolated public webhook router: `POST /v1/hooks/{opaque_token}` (optionally `/{url_secret}`) and
 //! `GET /healthz`, nothing else. No relay socket, account room, admin, share or gateway route is reachable here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -13,12 +13,17 @@ use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderValue, RETRY_AFTER};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::registry::RegistrationTable;
+use super::link::HubReply;
+use super::registry::{Route as Binding, RouteState, RouteTable};
 use super::wire::{
-    Delivery, EdgeAck, RETRY_AFTER_SECS, is_valid_token, is_valid_url_secret, normalize_host,
+    Delivery, EdgeAck, RETRY_AFTER_SECS, is_allowed_rejection, is_valid_token, is_valid_url_secret,
+    normalize_host,
 };
 use crate::clock::Clock;
+use crate::policy::PolicyConfig;
+use crate::policy::proxy::{addr_source_key, client_addr};
 use crate::service::{Body, Peer};
 
 /// Default time the edge waits for the Hub's durable commit.
@@ -74,15 +79,103 @@ pub enum UplinkState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UplinkClosed;
 
-/// The relay's path to a Hub node (the Pen framing over the node's relay socket; wired by the relay core in
-/// Stage 2). `store` resolves when the Hub has durably committed the delivery (or refused it), never later.
+/// The relay's path to a Hub node. store resolves when the Hub has durably committed the delivery (or refused it),
+/// never earlier.
 pub trait HubUplink: Send + Sync {
-    fn state(&self, hub_node_id: &str) -> UplinkState;
+    fn state(&self, route: &Binding) -> UplinkState;
     fn store(
         &self,
-        hub_node_id: &str,
+        route: Arc<Binding>,
         delivery: Delivery,
-    ) -> BoxFuture<'static, Result<EdgeAck, UplinkClosed>>;
+    ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>>;
+}
+
+/// What requests in progress may hold. Past a limit a sender gets a retryable 503.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IngressLimits {
+    pub in_flight: usize,
+    pub in_flight_per_source: usize,
+    /// Memory for bodies and the frames built from them.
+    pub body_memory: usize,
+}
+
+impl Default for IngressLimits {
+    fn default() -> Self {
+        Self {
+            in_flight: 256,
+            in_flight_per_source: 64,
+            body_memory: 64 << 20,
+        }
+    }
+}
+
+/// A body is held as received, as base64 in the delivery and once more in the encoded frame.
+const BODY_COPIES: usize = 4;
+
+struct Load {
+    limits: IngressLimits,
+    per_source: Mutex<HashMap<String, usize>>,
+    requests: Arc<Semaphore>,
+    memory_kib: Arc<Semaphore>,
+}
+
+struct Slot<'a> {
+    load: &'a Load,
+    source: String,
+    _request: OwnedSemaphorePermit,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .load
+            .per_source
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = held.get_mut(&self.source) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.source);
+            }
+        }
+    }
+}
+
+impl Load {
+    fn new(limits: IngressLimits) -> Self {
+        Load {
+            limits,
+            per_source: Mutex::default(),
+            requests: Arc::new(Semaphore::new(limits.in_flight)),
+            memory_kib: Arc::new(Semaphore::new(limits.body_memory >> 10)),
+        }
+    }
+
+    fn enter(&self, source: String) -> Option<Slot<'_>> {
+        let request = Arc::clone(&self.requests).try_acquire_owned().ok()?;
+        let mut held = self.per_source.lock().unwrap_or_else(|p| p.into_inner());
+        let n = held.entry(source.clone()).or_default();
+        if *n >= self.limits.in_flight_per_source {
+            return None;
+        }
+        *n += 1;
+        Some(Slot {
+            load: self,
+            source,
+            _request: request,
+        })
+    }
+
+    fn body(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        let kib = u32::try_from((bytes * BODY_COPIES).div_ceil(1024)).ok()?;
+        Arc::clone(&self.memory_kib)
+            .try_acquire_many_owned(kib)
+            .ok()
+    }
+}
+
+fn busy() -> Response<Body> {
+    ack_response(EdgeAck::Rejected(503), Some("relay_busy"))
 }
 
 /// Headers never forwarded to the Hub: hop-by-hop, framing, and caller-supplied client addresses (the edge
@@ -107,10 +200,13 @@ const DROPPED_HEADERS: &[&str] = &[
 
 /// The public webhook edge.
 pub struct WebhookIngress {
-    table: RegistrationTable,
+    table: RouteTable,
     uplink: Arc<dyn HubUplink>,
     clock: Arc<dyn Clock>,
     settings: IngressSettings,
+    /// Which proxies may name a sender's address.
+    proxies: PolicyConfig,
+    load: Load,
 }
 
 fn json_response(status: StatusCode, body: Value, retry_after: Option<u32>) -> Response<Body> {
@@ -223,7 +319,7 @@ fn route<'a>(method: &Method, path: &'a str) -> Route<'a> {
 
 impl WebhookIngress {
     pub fn new(
-        table: RegistrationTable,
+        table: RouteTable,
         uplink: Arc<dyn HubUplink>,
         clock: Arc<dyn Clock>,
         settings: IngressSettings,
@@ -233,16 +329,29 @@ impl WebhookIngress {
             uplink,
             clock,
             settings,
+            proxies: PolicyConfig::default(),
+            load: Load::new(IngressLimits::default()),
         }
     }
 
-    /// The registration table this edge serves.
-    pub fn table(&self) -> &RegistrationTable {
+    /// Takes a sender's address from the relay's trusted proxies (--trust-proxy-cidrs).
+    pub fn with_proxies(mut self, proxies: PolicyConfig) -> Self {
+        self.proxies = proxies;
+        self
+    }
+
+    pub fn with_limits(mut self, limits: IngressLimits) -> Self {
+        self.load = Load::new(limits);
+        self
+    }
+
+    /// The routes this edge serves.
+    pub fn table(&self) -> &RouteTable {
         &self.table
     }
 
-    /// Serve one request. `peer` is the accepted TCP connection; its address is the only client address the Hub
-    /// ever sees.
+    /// Serve one request. `peer` is the accepted TCP connection. The Hub sees its address, or the one a trusted proxy
+    /// named.
     pub async fn handle<B>(&self, req: Request<B>, peer: Peer) -> Response<Body>
     where
         B: hyper::body::Body<Data = Bytes> + Send,
@@ -266,10 +375,13 @@ impl WebhookIngress {
             }
             Route::Hook { token, url_secret } => (token.to_owned(), url_secret.map(str::to_owned)),
         };
-        let Some(entry) = self.table.lookup(&token) else {
+        let sender = client_addr(&self.proxies, peer.remote, req.headers());
+        let Some(_slot) = self.load.enter(addr_source_key(sender)) else {
+            return busy();
+        };
+        let Some(route) = self.table.lookup(&token) else {
             return plain(StatusCode::NOT_FOUND);
         };
-        let reg = &entry.registration;
 
         // Custom-domain tenancy: the request's Host must be the one this token was registered for. A token
         // presented on another tenant's domain is indistinguishable from an unknown token.
@@ -282,8 +394,7 @@ impl WebhookIngress {
                 .map(str::to_owned),
             _ => return plain(StatusCode::BAD_REQUEST),
         };
-        if host.as_deref().and_then(normalize_host).as_deref() != Some(reg.normalized_host.as_str())
-        {
+        if host.as_deref().and_then(normalize_host).as_deref() != Some(route.host.as_str()) {
             return plain(StatusCode::NOT_FOUND);
         }
 
@@ -305,32 +416,39 @@ impl WebhookIngress {
                 continue;
             }
             // Bearer credentials are forwarded through the hosted relay only on explicit opt-in, and never logged.
-            if lower == "authorization" && !reg.hosted_relay_bearer_opt_in {
+            if lower == "authorization" && !route.bearer_opt_in {
                 continue;
             }
             headers.insert(lower.to_owned(), value.to_owned());
         }
 
-        let cap = reg.max_body_bytes as usize;
+        let cap = route.max_body_bytes as usize;
+        let mut expected = cap;
         if let Some(len) = req.headers().get(CONTENT_LENGTH) {
             match len.to_str().ok().and_then(|v| v.parse::<u64>().ok()) {
                 Some(len) if len > cap as u64 => return ack_response(EdgeAck::Rejected(413), None),
-                Some(_) => {}
+                Some(len) => expected = len as usize,
                 None => return plain(StatusCode::BAD_REQUEST),
             }
         }
 
-        if entry.state == super::registry::BindingState::Migrating {
+        if route.state != RouteState::Active {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
-        if self.uplink.state(&reg.hub_node_id) == UplinkState::Offline {
-            let code = if reg.portable {
+        let offline = || {
+            let code = if route.portable {
                 "hub_offline"
             } else {
                 "hub_webhook_pinned_offline"
             };
-            return ack_response(EdgeAck::HubOffline, Some(code));
+            ack_response(EdgeAck::HubOffline, Some(code))
+        };
+        if self.uplink.state(&route) == UplinkState::Offline {
+            return offline();
         }
+        let Some(_memory) = self.load.body(expected) else {
+            return busy();
+        };
 
         let query = req.uri().query().unwrap_or_default().to_owned();
         let body = Limited::new(req.into_body(), cap);
@@ -352,30 +470,32 @@ impl WebhookIngress {
         // The registration may have changed while the body streamed in (an ingress hold, a token rotation or a
         // re-bind). Re-read it and frame the delivery only for the binding that holds now; anything else is a
         // retryable 503. The Hub stays the authority: a fenced or re-bound Hub refuses the store by itself.
-        let current = self.table.lookup(&token);
-        let unchanged = current.as_ref().is_some_and(|now| {
-            now.state == super::registry::BindingState::Active
-                && now.registration.hub_epoch == reg.hub_epoch
-                && now.registration.hub_node_id == reg.hub_node_id
-        });
-        if !unchanged {
+        if self.table.lookup(&token).as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
         let delivery = Delivery {
-            webhook_id: reg.webhook_id.clone(),
-            hub_epoch: reg.hub_epoch,
+            webhook_id: route.webhook_id.clone(),
+            hub_epoch: route.hub_epoch,
             url_secret,
             headers,
             // The Hub records the delivery under its own route: neither the token nor a URL secret is persisted.
-            path: format!("/v1/hooks/{}", reg.webhook_id),
+            path: format!("/v1/hooks/{}", route.webhook_id),
             query,
             body_b64: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&body),
-            peer_ip: peer.remote.ip().to_string(),
+            peer_ip: sender.ip.to_string(),
             received_at_ms,
         };
-        let stored = self.uplink.store(&reg.hub_node_id, delivery);
+        let stored = self.uplink.store(Arc::clone(&route), delivery);
         match tokio::time::timeout(self.settings.store_deadline, stored).await {
-            Ok(Ok(ack)) => ack_response(ack, None),
+            Ok(Ok(HubReply { ack, reason })) => {
+                let ack = match ack {
+                    EdgeAck::Rejected(code) if !is_allowed_rejection(code) => {
+                        EdgeAck::Rejected(503)
+                    }
+                    ack => ack,
+                };
+                ack_response(ack, reason.map(|r| r.as_str()))
+            }
             Ok(Err(UplinkClosed)) => ack_response(EdgeAck::HubOffline, None),
             Err(_) => ack_response(EdgeAck::HubStoreTimeout, None),
         }

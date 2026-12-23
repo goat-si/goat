@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CoroutineDispatcher
@@ -389,7 +390,7 @@ class LiveGoatCoreClient private constructor(
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
             ensureRemoteProvidersForEnvironment(scoped.environmentId)
-            runtime.ensureThreadSubscribed(scoped)
+            runtime.subscribeForScreen(scoped)
             runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
         runtime.evictIdleThreadFlowsIfNeeded()
@@ -435,8 +436,15 @@ class LiveGoatCoreClient private constructor(
     override suspend fun answerInlineAsk(threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>) =
         actions.answerInlineAsk(threadId, askId, answer, attachments)
     override suspend fun dismissInlineAsk(threadId: String, askId: String) = actions.dismissInlineAsk(threadId, askId)
-    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = actions.retryOutboxItem(threadId, outboxId)
-    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = actions.cancelOutboxItem(threadId, outboxId)
+    override suspend fun retryOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.retryOutboxItem(threadId, outboxId) }
+    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) = thenSendWaiting(outboxId) { actions.cancelOutboxItem(threadId, outboxId) }
+
+    /** The messages behind this one waited for it, so they go out now. */
+    private suspend fun thenSendWaiting(outboxId: String, action: suspend () -> CoreActionResult): CoreActionResult {
+        val carrier = runtime.bridge.listOutboxEntries(null).firstOrNull { it.entryId == outboxId }?.environmentId
+        return action().also { if (carrier != null) LiveGoatBotOutbox.drain(runtime, carrier) }
+    }
+
     override suspend fun promoteQueuedToSteer(threadId: String, inputId: String) = actions.promoteQueuedToSteer(threadId, inputId)
     override suspend fun loadOlderThreadHistory(threadId: String) = runtime.loadOlderThreadHistory(threadId)
 

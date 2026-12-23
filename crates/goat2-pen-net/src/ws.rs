@@ -571,6 +571,13 @@ impl Acker {
         None
     }
 
+    /// Counts n bytes and returns the ack text at once.
+    pub fn add_now(&mut self, n: usize) -> String {
+        self.total += n as u64;
+        self.last = self.total;
+        format_ack(self.total)
+    }
+
     /// Every byte counted.
     pub fn total(&self) -> u64 {
         self.total

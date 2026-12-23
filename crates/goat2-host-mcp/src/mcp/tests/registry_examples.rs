@@ -140,6 +140,7 @@ fn registry_examples_decode() {
                 "provider.set_default" => {
                     serde_json::from_value::<api::ProviderSetDefaultArgs>(a).map(|_| ())
                 }
+                "provider.use" => serde_json::from_value::<api::ProviderUseArgs>(a).map(|_| ()),
                 "provider.check" => serde_json::from_value::<api::ProviderCheckArgs>(a).map(|_| ()),
                 "provider.add" => serde_json::from_value::<
                     goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,
@@ -237,6 +238,9 @@ fn registry_examples_decode() {
                 "bot.proposals" => serde_json::from_value::<api::BotProposalsArgs>(a).map(|_| ()),
                 "bot.notes_change" => {
                     serde_json::from_value::<api::BotNotesChangeArgs>(a).map(|_| ())
+                }
+                "bot.proactive_update" => {
+                    serde_json::from_value::<api::BotProactiveUpdateArgs>(a).map(|_| ())
                 }
                 "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
                 "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),

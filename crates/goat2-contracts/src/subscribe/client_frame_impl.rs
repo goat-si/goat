@@ -66,6 +66,9 @@ impl ClientFrame {
             | Self::PatchMcpServer {
                 client_request_id, ..
             }
+            | Self::PatchProviderAccounts {
+                client_request_id, ..
+            }
             | Self::RescanGlobalSkills {
                 client_request_id, ..
             }

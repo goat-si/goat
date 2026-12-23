@@ -29,7 +29,7 @@ describe("Android terminal rendering", () => {
 
   it("feeds each output chunk at once but renders it in the next frame", () => {
     const write = block(view, "fun writeOutput(");
-    expect(write).toContain("feedOutput(bytes)");
+    expect(write).toContain("feedOutput(bytes, replay)");
     expect(write).toContain("renderScheduler.invalidate()");
     expect(write).not.toMatch(/renderSnapshot\(\)|nativeSnapshot/);
     expect(block(view, "Choreographer.FrameCallback {")).toContain("if (renderScheduler.onFrame()) drawSnapshot()");

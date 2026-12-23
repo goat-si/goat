@@ -36,6 +36,7 @@ mod observe_tests;
 pub mod selected_rows;
 pub mod selection_extras;
 pub mod sheets;
+pub mod silent_freeze;
 pub mod snapshot_delta;
 pub mod stale_targets;
 pub mod target_points;

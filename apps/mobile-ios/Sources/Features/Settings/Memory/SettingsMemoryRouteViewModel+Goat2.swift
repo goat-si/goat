@@ -262,11 +262,23 @@ extension SettingsMemoryRouteViewModel {
             }
         )
         if accessSnapshot?.allows(.write) != true {
+            // Editing needs the same scope as removing.
             actions.onResetBotMemory = nil
             actions.onRemoveFile = nil
             actions.onUndoRemove = nil
             actions.onPermanentForgetFile = nil
             actions.onRevertRun = nil
+        } else {
+            actions.onReadFileText = { [weak self] path in
+                guard let self else { throw CancellationError() }
+                return try await self.readFileText(environmentID: environmentID, path: path)
+            }
+            actions.onSaveFileText = { [weak self] path, content, baseRevision, allowShrink in
+                guard let self else { throw CancellationError() }
+                return try await self.saveFileText(
+                    environmentID: environmentID, path: path, content: content, baseRevision: baseRevision, allowShrink: allowShrink
+                )
+            }
         }
         if isSettingsWritable {
             actions.onToggleMemory = { [weak self] enabled in
@@ -292,12 +304,7 @@ extension SettingsMemoryRouteViewModel {
             onSet = { [weak self] instanceID, allowed in
                 guard let self else { return }
                 let latest = self.liveSettingsState?.settings.dreamAuthorizedProviders ?? current.settings.dreamAuthorizedProviders
-                let next: [String]
-                if allowed {
-                    next = latest.contains(instanceID) ? latest : latest + [instanceID]
-                } else {
-                    next = latest.filter { $0 != instanceID }
-                }
+                let next = SettingsMemoryDreamConsentRules.toggled(latest, provider: instanceID, allowed: allowed)
                 try await self.saveSettingsPatch(.init(memoryDreamAuthorizedProviders: next))
             }
         } else {

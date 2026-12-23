@@ -108,7 +108,7 @@ private final class SystemWindowAX: WindowAXFunctions {
     guard let frame = axWindowFrame(axElement) else { return nil }
     var titleRef: CFTypeRef?
     let title: String? =
-      AXUIElementCopyAttributeValue(axElement, kAXTitleAttribute as CFString, &titleRef) == .success
+      AXIPC.copy(axElement, kAXTitleAttribute, &titleRef) == .success
       ? (titleRef as? String)
       : nil
     let rawWindows =
@@ -122,8 +122,8 @@ private final class SystemWindowAX: WindowAXFunctions {
     var posRef: CFTypeRef?
     var sizeRef: CFTypeRef?
     guard
-      AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
-      AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+      AXIPC.copy(element, kAXPositionAttribute, &posRef) == .success,
+      AXIPC.copy(element, kAXSizeAttribute, &sizeRef) == .success,
       let posRef, let sizeRef,
       CFGetTypeID(posRef) == AXValueGetTypeID(),
       CFGetTypeID(sizeRef) == AXValueGetTypeID()
@@ -140,7 +140,7 @@ private final class SystemWindowAX: WindowAXFunctions {
   func attribute(_ element: WindowAXElement, _ name: String) -> WindowAXAttribute {
     guard let element = ax(element) else { return .failure }
     var value: CFTypeRef?
-    let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    let error = AXIPC.copy(element, name, &value)
     if error == .noValue { return .absent }
     if error == .attributeUnsupported { return .unsupported }
     guard error == .success else { return .error(error.rawValue) }
@@ -157,7 +157,7 @@ private final class SystemWindowAX: WindowAXFunctions {
   func childCount(_ element: WindowAXElement) -> WindowAXCount {
     guard let element = ax(element) else { return .error(AXError.illegalArgument.rawValue) }
     var count: CFIndex = 0
-    let error = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute as CFString, &count)
+    let error = AXIPC.count(element, kAXChildrenAttribute, &count)
     if error == .noValue { return .absent }
     if error == .attributeUnsupported { return .unsupported }
     return error == .success ? .count(count) : .error(error.rawValue)
@@ -166,7 +166,7 @@ private final class SystemWindowAX: WindowAXFunctions {
   func children(_ element: WindowAXElement, max: Int) -> WindowAXAttribute {
     guard let element = ax(element), max > 0 else { return .failure }
     var values: CFArray?
-    let error = AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, max, &values)
+    let error = AXIPC.copyValues(element, kAXChildrenAttribute, max: max, &values)
     if error == .noValue { return .absent }
     if error == .attributeUnsupported { return .unsupported }
     guard error == .success else { return .error(error.rawValue) }
@@ -226,6 +226,7 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
       return false
     }
     let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
+    AXIPC.limitMessaging(ax)
     guard AXObserverAddNotification(observer, ax, notification as CFString, context) == .success else {
       return false
     }
@@ -238,6 +239,7 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
       return .failed(AXError.illegalArgument.rawValue)
     }
     let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
+    AXIPC.limitMessaging(ax)
     let status = AXObserverAddNotification(observer, ax, notification as CFString, context)
     switch status {
     case .success:

@@ -84,6 +84,11 @@ public struct ThreadReviewScreen: View {
         .task(id: viewModel.thread) {
             await viewModel.load()
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: ComposerDraftStore.draftDidChangeNotification).receive(on: DispatchQueue.main)
+        ) { note in
+            viewModel.draftChanged(key: note.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String)
+        }
         .alert(
             bindableModel.alertTitle ?? "",
             isPresented: $bindableModel.isAlertPresented
@@ -230,6 +235,15 @@ public struct ThreadReviewScreen: View {
             EmptyView()
         } else if let selectedSection = viewModel.selectedSection {
             switch viewModel.visibleParsedDiff {
+            case .empty where viewModel.isSelectedSectionLoading:
+                GoatLoadingSkeletonView(label: ThreadReviewSectionL10n.loadingDiff(locale: effectiveLocale), rowCount: 3)
+
+            case .empty where viewModel.selectedSectionProblem != nil:
+                stateCard(
+                    title: ThreadReviewSectionL10n.unavailableTitle(locale: effectiveLocale),
+                    detail: viewModel.selectedSectionProblem ?? ""
+                )
+
             case .empty:
                 stateCard(
                     title: "No changes",
@@ -447,7 +461,7 @@ public struct ThreadReviewScreen: View {
     private var selectDiffMenu: some View {
         Menu {
             Section("Select diff") {
-                sectionMenuButton(viewModel.sectionMenu.branchChanges, title: "Changes")
+                branchMenuButton
                 sectionMenuButton(viewModel.sectionMenu.workingTree, title: "Uncommitted")
                 stagedMenuButton
                 sectionMenuButton(viewModel.sectionMenu.latestTurn, title: "Latest turn")
@@ -490,6 +504,15 @@ public struct ThreadReviewScreen: View {
 
     private func sectionMenuButton(_ section: ThreadReviewSectionPayload?, title: String) -> some View {
         sectionToggle(section) { Text(title) }
+    }
+
+    private var branchMenuButton: some View {
+        sectionToggle(viewModel.sectionMenu.branchChanges) {
+            Text(ThreadReviewSectionL10n.changes(locale: effectiveLocale))
+            if viewModel.branchErrorMessage != nil {
+                Text(ThreadReviewSectionL10n.branchUnavailable(locale: effectiveLocale))
+            }
+        }
     }
 
     private var stagedMenuButton: some View {

@@ -247,6 +247,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_worktree_scripts: bool,
+                /// This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+                /// another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+                /// host refuses the machine, so a client never sends these frames for a remote thread.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                remote_conversation_branching: bool,
                 /// This host accepts `background` on `run_storage_cleanup` and
                 /// `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
                 /// Omitted when false; older hosts refuse the field.
@@ -761,6 +767,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 conversation_branching: bool,
+                /// True when this host answers patch_provider_accounts, for its own accounts and for those of another
+                /// machine. Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                multi_account_settings: bool,
                 /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
                 /// importable state. Absent on Dev hosts or when no Dev data dir exists.
                 #[serde(

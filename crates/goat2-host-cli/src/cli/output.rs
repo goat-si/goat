@@ -12,6 +12,7 @@ use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
 mod connect;
 mod domains;
+pub(crate) mod provider;
 
 use connect::*;
 use domains::*;
@@ -255,7 +256,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Updated {k} = {}", format_scalar_or_json(v));
             }
         }
-        Some(CliCommand::ProviderList | CliCommand::ProviderCheck { .. }) => {
+        Some(CliCommand::ProviderCheck { .. }) => {
             if let Some(providers) = value.get("providers").and_then(Value::as_array) {
                 if providers.is_empty() {
                     return "No providers found.".to_owned();
@@ -281,6 +282,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                     })
                     .collect();
                 return lines.join("\n");
+            }
+        }
+        Some(CliCommand::Provider(cmd)) => {
+            if let Some(rendered) = provider::render_human(value, cmd) {
+                return rendered;
             }
         }
         Some(CliCommand::ProviderEnable { .. } | CliCommand::ProviderDisable { .. }) => {

@@ -253,6 +253,15 @@ impl CuaAppEngine {
         {
             return None;
         }
+        // Keys to a fully covered window go one at a time: input_guarded watches each for a reaction.
+        if let Some(window) = Self::freeze_key(inner, &first_key)
+            && !matches!(
+                self.fully_covered(inner, first_ctx, &window).await,
+                Ok(None | Some(false))
+            )
+        {
+            return None;
+        }
         let driver_ver = inner
             .driver
             .as_ref()

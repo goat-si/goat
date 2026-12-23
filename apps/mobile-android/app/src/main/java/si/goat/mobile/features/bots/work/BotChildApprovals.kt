@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -28,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.ThreadSummary
@@ -87,6 +89,9 @@ internal fun botChildApprovals(
         BotChildApproval(item, environmentId, key.second, byKey[key]?.title?.takeIf { it.isNotBlank() } ?: item.threadTitle.ifBlank { item.title })
     }
 }
+
+/** The host cuts a longer request at DECISION_PROMPT_MAX_CHARS characters without saying so (goat2-contracts limits.rs). */
+internal fun promptWasCut(detail: String?): Boolean = detail != null && detail.codePointCount(0, detail.length) >= 4_000
 
 /** Anything but a refusal needs the device check, including an answer this version does not know. */
 internal fun InboxApprovalOption.approves(): Boolean = decision !in setOf("decline", "cancel")
@@ -209,6 +214,9 @@ private fun ChildApprovalCard(approval: BotChildApproval, answers: ChildApproval
         Text(item.approvalAppName ?: item.title, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
         listOfNotNull(item.detail, item.approvalReason).map { it.trim() }.filter { it.isNotEmpty() && it != item.title }.distinct().forEach {
             Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        }
+        if (promptWasCut(item.detail)) {
+            Text(stringResource(R.string.b22_bot_prompt_cut), style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (item.answerable()) {

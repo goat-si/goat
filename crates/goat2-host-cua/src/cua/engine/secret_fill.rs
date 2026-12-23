@@ -452,6 +452,10 @@ impl CuaAppEngine {
         self.refuse_window_yield(Some(window_id))?;
         let app_key_str = bundle_id.clone().unwrap_or_else(|| app.clone());
         self.approved(inner, ctx, &app_key_str).await?;
+        if let Some(key) = Self::bound_key(ctx) {
+            self.refuse_silent_freeze(inner, ctx, &key, "type_secret")
+                .await?;
+        }
         let delivery_mode = optional_delivery_mode(args_map);
         if delivery_mode.as_deref() == Some("foreground") {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
@@ -466,6 +470,9 @@ impl CuaAppEngine {
                     "Request foreground approval with computer_use.request({ foreground: true }) first.",
                 ));
             }
+        }
+        for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
+            bound.frames_outdated = true;
         }
         self.activity_handle().touch_session(&ctx.thread);
         if window_id > 0

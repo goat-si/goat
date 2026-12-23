@@ -268,8 +268,11 @@ struct ThreadSecretRequestCardView: View {
 /// browser/desktop/phone targets, and gates "Mark completed" on `.opened` after review (P1-2).
 struct ThreadHumanHandoffCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let card: ThreadHumanHandoffCard
     let isResponding: Bool
+    var human: InboxHandoffHuman? = nil
+    var isOffline: Bool = false
     let onAction: (ThreadHumanHandoffAction) -> Void
 
     private var targetSymbol: String {
@@ -308,11 +311,18 @@ struct ThreadHumanHandoffCardView: View {
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
-                if let expiresAt = card.expiresAt, !expiresAt.isEmpty {
+                // A live computer use grant says when it ends below, so the request's expiry line is for open requests.
+                if card.isPending, let expiresAt = card.expiresAt, !expiresAt.isEmpty {
                     Text("Expires \(ThreadParityTimestampFormatter.displayString(for: expiresAt))")
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
+            }
+
+            // RN shows what the host sent for the step, to this person only, while the handoff is open.
+            if card.isPending, let human, human.addsDetail(to: card) {
+                ThreadHandoffDetailsView(human: human)
+                    .id(card.decisionID)
             }
 
             if card.state == .pending {
@@ -325,11 +335,22 @@ struct ThreadHumanHandoffCardView: View {
                 }
             } else if card.state == .opened {
                 ThreadWrappingButtons {
+                    // Taken over elsewhere or reopened here: ask the host for the link and code again.
+                    if human == nil {
+                        actionButton("Review request", primary: false, disabled: disabled) { onAction(.review) }
+                    }
                     actionButton("Mark completed", primary: true, disabled: disabled) { onAction(.complete) }
                     actionButton("Decline", primary: false, disabled: disabled) { onAction(.decline) }
                     if card.canCancel {
                         actionButton("Cancel request", primary: false, disabled: disabled) { onAction(.cancel) }
                     }
+                }
+            } else if let until = card.computerUseGrantLiveUntil(now: Date()) {
+                Text(ThreadHandoffCopy.allowedUntil(until, locale))
+                    .font(.system(size: 14))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                actionButton(ThreadHandoffCopy.endComputerUse(locale), primary: false, disabled: disabled || isOffline) {
+                    onAction(.cancel)
                 }
             }
 
@@ -355,7 +376,7 @@ struct ThreadHumanHandoffCardView: View {
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
-                .frame(minHeight: 42)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(Capsule().fill(colors.background.color))
         }
         .buttonStyle(.plain)

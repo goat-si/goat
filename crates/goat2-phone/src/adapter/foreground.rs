@@ -5,6 +5,7 @@ use super::home_escape::{
     FailedRead, ForegroundUnread, escape_eligible_error, foreground_unread_refusal,
     is_accessibility_busy, is_unreadable_foreground_code,
 };
+use super::live_evidence::{curtain_is_unreadable_tree, reports_curtain};
 use super::*;
 use crate::guards::{
     detail_has_attested_surface_metadata, detect_sensitive_surface_leak,
@@ -165,6 +166,13 @@ impl Goat2PhoneAdapter {
             detail: json!({ "method": method, "reason": reason }),
         };
         if let Some(bundle) = open_app_bundle {
+            // The denylist matches bundle IDs, so a display name would pass it unseen.
+            if !crate::guards::is_exact_bundle_id(bundle) {
+                return Err(refused(
+                    "invalid_argument",
+                    crate::guards::BUNDLE_ID_REQUIRED,
+                ));
+            }
             let platform = self.resolve_device_platform(device_id).await;
             if let PolicyDecision::Deny { code, reason } =
                 self.policy_guard.evaluate(&PolicyContext {
@@ -308,6 +316,8 @@ impl Goat2PhoneAdapter {
                             "sidecar daemon identity changed during foreground probe; retry",
                         ));
                     }
+                    self.remember_denied_foreground(device_id, method, &probe_raw)
+                        .await;
                     // Fail closed immediately on malformed surface metadata (including conflicting
                     // `surfaceAttested` aliases) and explicit leaks (overlays, Recents, split
                     // screen, notification shade), while allowing plain `surfaceAttested: false`
@@ -320,6 +330,26 @@ impl Goat2PhoneAdapter {
                         return Err(refused(leak.code, leak.reason));
                     }
                     if probe.privacy_curtain_active {
+                        if allow_unlocked_home_escape
+                            && curtain_is_unreadable_tree(&probe_raw)
+                            && probe.locked != Some(true)
+                            && !self.privacy_curtain.is_active(device_id)
+                        {
+                            let unread = ForegroundUnread::classify(
+                                Some("ax_tree_timeout"),
+                                None,
+                                probe_started.elapsed(),
+                            );
+                            return self
+                                .home_escape_without_foreground(
+                                    device_id,
+                                    method,
+                                    prev_fg.as_deref(),
+                                    Some(probe_peer),
+                                    FailedRead::answered(&probe_raw, unread, probe_started),
+                                )
+                                .await;
+                        }
                         return Err(refused(
                             "privacy_curtain_active",
                             "privacy curtain active before mutating action",
@@ -385,11 +415,7 @@ impl Goat2PhoneAdapter {
                                         method,
                                         prev_fg.as_deref(),
                                         Some(probe_peer),
-                                        FailedRead {
-                                            live_locked: probe.locked,
-                                            unread,
-                                            started: probe_started,
-                                        },
+                                        FailedRead::answered(&probe_raw, unread, probe_started),
                                     )
                                     .await;
                             }
@@ -453,11 +479,7 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                FailedRead {
-                                    live_locked: None,
-                                    unread: ForegroundUnread::Slow,
-                                    started: probe_started,
-                                },
+                                FailedRead::unanswered(ForegroundUnread::Slow, probe_started),
                             )
                             .await;
                     }
@@ -477,11 +499,7 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                FailedRead {
-                                    live_locked: None,
-                                    unread,
-                                    started: probe_started,
-                                },
+                                FailedRead::unanswered(unread, probe_started),
                             )
                             .await;
                     }
@@ -520,6 +538,8 @@ impl Goat2PhoneAdapter {
                 Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => break (r, peer),
                 Ok((mut r, _)) => {
                     crate::refusal::normalize_policy_denied_receipt(&mut r);
+                    self.remember_denied_foreground(device_id, method, &r.detail)
+                        .await;
                     let code = r.error_code.as_deref();
                     if r.effect == ActionEffect::NotSent
                         && code.is_some_and(crate::refusal::is_transient_transition_observe_code)
@@ -541,11 +561,7 @@ impl Goat2PhoneAdapter {
                                     method,
                                     prev_fg.as_deref(),
                                     expected_peer,
-                                    FailedRead {
-                                        live_locked: None,
-                                        unread,
-                                        started: observe_started,
-                                    },
+                                    FailedRead::answered(&r.detail, unread, observe_started),
                                 )
                                 .await;
                         }
@@ -576,11 +592,7 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                FailedRead {
-                                    live_locked: None,
-                                    unread: ForegroundUnread::Slow,
-                                    started: observe_started,
-                                },
+                                FailedRead::unanswered(ForegroundUnread::Slow, observe_started),
                             )
                             .await;
                     }
@@ -596,11 +608,7 @@ impl Goat2PhoneAdapter {
                                 method,
                                 prev_fg.as_deref(),
                                 expected_peer,
-                                FailedRead {
-                                    live_locked: None,
-                                    unread,
-                                    started: observe_started,
-                                },
+                                FailedRead::unanswered(unread, observe_started),
                             )
                             .await;
                     }
@@ -621,9 +629,36 @@ impl Goat2PhoneAdapter {
                 "sidecar daemon identity changed during foreground verification; retry",
             ));
         }
+        self.remember_denied_foreground(device_id, method, &fresh_obs.detail)
+            .await;
         if let Some(leak) =
             detect_sensitive_surface_leak(&self.sensitive_denylist, &fresh_obs.detail)
         {
+            if allow_unlocked_home_escape
+                && leak.code == "surface_metadata_invalid"
+                && reports_curtain(&fresh_obs.detail)
+                && !self.privacy_curtain.is_active(device_id)
+                && detect_sensitive_surface_leak_excluding_unattested(
+                    &self.sensitive_denylist,
+                    &fresh_obs.detail,
+                )
+                .is_none()
+            {
+                let unread = ForegroundUnread::classify(
+                    Some("screen_not_readable"),
+                    None,
+                    observe_started.elapsed(),
+                );
+                return self
+                    .home_escape_without_foreground(
+                        device_id,
+                        method,
+                        prev_fg.as_deref(),
+                        Some(probe_peer),
+                        FailedRead::answered(&fresh_obs.detail, unread, observe_started),
+                    )
+                    .await;
+            }
             return Err(refused(leak.code, leak.reason));
         }
         let mut fresh_guard = parse_cached_observation(&fresh_obs);
@@ -696,11 +731,7 @@ impl Goat2PhoneAdapter {
                             method,
                             prev_fg.as_deref(),
                             Some(probe_peer),
-                            FailedRead {
-                                live_locked: fresh_locked,
-                                unread,
-                                started: observe_started,
-                            },
+                            FailedRead::answered(&fresh_obs.detail, unread, observe_started),
                         )
                         .await;
                 }
@@ -723,7 +754,7 @@ impl Goat2PhoneAdapter {
                 verdict: CommandVerdict::Refused,
                 effect: ActionEffect::NotSent,
                 snapshot_id: None,
-                error_code: Some("policy_denied".to_owned()),
+                error_code: Some("screen_not_readable".to_owned()),
                 nothing_sent: true,
                 detail: json!({
                     "method": method,

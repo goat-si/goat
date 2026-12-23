@@ -406,9 +406,15 @@ data class LiveV2WorkNotice(
     val summary: String? = null,
     /** The label of the thread this work belongs to, when the host names one. */
     val threadLabel: String? = null,
+    /** The id of that thread on the call's computer. A bot's chat has no thread page, so it has none here. */
+    val threadId: String? = null,
     val requestId: String? = null,
     val canApprove: Boolean = false,
 )
+
+/** The thread in a "thread:<id>" reference. Null for a bot's chat ("bot:<bot>:thread:<id>") and anything else. */
+internal fun liveVoiceThreadId(targetRef: String): String? =
+    targetRef.takeIf { it.startsWith("thread:") }?.removePrefix("thread:")?.trim()?.takeIf { it.isNotEmpty() }
 
 sealed interface LiveV2ServerPayload {
     data class Caption(val caption: LiveV2Caption) : LiveV2ServerPayload
@@ -532,6 +538,12 @@ data class LiveVoiceV2UiSnapshot(
     val capabilities: LiveV2Capabilities? = null,
     val byok: LiveVoiceByokUiState = LiveVoiceByokUiState(),
     val error: LiveVoiceV2Error? = null,
+    /** This session's voice service also takes typed words. */
+    val canType: Boolean = false,
+    /** Null until the audio starts. */
+    val audioRoute: LiveVoiceAudioRoute? = null,
+    /** The microphone was muted because the headset went away. */
+    val headsetLost: Boolean = false,
     /** The session's own card and speaker actions, so every overlay mount can answer an approval. */
     val actions: LiveVoiceCallActions? = null,
 ) {
@@ -553,6 +565,12 @@ data class LiveVoiceV2UiSnapshot(
 interface LiveVoiceCallActions {
     fun decide(requestId: String, approve: Boolean)
     fun toggleSpeaker()
+
+    /** Plays through the loudspeaker, or through the headset or earpiece. */
+    fun setSpeakerOn(on: Boolean) = Unit
+
+    /** Sends typed words as one turn of the person. [onSent] says whether they left the phone. */
+    fun typeReply(text: String, onSent: (Boolean) -> Unit) = onSent(false)
 }
 
 class LiveVoiceV2Error(

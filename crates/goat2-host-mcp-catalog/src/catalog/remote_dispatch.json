@@ -35,13 +35,14 @@
         "generateTitle": { "type": "boolean" },
         "modelSelection": {
           "type": "object",
-          "description": "Provider instance, model, and options (see provider.list).",
+          "description": "Account, model, options (provider.list). Without instanceId an open account of driver, else of your provider, is picked.",
           "properties": {
             "instanceId": { "type": "string" },
             "providerInstanceId": {
               "type": "string",
-              "description": "Alias of instanceId; if both are set they must match."
+              "description": "Alias of instanceId."
             },
+            "driver": { "type": "string", "description": "Not with instanceId." },
             "model": { "type": "string" },
             "options": {
               "type": "array",
@@ -55,8 +56,7 @@
               }
             }
           },
-          "required": ["model"],
-          "anyOf": [{ "required": ["instanceId"] }, { "required": ["providerInstanceId"] }]
+          "anyOf": [{ "required": ["model"] }, { "required": ["driver"] }]
         },
         "runtimeMode": {
           "type": "string",
@@ -175,7 +175,7 @@
         }
       }
     ],
-    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd/projectId to auto-infer your current git repo (origin remote + tracked branch), OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Pin model with modelSelection:{instanceId, model, options} (providerInstanceId aliases instanceId; task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolling into your active board) and subsequent thread.send/status/read/wait/interrupt auto-resolve host for your launched children. Reuse clientRequestId for idempotent retries. Local folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. Non-worktree remote launches require cwd, projectId, existing_worktree (worktreePath), or scratch:true; otherwise refused (remote_target_folder_required). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
+    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd/projectId to auto-infer your current git repo (origin remote + tracked branch), OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Pin account and model with modelSelection:{instanceId, model, options} (task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolling into your active board) and subsequent thread.send/status/read/wait/interrupt auto-resolve host for your launched children. Reuse clientRequestId for idempotent retries. Local folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. Non-worktree remote launches require cwd, projectId, existing_worktree (worktreePath), or scratch:true; otherwise refused (remote_target_folder_required). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,
@@ -220,7 +220,14 @@
           "description": "Child host/provider/model/options (see provider.list).",
           "properties": {
             "host": { "type": "string", "description": "Pen 2 peer name, nodeId, or deviceId." },
-            "providerInstanceId": { "type": "string", "description": "Provider instance id." },
+            "providerInstanceId": {
+              "type": "string",
+              "description": "Account to use for this task only. Omit it and an open account is picked."
+            },
+            "driver": {
+              "type": "string",
+              "description": "Provider to pick an account of. Not with providerInstanceId."
+            },
             "instanceId": {
               "type": "string",
               "description": "Alias of providerInstanceId; if both set they must match."

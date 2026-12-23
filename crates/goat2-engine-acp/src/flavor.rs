@@ -639,6 +639,9 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn tool_search(&self) -> bool {
         false
     }
+    /// The session was made for one answer (a title, a model check) and is over. An agent that keeps
+    /// its sessions on disk and cannot delete one records here that it is GOAT's to remove. Blocking.
+    fn session_was_one_off(&self, _session_id: &str) {}
     /// The prompt text sent for one text generation request (titles, commit messages). Antigravity
     /// wraps it with an instruction to answer from the input alone; other agents get it unchanged.
     fn text_generation_prompt(&self, prompt: String) -> String {

@@ -174,6 +174,8 @@ pub fn unavailable_usage_snapshot(
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
         status_detail,
+        credits: None,
+        reset_credits: None,
     }
 }
 
@@ -274,6 +276,8 @@ pub fn claude_usage_response_to_outcome(
             windows,
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         },
         names: ClaudeScopedLimitNames { overage_included },
     }

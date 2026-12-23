@@ -368,6 +368,54 @@ impl Providers {
         Ok((next.enabled, effective_code_mode))
     }
 
+    /// Names an existing account of driver, or clears its name, and changes nothing else of it. Whether GOAT
+    /// still decides if the slot is on stays as it was. Written under the same lock as every other change of the
+    /// instances file, so a concurrent edit of another account stays.
+    pub fn set_display_name(
+        &self,
+        host: &dyn ProvidersHost,
+        driver: &str,
+        instance_id: &str,
+        display_name: Option<String>,
+    ) -> Result<(), ProviderRefusal> {
+        let _writer = self.writer.lock().expect("provider settings writer");
+        self.ensure_secrets_wal_clear()
+            .map_err(ProviderRefusal::Internal)?;
+        let (instances, secrets, version) = {
+            let state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(account) = instances
+                .iter_mut()
+                .find(|i| i.instance_id == instance_id && i.driver == driver)
+            else {
+                return Err(ProviderRefusal::NotFound(format!(
+                    "No provider instance named '{instance_id}'."
+                )));
+            };
+            if account.display_name == display_name {
+                return Ok(());
+            }
+            account.display_name = display_name;
+            (instances, state.secrets.clone(), state.settings_version)
+        };
+        save(&self.path, &instances)
+            .map_err(|e| ProviderRefusal::Internal(format!("provider instances not saved: {e}")))?;
+        {
+            let mut state = self.state.lock().expect("providers");
+            self.apply_settings(&mut state, version, instances, secrets);
+        }
+        self.publish(host);
+        for card in host
+            .store()
+            .cards()
+            .into_iter()
+            .filter(|card| card.engine.provider_instance_id.as_str() == instance_id)
+        {
+            host.publish_refreshed(&card.id);
+        }
+        Ok(())
+    }
+
     /// Import sanitized `ProviderInstance` entries into `<dataDir>/provider-instances.json` only
     /// when no `provider-instances.json` file exists yet on disk (never overwriting an existing
     /// file, never importing secrets or provider login homes).
@@ -510,6 +558,7 @@ impl Providers {
                 ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
         }
+        self.forget_account_settings(&removed.driver, instance_id);
         let home = self.homes.join(instance_id);
         {
             let mut state = self.state.lock().expect("providers");

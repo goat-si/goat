@@ -759,6 +759,30 @@ impl Inner {
             });
             outcome = TurnOutcome::Failed { reason: text };
         }
+        if !account_switch_refusal && matches!(outcome, TurnOutcome::Failed { .. }) {
+            let mut signal = results::account_signal(
+                message,
+                auth_failure || api_key_refused,
+                billing_failure,
+                util::now_ms(),
+            );
+            // A limit already reported came with its own bucket and reset: a bare 429 adds nothing.
+            let limit = signal.as_ref().is_some_and(|s| {
+                use goat2_engine_api::AccountErrorCode as C;
+                matches!(s.code, Some(C::RateLimit | C::UsageLimit))
+                    || (s.code.is_none() && s.http_status == Some(429))
+            });
+            if usage_limit_emitted && limit {
+                signal = None;
+            } else if limit || (signal.is_none() && usage_limit && !usage_limit_emitted) {
+                let bare =
+                    signal.unwrap_or_else(|| goat2_engine_api::AccountSignal::usage_limit(None));
+                signal = Some(self.with_account_window(bare));
+            }
+            if let Some(signal) = signal {
+                self.emit(EngineEvent::AccountSignal { signal });
+            }
+        }
         let status_429 = message.get("api_error_status").and_then(Value::as_u64) == Some(429);
         if !auth_failure
             && !api_key_refused

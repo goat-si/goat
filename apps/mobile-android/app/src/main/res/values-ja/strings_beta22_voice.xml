@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b22_voice_privacy_title">最初の通話の前に</string>
+    <string name="b22_voice_privacy_thread">あなたの音声とこのスレッドの最近のメッセージが音声サービスに共有されます。発言はチャットに送信されることがあります。</string>
+    <string name="b22_voice_privacy_bot">音声サービスに最近の会話を共有します。発言はこのチャットに直接送信される場合があります。</string>
+    <string name="b22_voice_start_call">通話を開始</string>
+    <string name="b22_voice_not_now">今はしない</string>
+    <string name="b22_voice_close">閉じる</string>
+    <string name="b22_voice_call_again">もう一度通話</string>
+    <string name="b22_voice_call_ended">通話終了 · %1$s</string>
+    <string name="b22_voice_nothing_said">この通話では会話がありませんでした。</string>
+    <string name="b22_voice_open_thread">スレッドを開く</string>
+    <string name="b22_voice_open_settings">設定を開く</string>
+    <string name="b22_voice_type">入力</string>
+    <string name="b22_voice_type_hint">通話に文字で入力</string>
+    <string name="b22_voice_send">送信</string>
+    <string name="b22_voice_stop_typing">入力を閉じる</string>
+    <string name="b22_voice_type_failed">送信できませんでした。もう一度お試しください。</string>
+    <string name="b22_voice_viewing">表示中の会話: %1$s</string>
+    <string name="b22_voice_move_here">通話をここに移す</string>
+    <string name="b22_voice_headset_lost">ヘッドセットが切断されたため、マイクをオフにしました</string>
+    <string name="b22_voice_use_speaker">スピーカーで聞く</string>
+    <string name="b22_voice_use_earpiece">受話口で聞く</string>
+    <string name="b22_voice_use_headset">ヘッドセットで聞く</string>
+    <string name="b22_voice_dictation_has_mic">音声入力がマイクを使用中です。完了してから通話を開始してください。</string>
+    <string name="b22_voice_call_has_mic">通話がマイクを使用中です。音声入力するには通話を終了してください。</string>
+    <string name="b22_voice_dictation_controls">音声入力の操作</string>
+</resources>

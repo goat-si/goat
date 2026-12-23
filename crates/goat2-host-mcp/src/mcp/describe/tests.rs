@@ -426,6 +426,7 @@ fn tier1_circuit_key_remote_host_paths_advertise_host_in_schema() {
         "provider.set_enabled",
         "provider.update",
         "provider.set_default",
+        "provider.use",
     ]
     .into_iter()
     .filter(|path| {

@@ -163,6 +163,13 @@
       "additionalProperties": false,
       "description": "The host accepts only these target fields; v1 also has driverKind and remote host.",
       "properties": {
+        "driver": {
+          "description": "The provider, when the host shall choose the account. Not together with an instance.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "model": {
           "type": [
             "string",

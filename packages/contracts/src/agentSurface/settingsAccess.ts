@@ -67,8 +67,11 @@ export const SETTINGS_ACCESS = {
   notifications: person(
     "A person controls cross-surface notification delivery, quiet hours, and preview redaction.",
   ),
+  // One dedicated writer besides Settings: `bot.proactive_update`, in the main bot's own chat and only
+  // in a run the person's own messages started. It cannot add, turn on or unmute a Slack or Discord
+  // channel (goat2-host-bot proactive/chat_tool.rs), so reading a new place stays with the person.
   proactiveBot: person(
-    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings.",
+    "A person controls proactive bot harvesting, channel opt-ins, and briefing schedules in Settings. The main bot changes them only when the person asks in its own chat, and never opens a channel.",
   ),
   channelAutoPlacement: agent,
   responseStreamingMode: agent,
@@ -87,6 +90,14 @@ export const SETTINGS_ACCESS = {
   allowedModelProviders: person(
     "It restricts which model providers agents and threads may run on; a person sets the allowlist.",
   ),
+  driverDefaultAccounts: person("A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."),
+  providerAccountOrder: person("A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."),
+  pausedAccounts: person("A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."),
+  automaticAccountSwitching: person("A person decides whether work may move between their accounts."),
+  excludeApiKeysFromAutoSwitch: person("It decides whether work may bill an API key. A person chooses it."),
+  codexAllowExtraCredits: person("It spends paid credits. A person chooses it."),
+  runningSessionSwitchPolicy: person("A person decides what happens to running sessions."),
+  claudeOAuthUsageChecks: person("It uses the person's Claude sign-in. A person allows it."),
   projectAgentBrowserAccessOverrides: person(GRANTS_AGENTS),
   defaultAutoPull: agent,
   defaultProjectScripts: person(

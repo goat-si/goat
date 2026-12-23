@@ -204,6 +204,8 @@ fun FilesBrowserScreen(
         }
     }
 
+    FilesWorkspaceWatchEffect(viewModel, coreClient)
+
     val effectiveCreateFolder: ((String) -> Unit)? = onCreateFolder ?: if (coreClient is si.goat.mobile.features.liveview.LiveViewHostRpc) {
         { fullPath -> viewModel.createFolder(fullPath) }
     } else {
@@ -445,6 +447,7 @@ fun FilesBrowserScreen(
                                             },
                                             highlightedLine = state.highlightedLine,
                                             richMediaState = state.richMediaState,
+                                            fileText = state.fileText,
                                             onRetryRichMedia = viewModel::retryFilePreview,
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                         )

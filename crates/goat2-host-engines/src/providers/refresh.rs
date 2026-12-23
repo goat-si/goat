@@ -527,6 +527,7 @@ impl Providers {
                             // subsequent probes even when the account state no longer changes.
                             account_scope_changed = true;
                         }
+                        account_select::note_sign_in(&mut state, i, &probe.auth);
                         self.auto_refresh
                             .record_probe(&id, &probe, catalog_cache::now_unix_ms());
                         state.probes.insert(id.clone(), probe);

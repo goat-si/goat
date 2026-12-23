@@ -37,7 +37,7 @@ struct GoatBotComposerEditor: View {
             blurRequests: blurRequests,
             externalMutationRevision: externalMutationRevision,
             tracksExternalMutations: true,
-            acceptsInput: viewModel.chatCanSend,
+            acceptsInput: viewModel.chatCanCompose,
             onPasteImages: { payloads in
                 if takesPaste { viewModel.stagePastedImages(payloads) }
             },

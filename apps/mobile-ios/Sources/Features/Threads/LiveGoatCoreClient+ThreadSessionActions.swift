@@ -99,6 +99,8 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         let wireThreadID = target.wireThreadID
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
         let isConnected = lock.withLock { socketIDByEnv[envID] != nil }
+        let threadNode = target.remoteMachineWire?["nodeId"] as? String ?? envID
+        let wireText = ComposerContextSerializer.prepareForSend(text: trimmed, currentEnvironmentID: threadNode).text
 
         let tracked = lock.withLock { outboxScopeByEntryID[entryID] }
         let persistedRecord: NativeOutboxEntryRecord? = {
@@ -111,11 +113,18 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         let isLocalOutboxEntry = persistedRecord != nil || tracked != nil || entryID.hasPrefix("outbox-")
 
         if isLocalOutboxEntry {
+            // The host does not have a new thread yet, so an edit changes only the queued message.
+            let isNewThread = Self.newThreadMessageID(entryID: entryID) != nil
             guard persistedRecord != nil || tracked != nil else {
                 throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
             }
             let preservedPaths = Self.localOutboxAttachmentPaths(for: entryID)
-            if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty {
+            // Uploaded files are named in the message, so only files that still have to be uploaded need their path.
+            let queuedFiles = (tracked?.payloadJSON ?? persistedRecord?.payloadJSON)
+                .flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["attachments"]
+            let uploaded = LiveGoatCoreClientProjections.decodeOutboxAttachments(queuedFiles)
+            let allUploaded = !uploaded.isEmpty && uploaded.allSatisfy { $0.localURI.isEmpty }
+            if (persistedRecord?.attachmentPathCount ?? 0) > 0, preservedPaths.isEmpty, !allUploaded {
                 throw GoatCoreError.rpcFailure(
                     message: "Queued messages with attachments cannot be edited after restart. Cancel and resend instead."
                 )
@@ -124,32 +133,52 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             var updatedPayload: [String: Any] = basePayloadJSON
                 .flatMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
                 ?? ["threadId": wireThreadID, "mode": "followup"]
-            updatedPayload["text"] = trimmed
+            if isNewThread {
+                updatedPayload = editedStartThreadPayload(updatedPayload, text: trimmed, environmentID: envID)
+            } else {
+                updatedPayload["text"] = trimmed
+            }
             if let machine = target.remoteMachineWire { updatedPayload["machine"] = machine }
             let updatedJSON = LiveGoatCoreClientProjections.encodeJSON(updatedPayload)
             let scopeID = tracked?.threadID ?? persistedRecord?.scopeID ?? wireThreadID
-            let clientRequestID = tracked?.clientRequestID ?? persistedRecord?.clientRequestID ?? UUID().uuidString
-            _ = try bridge.cancelOutbox(entryID: entryID)
-            _ = try bridge.enqueueOutbox(
-                entryID: entryID, clientRequestID: clientRequestID, environmentID: envID,
-                scopeID: scopeID, kind: .threadMessage, payloadJSON: updatedJSON, attachmentPaths: preservedPaths
-            )
-            lock.withLock {
-                outboxScopeByEntryID[entryID] = (
-                    environmentID: envID, threadID: scopeID,
-                    clientRequestID: clientRequestID, payloadJSON: updatedJSON
+            try await confirmEditable(threadID: threadID, entryID: entryID, environmentID: envID)
+            // The outbox refuses the request ID of a message it has tried to send, so the edit is a new request.
+            let clientRequestID = UUID().uuidString
+            guard try bridge.cancelOutbox(entryID: entryID) else {
+                throw GoatCoreError.rpcFailure(message: "That queued message is no longer pending.")
+            }
+            do {
+                _ = try bridge.enqueueOutbox(
+                    entryID: entryID, clientRequestID: clientRequestID, environmentID: envID,
+                    scopeID: scopeID, kind: .threadMessage, payloadJSON: updatedJSON, attachmentPaths: preservedPaths
                 )
+            } catch {
+                try restoreQueuedMessage(
+                    entryID: entryID, environmentID: envID, scopeID: scopeID,
+                    payloadJSON: basePayloadJSON ?? updatedJSON, attachmentPaths: preservedPaths
+                )
+                throw error
+            }
+            invalidateOutboxEmptyCache(for: envID)
+            if !isNewThread {
+                lock.withLock {
+                    outboxScopeByEntryID[entryID] = (
+                        environmentID: envID, threadID: scopeID,
+                        clientRequestID: clientRequestID, payloadJSON: updatedJSON
+                    )
+                }
             }
             Self.recordLocalOutboxAttachmentPaths(preservedPaths, for: entryID)
-            if isConnected, !entryID.hasPrefix("outbox-") {
-                var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": trimmed]
+            if isConnected, !isNewThread, !entryID.hasPrefix("outbox-") {
+                var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": wireText]
                 if let machine = target.remoteMachineWire { rpcPayload["machine"] = machine }
                 _ = try await performCanonicalRPC(
                     environmentID: envID, method: "edit_queued",
                     paramsJSON: LiveGoatCoreClientProjections.encodeJSON(rpcPayload), clientRequestID: UUID().uuidString
                 )
             }
-            notifyPendingOutboxChanged(environmentID: envID, threadID: scopeID, isNewThreadCreation: false)
+            if isConnected { LiveOutboxRetryTimers.shared.arm(client: self, environmentID: envID, afterMs: 300) }
+            notifyPendingOutboxChanged(environmentID: envID, threadID: scopeID, isNewThreadCreation: isNewThread)
             let createdAt = (persistedRecord?.createdAtMs).flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000.0) : nil } ?? Date()
             return OutboxMessageEntry(
                 id: entryID, threadID: target.cacheScopedID, text: trimmed,
@@ -159,7 +188,7 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
         }
 
         guard isConnected else { throw GoatCoreError.environmentOffline(environmentID: envID) }
-        var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": trimmed]
+        var rpcPayload: [String: Any] = ["threadId": wireThreadID, "inputId": entryID, "text": wireText]
         if let machine = target.remoteMachineWire { rpcPayload["machine"] = machine }
         _ = try await performCanonicalRPC(
             environmentID: envID, method: "edit_queued",
@@ -170,6 +199,24 @@ extension LiveGoatCoreClient: ThreadSessionActionsClient, ThreadForkWorktreeClie
             id: entryID, threadID: target.cacheScopedID, text: trimmed,
             attachments: [], createdAt: Date(), status: .queued
         )
+    }
+
+    /// Puts a message back as it was when its edit could not be queued.
+    private func restoreQueuedMessage(
+        entryID: String, environmentID: String, scopeID: String, payloadJSON: String, attachmentPaths: [String]
+    ) throws {
+        let clientRequestID = UUID().uuidString
+        _ = try bridge.enqueueOutbox(
+            entryID: entryID, clientRequestID: clientRequestID, environmentID: environmentID,
+            scopeID: scopeID, kind: .threadMessage, payloadJSON: payloadJSON, attachmentPaths: attachmentPaths
+        )
+        let isNewThread = Self.newThreadMessageID(entryID: entryID) != nil
+        if !isNewThread {
+            lock.withLock { outboxScopeByEntryID[entryID] = (environmentID, scopeID, clientRequestID, payloadJSON) }
+        }
+        invalidateOutboxEmptyCache(for: environmentID)
+        LiveOutboxRetryTimers.shared.arm(client: self, environmentID: environmentID, afterMs: 5_000)
+        notifyPendingOutboxChanged(environmentID: environmentID, threadID: scopeID, isNewThreadCreation: isNewThread)
     }
 }
 

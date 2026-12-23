@@ -1409,9 +1409,10 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
     // NO_REPLY, which GOAT drops, never a placeholder of its own).
     // Moved again 2026-12-15 (C04 board P0-05: the final message reaches the person except in
     // work another bot hands the bot, which is internal; the promoted-wait rule tightened).
+    // Moved again 2026-12-22 (the person controls proactive messages by talking to the main bot).
     assert_eq!(
         crate::bot::brief::rules_fingerprint(),
-        "1b91bb565334ffc8c257a8107f13d14ecdcf1d6386a0c91ed6690de545d736dc",
+        "dcea97fab7bc2298a57fd66643745bc08a8da6f27f19a81082156d0d536476e2",
         "bot/brief.rs SESSION_RULES fingerprint changed — would rotate all live bot sessions!"
     );
     // Worktree guidance must appear once inside orchestration (- Workspaces:), not duplicated

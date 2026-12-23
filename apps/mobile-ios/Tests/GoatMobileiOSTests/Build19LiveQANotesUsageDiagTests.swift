@@ -158,7 +158,7 @@ final class Build19LiveQANotesUsageDiagTests: XCTestCase {
             socketID: hubSocket,
             rawJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "type": "phone_hello",
-                "host": ["id": Self.hubNodeID, "name": "Home Hub"],
+                "hello": ["capabilities": ["notes.remotePeer"]], "host": ["id": Self.hubNodeID, "name": "Home Hub"],
                 "scopes": ["orchestration:read", "orchestration:operate", "diagnostics:read", "settings:write"],
             ])
         )

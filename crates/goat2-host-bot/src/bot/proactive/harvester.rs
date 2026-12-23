@@ -15,7 +15,10 @@ use goat2_contracts::{
 use goat2_host_channels::discord_passive::{DiscordPassiveClient, compare_snowflakes};
 use goat2_host_core::channels::slack_runtime;
 use goat2_host_core::core::Host;
-use goat2_host_forge::host::RepoActivityHarvestInput;
+use goat2_host_forge::host::{
+    ForgeCredentialSweep, ForgeHostError, HarvestedRelease, HarvestedWorkflowRun,
+    RepoActivityHarvestInput,
+};
 use goat2_host_forge::protocol::WatchFingerprintRead;
 use goat2_host_ports::untrusted::neutralize_channel_text;
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,9 @@ const MAX_OPEN_PRS_TO_WATCH: usize = 15;
 const MAX_MESSAGES_PER_CHANNEL: usize = 30;
 const MAX_SLACK_BACKLOG_PAGES: usize = 5;
 
+mod github_signals;
+use github_signals::{HostBreaker, push_failed_runs, push_releases};
+
 /// Aggregated output from one incremental harvest sweep across all enabled sources.
 #[derive(Debug, Default)]
 pub struct HarvestBatch {
@@ -57,11 +63,69 @@ struct StoredOpenPrFingerprint {
     head_sha: String,
 }
 
-/// Runs all enabled incremental harvesters respecting caps, watermarks, and muted lists.
-pub async fn harvest_all_sources(
+/// What one check reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarvestScope {
+    /// A change in a local thread: no network.
+    ThreadsOnly,
+    AllEnabled,
+}
+
+/// The first check of a source looks back one day and no further.
+pub(super) const FIRST_RUN_MS: i64 = 24 * 60 * 60 * 1000;
+const MAX_FIRST_RUN_ITEMS_PER_REPO: usize = 5;
+/// A forge host without a usable login is asked again after 15 minutes, doubling up to 4 hours.
+const HOST_COOLDOWN_MS: i64 = 15 * 60 * 1000;
+const MAX_HOST_COOLDOWN_MS: i64 = 4 * 60 * 60 * 1000;
+const HOST_KIND: &str = "github_host";
+
+pub(super) fn host_cooldown_ms(failures: u32) -> i64 {
+    HOST_COOLDOWN_MS
+        .saturating_mul(1 << failures.saturating_sub(1).min(8))
+        .min(MAX_HOST_COOLDOWN_MS)
+}
+
+/// Marks the first run on this machine: the thread cursor goes to now, and only threads that need
+/// the person and changed in the last day become items. Returns whether this was the first run.
+pub(super) fn seed_first_run(
     host: &Host,
     store: &ProactiveStore,
     settings: &ProactiveBotSettings,
+    now_ms: i64,
+) -> Result<bool, String> {
+    if store.baseline_ms()?.is_some() {
+        return Ok(false);
+    }
+    let first = store.get_watermark("threads", "global")?.is_none();
+    let mut batch = HarvestBatch::default();
+    if first {
+        harvest_threads(host, store, settings, now_ms, &mut batch);
+    }
+    batch.pending_watermarks.push(SourceWatermark {
+        source_kind: "baseline".into(),
+        source_id: "global".into(),
+        updated_at_ms: now_ms,
+        ..Default::default()
+    });
+    store.commit_harvest_batch_atomic(
+        &batch.items,
+        &[],
+        &batch.pending_watermarks,
+        // Held for the morning briefing, so turning proactive on never interrupts by itself.
+        super::store::DedupStatus::Deferred,
+        now_ms,
+    )?;
+    Ok(first)
+}
+
+/// Runs the harvesters of `scope` respecting caps, watermarks, and muted lists. `manual` is the
+/// person's own "Run now", which also tries a host that is waiting after a failure.
+pub async fn harvest_sources(
+    host: &Host,
+    store: &ProactiveStore,
+    settings: &ProactiveBotSettings,
+    scope: HarvestScope,
+    manual: bool,
     now_ms: i64,
 ) -> HarvestBatch {
     let mut batch = HarvestBatch::default();
@@ -69,8 +133,11 @@ pub async fn harvest_all_sources(
     if settings.sources.threads_enabled {
         harvest_threads(host, store, settings, now_ms, &mut batch);
     }
+    if scope == HarvestScope::ThreadsOnly {
+        return batch;
+    }
     if settings.sources.github_enabled {
-        harvest_github(host, store, settings, now_ms, &mut batch).await;
+        harvest_github(host, store, settings, manual, now_ms, &mut batch).await;
     }
     if settings.sources.slack_enabled && !settings.sources.slack_channel_ids.is_empty() {
         harvest_slack_passive(host, store, settings, now_ms, &mut batch).await;
@@ -117,6 +184,14 @@ fn harvest_threads(
     let read = host.store().cards_after(cursor.as_ref());
     let is_reset = read.reset.is_some();
     let mut cards = read.cards;
+    let first_run = wm.cursor.is_none();
+    let head = read.cursor.card_seq;
+    if first_run {
+        cards.retain(|card| {
+            (card.needs_you.is_some() || card.status == ThreadStatus::Failed)
+                && parse_rfc3339_ms(&card.updated_at).is_some_and(|at| at >= now_ms - FIRST_RUN_MS)
+        });
+    }
     let next_epoch = Some(read.cursor.epoch.as_str().to_owned());
 
     if is_reset {
@@ -201,6 +276,10 @@ fn harvest_threads(
     if truncated {
         batch.incomplete_sources.push("threads".into());
     }
+    if first_run {
+        // Everything before now is history, whatever the caps above left out.
+        last_processed_seq = Some(head);
+    }
 
     let updated_wm = SourceWatermark {
         source_kind: "threads".into(),
@@ -242,7 +321,7 @@ fn classify_thread_card(
         let item = ProactiveBriefingItem {
             cause_key: format!("thread_needs_you:{}:{}", card.id, &state_hash[..12]),
             source_kind: ProactiveSourceKind::Threads,
-            urgency: ProactiveUrgencyTier::Nudge,
+            urgency: ProactiveUrgencyTier::Interrupt,
             title: if title_clean.is_empty() {
                 "Thread waiting for your input".into()
             } else {
@@ -278,7 +357,7 @@ fn classify_thread_card(
         let item = ProactiveBriefingItem {
             cause_key: format!("thread_failed:{}:{}", card.id, &state_hash[..12]),
             source_kind: ProactiveSourceKind::Threads,
-            urgency: ProactiveUrgencyTier::Nudge,
+            urgency: ProactiveUrgencyTier::Interrupt,
             title: if title_clean.is_empty() {
                 "Thread run failed".into()
             } else {
@@ -345,6 +424,7 @@ async fn harvest_github(
     host: &Host,
     store: &ProactiveStore,
     settings: &ProactiveBotSettings,
+    manual: bool,
     now_ms: i64,
     batch: &mut HarvestBatch,
 ) {
@@ -400,8 +480,14 @@ async fn harvest_github(
     }
     batch.sources_scanned.push("github".into());
     let forge = host.forge();
+    let mut hosts = HostBreaker::default();
+    // One login read per host and account for this sweep.
+    let logins = ForgeCredentialSweep::new();
 
     for (forge_host, repo, workspace_root, project_name, project_id) in repo_targets {
+        if !hosts.may_ask(store, &forge_host, manual, now_ms) {
+            continue;
+        }
         let source_id = format!("{forge_host}/{repo}");
         let wm = store
             .get_watermark("github_repo", &source_id)
@@ -412,21 +498,29 @@ async fn harvest_github(
                 source_id: source_id.clone(),
                 ..Default::default()
             });
-        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
+        if !manual && wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
             continue;
         }
+        let first_run = wm.cursor.is_none();
+        let day_ago = rfc3339(now_ms - FIRST_RUN_MS);
 
         let input = RepoActivityHarvestInput {
             cwd: Some(workspace_root.clone()),
             host: forge_host.clone(),
             repository: repo.clone(),
-            watermark_iso: wm.cursor.clone(),
+            watermark_iso: wm.cursor.clone().or_else(|| Some(day_ago.clone())),
             pr_watermark_iso: None,
             issue_watermark_iso: None,
             limit: Some(30),
+            include_releases_and_runs: true,
         };
-        let harvest = match forge.harvest_repo_activity(input).await {
-            Ok(h) => h,
+        let mut harvest = match forge.harvest_repo_activity_with(input, &logins).await {
+            Ok(h) => {
+                hosts.answered(&forge_host);
+                h
+            }
+            // The whole host is out for a while: the other repositories on it are not tried.
+            Err(error) if hosts.stops(&forge_host, &error, now_ms, batch) => continue,
             Err(_) => {
                 let failures = wm.consecutive_failures.saturating_add(1);
                 let backoff_ms = (5_000i64 << failures.min(6)).min(300_000);
@@ -443,7 +537,25 @@ async fn harvest_github(
 
         let viewer = harvest.viewer_login.as_deref();
         let slug = sanitize_slug(&project_name);
-        let mut last_cursor_iso = wm.cursor.clone();
+        if first_run {
+            let prs = harvest.pull_requests.len();
+            harvest
+                .pull_requests
+                .drain(..prs.saturating_sub(MAX_FIRST_RUN_ITEMS_PER_REPO));
+            let room = MAX_FIRST_RUN_ITEMS_PER_REPO - harvest.pull_requests.len();
+            let issues = harvest.issues.len();
+            harvest.issues.drain(..issues.saturating_sub(room));
+        }
+        // Releases and runs carry their own ids, so the ledger drops repeats; only age is checked.
+        let since = (now_ms - FIRST_RUN_MS).min(if first_run {
+            i64::MAX
+        } else {
+            wm.updated_at_ms
+        });
+        push_releases(&harvest.releases, &repo, &project_id, since, batch);
+        push_failed_runs(&harvest.workflow_runs, &repo, &project_id, since, batch);
+
+        let mut last_cursor_iso = wm.cursor.clone().or(Some(day_ago));
         let mut tie_ids: Vec<String> = wm.cursor_tie_ids.clone();
         let mut open_pr_targets: Vec<(u64, String, String, String)> = Vec::new();
         let mut pr_count = 0usize;
@@ -645,7 +757,7 @@ async fn harvest_github(
                 })
                 .collect();
             if let Ok(reads) = forge
-                .pull_request_watch_sweep_fingerprints(&watch_targets)
+                .pull_request_watch_sweep_fingerprints_with(&watch_targets, &logins)
                 .await
             {
                 for ((_, pr_ref), read) in watch_targets.iter().zip(reads) {
@@ -728,6 +840,7 @@ async fn harvest_github(
         };
         batch.pending_watermarks.push(updated_wm);
     }
+    hosts.finish(now_ms, batch);
 }
 
 // ---------------------------------------------------------------------------
@@ -770,6 +883,9 @@ async fn harvest_slack_passive(
                 source_id: channel_id.clone(),
                 ..Default::default()
             });
+        if wm.backoff_until_ms.is_some_and(|until| now_ms < until) {
+            continue;
+        }
 
         // Walk Slack's newest-first pages via `nextCursor` (up to MAX_SLACK_BACKLOG_PAGES).
         // When a backlog exceeds MAX_SLACK_BACKLOG_PAGES * 30 messages, persist the oldest
@@ -1223,6 +1339,12 @@ fn advance_iso_cursor(
             tie_ids.push(tie_id.to_owned());
         }
     }
+}
+
+fn rfc3339(at_ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at_ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn parse_rfc3339_ms(raw: &str) -> Option<i64> {

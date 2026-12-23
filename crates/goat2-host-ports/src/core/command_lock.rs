@@ -121,6 +121,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::UpsertMcpServer { .. } => "UpsertMcpServer",
         crate::api::Command::RemoveMcpServer { .. } => "RemoveMcpServer",
         crate::api::Command::PatchMcpServer { .. } => "PatchMcpServer",
+        crate::api::Command::PatchProviderAccounts { .. } => "PatchProviderAccounts",
         crate::api::Command::RescanGlobalSkills { .. } => "RescanGlobalSkills",
         crate::api::Command::RemoveGlobalSkill { .. } => "RemoveGlobalSkill",
         crate::api::Command::AnswerSecretRequest { .. } => "AnswerSecretRequest",

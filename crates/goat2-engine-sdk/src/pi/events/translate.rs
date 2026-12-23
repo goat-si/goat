@@ -469,6 +469,15 @@ impl Translator {
                     TurnOutcome::Interrupted
                 } else if let Some(reason) = self.failure.take() {
                     let (failure_class, auth_required) = super::super::failure::class_of(&reason);
+                    // The reason is one of Pi's fixed sentences, which name the kind of refusal.
+                    if let Some(signal) = goat2_engine_api::AccountSignal::from_error(
+                        None,
+                        &[&reason],
+                        None,
+                        goat2_engine_api::now_ms(),
+                    ) {
+                        out.push(EngineEvent::AccountSignal { signal });
+                    }
                     if auth_required {
                         out.push(EngineEvent::AuthRequired {
                             key: None,

@@ -89,7 +89,7 @@ internal suspend fun setThreadParentOnHost(
     val routes = access.routesTo(thread.environmentId)
     var result: CoreActionResult? = null
     if (routes.isEmpty() || thread.environmentId in access.byEnvironment) {
-        result = rpc.send(thread.environmentId.ifBlank { null }, params)
+        result = rpc.sendThreadCommand(thread.environmentId.ifBlank { null }, "set_thread_parent", params)
     }
     // One connection to the machine may be down while another paired host still reaches it.
     for (route in routes) {
@@ -97,13 +97,13 @@ internal suspend fun setThreadParentOnHost(
         val machine = JSONObject()
             .put("nodeId", route.machineNodeId)
             .put("name", route.machineName ?: route.machineNodeId)
-        result = rpc.send(route.transportEnvironmentId, JSONObject(params.toString()).put("machine", machine))
+        result = rpc.sendThreadCommand(route.transportEnvironmentId, "set_thread_parent", JSONObject(params.toString()).put("machine", machine))
     }
     return checkNotNull(result)
 }
 
-private suspend fun LiveViewHostRpc.send(environmentId: String?, params: JSONObject): CoreActionResult =
-    when (val result = performLiveViewRpc(environmentId, "set_thread_parent", params, "crq-${UUID.randomUUID()}")) {
+internal suspend fun LiveViewHostRpc.sendThreadCommand(environmentId: String?, method: String, params: JSONObject): CoreActionResult =
+    when (val result = performLiveViewRpc(environmentId, method, params, "crq-${UUID.randomUUID()}")) {
         is CoreValueResult.Success -> CoreActionResult.Accepted
         is CoreValueResult.Failure -> if (result.isUnavailable) {
             CoreActionResult.Unavailable(result.message)

@@ -15,8 +15,8 @@
 //! snapshot's checkedAt says when the windows were last verified.
 
 use goat2_contracts::{
-    ProviderInstanceId, ProviderUsageSnapshot, ProviderUsageStatus, ProviderUsageWindow,
-    ThreadTokenUsageSnapshot, UsageWindowKind,
+    ProviderCreditsSnapshot, ProviderInstanceId, ProviderResetCredits, ProviderUsageSnapshot,
+    ProviderUsageStatus, ProviderUsageWindow, ThreadTokenUsageSnapshot, UsageWindowKind,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -52,6 +52,45 @@ pub struct RateLimitSnapshot {
     pub secondary: Option<Option<RateLimitWindow>>,
     #[serde(default, deserialize_with = "present")]
     pub individual_limit: Option<Option<SpendControlLimit>>,
+    #[serde(default, deserialize_with = "present")]
+    pub credits: Option<Option<CreditsSnapshot>>,
+    /// Which limit stopped the account (pinned RateLimitReachedType).
+    #[serde(default, deserialize_with = "present")]
+    pub rate_limit_reached_type: Option<Option<String>>,
+    /// Null means unavailable, not that the spend limit is free again.
+    #[serde(default, deserialize_with = "present")]
+    pub spend_control_reached: Option<Option<bool>>,
+}
+
+/// Codex CreditsSnapshot (pinned schema): the account's paid credits.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditsSnapshot {
+    pub has_credits: bool,
+    pub unlimited: bool,
+    #[serde(default)]
+    pub balance: Option<String>,
+}
+
+/// Codex RateLimitResetCreditsSummary (pinned schema): earned resets of the plan limits.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCreditsSummary {
+    #[serde(default)]
+    pub available_count: i64,
+    /// Null when only the count is known.
+    #[serde(default)]
+    pub credits: Option<Vec<ResetCredit>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetCredit {
+    pub id: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -98,6 +137,11 @@ pub struct RateLimitsRead {
     pub rate_limits: Option<RateLimitSnapshot>,
     #[serde(default)]
     pub rate_limits_by_limit_id: Option<std::collections::HashMap<String, RateLimitSnapshot>>,
+    /// The backend's word on whether the plan's included usage is open now; null = not known.
+    #[serde(default)]
+    pub ordinary_usage_allowed: Option<bool>,
+    #[serde(default)]
+    pub rate_limit_reset_credits: Option<ResetCreditsSummary>,
 }
 
 impl RateLimitSnapshot {
@@ -136,6 +180,15 @@ pub fn merge(
     }
     if update.individual_limit.is_some() {
         merged.individual_limit = update.individual_limit;
+    }
+    if update.credits.is_some() {
+        merged.credits = update.credits;
+    }
+    if update.rate_limit_reached_type.is_some() {
+        merged.rate_limit_reached_type = update.rate_limit_reached_type;
+    }
+    if matches!(update.spend_control_reached, Some(Some(_))) {
+        merged.spend_control_reached = update.spend_control_reached;
     }
     Some(merged)
 }
@@ -245,6 +298,80 @@ pub fn windows(snapshot: &RateLimitSnapshot) -> Vec<ProviderUsageWindow> {
     out
 }
 
+/// The account's paid credits. None can be spent once the workspace's are used up or its spend limit is
+/// reached, whatever the balance says.
+pub fn credits(snapshot: &RateLimitSnapshot) -> Option<ProviderCreditsSnapshot> {
+    if !snapshot.is_main() {
+        return None;
+    }
+    let credits = snapshot.credits.as_ref()?.as_ref()?;
+    let reached = snapshot
+        .rate_limit_reached_type
+        .as_ref()
+        .and_then(|t| t.as_deref());
+    let depleted = matches!(
+        reached,
+        Some("workspace_owner_credits_depleted" | "workspace_member_credits_depleted")
+    );
+    // Codex names the workspace's spend limit a usage limit (GOAT 1 codexUsageLimits.ts:204).
+    let spend_limit = snapshot.spend_control_reached == Some(Some(true))
+        || matches!(
+            reached,
+            Some("workspace_owner_usage_limit_reached" | "workspace_member_usage_limit_reached")
+        );
+    Some(ProviderCreditsSnapshot {
+        has_credits: credits.has_credits && !depleted && !spend_limit,
+        unlimited: credits.unlimited,
+        balance: credits
+            .balance
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && b.len() <= 64)
+            .map(str::to_owned),
+    })
+}
+
+/// Earned resets, with the one that expires first (one without an expiry comes last).
+pub fn reset_credits(summary: &ResetCreditsSummary) -> Option<ProviderResetCredits> {
+    let available_count = u32::try_from(summary.available_count)
+        .ok()
+        .filter(|n| *n > 0)?;
+    let next = summary
+        .credits
+        .iter()
+        .flatten()
+        .filter(|c| c.status.as_deref().is_none_or(|s| s == "available"))
+        .min_by_key(|c| c.expires_at.unwrap_or(i64::MAX));
+    Some(ProviderResetCredits {
+        available_count,
+        next_expires_at: next.and_then(|c| iso_from_epoch_seconds(c.expires_at)),
+        next_credit_id: next.map(|c| c.id.clone()),
+    })
+}
+
+/// Puts the backend's word on the plan's included usage over what the percentages suggest: allowed means no
+/// plan window is used up, refused means the fullest one is.
+fn apply_ordinary_usage(windows: &mut [ProviderUsageWindow], allowed: Option<bool>) {
+    let plan = |w: &&mut ProviderUsageWindow| w.id != "individual";
+    match allowed {
+        Some(true) => windows
+            .iter_mut()
+            .filter(plan)
+            .filter(|w| w.used_percent >= 100.0)
+            .for_each(|w| w.exhausted = Some(false)),
+        Some(false) => {
+            if let Some(fullest) = windows
+                .iter_mut()
+                .filter(plan)
+                .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
+            {
+                fullest.exhausted = Some(true);
+            }
+        }
+        None => {}
+    }
+}
+
 /// Whether `read` carries a main (`"codex"` or empty/absent `limitId`) rate-limit snapshot.
 ///
 /// Mirrors [snapshot_from_read]'s selection: if `rateLimitsByLimitId` contains `"codex"`, that
@@ -269,11 +396,9 @@ pub fn snapshot_from_read(
         .rate_limits_by_limit_id
         .and_then(|mut by_id| by_id.remove("codex"))
         .or(read.rate_limits);
-    let windows = snapshot
-        .and_then(|snap| merge(None, snap))
-        .as_ref()
-        .map(windows)
-        .unwrap_or_default();
+    let main = snapshot.and_then(|snap| merge(None, snap));
+    let mut windows = main.as_ref().map(windows).unwrap_or_default();
+    apply_ordinary_usage(&mut windows, read.ordinary_usage_allowed);
     ProviderUsageSnapshot {
         provider_instance_id: instance.clone(),
         account_id: read.account_id,
@@ -281,6 +406,12 @@ pub fn snapshot_from_read(
         windows,
         status: None,
         status_detail: None,
+        credits: main.as_ref().and_then(credits).map(Box::new),
+        reset_credits: read
+            .rate_limit_reset_credits
+            .as_ref()
+            .and_then(reset_credits)
+            .map(Box::new),
     }
 }
 
@@ -297,7 +428,17 @@ pub(crate) fn unavailable_snapshot(
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
         status_detail,
+        credits: None,
+        reset_credits: None,
     }
+}
+
+/// What went to the host last.
+#[derive(Debug, Clone, PartialEq)]
+struct Handed {
+    windows: Vec<ProviderUsageWindow>,
+    credits: Option<ProviderCreditsSnapshot>,
+    reset_credits: Option<ProviderResetCredits>,
 }
 
 /// One session's view of its account's rate limits.
@@ -307,7 +448,10 @@ pub struct AccountUsage {
     account_id: Option<String>,
     /// Bumped by every notification: a read answered after one is older than it.
     generation: u64,
-    sent: Option<Vec<ProviderUsageWindow>>,
+    /// From the last read; a notification after it makes it old.
+    ordinary_usage_allowed: Option<bool>,
+    reset_credits: Option<ProviderResetCredits>,
+    sent: Option<Handed>,
     /// When [Self::sent] went out (ms since the epoch).
     sent_at_ms: Option<i64>,
 }
@@ -324,6 +468,8 @@ impl AccountUsage {
         self.generation += 1;
         self.merged = None;
         self.account_id = None;
+        self.ordinary_usage_allowed = None;
+        self.reset_credits = None;
         self.sent = None;
         self.sent_at_ms = None;
     }
@@ -331,6 +477,7 @@ impl AccountUsage {
     /// account/rateLimits/updated.
     pub fn on_update(&mut self, update: RateLimitSnapshot) {
         self.generation += 1;
+        self.ordinary_usage_allowed = None;
         self.merged = merge(self.merged.take(), update);
     }
 
@@ -347,9 +494,14 @@ impl AccountUsage {
         if read.account_id.is_some() {
             self.account_id = read.account_id;
         }
+        self.reset_credits = read
+            .rate_limit_reset_credits
+            .as_ref()
+            .and_then(reset_credits);
         if generation != self.generation {
             return;
         }
+        self.ordinary_usage_allowed = read.ordinary_usage_allowed;
         let Some(snapshot) = read
             .rate_limits_by_limit_id
             .and_then(|mut by_id| by_id.remove("codex"))
@@ -368,28 +520,36 @@ impl AccountUsage {
         instance: &ProviderInstanceId,
         now_ms: i64,
     ) -> Option<ProviderUsageSnapshot> {
-        let windows = self.merged.as_ref().map(windows).unwrap_or_default();
+        let mut windows = self.merged.as_ref().map(windows).unwrap_or_default();
+        apply_ordinary_usage(&mut windows, self.ordinary_usage_allowed);
+        let next = Handed {
+            windows,
+            credits: self.merged.as_ref().and_then(credits),
+            reset_credits: self.reset_credits.clone(),
+        };
         // Nothing known yet stays quiet; a known allowance whose last window was cleared goes
         // out empty, so the host drops it instead of showing a stale one.
-        if windows.is_empty() && self.sent.is_none() {
+        if next.windows.is_empty() && self.sent.is_none() {
             return None;
         }
         let recent = self
             .sent_at_ms
             .is_some_and(|at| now_ms.saturating_sub(at) < REVERIFY_MS);
-        if self.sent.as_ref() == Some(&windows) && recent {
+        if self.sent.as_ref() == Some(&next) && recent {
             return None;
         }
-        self.sent = Some(windows.clone());
+        self.sent = Some(next.clone());
         self.sent_at_ms = Some(now_ms);
         let checked_at = crate::items::rfc3339_ms(now_ms);
         Some(ProviderUsageSnapshot {
             provider_instance_id: instance.clone(),
             account_id: self.account_id.clone(),
             checked_at,
-            windows,
+            windows: next.windows,
             status: None,
             status_detail: None,
+            credits: next.credits.map(Box::new),
+            reset_credits: next.reset_credits.map(Box::new),
         })
     }
 
@@ -468,6 +628,10 @@ mod reset_tests {
         assert_eq!(past.usage_limit_reset_at(now), None);
     }
 }
+
+#[cfg(test)]
+#[path = "usage_credits_tests.rs"]
+mod credits_tests;
 
 #[derive(Debug, Default)]
 struct TokenBreakdown {

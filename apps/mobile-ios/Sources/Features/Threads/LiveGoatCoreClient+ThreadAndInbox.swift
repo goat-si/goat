@@ -225,6 +225,7 @@ extension LiveGoatCoreClient {
         }
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
+        noteMessageSent(clientRequestID: clientRequestID, threadID: threadID)
 
         let isInitiallyConnected = lock.withLock {
             socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
@@ -283,10 +284,12 @@ extension LiveGoatCoreClient {
             text: trimmed,
             currentEnvironmentID: target.threadEnvironmentID
         )
+        // A thread that collects follow-ups keeps collecting, unless the person picked Steer or Queue (RN followUpMode.ts).
+        let collects = dispatchMode == .auto && threadTurnControl(threadID: threadID, machineID: nil)?.followUpMode == .collect
         var payload: [String: Any] = [
             "threadId": rawThreadID,
             "text": preparedContext.text,
-            "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
+            "mode": collects ? "collect" : LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
         ]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
@@ -329,6 +332,8 @@ extension LiveGoatCoreClient {
 
         var resolvedMessageID = clientRequestID
         if isConnected {
+            LiveDirectSendLedger.shared.begin(clientRequestID)
+            defer { LiveDirectSendLedger.shared.end(clientRequestID) }
             do {
                 let rpcJSON = try await performCanonicalRPC(
                     environmentID: envID,
@@ -336,13 +341,20 @@ extension LiveGoatCoreClient {
                     paramsJSON: payloadJSON,
                     clientRequestID: clientRequestID
                 )
+                LiveDirectSendLedger.shared.settle(clientRequestID)
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
                 _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
                 Self.removeLocalOutboxAttachmentPaths(for: entryID)
                 if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
                     resolvedMessageID = serverInputID
                 }
+            } catch where Self.mayHaveReachedHost(error) {
+                return keepCutOffMessage(
+                    entryID: entryID, environmentID: envID, threadID: rawThreadID, scopedThreadID: cacheScoped,
+                    text: trimmed, attachments: attachments
+                )
             } catch {
+                LiveDirectSendLedger.shared.settle(clientRequestID)
                 // Clean up the just-enqueued outbox entry so callers (ThreadDetailViewModel) never
                 // leave a duplicate/phantom SQLite outbox row on offline drop or RPC rejection.
                 _ = try? bridge.cancelOutbox(entryID: entryID)

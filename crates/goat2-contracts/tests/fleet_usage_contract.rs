@@ -29,6 +29,8 @@ fn wire(key: Option<&str>, label: Option<&str>) -> ProviderWireUsage {
         account_key: key.map(str::to_owned),
         account_label: label.map(str::to_owned),
         route: None,
+        credits: None,
+        reset_credits: None,
     }
 }
 

@@ -55,6 +55,17 @@ public protocol ThreadDetailResendActionsClient: Sendable {
     ) async throws -> ComposerConfiguration
 }
 
+/// Answers an approval with a decline that carries the person's words (RN `sendApprovalFeedback`,
+/// `packages/client-runtime/src/state/threadRequests.ts:64-73`; wire `resolve_request { outcome: "decline", text }`).
+public protocol ThreadApprovalFeedbackClient: Sendable {
+    func declineThreadApprovalRequest(threadID: String, machineID: String?, requestID: String, feedback: String) async throws
+}
+
+/// Takes a handoff over and returns what the host sent for the person to finish it (RN `HandoffOpenResult.human`).
+public protocol ThreadHandoffHumanClient: Sendable {
+    func openThreadHumanHandoff(threadID: String, requestID: String, fallbackLocation: String) async throws -> InboxHandoffHuman
+}
+
 public extension ThreadDetailResendActionsClient {
     func resolveThreadResendRequest(
         threadID: String,
@@ -241,7 +252,8 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResen
         threadID: String,
         machineID: String? = nil,
         requestID: String,
-        outcome: String
+        outcome: String,
+        text: String? = nil
     ) async throws {
         let trimmedRequestID = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRequestID.isEmpty else {
@@ -255,6 +267,9 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResen
         ]
         if let machine = target.remoteMachineWire {
             payload["machine"] = machine
+        }
+        if let text {
+            payload["text"] = text
         }
         _ = try await performCanonicalRPC(
             environmentID: target.transportEnvironmentID,
@@ -310,6 +325,69 @@ extension LiveGoatCoreClient: ThreadDetailParityActionsClient, ThreadDetailResen
             }
             return ["type": "save", "secret": value]
         }
+    }
+}
+
+extension LiveGoatCoreClient: ThreadApprovalFeedbackClient, ThreadHandoffHumanClient {
+    public func declineThreadApprovalRequest(threadID: String, machineID: String?, requestID: String, feedback: String) async throws {
+        try await sendThreadResolveRequest(
+            threadID: threadID, machineID: machineID, requestID: requestID,
+            outcome: ThreadApprovalDecision.decline.rawValue, text: feedback
+        )
+    }
+
+    public func openThreadHumanHandoff(threadID: String, requestID: String, fallbackLocation: String) async throws -> InboxHandoffHuman {
+        let trimmedRequestID = requestID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRequestID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Request ID cannot be empty.")
+        }
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: nil)
+        var payload: [String: Any] = ["threadId": target.wireThreadID, "requestId": trimmedRequestID]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        let response = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "handoff_take_over",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        return Self.parseHandoffHuman(rawJSON: response, fallbackLocation: fallbackLocation)
+    }
+}
+
+extension CutoverGatedGoatCoreClient: ThreadApprovalFeedbackClient, ThreadHandoffHumanClient {
+    public func declineThreadApprovalRequest(threadID: String, machineID: String?, requestID: String, feedback: String) async throws {
+        try await ensureCutoverAllowed(operation: "declining an approval with feedback")
+        guard let target = underlying as? any ThreadApprovalFeedbackClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "declineThreadApprovalRequest")
+        }
+        try await target.declineThreadApprovalRequest(threadID: threadID, machineID: machineID, requestID: requestID, feedback: feedback)
+    }
+
+    public func openThreadHumanHandoff(threadID: String, requestID: String, fallbackLocation: String) async throws -> InboxHandoffHuman {
+        try await ensureCutoverAllowed(operation: "taking over a handoff")
+        guard let target = underlying as? any ThreadHandoffHumanClient else {
+            return try await underlying.openHandoff(decisionID: requestID)
+        }
+        return try await target.openThreadHumanHandoff(threadID: threadID, requestID: requestID, fallbackLocation: fallbackLocation)
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadApprovalFeedbackClient, ThreadHandoffHumanClient {
+    public func declineThreadApprovalRequest(threadID: String, machineID: String?, requestID: String, feedback: String) async throws {
+        guard let target = resolveForPenPairing() as? any ThreadApprovalFeedbackClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "declineThreadApprovalRequest")
+        }
+        try await target.declineThreadApprovalRequest(threadID: threadID, machineID: machineID, requestID: requestID, feedback: feedback)
+    }
+
+    public func openThreadHumanHandoff(threadID: String, requestID: String, fallbackLocation: String) async throws -> InboxHandoffHuman {
+        let resolved = resolveForPenPairing()
+        guard let target = resolved as? any ThreadHandoffHumanClient else {
+            return try await resolved.openHandoff(decisionID: requestID)
+        }
+        return try await target.openThreadHumanHandoff(threadID: threadID, requestID: requestID, fallbackLocation: fallbackLocation)
     }
 }
 

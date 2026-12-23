@@ -13,6 +13,7 @@ public struct ThreadsTabView: View {
     @State private var scrollOffset = ThreadsScrollOffsetHandle()
     @State private var scrollTarget: CGFloat?
     @State private var draftToDiscard: NewTaskPendingDraft?
+    @State private var syncStatus = ThreadsSyncStatusModel()
 
     public init(workspace: WorkspaceViewModel, destinations: ThreadsTabDestinations? = nil) {
         self.workspace = workspace
@@ -134,6 +135,10 @@ public struct ThreadsTabView: View {
             }
             if viewModel.isSearchPresented {
                 ThreadsSearchField(text: $viewModel.searchQuery)
+                if !viewModel.pager.isPending, let reader = workspace.client as? any ThreadSearchGapsReading {
+                    HistorySearchUnavailableHostsView(hosts: reader.searchUnavailableHosts(query: viewModel.searchQuery))
+                        .padding(.horizontal, 16)
+                }
             }
             ThreadsOfflineHubBannerHost(workspace: workspace, machines: resolvedMachines) { viewModel.fleetUI?.select($0) }
             filterRow(machines: resolvedMachines, projectOptions: projectOptions)
@@ -153,6 +158,7 @@ public struct ThreadsTabView: View {
         }
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
+        .modifier(ThreadsSyncStatusObserver(model: syncStatus, workspace: workspace))
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
         .modifier(ThreadsOrganizeMount(viewModel: viewModel, workspace: workspace, threads: resolvedThreads, refresh: refreshAll))
         .modifier(ThreadsLiveObservers(
@@ -342,6 +348,7 @@ public struct ThreadsTabView: View {
                 .refreshable {
                     // RN fires a light impact as the pull starts (`use-environment-pull-refresh.ts:38-41`).
                     viewModel.effects.lightImpact()
+                    await workspace.recoverConnections()
                     await refreshAll()
                 }
                 .onChange(of: scrollTarget) { _, target in
@@ -612,14 +619,7 @@ public struct ThreadsTabView: View {
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).
     var quietConnectionSubtitle: String? {
         guard workspace.loadPhase == .loaded else { return nil }
-        guard let active = workspace.activeMachine else { return "Not paired" }
-        switch active.status {
-        // A degraded route still works: RN's pill stays silent while a connection is up.
-        case .online, .degraded: return nil
-        case .connecting: return "Connecting…"
-        case .offline: return "\(active.name) · Offline"
-        case .authExpired: return "\(active.name) · Sign in required"
-        }
+        return ThreadsConnectionStatus.subtitle(active: workspace.activeMachine, isSyncing: syncStatus.isSyncing)
     }
 }
 

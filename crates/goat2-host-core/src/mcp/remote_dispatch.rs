@@ -67,6 +67,8 @@ pub use goat2_host_ports::core::worktree_folder::{
 
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+/// A checkpoint restore hashes, records and rewrites many files: it gets this many RPC timeouts.
+const FILE_RESTORE_DEADLINES: u32 = 4;
 
 /// Backoff schedule for transient completion-wake retries; after the last step every retry waits
 /// [COMPLETION_WAKE_RETRY_MAX], so a peer that comes back is woken within a minute.
@@ -224,6 +226,8 @@ pub struct PeerRpcClient {
     pub supports_ui_remote_provider_flows: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE].
     pub supports_ui_remote_storage: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS].
+    pub supports_multi_account_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
     pub supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
@@ -276,6 +280,8 @@ pub struct PeerRpcClient {
     pub supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS].
     pub supports_ui_worktree_scripts: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_BRANCH].
+    pub supports_ui_branch: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     pub supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
@@ -375,6 +381,18 @@ mod peer_handshake;
 mod peer_rpc;
 pub use peer_rpc::*;
 
+pub use goat2_host_ports::mcp::start_account::{
+    StartAccount, account_refused, asked_start, resolve_start,
+};
+
+/// Waits for the first check of the accounts when the start needs it. Called before any fence is taken.
+pub async fn accounts_ready(host: &Host, start: &StartAccount) {
+    if start.needs_first_check(&host.inner.providers) {
+        let _ = host
+            .providers_ready(crate::providers::FIRST_LIST_WAIT)
+            .await;
+    }
+}
 mod ui_start;
 pub(crate) use ui_start::*;
 
@@ -471,7 +489,9 @@ pub(crate) use ui_control::*;
 
 mod ui_panel;
 pub(crate) use ui_panel::*;
-pub use ui_panel::{ui_remote_patch_provider_instance, ui_remote_settings};
+pub use ui_panel::{
+    ui_remote_patch_provider_accounts, ui_remote_patch_provider_instance, ui_remote_settings,
+};
 
 mod peer_launch;
 pub use peer_launch::*;

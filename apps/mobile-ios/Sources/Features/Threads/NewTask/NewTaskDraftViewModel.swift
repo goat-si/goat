@@ -199,6 +199,9 @@ public final class NewTaskDraftViewModel {
         return flow.store.record(draftId)
     }
 
+    @ObservationIgnored var composerMentions = ComposerMentionText()
+
+    /// The stored draft. The editor shows `composerText`, where a picked reference reads as a mention.
     public var text: String {
         get { record?.text ?? "" }
         set {

@@ -5716,9 +5716,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "deliveryMode": {
+          "$ref": "#/$defs/ProactiveDeliveryMode",
+          "description": "Where a briefing appears. Left off the wire at its default."
+        },
         "enabled": {
-          "default": false,
-          "description": "Master opt-in switch (default false: zero background work until the person opts in).",
+          "default": true,
+          "description": "Master switch (default true). Off means no background work, no database and no model call.",
           "type": "boolean"
         },
         "morningBriefingEnabled": {
@@ -5825,6 +5829,21 @@
         }
       },
       "type": "object"
+    },
+    "ProactiveDeliveryMode": {
+      "description": "Where a proactive briefing appears.",
+      "oneOf": [
+        {
+          "const": "chat_and_card",
+          "description": "A message in the main bot chat, with the structured card for its sources.",
+          "type": "string"
+        },
+        {
+          "const": "card_only",
+          "description": "The structured card alone.",
+          "type": "string"
+        }
+      ]
     },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
@@ -6393,6 +6412,96 @@
         }
       },
       "type": "object"
+    },
+    "ProviderAccountEdit": {
+      "description": "One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so\nedits of different accounts sent at the same time all stay.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The account new work of the driver uses when it names none. A paused or disabled account is refused.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pause or resume one account.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_paused",
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "paused"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The order the driver's other accounts are tried in, whole. An empty list clears it.",
+          "properties": {
+            "instanceIds": {
+              "items": {
+                "$ref": "#/$defs/ProviderInstanceId"
+              },
+              "maxItems": 128,
+              "type": "array"
+            },
+            "kind": {
+              "const": "set_order",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceIds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Name one account. An empty name clears it.",
+          "properties": {
+            "displayName": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "set_display_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId",
+            "displayName"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ProviderAuthBrowserAction": {
       "enum": [
@@ -7600,6 +7709,26 @@
     "RunId": {
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
+    },
+    "RunningSessionSwitchPolicy": {
+      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Ask each time.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "Restart running sessions on the new account.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Keep running sessions on the account they started with.",
+          "type": "string"
+        }
+      ]
     },
     "RuntimeMode": {
       "anyOf": [
@@ -11807,6 +11936,10 @@
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "automaticAccountSwitching": {
+          "description": "Sets [crate::HostSettings::automatic_account_switching].",
+          "type": "boolean"
+        },
         "automaticGitFetchInterval": {
           "description": "Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).\nAbsent leaves it; null is invalid.",
           "format": "uint32",
@@ -11829,10 +11962,18 @@
           },
           "type": "array"
         },
+        "claudeOAuthUsageChecks": {
+          "description": "Sets [crate::HostSettings::claude_oauth_usage_checks].",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "codexAllowExtraCredits": {
+          "description": "Sets [crate::HostSettings::codex_allow_extra_credits].",
+          "type": "boolean"
         },
         "computerUseEnabled": {
           "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
@@ -11874,6 +12015,13 @@
           },
           "type": "array"
         },
+        "driverDefaultAccounts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.",
+          "type": "object"
+        },
         "enableAgentBrowserAccess": {
           "description": "Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is\ninvalid. A person's setting: when false, agents cannot use browser tabs.",
           "type": "boolean"
@@ -11884,6 +12032,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
+        "excludeApiKeysFromAutoSwitch": {
+          "description": "Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].",
           "type": "boolean"
         },
         "finalConfirm": {
@@ -12007,6 +12159,16 @@
           "$ref": "#/$defs/HostNotificationSettings",
           "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
         },
+        "pausedAccounts": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.",
+          "type": "object"
+        },
         "penImpl": {
           "$ref": "#/$defs/PenImplChoice",
           "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
@@ -12019,6 +12181,16 @@
           "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
           "type": "boolean"
         },
+        "providerAccountOrder": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.",
+          "type": "object"
+        },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
           "items": {
@@ -12026,6 +12198,11 @@
           },
           "maxItems": 128,
           "type": "array"
+        },
+        "publicWebhookBaseUrl": {
+          "description": "Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null\nand an address that is not canonical are invalid. A person's setting: this frame is the only way to\nchange it.",
+          "maxLength": 2048,
+          "type": "string"
         },
         "pullRequestWatchPolicy": {
           "$ref": "#/$defs/PullRequestWatchPolicy",
@@ -12039,6 +12216,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runningSessionSwitchPolicy": {
+          "$ref": "#/$defs/RunningSessionSwitchPolicy",
+          "description": "Sets [crate::HostSettings::running_session_switch_policy]."
         },
         "setModelFavorites": {
           "description": "Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;\nv1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,\neach naming a valid provider instance id and model id. Absent leaves the list; null is\ninvalid. A person's setting; a paired phone may send it alone with `settings:write`.",
@@ -12111,6 +12292,44 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change one entry of a driver's account settings: its default account, one account's pause, its account\norder or one account's name. The machine that owns the accounts applies it to its present settings, so\nedits of different accounts sent at the same time all stay (update_settings replaces whole maps).\nAnswered with providerAccounts. Only sent when host_status.multiAccountSettings is true.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "driver": {
+          "description": "The driver kind every account of the edit must belong to, for example codex.",
+          "type": "string"
+        },
+        "edit": {
+          "$ref": "#/$defs/ProviderAccountEdit"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine. One that is too old answers remote_outdated."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "patch_provider_accounts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "driver",
+        "edit"
       ],
       "type": "object"
     },
@@ -15320,7 +15539,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`); this host's threads only.",
+      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`).",
       "properties": {
         "checkpointId": {
           "pattern": "^turn:(0|[1-9][0-9]{0,8})$",
@@ -15332,6 +15551,10 @@
         "expectedPlanHash": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -15359,6 +15582,10 @@
       "additionalProperties": false,
       "description": "Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the\nid that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same\n`reqId` (a [crate::CheckpointRestoreAnswer] with a new `redoId`), or `error`.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The thread's other machine (needs host status `remoteConversationBranching`)."
+        },
         "redoId": {
           "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
           "type": "string"

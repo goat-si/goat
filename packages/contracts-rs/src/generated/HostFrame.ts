@@ -219,6 +219,12 @@ remoteRemoveWorktree?: boolean,
  */
 remoteWorktreeScripts?: boolean,
 /**
+ * This host forwards `rewind_branch`, `switch_branch`, `checkpoint_restore` and `checkpoint_redo` naming
+ * another machine to that machine (`ui_thread_control.branch/1`). Omitted when false; an older
+ * host refuses the machine, so a client never sends these frames for a remote thread.
+ */
+remoteConversationBranching?: boolean,
+/**
  * This host accepts `background` on `run_storage_cleanup` and
  * `respond_worktree_cleanup_preview` and sends `storage_cleanup_run` frames (lane WC).
  * Omitted when false; older hosts refuse the field.
@@ -702,6 +708,11 @@ threadFind?: boolean,
  * in-thread conversation rewind & turn branching). Omitted when false.
  */
 conversationBranching?: boolean,
+/**
+ * True when this host answers patch_provider_accounts, for its own accounts and for those of another
+ * machine. Omitted when false, as a host before this field sends.
+ */
+multiAccountSettings?: boolean,
 /**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.

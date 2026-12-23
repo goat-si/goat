@@ -178,6 +178,10 @@ pub struct ThreadStartMcpTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub provider_instance_id: Option<String>,
+    /// The provider, when the host shall choose the account. Not together with an instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub driver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub model: Option<String>,
@@ -200,6 +204,8 @@ impl<'de> Deserialize<'de> for ThreadStartMcpTarget {
             #[serde(default)]
             instance_id: Option<String>,
             #[serde(default)]
+            driver: Option<String>,
+            #[serde(default)]
             model: Option<String>,
             #[serde(default)]
             options: Option<ThreadStartMcpOptions>,
@@ -212,8 +218,12 @@ impl<'de> Deserialize<'de> for ThreadStartMcpTarget {
             (Some(a), _) => Some(a),
             (None, b) => b,
         };
+        if provider_instance_id.is_some() && r.driver.is_some() {
+            return Err(de::Error::custom("invalid thread start input"));
+        }
         Ok(Self {
             provider_instance_id,
+            driver: r.driver,
             model: r.model,
             options: r.options,
         })

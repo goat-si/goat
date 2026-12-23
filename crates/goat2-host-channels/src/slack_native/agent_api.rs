@@ -15,7 +15,7 @@ use super::web_api::{
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_ASSISTANT_STATUS_CHARS: usize = 255;
 const MAX_LOADING_MESSAGES: usize = 10;
-const MAX_LOADING_MESSAGE_CHARS: usize = 200;
+const MAX_LOADING_MESSAGE_CHARS: usize = 50;
 const MAX_SUGGESTED_PROMPTS: usize = 4;
 const MAX_STREAM_CHUNKS: usize = 100;
 /// A native Slack stream stays open at most 10 minutes.

@@ -58,6 +58,12 @@ pub struct RemoteCommandGateFlags {
     pub remote_bots: bool,
     #[serde(default)]
     pub remote_skills_mcp: bool,
+    /// Rewind, branch switch and checkpoint restore of a thread on another machine.
+    #[serde(default)]
+    pub remote_conversation_branching: bool,
+    /// The host answers patch_provider_accounts; None before a status, Some(false) from an older host.
+    #[serde(default)]
+    pub multi_account_settings_supported: Option<bool>,
 }
 
 impl RemoteCommandGateFlags {
@@ -78,6 +84,8 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: false,
             remote_bots: false,
             remote_skills_mcp: false,
+            remote_conversation_branching: false,
+            multi_account_settings_supported: None,
         }
     }
 
@@ -98,6 +106,8 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: true,
             remote_bots: true,
             remote_skills_mcp: true,
+            remote_conversation_branching: true,
+            multi_account_settings_supported: Some(true),
         }
     }
 
@@ -123,6 +133,8 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: flag("remoteFleetRouting"),
             remote_bots: flag("remoteBots"),
             remote_skills_mcp: flag("remoteSkillsMcp"),
+            remote_conversation_branching: flag("remoteConversationBranching"),
+            multi_account_settings_supported: Some(flag("multiAccountSettings")),
         }
     }
 
@@ -222,6 +234,8 @@ pub enum RemoteGateCategory {
     Settings,
     ProviderFlows,
     Storage,
+    /// Rewind, branch switch and checkpoint restore.
+    Branching,
 }
 
 /// Refusal emitted by the remote command gates before a frame leaves the client.
@@ -246,7 +260,8 @@ pub enum ClientFrameMachineSupport {
     OptionalMachineRef,
     /// Carries required `machine: MachineRef` (e.g. `open_machine`, `set_machine_interest`).
     RequiredMachineRef,
-    /// Schema has `machine: Option<MachineRef>`, but host currently refuses remote execution.
+    /// Schema has `machine: Option<MachineRef>`, but only a host that advertises
+    /// `remoteConversationBranching` forwards it.
     MachineScopedButRefused,
     /// Schema has a non-`MachineRef` screen relay descriptor (`desktop_screen_attach`).
     ScreenRelayMachine,
@@ -329,7 +344,24 @@ pub fn classify_client_frame_wire_header(method: &str) -> Option<ClientFrameWire
     }
 }
 
-/// Returns `true` iff `method` is a known `ClientFrame` that supports remote `MachineRef` routing.
+/// `true` for the frames gated on `host_status.remoteConversationBranching` (rewind, branch switch,
+/// checkpoint restore and redo).
+pub fn is_remote_branching_command(method: &str) -> bool {
+    contains_sorted(CLIENT_FRAME_MACHINE_SCOPED_REFUSED, method)
+}
+
+/// [method_supports_remote_machine] for a host with these flags: also `true` for the branching frames
+/// once the host advertises them.
+pub fn method_supports_remote_machine_with_gates(
+    method: &str,
+    flags: &RemoteCommandGateFlags,
+) -> bool {
+    method_supports_remote_machine(method)
+        || (flags.remote_conversation_branching && is_remote_branching_command(method))
+}
+
+/// Returns `true` iff `method` is a known `ClientFrame` that supports remote `MachineRef` routing on
+/// every host. The branching frames need the host's flags: [method_supports_remote_machine_with_gates].
 pub fn method_supports_remote_machine(method: &str) -> bool {
     matches!(
         classify_client_frame_machine_support(method),
@@ -413,6 +445,20 @@ pub fn remote_storage_outdated_error(machine: &WireMachineRef) -> RemoteCommandB
     }
 }
 
+/// Refusal when the connected host does not forward rewind, branch switch and checkpoint restore.
+pub fn remote_branching_outdated_error(machine: &WireMachineRef) -> RemoteCommandBlock {
+    let label = remote_machine_label(machine);
+    RemoteCommandBlock {
+        category: RemoteGateCategory::Branching,
+        code: "failed_precondition".into(),
+        reason: "remote_outdated".into(),
+        message: format!(
+            "Update GOAT 2 on the connected host to edit earlier messages and switch versions on {label}."
+        ),
+        retryable: false,
+    }
+}
+
 /// Returns `true` iff `params` carries a truthy non-empty `threadId` string (matching JS
 /// `Boolean(body.threadId)`).
 pub fn params_has_thread_id(params: &Map<String, Value>) -> bool {
@@ -469,6 +515,9 @@ pub fn remote_settings_capability_block(
         } else {
             None
         };
+    }
+    if method == "patch_provider_accounts" {
+        return gate(flags.multi_account_settings_supported == Some(true));
     }
     if is_remote_provider_setup_command(method) {
         return gate(flags.remote_provider_setup);
@@ -530,6 +579,9 @@ pub fn remote_command_capability_block(
     machine: Option<&WireMachineRef>,
     flags: &RemoteCommandGateFlags,
 ) -> Option<RemoteCommandBlock> {
+    if is_remote_branching_command(method) && !flags.remote_conversation_branching {
+        return machine.map(remote_branching_outdated_error);
+    }
     remote_panel_capability_block(method, has_thread_id, machine, flags.remote_panels)
         .or_else(|| remote_settings_capability_block(method, has_thread_id, machine, flags))
 }

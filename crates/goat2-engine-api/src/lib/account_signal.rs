@@ -1,0 +1,495 @@
+//! What a provider error says about the account behind it, reduced to facts that carry no provider text
+//! (docs/design/devlog/2026-12-22-multi-account-detection-core.md). A driver reads its own errors with
+//! [AccountSignal::from_error] and sends [crate::EngineEvent::AccountSignal]; the host decides what the
+//! facts mean for the driver (goat2-host-engines providers/account_health.rs).
+
+use serde_json::Value;
+
+/// Most bytes of error text read for markers.
+const MAX_SCAN_BYTES: usize = 16 * 1024;
+const MAX_JSON_NODES: usize = 128;
+const MAX_JSON_DEPTH: usize = 8;
+/// Longest wait taken from a provider error: 30 days.
+pub const MAX_STATED_WAIT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The account conditions this build recognizes in provider errors. The first match in this order wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AccountErrorCode {
+    /// Grok's billing endpoint refuses accounts in privacy mode. Says nothing about the sign-in.
+    PrivacyMode,
+    OrgDisabled,
+    /// A 403 that names a terms of service violation.
+    TosViolation,
+    AccountDeactivated,
+    /// The subscription expired or is not active.
+    SubscriptionInactive,
+    /// The plan or the account's permission no longer covers this use; signing in again refreshes it.
+    PlanChanged,
+    /// The sign-in was revoked or can not be renewed.
+    CredentialsRevoked,
+    /// The provider wants the person to verify the account.
+    ValidationRequired,
+    AccessRefused,
+    /// "Please sign in to view account usage": a usage page's text, not proof of a sign-out.
+    UsageViewSignIn,
+    SpendLimit,
+    CreditsDepleted,
+    BillingRequired,
+    SubscriptionSharing,
+    UsageLimit,
+    RateLimit,
+}
+
+use AccountErrorCode as C;
+
+/// Lowercase markers, matched between characters that cannot continue a code word.
+const MARKERS: &[(C, &[&str])] = &[
+    (C::PrivacyMode, &["wke=privacy-mode"]),
+    (
+        C::OrgDisabled,
+        &[
+            "oauth_organization_disabled",
+            "organization_disabled",
+            "organization has been disabled",
+        ],
+    ),
+    (C::TosViolation, &["tos_violation"]),
+    (
+        C::AccountDeactivated,
+        &[
+            "account_deactivated",
+            "deactivated_workspace",
+            "workspace_deactivated",
+            "account has been deactivated",
+        ],
+    ),
+    (
+        C::SubscriptionInactive,
+        &["subscription_expired", "subscription_inactive"],
+    ),
+    (
+        C::PlanChanged,
+        &["plan_downgraded", "account_permission_denied"],
+    ),
+    (
+        C::CredentialsRevoked,
+        &[
+            "invalid_grant",
+            "refresh_token_invalidated",
+            "refresh_token_reused",
+            "refresh_token_expired",
+            "token_invalidated",
+            "token_revoked",
+        ],
+    ),
+    (
+        C::ValidationRequired,
+        &["validation_required", "verify your account"],
+    ),
+    (
+        C::AccessRefused,
+        &["access_refused", "the provider rejected the credentials"],
+    ),
+    (C::UsageViewSignIn, &["sign in to view account usage"]),
+    (
+        C::SpendLimit,
+        &[
+            "apikeyspendlimitexceeded",
+            "projectspendlimitexceeded",
+            "organizationspendlimitexceeded",
+            "gatewayspendlimitexceeded",
+            "workspace_owner_usage_limit_reached",
+            "workspace_member_usage_limit_reached",
+        ],
+    ),
+    (
+        C::CreditsDepleted,
+        &[
+            "workspace_owner_credits_depleted",
+            "workspace_member_credits_depleted",
+        ],
+    ),
+    (
+        C::BillingRequired,
+        &[
+            "billing_error",
+            "credit balance is too low",
+            "insufficient_quota",
+            "needs billing or credits",
+        ],
+    ),
+    (
+        C::UsageLimit,
+        &[
+            "usagelimitexceeded",
+            "usage_limit_exceeded",
+            "usage_limit_reached",
+            "usagelimiterror",
+            "usage limit reached",
+            "usage limit exceeded",
+            "resource_exhausted",
+            "quota_exhausted",
+            "quota_exceeded",
+            "quota exhausted",
+            "quota exceeded",
+            "quota reached",
+        ],
+    ),
+    (
+        C::RateLimit,
+        &[
+            "ratelimitexceeded",
+            "ratelimiterror",
+            "rate_limit_error",
+            "rate_limit_exceeded",
+            "rate_limit_reached",
+            "rate_limit",
+            "rate limit exceeded",
+            "rate limit reached",
+            "too many requests",
+        ],
+    ),
+];
+
+/// Facts about the account behind one provider error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountSignal {
+    pub http_status: Option<u16>,
+    pub code: Option<AccountErrorCode>,
+    /// The provider's own name of the limit, when it names one ("five_hour", "seven_day_opus").
+    pub bucket: Option<String>,
+    /// When the limit ends (ms since the epoch).
+    pub reset_at_ms: Option<i64>,
+    /// The provider's https address for an appeal; only with [AccountErrorCode::TosViolation].
+    pub appeal_url: Option<String>,
+}
+
+impl AccountSignal {
+    /// A limit the driver already recognized, with the reset it resolved.
+    pub fn usage_limit(reset_at: Option<&str>) -> Self {
+        Self::of(C::UsageLimit).with_reset_at(reset_at)
+    }
+
+    pub fn of(code: AccountErrorCode) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::default()
+        }
+    }
+
+    /// Reads a provider error. None when it says nothing about the account. No text is kept. A refusal (HTTP
+    /// 401, 402 or 403) counts only from http_status or a field of data: error text can quote a tool's or a
+    /// web page's own refusal.
+    pub fn from_error(
+        http_status: Option<u16>,
+        texts: &[&str],
+        data: Option<&Value>,
+        now_ms: i64,
+    ) -> Option<Self> {
+        Self::read(http_status, texts, data, now_ms, false)
+    }
+
+    /// [Self::from_error] for a provider that states its refusals only in the error text. The host must not
+    /// close an account for long on one of them.
+    pub fn from_error_text(
+        http_status: Option<u16>,
+        texts: &[&str],
+        data: Option<&Value>,
+        now_ms: i64,
+    ) -> Option<Self> {
+        Self::read(http_status, texts, data, now_ms, true)
+    }
+
+    fn read(
+        http_status: Option<u16>,
+        texts: &[&str],
+        data: Option<&Value>,
+        now_ms: i64,
+        refusals_in_text: bool,
+    ) -> Option<Self> {
+        let mut all = String::new();
+        for text in texts {
+            push_bounded(&mut all, text);
+        }
+        let mut facts = JsonFacts::default();
+        if let Some(data) = data {
+            let mut budget = MAX_JSON_NODES;
+            facts.walk(data, 0, &mut budget, &mut all);
+        }
+        let lower = all.to_ascii_lowercase();
+        let status = http_status.or(facts.status).or_else(|| {
+            stated_status(&lower).filter(|status| refusals_in_text || matches!(status, 429 | 529))
+        });
+        let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
+        let mut code = MARKERS
+            .iter()
+            .find(|(code, needles)| {
+                (*code != C::TosViolation || refused) && needles.iter().any(|n| word(&lower, n))
+            })
+            .map(|(code, _)| *code);
+        if code.is_none_or(|c| c as u8 > C::CredentialsRevoked as u8)
+            && matches!(status, Some(401 | 403))
+            && (word(&lower, "revoked") || word(&lower, "user:profile"))
+        {
+            code = Some(C::CredentialsRevoked);
+        }
+        if code.is_none_or(|c| c as u8 > C::SubscriptionSharing as u8)
+            && lower.contains("subscription_sharing_")
+        {
+            code = Some(C::SubscriptionSharing);
+        }
+        if code.is_none() && !matches!(status, Some(401 | 402 | 403 | 429 | 529)) {
+            return None;
+        }
+        let wait = facts
+            .retry_delay_ms
+            .or(facts.quota_reset_delay_ms)
+            .or_else(|| stated_wait_ms(&lower));
+        Some(Self {
+            http_status: status,
+            code,
+            bucket: None,
+            reset_at_ms: wait.map(|ms| now_ms.saturating_add(ms.min(MAX_STATED_WAIT_MS))),
+            appeal_url: (code == Some(C::TosViolation))
+                .then(|| appeal_url(&all))
+                .flatten(),
+        })
+    }
+
+    /// Adds a reset the driver resolved, unless the error stated its own wait.
+    pub fn with_reset_at(mut self, reset_at: Option<&str>) -> Self {
+        if self.reset_at_ms.is_none() {
+            self.reset_at_ms = reset_at.and_then(crate::parse_rfc3339_ms);
+        }
+        self
+    }
+
+    pub fn with_bucket(mut self, bucket: Option<&str>) -> Self {
+        self.bucket = bucket
+            .filter(|b| {
+                !b.is_empty()
+                    && b.len() <= 64
+                    && b.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            })
+            .map(str::to_owned);
+        self
+    }
+}
+
+fn push_bounded(all: &mut String, text: &str) {
+    let room = MAX_SCAN_BYTES.saturating_sub(all.len());
+    let mut end = text.len().min(room);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    all.push_str(&text[..end]);
+    all.push('\n');
+}
+
+#[derive(Default)]
+struct JsonFacts {
+    status: Option<u16>,
+    retry_delay_ms: Option<i64>,
+    quota_reset_delay_ms: Option<i64>,
+}
+
+impl JsonFacts {
+    fn walk(&mut self, value: &Value, depth: usize, budget: &mut usize, text: &mut String) {
+        if depth > MAX_JSON_DEPTH || *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        match value {
+            Value::String(s) => push_bounded(text, s),
+            Value::Array(items) => {
+                for item in items {
+                    self.walk(item, depth + 1, budget, text);
+                }
+            }
+            Value::Object(map) => {
+                for (key, value) in map {
+                    match key.as_str() {
+                        "code" | "status" | "statusCode" | "status_code" | "httpStatusCode"
+                            if self.status.is_none() =>
+                        {
+                            self.status = value
+                                .as_u64()
+                                .and_then(|n| u16::try_from(n).ok())
+                                .filter(|n| (400..600).contains(n));
+                        }
+                        "retryDelay" | "retry_delay" if self.retry_delay_ms.is_none() => {
+                            self.retry_delay_ms = json_wait_ms(value);
+                        }
+                        "quotaResetDelay" | "quota_reset_delay"
+                            if self.quota_reset_delay_ms.is_none() =>
+                        {
+                            self.quota_reset_delay_ms = json_wait_ms(value);
+                        }
+                        _ => {}
+                    }
+                    self.walk(value, depth + 1, budget, text);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A protobuf duration: "12.5s" or {"seconds": 12, "nanos": 0}.
+fn json_wait_ms(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(s) => wait_ms(&s.to_ascii_lowercase()),
+        Value::Object(map) => {
+            let seconds = map.get("seconds")?;
+            let seconds = seconds
+                .as_f64()
+                .or_else(|| seconds.as_str().and_then(|s| s.parse().ok()))?;
+            positive_ms(seconds * 1000.0)
+        }
+        _ => None,
+    }
+}
+
+fn positive_ms(ms: f64) -> Option<i64> {
+    (ms.is_finite() && ms > 0.0).then(|| ms.min(MAX_STATED_WAIT_MS as f64).ceil() as i64)
+}
+
+/// The wait after "retry after", "resets in" and the like, else a Retry-After header's seconds.
+fn stated_wait_ms(lower: &str) -> Option<i64> {
+    const LEADS: &[&str] = &[
+        "retry after ",
+        "retry in ",
+        "reset after ",
+        "resets after ",
+        "reset in ",
+        "resets in ",
+        "try again in ",
+        "try again after ",
+    ];
+    for lead in LEADS {
+        for (at, _) in lower.match_indices(lead) {
+            if let Some(ms) = wait_ms(&lower[at + lead.len()..]) {
+                return Some(ms);
+            }
+        }
+    }
+    let at = lower.find("retry-after")?;
+    let rest = lower[at + "retry-after".len()..].trim_start_matches([' ', ':', '=', '"']);
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    positive_ms(digits.parse::<f64>().ok()? * 1000.0)
+}
+
+/// "1h 2m 3s", "12.5s", "3 hours and 5 minutes" at the start of text. A number without a unit is no wait.
+fn wait_ms(text: &str) -> Option<i64> {
+    let mut rest = text.trim_start();
+    let mut total = 0.0;
+    let mut found = false;
+    loop {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let Ok(amount) = rest[..digits].parse::<f64>() else {
+            break;
+        };
+        let tail = rest[digits..].trim_start();
+        let unit_len = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        let factor = match &tail[..unit_len] {
+            "ms" | "millisecond" | "milliseconds" => 1.0,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+            "d" | "day" | "days" => 86_400_000.0,
+            _ => break,
+        };
+        total += amount * factor;
+        found = true;
+        rest = tail[unit_len..].trim_start_matches([' ', ',']);
+        rest = rest.strip_prefix("and ").unwrap_or(rest);
+    }
+    found.then(|| positive_ms(total)).flatten()
+}
+
+/// An HTTP status the text names as one ("HTTP 403", "status: 429", "401 Unauthorized").
+fn stated_status(lower: &str) -> Option<u16> {
+    const LEADS: &[&str] = &[
+        "http ",
+        "http/1.1 ",
+        "http/2 ",
+        "status ",
+        "status: ",
+        "status=",
+        "status code ",
+        "status code: ",
+        "statuscode: ",
+        "status_code: ",
+        "code ",
+        "code: ",
+        "code=",
+        "error ",
+        "error: ",
+    ];
+    const TAILS: &[(u16, &str)] = &[
+        (401, " unauthorized"),
+        (402, " payment required"),
+        (403, " forbidden"),
+        (403, " permission_denied"),
+        (429, " too many requests"),
+        (429, " resource_exhausted"),
+    ];
+    [401u16, 402, 403, 429, 529].into_iter().find(|status| {
+        let number = status.to_string();
+        LEADS
+            .iter()
+            .any(|lead| word(lower, &format!("{lead}{number}")))
+            || TAILS
+                .iter()
+                .any(|(of, tail)| of == status && word(lower, &format!("{number}{tail}")))
+    })
+}
+
+/// Whether needle stands in text with no letter, digit or underscore touching either end.
+fn word(text: &str, needle: &str) -> bool {
+    let joins = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(needle).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(joins)
+            && !text[at + needle.len()..].chars().next().is_some_and(joins)
+    })
+}
+
+/// The first https address of Google in text that carries no personal data or credential.
+fn appeal_url(text: &str) -> Option<String> {
+    text.match_indices("https://").find_map(|(at, _)| {
+        let end = text[at..]
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | '\\')
+            })
+            .map_or(text.len(), |n| at + n);
+        let raw = text[at..end].trim_end_matches(['.', ';']);
+        if raw.len() > 1024 {
+            return None;
+        }
+        let url = url::Url::parse(raw).ok()?;
+        let host = url.host_str()?;
+        let known = ["google.com", "forms.gle", "antigravity.google"]
+            .iter()
+            .any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')));
+        let shown = url.as_str();
+        let personal = shown.contains('@')
+            || shown.to_ascii_lowercase().contains("%40")
+            || goat2_secret_redaction::redact_text(shown) != shown;
+        (known
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && !personal)
+            .then(|| shown.to_owned())
+    })
+}
+
+#[cfg(test)]
+#[path = "account_signal_tests.rs"]
+mod tests;

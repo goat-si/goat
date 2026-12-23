@@ -99,7 +99,10 @@ class GitCommitController(
     fun load() {
         scope.launch {
             when (val result = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = false)) {
-                is CoreValueResult.Success -> _uiState.update { it.copy(status = result.value) }
+                is CoreValueResult.Success -> {
+                    actionStore.noteFolder(ref, result.value.cwd)
+                    _uiState.update { it.copy(status = result.value) }
+                }
                 is CoreValueResult.Failure -> actionStore.showError(ref, result.message)
             }
         }

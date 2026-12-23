@@ -88,7 +88,7 @@ extension ThreadDetailViewModel {
             stashedDraftBeforeQueuedEdit = draftText
         }
         editingQueuedEntry = entry
-        draftText = entry.text
+        draftText = ThreadUserMessageText.draft(entry.text)
         requestComposerFocus()
     }
 
@@ -97,7 +97,7 @@ extension ThreadDetailViewModel {
         editingQueuedEntry = nil
         let stashed = stashedDraftBeforeQueuedEdit
         stashedDraftBeforeQueuedEdit = nil
-        if draftText == entry.text {
+        if draftText == ThreadUserMessageText.draft(entry.text) {
             draftText = stashed ?? ""
         }
     }
@@ -110,9 +110,16 @@ extension ThreadDetailViewModel {
             sendErrorMessage = "Queued message text cannot be empty."
             return false
         }
+        guard inFlightOutboxIDs.insert(entry.id).inserted else {
+            sendErrorMessage = LiveGoatCoreClient.beingSent.localizedDescription
+            return false
+        }
         isSavingQueuedEdit = true
         sendErrorMessage = nil
-        defer { isSavingQueuedEdit = false }
+        defer {
+            isSavingQueuedEdit = false
+            inFlightOutboxIDs.remove(entry.id)
+        }
         do {
             let updated: OutboxMessageEntry
             if let actions = ThreadSessionActionsClientResolver.resolve(client) {
@@ -149,17 +156,13 @@ extension ThreadDetailViewModel {
                 }
             }
             if let hostIdx = hostQueuedInputs.firstIndex(where: { $0.inputID == mergedEntry.id }) {
-                let prior = hostQueuedInputs[hostIdx]
-                hostQueuedInputs[hostIdx] = ThreadQueuedInputSummary(
-                    inputID: prior.inputID,
-                    text: mergedEntry.text,
-                    mode: prior.mode
-                )
+                hostQueuedInputs[hostIdx] = hostQueuedInputs[hostIdx].replacing(text: mergedEntry.text)
             }
+            // Cancelled meanwhile: the composer holds the person's own text again.
+            guard editingQueuedEntry?.id == entry.id else { return true }
             editingQueuedEntry = nil
-            let stashed = stashedDraftBeforeQueuedEdit
+            draftText = stashedDraftBeforeQueuedEdit ?? ""
             stashedDraftBeforeQueuedEdit = nil
-            draftText = stashed ?? ""
             return true
         } catch {
             sendErrorMessage = error.localizedDescription
@@ -211,6 +214,16 @@ extension ThreadDetailViewModel {
             return false
         }
 
+        // Read while an approval is still open: RN steers the waiting turn after declining it rather than queueing
+        // behind it (`use-thread-composer-state.ts:815-819`).
+        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
+        // An open approval takes the message first: as its decline feedback, or after being declined.
+        switch await redirectPendingApprovals(draft: rawDraft, attachments: attachmentsSnapshot) {
+        case .proceed: break
+        case .responded: return true
+        case .blocked: return false
+        }
+
         if isMachineOffline {
             return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
         }
@@ -218,7 +231,7 @@ extension ThreadDetailViewModel {
         // Starting a new turn clears any prior run's stop/unresponsive state so a fresh turn never inherits it.
         ThreadRunStopCoordinator.shared.clear(for: self)
 
-        let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
+        let compactsFirst = dispatchMode == .auto && compactsBeforeSending(trimmed)
         // The saved copies stay while this send reads them, whatever is typed meanwhile.
         pinDraftAttachments(attachmentsSnapshot)
         defer { unpinDraftAttachments(attachmentsSnapshot) }
@@ -246,14 +259,27 @@ extension ThreadDetailViewModel {
         upsertMessage(optimisticMessage, countAsUnread: false)
 
         do {
+            if compactsFirst {
+                let compact = try await client.dispatchMessage(
+                    threadID: threadID, text: "/compact", attachments: [], configuration: composerConfig, dispatchMode: .auto
+                )
+                // The message waits in the queue behind a compaction that waits there.
+                if case .queued(let kept) = compact.message.localTime {
+                    throw GoatCoreError.environmentOffline(environmentID: HostScopedThreadID.environmentID(from: kept.threadID) ?? "")
+                }
+            }
             let result = try await client.dispatchMessage(
                 threadID: threadID,
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
-                dispatchMode: dispatchMode
+                dispatchMode: compactsFirst ? .queue : dispatchMode
             )
             let appended = result.message
+            if case .queued(let kept) = appended.localTime {
+                showKeptMessage(kept, replacing: optimisticID)
+                return true
+            }
             runState = result.runState
             // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
             silentRefreshGeneration &+= 1
@@ -351,6 +377,8 @@ extension ThreadDetailViewModel {
         defer { inFlightOutboxIDs.remove(id) }
 
         let attachmentsSnapshot = outboxEntries.first(where: { $0.id == id })?.attachments ?? []
+        let endDirectSend = Self.readyLiveClient(client)?.beginDirectSend(entryID: id)
+        defer { endDirectSend?() }
 
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)
@@ -388,6 +416,7 @@ extension ThreadDetailViewModel {
             silentRefreshGeneration &+= 1
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }
+            reopenPlan(answeredBy: id)
             if editingQueuedEntry?.id == id {
                 cancelEditingQueuedMessage()
             }
@@ -520,7 +549,8 @@ extension ThreadDetailViewModel {
     }
 
     var activeRunStopState: FloatingWorkingStatusInput.Stop? {
-        ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        let own = ThreadRunStopCoordinator.shared.effectiveStopState(for: self)
+        return own == .unresponsive ? own : hostRunStopState ?? own
     }
 
     @discardableResult

@@ -33,7 +33,8 @@ final class S8P11FeedTapRegionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(detail.components(separatedBy: ".threadFeedTapExcluded()").count - 1, 2, "find bar and floating control")
         XCTAssertTrue(try source("Sources/Features/Threads/Detail/ComposerFloatingMenus.swift").contains(".threadFeedTapExcluded()"))
         XCTAssertEqual(try source("Sources/Features/Threads/Detail/ThreadPendingRequestsView.swift")
-            .components(separatedBy: ".threadFeedTapExcluded()").count - 1, 2, "the approval and the question card")
+            .components(separatedBy: ".threadFeedTapExcluded()").count - 1, 5,
+            "the usage limit, secret, handoff, approval and question cards")
         let regions = try source("Sources/Features/Threads/Detail/ThreadFeedTapRegions.swift")
         XCTAssertTrue(regions.contains("ThreadFeedTapRegionMarker"), "the markers report their frames to the recognizer")
     }

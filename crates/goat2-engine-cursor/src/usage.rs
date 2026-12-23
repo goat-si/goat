@@ -98,6 +98,8 @@ fn map_usage(value: &Value, target: &ProviderTarget, checked_at: &str) -> ProbeU
             account_id: None,
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         })
     }
 }

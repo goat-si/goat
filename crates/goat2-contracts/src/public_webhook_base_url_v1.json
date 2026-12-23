@@ -1,0 +1,38 @@
+{
+  "accepted": [
+    "https://hooks.example.com",
+    "https://hooks.example.com:8443",
+    "https://example.com/goat",
+    "https://example.com/a/b",
+    "https://127.0.0.1",
+    "https://[::1]:8443",
+    "https://xn--bcher-kva.example"
+  ],
+  "refused": [
+    "http://hooks.example.com",
+    "ftp://hooks.example.com",
+    "HTTPS://hooks.example.com",
+    "https://",
+    "https:///missing-host",
+    "https:hooks.example.com",
+    "hooks.example.com",
+    "https://hooks.example.com/",
+    "https://example.com/goat/",
+    "https://Hooks.example.com",
+    "https://hooks.example.com:443",
+    "https://example.com/a/../b",
+    "https://user@example.com",
+    "https://user:pw@example.com",
+    "https://example.com?x=1",
+    "https://example.com/goat?",
+    "https://example.com#top",
+    "https://example.com\\goat",
+    " https://example.com",
+    "https://example.com ",
+    "https://exa mple.com",
+    "https://example.com/a\tb",
+    "https://example.com/a\nb",
+    "https://example.com/a\u00a0b",
+    "https://b\u00fccher.example"
+  ]
+}

@@ -399,6 +399,7 @@ pub async fn handle_peer_rpc_body(
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiThreadPanel { .. }
         | PeerRpcBody::UiSettings { .. }
+        | PeerRpcBody::UiPatchProviderAccounts { .. }
         | PeerRpcBody::UiProjects { .. }
         | PeerRpcBody::UiProviderFlow { .. }
         | PeerRpcBody::PhoneCall { .. }) => {
@@ -451,6 +452,7 @@ pub async fn handle_peer_rpc_body(
             scratch,
             model_selection,
             fallback_model_selection,
+            account_selector,
             runtime_mode,
             interaction_mode,
             workspace_strategy,
@@ -486,6 +488,7 @@ pub async fn handle_peer_rpc_body(
                 scratch,
                 model_selection,
                 fallback_model_selection,
+                account_selector,
                 runtime_mode,
                 interaction_mode,
                 workspace_strategy,

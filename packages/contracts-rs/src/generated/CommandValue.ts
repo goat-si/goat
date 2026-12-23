@@ -109,6 +109,7 @@ import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
 import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
 import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
+import type { ProviderAccounts } from "./ProviderAccounts.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { PublishRepositoryResult } from "./PublishRepositoryResult.ts";
@@ -786,4 +787,8 @@ boardSubscription?: BoardSubscription,
 /**
  * Result of `board_action`.
  */
-boardAction?: BoardWsActionResult, };
+boardAction?: BoardWsActionResult,
+/**
+ * Result of patch_provider_accounts: the driver's account settings right after the edit.
+ */
+providerAccounts?: ProviderAccounts, };

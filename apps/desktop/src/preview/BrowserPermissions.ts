@@ -71,6 +71,17 @@ export const ALLOWED_PREVIEW_PERMISSIONS: ReadonlySet<string> = new Set([
   // as GOAT. GOAT's own come from the app window on the default session.
 ]);
 
+/** Never granted while an agent controls the tab: a page could take the screen, the pointer or the Escape key unattended. */
+export const AGENT_DENIED_PERMISSIONS: ReadonlySet<string> = new Set([
+  "fullscreen",
+  "automatic-fullscreen",
+  "pointerLock",
+  "keyboardLock",
+]);
+
+/** Denied log lines remembered, so a page that keeps asking logs once per permission and origin. */
+const MAX_LOGGED_AGENT_DENIALS = 256;
+
 const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   "about:",
   "blob:",
@@ -421,6 +432,9 @@ export interface BrowserPermissionsPort {
   readonly askForMediaAccess: (device: MediaDevice) => Promise<boolean>;
   /** v1 showed an info box over the guest's window when macOS blocked a device the page was allowed. */
   readonly showMediaBlocked: (requester: Electron.WebContents, message: string, detail: string) => Promise<void>;
+  /** Whether an agent, and no person, controls these guest contents now. Without it no agent rule applies. */
+  readonly isAgentControlledWebContents?: (webContentsId: number) => boolean;
+  readonly log?: (line: string) => void;
 }
 
 export interface BrowserPermissionsHandle {
@@ -435,6 +449,30 @@ export const installBrowserPermissions = (
 ): BrowserPermissionsHandle => {
   const { platform, promptPermission } = port;
   let mediaRecoveryOpen = false;
+
+  /** Missing or destroyed contents cannot be shown to be a person's, so they count as agent-controlled. */
+  const agentControls = (contents: Electron.WebContents | null): boolean => {
+    const isAgentControlled = port.isAgentControlledWebContents;
+    if (isAgentControlled === undefined) return false;
+    return contents === null || contents.isDestroyed() || isAgentControlled(contents.id);
+  };
+  const loggedDenials = new Set<string>();
+  /** Clipboard reads are refused before any prompt or remembered grant, which a person gave for their own tabs. */
+  const deniedForAgent = (
+    contents: Electron.WebContents | null,
+    permission: string,
+    rawUrl: string | undefined,
+  ): boolean => {
+    if (!AGENT_DENIED_PERMISSIONS.has(permission) && permission !== "clipboard-read") return false;
+    if (!agentControls(contents)) return false;
+    const origin = truncateForPrompt(permissionOrigin(rawUrl) ?? "unknown");
+    const line = `browser_permission_denied_agent permission=${permission} origin=${origin}`;
+    if (!loggedDenials.has(line) && loggedDenials.size < MAX_LOGGED_AGENT_DENIALS) {
+      loggedDenials.add(line);
+      port.log?.(line);
+    }
+    return true;
+  };
 
   /**
    * macOS gates capture devices per app and lists an app under Privacy & Security
@@ -526,6 +564,11 @@ export const installBrowserPermissions = (
             : desktopText("permissionClipboard", { origin: truncateForPrompt(origin) }),
       },
       (answer) => {
+        // The agent may have taken the tab while the prompt was open.
+        if (deniedForAgent(requester, permission, rawUrl)) {
+          callback(false);
+          return;
+        }
         const stale = requester?.isDestroyed() === true;
         const decision = normalizePromptAnswer(answer);
         if (decision === "allow-origin") {
@@ -633,6 +676,10 @@ export const installBrowserPermissions = (
     );
   };
   browserSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (deniedForAgent(webContents, permission, "requestingUrl" in details ? details.requestingUrl : undefined)) {
+      callback(false);
+      return;
+    }
     if (permission === "openExternal") {
       if ("isMainFrame" in details && details.isMainFrame === false) {
         callback(false);
@@ -666,7 +713,8 @@ export const installBrowserPermissions = (
     }
     callback(ALLOWED_PREVIEW_PERMISSIONS.has(permission));
   });
-  browserSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+  browserSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (deniedForAgent(webContents, permission, requestingOrigin)) return false;
     if (permission === "clipboard-read" || permission === "geolocation") {
       return permissionDecisions[permission].get(permissionOrigin(requestingOrigin) ?? "") === true;
     }

@@ -8,6 +8,7 @@ const none: RemoteCommandGateFlags = {
   remotePanels: false, remoteSettings: false, remoteStorageSupported: null, remoteProviderSetup: false, remoteProviderFlowsSupported: null,
   remoteMcpEdit: false, remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteSecrets: false,
   remoteMemory: false, remoteFleetRouting: false, remoteBots: false, remoteSkillsMcp: false,
+  multiAccountSettingsSupported: null,
 };
 const all: RemoteCommandGateFlags = Object.fromEntries(Object.keys(none).map((key) => [key, true])) as unknown as RemoteCommandGateFlags;
 const refusal = (reason: string) => (m: MachineRef): CommandError => ({ code: "failed_precondition", reason, message: m.nodeId, retryable: false });
@@ -50,10 +51,17 @@ describe("remoteCommandCapabilityBlock", () => {
       ["subscribe_storage_cleanup", "remoteStorageSupported", "storage"],
       ["search_acp_registry", "remoteProviderFlowsSupported", "flows"],
       ["refresh_providers", "remoteSettings", "settings"],
+      ["patch_provider_accounts", "multiAccountSettingsSupported", "settings"],
     ];
     for (const [type, flag, reason] of cases) {
       expect(block({ type, machine })?.reason, type).toBe(reason);
       expect(block({ type, machine }, { ...none, [flag]: true }), type).toBeNull();
+    }
+  });
+
+  it("does not send an account edit to another machine through a host that only has remoteSettings", () => {
+    for (const multiAccountSettingsSupported of [null, false]) {
+      expect(block({ type: "patch_provider_accounts", machine }, { ...none, remoteSettings: true, multiAccountSettingsSupported })?.reason).toBe("settings");
     }
   });
 

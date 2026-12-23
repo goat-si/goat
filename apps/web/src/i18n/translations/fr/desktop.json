@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "Impossible de rechercher les mises à jour : {reason}",
   "desktop.updateChecking": "Recherche de mises à jour",
   "desktop.updateConfirmFailed": "Impossible de confirmer la mise à jour téléchargée. Réessayez le téléchargement.",
+  "desktop.updateDeltaRefused": "La mise à jour a été arrêtée, car les informations du correctif ont échoué à un contrôle de sécurité ({v1}).",
   "desktop.updateDiagnostic01": "L’URL de mise à jour ne doit pas contenir d’identifiants intégrés.",
   "desktop.updateDiagnostic02": "L’URL de mise à jour doit utiliser HTTPS (reçu : {v1}).",
   "desktop.updateDiagnostic03": "Le nom du fichier de mise à jour n’est pas sûr.",

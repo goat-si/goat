@@ -126,6 +126,9 @@ internal object PairingHostPersistence {
 
     fun sanitizePairingError(error: Throwable, fallback: String): String {
         val raw = error.message?.trim().orEmpty()
+        if (raw.contains("ERR_PEN_UNREGISTERED", ignoreCase = true)) {
+            return "GOAT is not running on that computer right now. Open it there, then try again."
+        }
         if (raw.contains("ERR_PEN_REFUSED", ignoreCase = true) || raw.contains("4401")) {
             return "Pairing link was refused or already used on the host. Generate a fresh pairing QR and try again."
         }

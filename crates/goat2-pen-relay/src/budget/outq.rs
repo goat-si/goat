@@ -90,6 +90,7 @@ const ITEM_CHARGED: u8 = 1 << 2;
 const ITEM_SESSION: u8 = 1 << 3;
 const ITEM_TUNNEL: u8 = 1 << 4;
 const ITEM_MARK: u8 = 1 << 5;
+const ITEM_WEBHOOK: u8 = 1 << 6;
 
 /// One queued message. Kept small: Go's `itemOverhead` pays for four ring slots, which is what a ring at a quarter
 /// full holds per item.
@@ -152,6 +153,10 @@ struct State {
     charged: usize,
     writing: usize,
     writing_charged: usize,
+    /// What of bytes and writing webhook frames hold. They stay out of the sessions' share and of the hard cap: the
+    /// room lets at most one delivery wait here.
+    webhook: usize,
+    writing_webhook: usize,
     /// Charged room for session frames not queued yet; `session_bytes` is what session frames hold here, reserved or
     /// queued, at most [`SESSION_FRAME_ROOM`].
     reserved: usize,
@@ -318,6 +323,16 @@ impl OutQueue {
         self.push(OutItem::new(s.as_bytes().into(), 0, flags));
     }
 
+    /// Queues one webhook frame, charged to the budget. False when the budget has no room for it.
+    pub fn offer_webhook(&self, frame: Box<[u8]>) -> bool {
+        let it = OutItem::new(frame, 0, ITEM_CHARGED | ITEM_WEBHOOK);
+        if !self.try_charge(it.cost()) {
+            return false;
+        }
+        self.push(it);
+        true
+    }
+
     fn push(&self, it: OutItem) {
         let c = it.cost();
         let mut st = self.lock();
@@ -330,7 +345,9 @@ impl OutQueue {
         }
         if it.close != 0 {
             st.done = true;
-        } else if st.bytes + st.writing + c > SOCKET_WINDOW + RELAY_HEADROOM + QUEUE_SLACK {
+        } else if !it.is(ITEM_WEBHOOK)
+            && st.bytes + st.writing - st.webhook + c > SOCKET_WINDOW + RELAY_HEADROOM + QUEUE_SLACK
+        {
             if it.is(ITEM_CHARGED) {
                 self.release(c);
             }
@@ -344,6 +361,9 @@ impl OutQueue {
         st.bytes += c;
         if it.is(ITEM_CHARGED) {
             st.charged += c;
+        }
+        if it.is(ITEM_WEBHOOK) {
+            st.webhook += c;
         }
         if it.sid != 0 {
             *st.by_sid.entry(it.sid).or_default() += c;
@@ -390,6 +410,7 @@ impl OutQueue {
         st.done = true;
         self.release(st.charged + st.reserved);
         st.bytes = 0;
+        st.webhook = st.writing_webhook;
         st.charged = 0;
         st.reserved = 0;
         st.session_bytes = 0;
@@ -403,7 +424,7 @@ impl OutQueue {
         let st = self.lock();
         (
             st.by_sid.get(&sid).copied().unwrap_or(0),
-            st.bytes + st.writing + st.reserved,
+            st.bytes + st.writing - st.webhook + st.reserved,
         )
     }
 
@@ -413,7 +434,7 @@ impl OutQueue {
         let mut st = self.lock();
         if st.done
             || st.session_bytes + n > SESSION_FRAME_ROOM
-            || st.bytes + st.writing + st.reserved + n > SOCKET_WINDOW
+            || st.bytes + st.writing - st.webhook + st.reserved + n > SOCKET_WINDOW
         {
             return false;
         }
@@ -523,6 +544,7 @@ impl OutQueue {
         let c = it.cost();
         st.bytes -= c;
         st.writing = c;
+        st.writing_webhook = if it.is(ITEM_WEBHOOK) { c } else { 0 };
         st.writing_charged = 0;
         if it.is(ITEM_CHARGED) {
             st.charged -= c;
@@ -554,6 +576,8 @@ impl OutQueue {
     fn written(&self) -> Option<Arc<SessionTally>> {
         let mut st = self.lock();
         self.release(st.writing_charged);
+        st.webhook -= st.writing_webhook;
+        st.writing_webhook = 0;
         st.writing = 0;
         st.writing_charged = 0;
         st.writing_tally.take()

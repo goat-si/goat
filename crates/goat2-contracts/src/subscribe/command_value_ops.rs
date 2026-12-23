@@ -759,6 +759,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BoardWsActionResult")]
             pub board_action: Option<Box<crate::BoardWsActionResult>>,
+            /// Result of patch_provider_accounts: the driver's account settings right after the edit.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ProviderAccounts")]
+            pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
         }
     };
 }

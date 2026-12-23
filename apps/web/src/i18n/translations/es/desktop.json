@@ -265,6 +265,7 @@
   "desktop.updateCheckReason": "No se pudo buscar actualizaciones: {reason}",
   "desktop.updateChecking": "Buscando actualizaciones",
   "desktop.updateConfirmFailed": "No se pudo confirmar la actualización descargada. Vuelva a intentar la descarga.",
+  "desktop.updateDeltaRefused": "La actualización se detuvo porque la información del parche no superó una comprobación de seguridad ({v1}).",
   "desktop.updateDiagnostic01": "La URL de actualización no debe contener credenciales incrustadas.",
   "desktop.updateDiagnostic02": "La URL de actualización debe usar HTTPS (se recibió {v1}).",
   "desktop.updateDiagnostic03": "El nombre del archivo de actualización no es seguro.",

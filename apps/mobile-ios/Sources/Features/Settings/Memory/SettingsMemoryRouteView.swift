@@ -74,6 +74,14 @@ public struct SettingsMemoryRouteView: View {
         )) { target in
             forgetConfirmationSheet(target: target)
         }
+        .sheet(item: Binding(
+            get: { model.v2.fileEditor },
+            set: { model.v2.fileEditor = $0 }
+        )) { editor in
+            NavigationStack {
+                SettingsMemoryFileEditorSheet(model: editor) { model.v2.fileEditor = nil }
+            }
+        }
         .alert(
             model.interruptedUndoAlert?.title ?? "",
             isPresented: Binding(

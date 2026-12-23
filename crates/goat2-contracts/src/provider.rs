@@ -297,6 +297,25 @@ pub enum ProviderLoopbackRelayState {
     /// Automatic relay is unavailable for this client (for example a remote web or mobile viewer).
     Unsupported,
 }
+crate::open_enum! {
+    /// Why the host refused a sign-in the provider had accepted.
+    pub enum ProviderAuthFailureReason {
+    /// Another entry of the same provider is already signed in to this account.
+    DuplicateAccount => "duplicate_account",
+    }
+}
+/// A refused sign-in and the entry it conflicts with. Names no email or token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAuthFailure {
+    pub reason: ProviderAuthFailureReason,
+    /// The entry that already uses the account.
+    pub instance_id: ProviderInstanceId,
+    /// The name a person gave that entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias: Option<String>,
+}
 /// v1 `ProviderAuthState` (`provider_auth_*` results). `authorizationUrl` carries an engine `AuthRequired` URL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -341,6 +360,11 @@ pub struct ProviderAuthState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub loopback_relay: Option<ProviderLoopbackRelayState>,
+    /// Why a finished sign-in was refused, for a reason a client can act on. Absent for every other state;
+    /// message says the same in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<ProviderAuthFailure>,
 }
 
 /// v1 `ProviderInstallState` (`provider_install_*` results).
@@ -720,6 +744,11 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub code_mode_note: Option<String>,
+    /// Whether this account can take work and, if not, why and until when. Absent while the account is open
+    /// with nothing to say, on an older host, and before the first check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_health: Option<crate::ProviderAccountHealth>,
 }
 
 fn deserialize_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

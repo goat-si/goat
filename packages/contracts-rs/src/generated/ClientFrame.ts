@@ -88,6 +88,7 @@ import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { ProviderAccountEdit } from "./ProviderAccountEdit.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -126,6 +127,7 @@ import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RunId } from "./RunId.ts";
+import type { RunningSessionSwitchPolicy } from "./RunningSessionSwitchPolicy.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
@@ -360,6 +362,12 @@ directMode?: DirectMode,
  */
 penImpl?: PenImplChoice,
 /**
+ * Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
+ * and an address that is not canonical are invalid. A person's setting: this frame is the only way to
+ * change it.
+ */
+publicWebhookBaseUrl?: string,
+/**
  * Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
  */
@@ -552,7 +560,47 @@ proactiveBot?: ProactiveBotSettings,
  */
 allowedModelProviders?: Array<string>,
 /**
+ * Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.
+ */
+driverDefaultAccounts?: { [key in string]: string },
+/**
+ * Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.
+ */
+providerAccountOrder?: { [key in string]: Array<string> },
+/**
+ * Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.
+ */
+pausedAccounts?: { [key in string]: Array<string> },
+/**
+ * Sets [crate::HostSettings::automatic_account_switching].
+ */
+automaticAccountSwitching?: boolean,
+/**
+ * Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].
+ */
+excludeApiKeysFromAutoSwitch?: boolean,
+/**
+ * Sets [crate::HostSettings::codex_allow_extra_credits].
+ */
+codexAllowExtraCredits?: boolean,
+/**
+ * Sets [crate::HostSettings::running_session_switch_policy].
+ */
+runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
+/**
+ * Sets [crate::HostSettings::claude_oauth_usage_checks].
+ */
+claudeOAuthUsageChecks?: boolean,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "patch_provider_accounts", reqId: string, clientRequestId: string,
+/**
+ * The driver kind every account of the edit must belong to, for example codex.
+ */
+driver: string, edit: ProviderAccountEdit,
+/**
+ * Target another Pen-linked machine. One that is too old answers remote_outdated.
  */
 machine?: MachineRef, } | { "type": "set_client_presence",
 /**
@@ -1011,7 +1059,15 @@ commitSha?: string, runId?: RunId, ignoreWhitespace?: boolean,
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
  * the host picks it as v1 does (configured base, upstream, remote default, main/master).
  */
-baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "vcs_diff_file_contents", reqId: string, threadId: ThreadId, from: string, to: string, oldPath: string, newPath: string, changeType: DiffFileChangeType, machine?: MachineRef, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, checkpointId: string, dryRun: boolean, expectedPlanHash?: string, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, redoId: string, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+baseRef?: GitRefName, machine?: MachineRef, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, machine?: MachineRef, } | { "type": "vcs_diff_file_contents", reqId: string, threadId: ThreadId, from: string, to: string, oldPath: string, newPath: string, changeType: DiffFileChangeType, machine?: MachineRef, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, checkpointId: string, dryRun: boolean, expectedPlanHash?: string,
+/**
+ * The thread's other machine (needs host status `remoteConversationBranching`).
+ */
+machine?: MachineRef, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, redoId: string,
+/**
+ * The thread's other machine (needs host status `remoteConversationBranching`).
+ */
+machine?: MachineRef, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, machine?: MachineRef, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_clear", reqId: string, clientRequestId: string, terminalId: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_restart", reqId: string, clientRequestId: string, terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
 /**
  * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
  */

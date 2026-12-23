@@ -38,6 +38,7 @@ static PEER_VCS_READS: Semaphore = Semaphore::const_new(4);
 
 mod bot_media;
 pub(crate) use bot_media::mint_peer_workspace_asset;
+mod checkpoint;
 mod forge_panel;
 use forge_panel::execute_forge_panel;
 
@@ -135,6 +136,12 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::VcsDiffFileContents { .. }
         | ClientFrame::ListRefs { .. } => {
             Box::pin(execute_vcs_panel(host, &thread_id, frame)).await
+        }
+        ClientFrame::CheckpointRestore { .. } | ClientFrame::CheckpointRedo { .. } => {
+            Box::pin(checkpoint::execute_checkpoint_panel(
+                host, &thread_id, frame, allow,
+            ))
+            .await
         }
         ClientFrame::GitStatus { .. }
         | ClientFrame::VcsRefreshUpstream { .. }

@@ -16,8 +16,8 @@ use super::state::{
     bytes, data, event_id, event_session, field, is_request_event, is_terminal, kind,
 };
 use crate::common::failures::{
-    FailureCategory, FailureSignal, extract_reset_at_from_text, extract_reset_at_from_value,
-    failure_category, safe_failure,
+    FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
+    extract_reset_at_from_value, failure_category, safe_failure,
 };
 use crate::common::items::{error_item, error_item_with_reset_at, item};
 use crate::v2::events::js_text;
@@ -710,6 +710,11 @@ impl Inner {
                 &message,
                 turn.usage_limit_reset_at.as_deref(),
             );
+            if let Some(signal) =
+                account_signal(category, payload, turn.usage_limit_reset_at.as_deref())
+            {
+                self.sink.account_signal(signal);
+            }
         }
     }
 
@@ -760,6 +765,9 @@ impl Inner {
                 } else {
                     None
                 };
+                if let Some(signal) = account_signal(Some(category), &error, reset_at.as_deref()) {
+                    self.sink.account_signal(signal);
+                }
                 let native = event_id(event);
                 let id = format!("{turn_id}:failure:{native}");
                 let now = self.now();

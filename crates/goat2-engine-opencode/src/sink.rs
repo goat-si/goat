@@ -433,6 +433,10 @@ impl Sink for EventSink {
         });
     }
 
+    fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {
+        self.emit(EngineEvent::AccountSignal { signal });
+    }
+
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.emit(EngineEvent::TokenUsage {
             turn_id: turn_id.map(str::to_owned),

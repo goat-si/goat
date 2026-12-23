@@ -16,6 +16,8 @@ final class ThreadMediaLoader: ObservableObject {
     @Published private(set) var loaded: Set<String> = []
     private var retryStamps: [String: Int] = [:]
     private var inFlight: [String: Task<URL, any Error>] = [:]
+    /// The temporary files of deferred items, removed when this loader goes.
+    private var files: [String: SentAttachmentFile] = [:]
 
     init(loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?) {
         self.loadWorkspace = loadWorkspace
@@ -24,7 +26,7 @@ final class ThreadMediaLoader: ObservableObject {
     func url(for item: ThreadMediaItem) -> URL? {
         let base: URL? = switch item.source {
         case .web(let url), .localExport(let url): url
-        case .workspace: urls[item.sourceKey]
+        case .workspace, .deferred: urls[item.sourceKey]
         }
         guard let base, let revision = revisions[item.sourceKey], revision > 0 else { return base }
         return Self.retryURL(base, revision: revision, stamp: retryStamps[item.sourceKey] ?? 0)
@@ -71,11 +73,15 @@ final class ThreadMediaLoader: ObservableObject {
         retryStamps[key] = Int(Date().timeIntervalSince1970 * 1000)
         failed.remove(key)
         loaded.remove(key)
-        if case .workspace = item.source {
+        switch item.source {
+        case .workspace, .deferred:
             urls[key] = nil
+            files[key] = nil
             await load(item)
             // A fetch that failed ends the retry now; a fetched file still has to draw.
             if failed.contains(key) { retrying.remove(key) }
+        case .web, .localExport:
+            break
         }
     }
 
@@ -98,9 +104,25 @@ final class ThreadMediaLoader: ObservableObject {
 
     func load(_ item: ThreadMediaItem) async {
         let key = item.sourceKey
-        guard case .workspace(let path) = item.source, urls[key] == nil, !failed.contains(key), let loadWorkspace else { return }
+        guard urls[key] == nil, !failed.contains(key) else { return }
+        let fetch: @MainActor () async throws -> URL
+        switch item.source {
+        case .workspace(let path):
+            guard let loadWorkspace else { return }
+            fetch = { try await loadWorkspace(path) }
+        case .deferred(let source):
+            fetch = { [weak self] in
+                let data = try await source.load()
+                let name = source.fileName
+                let file = try await Task.detached(priority: .userInitiated) { try SentAttachmentFile(data: data, name: name) }.value
+                self?.files[key] = file
+                return file.url
+            }
+        case .web, .localExport:
+            return
+        }
         // A thumbnail and a viewer page asking at once share one request.
-        let task = inFlight[key] ?? Task { try await loadWorkspace(path) }
+        let task = inFlight[key] ?? Task { try await fetch() }
         inFlight[key] = task
         do { urls[key] = try await task.value } catch { failed.insert(key) }
         inFlight[key] = nil
@@ -254,7 +276,11 @@ struct ThreadMediaViewer: View {
     private func page(_ item: ThreadMediaItem) -> some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Group {
-            if item.page != .image && item.page != .video {
+            if item.page == .svg {
+                ThreadSafeSVGPage(url: loader.url(for: item), failed: loader.hasFailed(item)) {
+                    Task { await loader.retry(item) }
+                }
+            } else if item.page != .image && item.page != .video {
                 // The Files lane's viewers (#6651) on the app's surface, as RN's file preview shows them.
                 ThreadDocumentPage(item: item, url: loader.url(for: item), failed: loader.hasFailed(item)) {
                     Task { await loader.retry(item) }

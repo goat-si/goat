@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.newtask
 
+import si.goat.mobile.features.threads.composer.rememberMentionLabels
+import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -79,6 +81,7 @@ internal fun NewTaskDraftComposerBar(
     onTextChange: (String) -> Unit,
     onAttachmentsAdded: (List<ComposerAttachment>) -> Int,
     onRemoveAttachment: (String) -> Unit,
+    onOpenAttachment: ((ComposerAttachment) -> Unit)? = null,
     onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
     isFleetTarget: Boolean = false,
@@ -348,6 +351,7 @@ internal fun NewTaskDraftComposerBar(
                             ComposerAttachmentStrip(
                                 attachments = attachments,
                                 onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                                onOpen = onOpenAttachment,
                             )
                         }
                     }
@@ -355,6 +359,8 @@ internal fun NewTaskDraftComposerBar(
                 field = {
                     GoatComposerFieldText(
                         value = text,
+                        visualTransformation = rememberMentionLabels(),
+                        reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = { updated ->
                             cursor = NewTaskTriggerSupport.caretAfterEdit(text, updated)
                             lastObservedText = updated

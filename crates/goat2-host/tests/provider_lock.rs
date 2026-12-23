@@ -505,7 +505,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
                 capabilities: None,
                 interaction_mode: None,
                 task: "review".into(),
-                model: Some("acct2-model".into()),
+                model: Some("nobody-lists-it".into()),
                 ..thread_start_input("")
             },
         )
@@ -515,12 +515,30 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
             assert_eq!(error.reason, "model_unavailable");
             assert_eq!(
                 error.message,
-                "Model acct2-model is not advertised by provider codex."
+                "Model nobody-lists-it is not advertised by provider codex."
             );
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(host.store().cards().len(), before, "no child was created");
+    // A model only another account of the same provider has: the child names no account, so it starts there.
+    let started = host
+        .mcp()
+        .thread_start(
+            &me,
+            ThreadStartMcpInput {
+                capabilities: None,
+                interaction_mode: None,
+                task: "review".into(),
+                model: Some("acct2-model".into()),
+                ..thread_start_input("")
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = &started else {
+        panic!("{started:?}")
+    };
+    assert_eq!(value["started"]["providerInstanceId"], "codex-2");
     let started = host
         .mcp()
         .thread_start(

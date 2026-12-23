@@ -195,6 +195,13 @@ fn pi_model_errors_are_classified_with_fixed_text() {
             auth,
             "{text}: {events:?}"
         );
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, EngineEvent::AccountSignal { .. })),
+            auth || class == ProviderFailureClass::UsageLimit || reason.contains("billing"),
+            "{text}: {events:?}"
+        );
         assert!(!format!("{events:?}").contains("SECRET123"));
     }
 }

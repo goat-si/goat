@@ -20,6 +20,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "lanConnections",
   "directMode",
   "cliProxyEndpoint",
+  "publicWebhookBaseUrl",
   "pullRequestWatchPolicySupported",
   "memoryDreamAuthorizedProviders",
   "allowedModelProviders",
@@ -27,6 +28,15 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "keepAwakeDisplay",
   "hubStandbyReplication",
   "hubStandbyMachines",
+  // Account settings: left out while at their defaults (excludeApiKeysFromAutoSwitch: absent reads as true).
+  "driverDefaultAccounts",
+  "providerAccountOrder",
+  "pausedAccounts",
+  "automaticAccountSwitching",
+  "excludeApiKeysFromAutoSwitch",
+  "codexAllowExtraCredits",
+  "runningSessionSwitchPolicy",
+  "claudeOAuthUsageChecks",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
   // Labs (Pen Rust Phase 4a-1): left out while go, the host's default; absent reads as go.

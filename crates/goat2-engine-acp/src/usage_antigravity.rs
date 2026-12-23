@@ -176,6 +176,8 @@ fn unavailable(instance_id: &ProviderInstanceId, detail: impl Into<String>) -> P
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
         status_detail: Some(detail.into()),
+        credits: None,
+        reset_credits: None,
     })
 }
 
@@ -451,6 +453,8 @@ pub async fn probe_antigravity_usage(
             windows,
             status: None,
             status_detail: None,
+            credits: None,
+            reset_credits: None,
         }),
         UsageRun::UnsupportedVersion(version) => {
             unavailable(instance_id, unsupported_version_detail(version))

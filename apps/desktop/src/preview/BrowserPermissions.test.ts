@@ -419,3 +419,70 @@ describe("createBrowserPermissionDockBridge", () => {
     assert.equal(await pAfter, true);
   });
 });
+
+describe("agent-controlled browser permissions", () => {
+  const AGENT_ID = 7;
+  const PERSON_ID = 8;
+  const denied = ["fullscreen", "automatic-fullscreen", "pointerLock", "keyboardLock", "clipboard-read"] as const;
+  const details = { requestingUrl: "https://a.test/page?secret=1" };
+
+  it("denies capture and clipboard reads in both handlers without a prompt", async () => {
+    const prompt = mock.fn<PromptPermission>((_requester, _prompt, callback) => callback("allow-origin"));
+    const { request, check } = install(prompt, "linux", { isAgentControlledWebContents: (id) => id === AGENT_ID });
+    const person = makeFakeRequester(PERSON_ID);
+    const agent = makeFakeRequester(AGENT_ID);
+    assert.equal(await request("clipboard-read", details, person), true);
+    assert.equal(check(person as never, "clipboard-read", "https://a.test"), true);
+    for (const permission of denied) {
+      assert.equal(await request(permission, details, agent), false, permission);
+      assert.equal(check(agent as never, permission, "https://a.test"), false, permission);
+      assert.equal(await request(permission, details, null), false, permission);
+      assert.equal(check(null, permission, "https://a.test"), false, permission);
+    }
+    assert.equal(prompt.mock.callCount(), 1);
+    assert.equal(await request("clipboard-sanitized-write", details, agent), true);
+  });
+
+  it("keeps a person's tab unchanged and follows takeover and hand-back", async () => {
+    let agentDrives = false;
+    const { request, check } = install(denyUntilDockAsks, "linux", { isAgentControlledWebContents: () => agentDrives });
+    const tab = makeFakeRequester();
+    for (const expected of [true, false, true]) {
+      agentDrives = !expected;
+      for (const permission of ["fullscreen", "pointerLock"]) {
+        assert.equal(await request(permission, details, tab), expected);
+        assert.equal(check(tab as never, permission, "https://a.test"), expected);
+      }
+    }
+    assert.equal(await request("keyboardLock", details, tab), false);
+    assert.equal(await request("automatic-fullscreen", details, tab), false);
+  });
+
+  it("drops a clipboard answer that arrives after the agent took the tab", async () => {
+    let agentDrives = false;
+    let answer: ((value: "allow-origin") => void) | undefined;
+    const prompt = mock.fn<PromptPermission>((_requester, _prompt, callback) => {
+      answer = callback;
+    });
+    const { request, check } = install(prompt, "linux", { isAgentControlledWebContents: () => agentDrives });
+    const tab = makeFakeRequester();
+    const pending = request("clipboard-read", details, tab);
+    agentDrives = true;
+    answer?.("allow-origin");
+    assert.equal(await pending, false);
+    agentDrives = false;
+    assert.equal(check(tab as never, "clipboard-read", "https://a.test"), false);
+  });
+
+  it("logs the permission and origin only, once per origin", async () => {
+    const lines: string[] = [];
+    const { request, check } = install(denyUntilDockAsks, "linux", {
+      isAgentControlledWebContents: () => true,
+      log: (line) => lines.push(line),
+    });
+    const tab = makeFakeRequester(AGENT_ID);
+    await request("clipboard-read", details, tab);
+    check(tab as never, "clipboard-read", "https://a.test/other?secret=2");
+    assert.deepEqual(lines, ["browser_permission_denied_agent permission=clipboard-read origin=https://a.test"]);
+  });
+});

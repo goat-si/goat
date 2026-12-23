@@ -280,6 +280,10 @@ pub enum EngineEvent {
     ProviderUsageRouted {
         usage: goat2_contracts::ProviderUsageSnapshot,
     },
+    /// What a provider error said about the account behind this session: status, a known code and a
+    /// reset, never provider text. Session-level, sent beside [Self::UsageLimited] and for refused,
+    /// revoked or unpaid accounts. The host keeps the account's health from it.
+    AccountSignal { signal: crate::AccountSignal },
     /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
     /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
     SubagentUpdate {

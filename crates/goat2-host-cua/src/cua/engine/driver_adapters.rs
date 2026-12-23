@@ -481,13 +481,22 @@ impl SettleProbe for SettleVia<'_> {
         deadline_ms: i64,
     ) -> Option<Result<Value, Box<ScreenRunError>>> {
         let caps = self.driver.probe_capabilities().await;
-        if !caps.native_wait_for_window_settle
-            || !self
-                .driver
-                .manifest_allows_tool(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL)
-        {
+        let allowed = if cfg!(windows) {
+            self.driver.allow_advertised_settle(&caps)
+        } else {
+            caps.native_wait_for_window_settle
+                && self
+                    .driver
+                    .manifest_allows_tool(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL)
+        };
+        if !allowed {
             return None;
         }
+        let (quiet_ms, timeout_ms) = if cfg!(windows) {
+            crate::cua::desktop::settle::uia_settle_bounds(quiet_ms, timeout_ms)
+        } else {
+            (quiet_ms, timeout_ms)
+        };
         let args = json!({
             "pid": pid,
             "window_id": window_id,
@@ -516,6 +525,10 @@ impl SettleProbe for SettleVia<'_> {
             Some(crate::cua::capabilities::WAIT_FOR_WINDOW_SETTLE_TOOL),
             Some(&args),
         ) {
+            // Waiting changes nothing, so a Windows driver that refuses its listeners is polled instead.
+            if cfg!(windows) && !matches!(error.code, "stopped_by_person" | "screen_locked") {
+                return None;
+            }
             return Some(Err(Box::new(error)));
         }
         Some(Ok(driver_value(&reply.envelope)

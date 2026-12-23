@@ -13,6 +13,8 @@
 //!      `(role, name)` occurs more than once in the window (prevents mis-clicking shifted list/table
 //!      "Delete" buttons).
 
+use std::collections::HashMap;
+
 use super::ax_text::is_secure_ax_role_or_subrole;
 use super::frames::Rect;
 use super::observe_read::DesktopRow;
@@ -239,9 +241,67 @@ pub fn recover_element(
     None
 }
 
+/// Where each token of an earlier whole read of a window went in a later one. A driver retires every
+/// token when it reads the window again. A row pairs only when it is the one match in both reads.
+/// Rows that look alike, such as the Delete buttons of a list, are left out: their place proves
+/// nothing, because the list can move without another row, name or number changing.
+pub fn carried_tokens(before: &[DesktopRow], after: &[DesktopRow]) -> HashMap<String, String> {
+    let candidates = |rows: &[DesktopRow]| -> Vec<RecoveryCandidate> {
+        rows.iter()
+            .map(|row| RecoveryCandidate {
+                driver_token: row.driver_token.clone(),
+                fingerprint: fingerprint_from_row(row, rows, None, None),
+            })
+            .collect()
+    };
+    let (old, new) = (candidates(before), candidates(after));
+    old.iter()
+        .filter_map(|row| {
+            let only = |rows: &[RecoveryCandidate]| recover_element(&row.fingerprint, rows, true);
+            only(&old).filter(|own| own.driver_token == row.driver_token)?;
+            Some((row.driver_token.clone(), only(&new)?.driver_token))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(index: usize, token: &str, name: &str) -> DesktopRow {
+        DesktopRow {
+            role: if index == 0 { "AXWindow" } else { "AXButton" }.into(),
+            name: name.into(),
+            driver_token: token.into(),
+            index: Some(index),
+            parent: (index > 0).then_some(0),
+            ..DesktopRow::default()
+        }
+    }
+
+    #[test]
+    fn tokens_carry_over_only_to_a_certain_match() {
+        let list = |prefix: &str| {
+            ["Doc", "Delete", "Delete", "Delete", "Add"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| row(i, &format!("{prefix}{i}"), name))
+                .collect::<Vec<_>>()
+        };
+        // Row one was deleted and another scrolled in: every row still looks the same.
+        let carried = carried_tokens(&list("old"), &list("new"));
+        let certain = HashMap::from([("old4".to_owned(), "new4".to_owned())]);
+        assert_eq!(carried, certain, "only Add, and no Delete");
+        // Only one Delete is left, and nothing says which it was.
+        let left = [
+            row(0, "w", "Doc"),
+            row(1, "x", "Delete"),
+            row(2, "z", "Add"),
+        ];
+        let carried = carried_tokens(&list("old"), &left);
+        assert!((1..4).all(|i| !carried.contains_key(&format!("old{i}"))));
+        assert_eq!(carried["old4"], "z");
+    }
 
     fn cand(
         token: &str,

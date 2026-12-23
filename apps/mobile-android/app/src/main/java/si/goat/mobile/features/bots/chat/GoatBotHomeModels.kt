@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.threads.detail.ComposerDispatchMode
 import si.goat.mobile.features.threads.find.ConversationFindMatch
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -113,6 +114,8 @@ data class GoatBotWorkTask(
     val activityPreview: List<GoatBotPeekActivityItem> = emptyList(),
     val summary: String? = null,
     val snoozed: Boolean = false,
+    /** The host's work state (BotWorkState) when it sent no label of its own; the row names it in the app's language. */
+    val state: String? = null,
 )
 
 /** One hit from `channel.searchBotTasks` (`MobileBotTaskSearch.tsx:95-116`). */
@@ -146,6 +149,9 @@ data class GoatBotTaskPeek(
     val activity: List<GoatBotPeekActivityItem> = emptyList(),
     val threads: List<GoatBotWorkThreadRef> = emptyList(),
 )
+
+/** The words a task line adds to the task. The screens pass them in the app language. */
+data class GoatBotTaskWords(val unread: String = "Unread", val pinned: String = "Pinned", val kind: String? = null)
 
 /** Partitioned work tasks for Home (`MobileBotTaskList.tsx:208-217,430`). */
 data class GoatBotWorkPartition(
@@ -396,21 +402,21 @@ object GoatBotHomeWorkLogic {
     }
 
     /** RN `mobileBotTaskLabel` (`MobileBotWorkRow.tsx:38-56`). */
-    fun taskAccessibilityLabel(task: GoatBotWorkTask): String = buildList {
+    fun taskAccessibilityLabel(task: GoatBotWorkTask, words: GoatBotTaskWords = GoatBotTaskWords()): String = buildList {
         add(task.title)
         add(task.statusLabel)
         if (task.lastActivityLabel.isNotBlank()) add(task.lastActivityLabel)
-        if (task.unread) add("Unread")
-        if (task.pinned) add("Pinned")
-        task.workKind?.let { add(it.label) }
+        if (task.unread) add(words.unread)
+        if (task.pinned) add(words.pinned)
+        task.workKind?.let { add(words.kind ?: it.label) }
     }.joinToString(", ")
 
     /** RN `MobileBotPeek.tsx:118-120`. */
-    fun peekMetadataLine(task: GoatBotWorkTask): String = buildList {
+    fun peekMetadataLine(task: GoatBotWorkTask, words: GoatBotTaskWords = GoatBotTaskWords()): String = buildList {
         add(task.statusLabel)
         task.attemptLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-        if (task.unread) add("Unread")
-        if (task.pinned) add("Pinned")
+        if (task.unread) add(words.unread)
+        if (task.pinned) add(words.pinned)
     }.joinToString(" · ")
 }
 
@@ -464,10 +470,14 @@ data class GoatBotFullUiState(
     val isResettingMemory: Boolean = false,
     val isResettingSession: Boolean = false,
     val isStoppingRun: Boolean = false,
+    /** How often Stop was pressed in this chat. */
+    val stopRequests: Int = 0,
     val draftOccupiedAlertVisible: Boolean = false,
     val modelPickerOpen: Boolean = false,
     val showsStopAction: Boolean = false,
     val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
+    /** Steer or Queue as picked in this chat; null follows Settings. */
+    val followUpChoice: ComposerDispatchMode? = null,
     val sendGeneration: Int = 0,
     val botFilesPhase: GoatBotFilesLoadPhase = GoatBotFilesLoadPhase.IDLE,
     val botFiles: List<GoatBotLibraryFile> = emptyList(),
@@ -598,7 +608,7 @@ internal fun renderGoatBotUiState(
     return state.copy(
         rows = nextRows,
         nowMillis = now,
-        canSubmit = chatReady &&
+        canSubmit = (chatReady || snap?.keepsUnsent(state.composerText, state.attachments.size) == true) &&
             GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
         visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
         findMatchEntryIds = findMatchEntryIds,

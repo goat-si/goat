@@ -606,6 +606,7 @@ impl EngineFactory for RegistryAgentEngine {
             interaction: None,
             credential_owner: None,
             loopback_relay: None,
+            failure: None,
         })
     }
 }

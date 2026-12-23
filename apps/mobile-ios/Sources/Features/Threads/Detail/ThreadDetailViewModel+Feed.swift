@@ -32,8 +32,9 @@ extension ThreadDetailViewModel {
     public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
         let rowID = "streaming-tail"
         let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
-        if let itemID {
+        if let itemID, itemID != activeDeltaItemID {
             activeDeltaItemID = itemID
+            noteStreamShown(itemID: itemID)
         }
         if streamingTail.messageID != rowID {
             if let previousID = streamingTail.messageID, previousID != rowID {
@@ -280,6 +281,7 @@ extension ThreadDetailViewModel {
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
         feedUpdateGeneration &+= 1
+        restoreWaitingPlanAnswers(outbox: detail.outboxEntries)
         // Preserve already-loaded local preview image bytes across server refreshes so newly sent photos
         // never flicker to a spinner or "Image unavailable" when the server echo omits inline bytes
         // or rewrites remote-forwarded attachment IDs (`remote_attachments::forward`).
@@ -423,12 +425,13 @@ extension ThreadDetailViewModel {
                 editingQueuedEntry = nil
                 let stashed = stashedDraftBeforeQueuedEdit
                 stashedDraftBeforeQueuedEdit = nil
-                if draftText == editing.text {
+                if draftText == ThreadUserMessageText.draft(editing.text) {
                     draftText = stashed ?? ""
                 }
             }
         }
         runState = detail.runState
+        applyTurnControl()
         liveReconnectStartedAt = ComposerConnectionNotice.liveReconnectStart(
             previous: hasAppliedDetail ? connection.phase : nil,
             next: detail.connection.phase,
@@ -580,7 +583,7 @@ extension ThreadDetailViewModel {
             attachments: nextAttachments,
             inlineAttachmentIDs: message.inlineAttachmentIDs,
             inputAttribution: message.inputAttribution,
-            scheduledTaskId: message.scheduledTaskId
+            scheduledTaskId: message.scheduledTaskId, steer: message.steer
         )
     }
 

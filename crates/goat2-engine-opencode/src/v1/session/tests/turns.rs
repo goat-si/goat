@@ -635,6 +635,11 @@ async fn provider_failures_are_classified_without_raw_text() {
             usize::from(auth)
         );
         assert!(!format!("{:?}", h.sink.events()).contains("SECRET123"));
+        // The account hears about refused, unpaid and limited requests, without provider text.
+        let accounts = h.sink.accounts.lock().unwrap().clone();
+        let about_account = auth || class == "usage_limit" || pattern == "billing or credits";
+        assert_eq!(accounts.len(), usize::from(about_account), "{pattern}");
+        assert!(!format!("{accounts:?}").contains("SECRET123"));
         h.shutdown().await;
     }
 }

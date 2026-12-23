@@ -387,10 +387,14 @@ impl ProactiveStore {
             params![firing_id, audit_outcome_str(outcome), now_ms],
         )
         .map_err(|e| format!("record_completed_firing failed: {e}"))?;
+        self.shared.note_firing(firing_id, true);
         Ok(())
     }
 
     pub fn has_firing_id(&self, firing_id: &str) -> Result<bool, String> {
+        if let Some(fired) = self.shared.cached_firing(firing_id) {
+            return Ok(fired);
+        }
         let conn = self.connect()?;
         let found: Option<i64> = conn
             .query_row(
@@ -403,6 +407,7 @@ impl ProactiveStore {
             )
             .optional()
             .map_err(|e| format!("has_firing_id failed: {e}"))?;
+        self.shared.note_firing(firing_id, found.is_some());
         Ok(found.is_some())
     }
 
@@ -414,6 +419,21 @@ impl ProactiveStore {
         drafts: &[ProactiveDraft],
         now_ms: i64,
     ) -> Result<bool, String> {
+        self.insert_briefing_with(briefing, drafts, None, now_ms)
+    }
+
+    /// [Self::insert_briefing_atomic] plus the chat message, saved as pending until its append is
+    /// confirmed ([Self::settle_delivery]).
+    pub(crate) fn insert_briefing_with(
+        &self,
+        briefing: &ProactiveBriefing,
+        drafts: &[ProactiveDraft],
+        delivery: Option<&Delivery>,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        let recommendations = delivery
+            .map(|d| delivery::recommendations_json(&d.recommendations))
+            .transpose()?;
         let mut conn = self.connect()?;
         let tx = conn
             .transaction()
@@ -426,8 +446,9 @@ impl ProactiveStore {
             .execute(
                 "INSERT OR IGNORE INTO proactive_briefings (
                     id, bot_id, kind, trigger_kind, firing_id, created_at_ms,
-                    title, summary, items_json, provenance_json, status, token_cost_est
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    title, summary, items_json, provenance_json, status, token_cost_est,
+                    delivered_message_text, recommendations_json, delivery_state
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     briefing.id,
                     briefing.bot_id,
@@ -441,6 +462,9 @@ impl ProactiveStore {
                     prov_json,
                     briefing_status_str(briefing.status),
                     briefing.token_cost_est as i64,
+                    delivery.map(|d| d.text.as_str()),
+                    recommendations,
+                    delivery.map(|_| "pending"),
                 ],
             )
             .map_err(|e| format!("insert briefing failed: {e}"))?;
@@ -525,6 +549,7 @@ impl ProactiveStore {
         }
         tx.commit()
             .map_err(|e| format!("commit insert_briefing tx failed: {e}"))?;
+        self.shared.note_firing(&briefing.firing_id, true);
         Ok(true)
     }
 

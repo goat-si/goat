@@ -134,6 +134,7 @@ interface RustWave2BotSessionAdapter {
                             lastFailed = lastFailed && !unconfirmed, lastError = lastError,
                             workTrigger = r.optBoolean("isWorkTrigger", false) || r.string("routineMode") == "work_trigger",
                             recentRuns = recentRuns,
+                            recentRunsIncomplete = r.optBoolean("recentRunsIncomplete", false),
                         ),
                     )
                 }
@@ -330,6 +331,7 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
                             lastMs?.let { put("lastRunAtMillis", it) }
                             if (lastRun != null) put("lastRun", lastRun)
                             r.optJSONArray("recentRuns")?.let { put("recentRuns", it) }
+                            if (r.optBoolean("recentRunsIncomplete", false)) put("recentRunsIncomplete", true)
                             label?.let { put("lastRunLabel", it) }
                             (r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError"))?.let { put("lastRunError", it) }
                         },

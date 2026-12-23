@@ -25,6 +25,11 @@ func usageAccountAction(account: UsageLimitAccount, environmentIDs: [String]?, c
 /// RN packages/shared/src/quotaVerdict.ts:41-69 and usageLimits.ts:205-218,254-257.
 func freshUsageAccount(_ account: UsageLimitAccount, now: Date) -> UsageLimitAccount {
     var result = account
+    if account.windows.isEmpty, account.status == .unknown, account.unreadableReason == nil, let note = account.note, !note.isEmpty {
+        // An own computer's report carries the host's `statusDetail` in its note.
+        result.unreadableReason = note
+        result.note = nil
+    }
     result.windows = account.windows.filter { window in
         // `!(now < reset)` means `reset <= now`. Foundation's concrete `Date <=` and `>=` are back-deployed before
         // macOS / iOS 27.2, and on a 27.2 build whose Foundation lacks the symbol the thunk calls address 0
@@ -104,15 +109,18 @@ func pooledUsageAccounts(_ environments: [UsageEnvironmentRecord], now: Date = D
             accounts[index].plan = plan
             planCheckedAt[account.id] = .some(account.checkedAt)
         }
-        if let checkedAt = account.checkedAt {
-            if accounts[index].checkedAt.map({ checkedAt > $0 }) ?? true {
-                // The fresher report wins the windows and its own limits fields (usageLimits.ts:213, 254-257).
-                accounts[index].windows = account.windows
-                accounts[index].checkedAt = checkedAt
-                accounts[index].status = account.status
-                accounts[index].releaseAt = account.releaseAt
-                accounts[index].zeroSpendCap = account.zeroSpendCap
-            }
+        // A computer that could not read the account never hides another computer's reading.
+        let isNewest = account.checkedAt.map { next in accounts[index].checkedAt.map { next > $0 } ?? true } ?? false
+        let wasUnreadable = accounts[index].unreadableReason != nil, isUnreadable = account.unreadableReason != nil
+        if wasUnreadable != isUnreadable ? wasUnreadable : isNewest {
+            // The fresher report wins the windows and its own limits fields (usageLimits.ts:213, 254-257).
+            accounts[index].windows = account.windows
+            accounts[index].unreadableReason = account.unreadableReason
+            accounts[index].note = account.note
+            accounts[index].checkedAt = account.checkedAt
+            accounts[index].status = account.status
+            accounts[index].releaseAt = account.releaseAt
+            accounts[index].zeroSpendCap = account.zeroSpendCap
         }
         for label in account.signedInLabels where !accounts[index].signedInLabels.contains(label) {
             accounts[index].signedInLabels.append(label)

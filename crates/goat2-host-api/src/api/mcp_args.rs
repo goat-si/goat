@@ -107,6 +107,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
 pub fn thread_start_target() -> ThreadStartMcpTarget {
     ThreadStartMcpTarget {
         provider_instance_id: None,
+        driver: None,
         model: None,
         options: None,
     }
@@ -270,12 +271,12 @@ pub struct ThreadLaunchArgs {
     pub scratch: Option<bool>,
     #[serde(default)]
     pub generate_title: Option<bool>,
-    /// v1 ModelSelection; providerInstanceId is read as an alias of instanceId.
+    /// providerInstanceId is read as an alias of instanceId.
     #[serde(
         default,
         deserialize_with = "super::mcp_model_target::read_launch_model_selection"
     )]
-    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub model_selection: Option<super::mcp_model_target::LaunchModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     #[serde(
@@ -931,6 +932,59 @@ pub struct BotNotesChangeArgs {
     pub client_request_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveMuteKind {
+    Repo,
+    Project,
+    Slack,
+    Discord,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProactiveMuteTarget {
+    pub source: ProactiveMuteKind,
+    pub id: String,
+}
+
+/// `bot.proactive_update` / `goat_bot_proactive_update`. A field left out stays as it is. No field
+/// adds, turns on or unmutes a Slack or Discord channel: only a person does that, in Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProactiveUpdateArgs {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub level: Option<goat2_contracts::ProactiveLevel>,
+    /// True pauses until resumed, false resumes.
+    #[serde(default)]
+    pub paused: Option<bool>,
+    #[serde(default)]
+    pub pause_hours: Option<u32>,
+    /// A local time (`2026-12-23T09:00`) or one with an offset.
+    #[serde(default)]
+    pub pause_until: Option<String>,
+    #[serde(default)]
+    pub morning_briefing: Option<bool>,
+    /// `HH:MM`, 24-hour.
+    #[serde(default)]
+    pub morning_time: Option<String>,
+    /// 0 is Sunday, 6 is Saturday.
+    #[serde(default)]
+    pub morning_weekdays: Option<Vec<u8>>,
+    #[serde(default)]
+    pub nudges: Option<bool>,
+    #[serde(default)]
+    pub threads: Option<bool>,
+    #[serde(default)]
+    pub github: Option<bool>,
+    #[serde(default)]
+    pub mute: Option<ProactiveMuteTarget>,
+    #[serde(default)]
+    pub unmute: Option<ProactiveMuteTarget>,
+}
+
 /// `handoff.withdraw` / `goat_handoff_withdraw` (v1 `HandoffWithdrawInput`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1198,6 +1252,25 @@ pub struct ProviderUpdateArgs {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    /// The account's name. Empty clears it.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
+    #[serde(default)]
+    pub account_order: Option<Vec<String>>,
+    pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// provider.use (goat_provider_use) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUseArgs {
+    pub driver: String,
+    pub instance_id: String,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,

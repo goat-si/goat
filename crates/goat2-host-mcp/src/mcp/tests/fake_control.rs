@@ -245,6 +245,10 @@ macro_rules! impl_fake_host {
                 self.routes.lock().unwrap().push("provider.set_default");
                 SurfaceResult::ok(json!({}))
             }
+            async fn provider_use(&self, _: &api::Caller, _: api::ProviderUseArgs) -> SurfaceResult {
+                self.routes.lock().unwrap().push("provider.use");
+                SurfaceResult::ok(json!({}))
+            }
             async fn provider_check(&self, _: &api::Caller, _: api::ProviderCheckArgs) -> SurfaceResult {
                 self.routes.lock().unwrap().push("provider.check");
                 SurfaceResult::ok(json!({}))

@@ -41,6 +41,7 @@ impl CuaAppEngine {
             let tool_name = match method {
                 AppMethod::InvokeMenu => "invoke_menu",
                 AppMethod::SelectText => "select_text",
+                AppMethod::SelectOption => "select_option",
                 AppMethod::Hover => "move_cursor",
                 other => match input_tool(*other) {
                     Some(t) => t,

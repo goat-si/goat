@@ -296,6 +296,7 @@ mod tests {
             worktree_cleanup: Some(goat2_contracts::WorktreeCleanup::Off),
             cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
             lan_connections: Some(false),
+            public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
             // Left out of the JSON while go (its default).
             pen_impl: goat2_contracts::PenImplChoice::Rust,
@@ -307,6 +308,14 @@ mod tests {
             // Left out of the JSON while off and empty (their defaults).
             hub_standby_replication: true,
             hub_standby_machines: vec!["m2".to_owned()],
+            driver_default_accounts: [("codex".to_owned(), "codex_work".to_owned())].into(),
+            provider_account_order: [("codex".to_owned(), vec!["codex_work".to_owned()])].into(),
+            paused_accounts: [("codex".to_owned(), vec!["codex_old".to_owned()])].into(),
+            automatic_account_switching: true,
+            exclude_api_keys_from_auto_switch: false,
+            codex_allow_extra_credits: true,
+            running_session_switch_policy: Some(goat2_contracts::RunningSessionSwitchPolicy::Keep),
+            claude_oauth_usage_checks: true,
             allowed_model_providers: vec!["codex".to_owned()],
             model_favorites: vec![goat2_contracts::ModelFavorite {
                 provider: "codex".to_owned(),

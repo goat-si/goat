@@ -573,6 +573,10 @@ async fn run_handler(
             host.bot_notes_change(caller, decode!(args, e, api::BotNotesChangeArgs))
                 .await
         }
+        "bot.proactive_update" => {
+            host.bot_proactive_update(caller, decode!(args, e, api::BotProactiveUpdateArgs))
+                .await
+        }
         "handoff.create" => {
             host.handoff_create(
                 caller,
@@ -628,6 +632,10 @@ async fn run_handler(
         }
         "provider.set_default" => {
             host.provider_set_default(caller, decode!(args, e, api::ProviderSetDefaultArgs))
+                .await
+        }
+        "provider.use" => {
+            host.provider_use(caller, decode!(args, e, api::ProviderUseArgs))
                 .await
         }
         "provider.check" => {
