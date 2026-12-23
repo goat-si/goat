@@ -5,6 +5,8 @@ import {
   MAX_CHANGELOG_ITEMS,
   MirrorPublicReleaseError,
   classifyChangelogCommits,
+  createMirrorGitHubClient,
+  escapeMarkdownText,
   findPreviousPublicTag,
   formatPublicReleaseTitle,
   formatSizeMiB,
@@ -49,6 +51,17 @@ const REALISTIC_NIGHTLY_ASSETS: readonly SourceReleaseAsset[] = [
   makeAsset("install-goat2-server.sh", 40_835),
 ];
 
+const REALISTIC_STABLE_ASSETS: readonly SourceReleaseAsset[] = [
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-darwin-arm64.dmg", 430_000_000, "goat2-v1.0.0"),
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-darwin-arm64.zip", 390_000_000, "goat2-v1.0.0"),
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-win-x64-setup.exe", 495_000_000, "goat2-v1.0.0"),
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-win-arm64-setup.exe", 458_000_000, "goat2-v1.0.0"),
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-linux-x64.tar.gz", 445_000_000, "goat2-v1.0.0"),
+  makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-linux-arm64.tar.gz", 425_000_000, "goat2-v1.0.0"),
+  makeAsset("goat2-host-linux-x64.tar.gz", 298_000_000, "goat2-v1.0.0"),
+  makeAsset("SHA256SUMS", 2090, "goat2-v1.0.0"),
+];
+
 NodeTest.test("formatPublicReleaseTitle formats nightly, RC, and stable cleanly without SHA noise", () => {
   NodeAssert.equal(
     formatPublicReleaseTitle({ channel: "nightly", version: "0.1.0-nightly.20261223.3" }),
@@ -76,37 +89,23 @@ NodeTest.test("formatPublicReleaseTitle formats nightly, RC, and stable cleanly 
   );
 });
 
-NodeTest.test("selectDesktopDownloads picks only primary desktop installers in platform order with MiB sizes", () => {
-  const rows = selectDesktopDownloads(REALISTIC_NIGHTLY_ASSETS, SAMPLE_SOURCE_REPO);
+NodeTest.test("selectDesktopDownloads picks all 5 primary desktop installers for nightly and stable with MiB sizes", () => {
+  const nightlyRows = selectDesktopDownloads(REALISTIC_NIGHTLY_ASSETS, SAMPLE_SOURCE_REPO);
   NodeAssert.deepEqual(
-    rows.map((r) => [r.platform, r.name, r.sizeLabel]),
+    nightlyRows.map((r) => [r.platform, r.name, r.sizeLabel]),
     [
-      [
-        "macOS (Apple Silicon)",
-        "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-darwin-arm64.dmg",
-        "412.3 MiB",
-      ],
-      [
-        "Windows (x64)",
-        "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-win-x64-setup.exe",
-        "475.7 MiB",
-      ],
-      [
-        "Windows (ARM64)",
-        "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-win-arm64-setup.exe",
-        "439.0 MiB",
-      ],
-      [
-        "Linux (x64)",
-        "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-linux-x64.tar.gz",
-        "427.8 MiB",
-      ],
-      [
-        "Linux (ARM64)",
-        "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-linux-arm64.tar.gz",
-        "409.1 MiB",
-      ],
+      ["macOS (Apple Silicon)", "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-darwin-arm64.dmg", "412.3 MiB"],
+      ["Windows (x64)", "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-win-x64-setup.exe", "475.7 MiB"],
+      ["Windows (ARM64)", "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-win-arm64-setup.exe", "439.0 MiB"],
+      ["Linux (x64)", "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-linux-x64.tar.gz", "427.8 MiB"],
+      ["Linux (ARM64)", "GOAT-2-nightly-0.1.0-nightly.20261223.3-e23388f9f145-linux-arm64.tar.gz", "409.1 MiB"],
     ],
+  );
+
+  const stableRows = selectDesktopDownloads(REALISTIC_STABLE_ASSETS, SAMPLE_SOURCE_REPO);
+  NodeAssert.deepEqual(
+    stableRows.map((r) => r.platform),
+    ["macOS (Apple Silicon)", "Windows (x64)", "Windows (ARM64)", "Linux (x64)", "Linux (ARM64)"],
   );
   NodeAssert.equal(formatSizeMiB(0), "—");
   NodeAssert.equal(formatSizeMiB(-10), "—");
@@ -125,7 +124,7 @@ NodeTest.test("selectDesktopDownloads picks only primary desktop installers in p
   NodeAssert.equal(untrusted.length, 0);
 });
 
-NodeTest.test("classifyChangelogCommits categorizes Features/Fixes/Other, filters noise, deduplicates, and caps at 20", () => {
+NodeTest.test("classifyChangelogCommits balances Features/Fixes/Other, filters noise, deduplicates, escapes Markdown/HTML, and neutralizes mentions", () => {
   const commits: CompareCommit[] = [
     { message: "Merge pull request #7100 from goat-si/feat/foo\n\nLong body" },
     { message: "Merge branch 'goat2' into feat/bar" },
@@ -134,41 +133,43 @@ NodeTest.test("classifyChangelogCommits categorizes Features/Fixes/Other, filter
     { message: "test: add flake coverage (#7102)" },
     { message: "fixup! wip thing" },
     { message: "Bump agent-iphone to alpha.27 (#7161)" },
-    { message: "feat(desktop): auto-bootstrap hidden agent tab host (#7099)\n\nDetailed commit body" },
-    { message: "feat(desktop): auto-bootstrap hidden agent tab host (#7099)" }, // duplicate PR
-    { message: "fix(provenance): block first-turn child leak (#7160)" },
-    { message: "perf(memory): skip unchanged digest writes (#7150)" },
-    { message: "Improve tray menu responsiveness (#7149)" },
-    // Add 22 more fixes so total exceeds MAX_CHANGELOG_ITEMS (20).
-    ...Array.from({ length: 22 }, (_, idx) => ({
-      message: `fix(core): resolve edge case #${idx + 1} (#${7200 + idx})`,
+    ...Array.from({ length: 34 }, (_, idx) => ({
+      message: `feat(ui): feature ${idx + 1} (#${7200 + idx})`,
+    })),
+    { message: "feat(ui): feature 1 (#7200)" }, // duplicate PR
+    ...Array.from({ length: 19 }, (_, idx) => ({
+      message: `fix(core): fix ${idx + 1} (#${7300 + idx})`,
+    })),
+    ...Array.from({ length: 17 }, (_, idx) => ({
+      message: `perf(web): perf ${idx + 1} (#${7400 + idx})`,
     })),
   ];
 
-  const classified = classifyChangelogCommits(commits);
-  NodeAssert.equal(classified.features.length, 1);
-  NodeAssert.equal(classified.features[0], "**desktop**: auto-bootstrap hidden agent tab host (#7099)");
-  NodeAssert.equal(classified.fixes.length, 19);
-  NodeAssert.equal(classified.fixes[0], "**provenance**: block first-turn child leak (#7160)");
-  NodeAssert.equal(classified.other.length, 0);
-  NodeAssert.equal(classified.totalShown, MAX_CHANGELOG_ITEMS);
-  NodeAssert.equal(classified.totalFiltered, 26);
+  // Heavy release (34 features, 19 fixes, 17 other = 70): preserves all 3 sections cleanly (10/7/3 = 20).
+  const balanced = classifyChangelogCommits(commits);
+  NodeAssert.equal(balanced.features.length, 10);
+  NodeAssert.equal(balanced.fixes.length, 7);
+  NodeAssert.equal(balanced.other.length, 3);
+  NodeAssert.equal(balanced.totalShown, MAX_CHANGELOG_ITEMS);
+  NodeAssert.equal(balanced.totalFiltered, 70);
 
-  // Small commit list preserves all three sections cleanly.
-  const small = classifyChangelogCommits([
-    { message: "feat(mobile): add offline reply queue (#7301)" },
-    { message: "fix: avoid duplicate notification sound (#7302)" },
-    { message: "perf(web): reduce timeline layout thrash (#7303)" },
-    { message: "chore: cleanup unused script (#7304)" },
+  // Escapes HTML/Markdown links and neutralizes @mentions without breaking normal text.
+  NodeAssert.equal(
+    escapeMarkdownText("move to @goat2/client <script>x</script> [click](https://evil) @admin"),
+    "move to `@goat2/client` &lt;script&gt;x&lt;/script&gt; \\[click\\](https://evil) `@admin`",
+  );
+  const sanitized = classifyChangelogCommits([
+    { message: "feat(client): move modules to @goat2/client (#7104)" },
+    { message: "fix(web): block <img src=x> and [evil](https://x) by @user (#7105)" },
   ]);
-  NodeAssert.deepEqual(small.features, ["**mobile**: add offline reply queue (#7301)"]);
-  NodeAssert.deepEqual(small.fixes, ["avoid duplicate notification sound (#7302)"]);
-  NodeAssert.deepEqual(small.other, ["**web**: reduce timeline layout thrash (#7303)"]);
-  NodeAssert.equal(small.totalShown, 3);
-  NodeAssert.equal(small.totalFiltered, 3);
+  NodeAssert.equal(sanitized.features[0], "**client**: move modules to `@goat2/client` (#7104)");
+  NodeAssert.equal(
+    sanitized.fixes[0],
+    "**web**: block &lt;img src=x&gt; and \\[evil\\](https://x) by `@user` (#7105)",
+  );
 });
 
-NodeTest.test("findPreviousPublicTag picks the newest prior tag in the same channel and ignores v1 / drafts", () => {
+NodeTest.test("findPreviousPublicTag picks prior same-channel release and skips v1, drafts, RCs, and demoted stables", () => {
   const releases: TargetRelease[] = [
     { id: 1, tag_name: "v0.1.21-nightly.20261207.445", draft: false, prerelease: true },
     { id: 2, tag_name: "goat2-v0.1.0-nightly.20261223.1", draft: false, prerelease: true },
@@ -176,6 +177,8 @@ NodeTest.test("findPreviousPublicTag picks the newest prior tag in the same chan
     { id: 4, tag_name: "goat2-v0.1.0-nightly.20261223.3", draft: false, prerelease: true },
     { id: 5, tag_name: "goat2-v0.1.0-nightly.20261223.4", draft: true, prerelease: true },
     { id: 6, tag_name: "goat2-v1.0.0", draft: false, prerelease: false },
+    { id: 7, tag_name: "goat2-v1.0.1", draft: false, prerelease: true }, // demoted / rolled-back or abandoned RC
+    { id: 8, tag_name: "goat2-v1.1.0-rc.2", draft: false, prerelease: true },
   ];
   NodeAssert.equal(
     findPreviousPublicTag({
@@ -186,6 +189,7 @@ NodeTest.test("findPreviousPublicTag picks the newest prior tag in the same chan
     }),
     "goat2-v0.1.0-nightly.20261223.2",
   );
+  // Stable 1.1.0 skips both demoted 1.0.1 (prerelease: true) and 1.1.0-rc.2, comparing against 1.0.0.
   NodeAssert.equal(
     findPreviousPublicTag({
       releases,
@@ -227,18 +231,30 @@ NodeTest.test("renderPublicReleaseBody produces clean markdown with Downloads ta
 });
 
 function makeFakeClient(state: {
-  sourceRelease: SourceRelease | null;
+  sourceReleases: SourceRelease[];
+  sourceLatestTag?: string | null;
   targetReleases: TargetRelease[];
   compareCommits?: CompareCommit[] | null;
+  failFirstCreateWith422?: boolean;
 }): {
   readonly client: MirrorGitHubClient;
   readonly calls: { readonly op: string; readonly payload?: unknown }[];
 } {
   const calls: { readonly op: string; readonly payload?: unknown }[] = [];
+  let failedOnce = false;
   const client: MirrorGitHubClient = {
     async getSourceReleaseByTag(sourceRepo, tag) {
       calls.push({ op: "getSourceReleaseByTag", payload: { sourceRepo, tag } });
-      return state.sourceRelease;
+      return state.sourceReleases.find((r) => r.tag_name === tag) ?? null;
+    },
+    async getSourceLatestRelease(sourceRepo) {
+      calls.push({ op: "getSourceLatestRelease", payload: { sourceRepo } });
+      if (!state.sourceLatestTag) return null;
+      return state.sourceReleases.find((r) => r.tag_name === state.sourceLatestTag) ?? null;
+    },
+    async resolveTargetTagSha(targetRepo, tag) {
+      calls.push({ op: "resolveTargetTagSha", payload: { targetRepo, tag } });
+      return SAMPLE_SHA;
     },
     async listTargetReleases(targetRepo) {
       calls.push({ op: "listTargetReleases", payload: { targetRepo } });
@@ -254,6 +270,20 @@ function makeFakeClient(state: {
     },
     async createTargetRelease(targetRepo, input) {
       calls.push({ op: "createTargetRelease", payload: { targetRepo, input } });
+      if (state.failFirstCreateWith422 && !failedOnce) {
+        failedOnce = true;
+        // Simulate lost response where GitHub actually persisted the release.
+        state.targetReleases.push({
+          id: 777,
+          tag_name: input.tag,
+          name: input.name,
+          body: input.body,
+          draft: false,
+          prerelease: input.prerelease,
+          html_url: `https://github.com/${targetRepo}/releases/tag/${input.tag}`,
+        });
+        throw new MirrorPublicReleaseError("Validation Failed (already_exists)", 422);
+      }
       const created: TargetRelease = {
         id: 100 + state.targetReleases.length,
         tag_name: input.tag,
@@ -285,7 +315,7 @@ function makeFakeClient(state: {
   return { client, calls };
 }
 
-NodeTest.test("mirrorPublicRelease supports dry-run without mutating target repo, then idempotent create and update", async () => {
+NodeTest.test("mirrorPublicRelease supports dry-run, idempotent create/update, target draft reconciliation, and 422 create recovery", async () => {
   const sourceRelease: SourceRelease = {
     id: 900,
     tag_name: "goat2-v0.1.0-nightly.20261223.3",
@@ -295,7 +325,7 @@ NodeTest.test("mirrorPublicRelease supports dry-run without mutating target repo
     assets: REALISTIC_NIGHTLY_ASSETS,
   };
   const state = {
-    sourceRelease,
+    sourceReleases: [sourceRelease],
     targetReleases: [
       { id: 10, tag_name: "goat2-v0.1.0-nightly.20261223.2", draft: false, prerelease: true },
     ] as TargetRelease[],
@@ -303,6 +333,7 @@ NodeTest.test("mirrorPublicRelease supports dry-run without mutating target repo
       { message: "feat(desktop): hidden tab host (#7099)" },
       { message: "fix(provenance): linked reads (#7160)" },
     ],
+    failFirstCreateWith422: true,
   };
   const { client, calls } = makeFakeClient(state);
 
@@ -316,73 +347,111 @@ NodeTest.test("mirrorPublicRelease supports dry-run without mutating target repo
     "--dry-run",
   ]);
 
-  // 1. Dry run performs zero writes.
   const dry = await mirrorPublicRelease({ options: baseOptions, client });
   NodeAssert.equal(dry.outcome, "dry-run");
   NodeAssert.equal(dry.title, "GOAT 2 Nightly · 2026.12.23.3");
   NodeAssert.equal(dry.prerelease, true);
   NodeAssert.equal(dry.makeLatest, "false");
-  NodeAssert.equal(dry.previousTag, "goat2-v0.1.0-nightly.20261223.2");
-  NodeAssert.equal(dry.downloadCount, 5);
   NodeAssert.equal(
     calls.filter((c) => c.op === "createTargetRelease" || c.op === "updateTargetRelease").length,
     0,
   );
 
-  // 2. First live run creates the prerelease.
+  // Create hits simulated 422 (lost response) and recovers cleanly by updating release id 777.
   const liveOptions = { ...baseOptions, dryRun: false };
-  const created = await mirrorPublicRelease({ options: liveOptions, client });
-  NodeAssert.equal(created.outcome, "created");
-  NodeAssert.equal(created.prerelease, true);
-  NodeAssert.equal(created.makeLatest, "false");
-  NodeAssert.equal(calls.filter((c) => c.op === "createTargetRelease").length, 1);
+  const recovered = await mirrorPublicRelease({ options: liveOptions, client });
+  NodeAssert.equal(recovered.outcome, "updated");
+  NodeAssert.equal(recovered.existingReleaseId, 777);
 
-  // 3. Re-running with the same tag edits the existing release idempotently (no second create).
-  const updated = await mirrorPublicRelease({ options: liveOptions, client });
-  NodeAssert.equal(updated.outcome, "updated");
-  NodeAssert.equal(calls.filter((c) => c.op === "createTargetRelease").length, 1);
-  NodeAssert.equal(calls.filter((c) => c.op === "updateTargetRelease").length, 1);
-});
-
-NodeTest.test("mirrorPublicRelease marks RC as prerelease (make_latest=false) and stable as latest (make_latest=true)", async () => {
-  const rcSource: SourceRelease = {
-    id: 901,
-    tag_name: "goat2-v1.0.0-rc.1",
-    draft: false,
-    prerelease: true,
-    assets: [
-      makeAsset("GOAT-2-stable-1.0.0-rc.1-e23388f9f145-darwin-arm64.dmg", 430_000_000, "goat2-v1.0.0-rc.1"),
+  // Target draft with same tag is updated and published rather than duplicated.
+  const draftState = {
+    sourceReleases: [sourceRelease],
+    targetReleases: [
+      { id: 55, tag_name: "goat2-v0.1.0-nightly.20261223.3", draft: true, prerelease: true },
     ],
   };
-  const { client: rcClient } = makeFakeClient({ sourceRelease: rcSource, targetReleases: [] });
-  const rcResult = await mirrorPublicRelease({
+  const { client: draftClient, calls: draftCalls } = makeFakeClient(draftState);
+  const fromDraft = await mirrorPublicRelease({ options: liveOptions, client: draftClient });
+  NodeAssert.equal(fromDraft.outcome, "updated");
+  NodeAssert.equal(fromDraft.existingReleaseId, 55);
+  NodeAssert.equal(draftCalls.filter((c) => c.op === "createTargetRelease").length, 0);
+});
+
+NodeTest.test("mirrorPublicRelease never promotes an older stable re-run to Latest, and handles RC -> Stable promotion and Stable rollback", async () => {
+  const source100: SourceRelease = {
+    id: 901,
+    tag_name: "goat2-v1.0.0",
+    draft: false,
+    prerelease: true, // initially published as RC
+    assets: REALISTIC_STABLE_ASSETS,
+  };
+  const source101: SourceRelease = {
+    id: 902,
+    tag_name: "goat2-v1.0.1",
+    draft: false,
+    prerelease: false,
+    assets: [makeAsset("GOAT-2-stable-1.0.1-e23388f9f145-darwin-arm64.dmg", 431_000_000, "goat2-v1.0.1")],
+  };
+
+  // 1. Cut 1.0.0 as RC -> prerelease=true, make_latest="false", title "GOAT 2 v1.0.0 (RC)".
+  const state = {
+    sourceReleases: [source100],
+    sourceLatestTag: null as string | null,
+    targetReleases: [] as TargetRelease[],
+  };
+  const { client } = makeFakeClient(state);
+  const rcCut = await mirrorPublicRelease({
     options: parseMirrorCliArgs([
       "--source-repo", SAMPLE_SOURCE_REPO,
       "--target-repo", SAMPLE_TARGET_REPO,
-      "--tag", "goat2-v1.0.0-rc.1",
-      "--version", "1.0.0-rc.1",
+      "--tag", "goat2-v1.0.0",
+      "--version", "1.0.0",
       "--channel", "stable",
       "--stage", "rc",
       "--sha", SAMPLE_SHA,
     ]),
-    client: rcClient,
+    client,
   });
-  NodeAssert.equal(rcResult.outcome, "created");
-  NodeAssert.equal(rcResult.title, "GOAT 2 v1.0.0-rc.1");
-  NodeAssert.equal(rcResult.prerelease, true);
-  NodeAssert.equal(rcResult.makeLatest, "false");
+  NodeAssert.equal(rcCut.outcome, "created");
+  NodeAssert.equal(rcCut.title, "GOAT 2 v1.0.0 (RC)");
+  NodeAssert.equal(rcCut.prerelease, true);
+  NodeAssert.equal(rcCut.makeLatest, "false");
 
-  const stableSource: SourceRelease = {
-    id: 902,
-    tag_name: "goat2-v1.0.0",
-    draft: false,
-    prerelease: false,
-    assets: [
-      makeAsset("GOAT-2-stable-1.0.0-e23388f9f145-darwin-arm64.dmg", 430_000_000, "goat2-v1.0.0"),
-    ],
-  };
-  const { client: stableClient } = makeFakeClient({ sourceRelease: stableSource, targetReleases: [] });
-  const stableResult = await mirrorPublicRelease({
+  // 2. Promote 1.0.0 from RC to Stable (goat2-promote.yml): sourceRelease.prerelease becomes false, sourceLatest becomes goat2-v1.0.0.
+  state.sourceReleases[0] = { ...source100, prerelease: false };
+  state.sourceLatestTag = "goat2-v1.0.0";
+  const promoted = await mirrorPublicRelease({
+    options: parseMirrorCliArgs([
+      "--source-repo", SAMPLE_SOURCE_REPO,
+      "--target-repo", SAMPLE_TARGET_REPO,
+      "--tag", "goat2-v1.0.0",
+      "--version", "1.0.0",
+      "--channel", "stable",
+    ]),
+    client,
+  });
+  NodeAssert.equal(promoted.outcome, "updated");
+  NodeAssert.equal(promoted.title, "GOAT 2 v1.0.0");
+  NodeAssert.equal(promoted.prerelease, false);
+  NodeAssert.equal(promoted.makeLatest, "true");
+
+  // 3. Ship 1.0.1 as newer stable, then re-run older 1.0.0 -> 1.0.0 MUST stay make_latest="false"!
+  state.sourceReleases.push(source101);
+  state.sourceLatestTag = "goat2-v1.0.1";
+  const cut101 = await mirrorPublicRelease({
+    options: parseMirrorCliArgs([
+      "--source-repo", SAMPLE_SOURCE_REPO,
+      "--target-repo", SAMPLE_TARGET_REPO,
+      "--tag", "goat2-v1.0.1",
+      "--version", "1.0.1",
+      "--channel", "stable",
+      "--sha", SAMPLE_SHA,
+    ]),
+    client,
+  });
+  NodeAssert.equal(cut101.makeLatest, "true");
+
+  const rerun100 = await mirrorPublicRelease({
     options: parseMirrorCliArgs([
       "--source-repo", SAMPLE_SOURCE_REPO,
       "--target-repo", SAMPLE_TARGET_REPO,
@@ -391,12 +460,149 @@ NodeTest.test("mirrorPublicRelease marks RC as prerelease (make_latest=false) an
       "--channel", "stable",
       "--sha", SAMPLE_SHA,
     ]),
-    client: stableClient,
+    client,
   });
-  NodeAssert.equal(stableResult.outcome, "created");
-  NodeAssert.equal(stableResult.title, "GOAT 2 v1.0.0");
-  NodeAssert.equal(stableResult.prerelease, false);
-  NodeAssert.equal(stableResult.makeLatest, "true");
+  NodeAssert.equal(rerun100.outcome, "updated");
+  NodeAssert.equal(rerun100.makeLatest, "false");
+
+  // Fallback check when getSourceLatestRelease returns null: targetReleases still blocks older 1.0.0 from becoming Latest.
+  state.sourceLatestTag = null;
+  const rerun100Fallback = await mirrorPublicRelease({
+    options: parseMirrorCliArgs([
+      "--source-repo", SAMPLE_SOURCE_REPO,
+      "--target-repo", SAMPLE_TARGET_REPO,
+      "--tag", "goat2-v1.0.0",
+      "--version", "1.0.0",
+      "--channel", "stable",
+      "--sha", SAMPLE_SHA,
+    ]),
+    client,
+  });
+  NodeAssert.equal(rerun100Fallback.makeLatest, "false");
+
+  // 4. Rollback 1.0.1 -> 1.0.0: source 1.0.1 demoted (prerelease=true), source latest restored to 1.0.0.
+  state.sourceReleases[1] = { ...source101, prerelease: true };
+  state.sourceLatestTag = "goat2-v1.0.0";
+  const demoted101 = await mirrorPublicRelease({
+    options: parseMirrorCliArgs([
+      "--source-repo", SAMPLE_SOURCE_REPO,
+      "--target-repo", SAMPLE_TARGET_REPO,
+      "--tag", "goat2-v1.0.1",
+      "--version", "1.0.1",
+      "--channel", "stable",
+    ]),
+    client,
+  });
+  NodeAssert.equal(demoted101.prerelease, true);
+  NodeAssert.equal(demoted101.makeLatest, "false");
+
+  const restored100 = await mirrorPublicRelease({
+    options: parseMirrorCliArgs([
+      "--source-repo", SAMPLE_SOURCE_REPO,
+      "--target-repo", SAMPLE_TARGET_REPO,
+      "--tag", "goat2-v1.0.0",
+      "--version", "1.0.0",
+      "--channel", "stable",
+    ]),
+    client,
+  });
+  NodeAssert.equal(restored100.prerelease, false);
+  NodeAssert.equal(restored100.makeLatest, "true");
+});
+
+NodeTest.test("createMirrorGitHubClient paginates >100 releases, reverses compare commits, resolves annotated tags, retries 5xx, and never leaks tokens", async () => {
+  const secretToken = "ghs_super_secret_token_value_12345";
+  const seenUrls: string[] = [];
+  let retryAttempts = 0;
+
+  const fakeFetch: typeof globalThis.fetch = async (input) => {
+    const url = input instanceof URL ? input.toString() : String(input);
+    seenUrls.push(url);
+    if (url.includes("/releases?per_page=100&page=1")) {
+      const page1 = Array.from({ length: 100 }, (_, i) => ({
+        id: i + 1,
+        tag_name: `goat2-v0.1.0-nightly.20261201.${i + 1}`,
+        draft: false,
+        prerelease: true,
+      }));
+      return new Response(JSON.stringify(page1), { status: 200 });
+    }
+    if (url.includes("/releases?per_page=100&page=2")) {
+      return new Response(
+        JSON.stringify([{ id: 101, tag_name: "goat2-v1.0.0", draft: false, prerelease: false }]),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/compare/")) {
+      return new Response(
+        JSON.stringify({
+          commits: [
+            { sha: "111", commit: { message: "feat: older commit (#1)" } },
+            { sha: "222", commit: { message: "fix: newer commit (#2)" } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/git/ref/tags/goat2-v1.0.0")) {
+      return new Response(JSON.stringify({ object: { type: "tag", sha: "tagobj123" } }), { status: 200 });
+    }
+    if (url.includes("/git/tags/tagobj123")) {
+      return new Response(JSON.stringify({ object: { type: "commit", sha: SAMPLE_SHA } }), { status: 200 });
+    }
+    if (url.includes("/releases/tags/retry-me")) {
+      retryAttempts += 1;
+      if (retryAttempts === 1) {
+        return new Response(`transient failure echoing ${secretToken}`, { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ id: 5, tag_name: "retry-me", draft: false, prerelease: true, assets: [] }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/releases/tags/fail-401")) {
+      return new Response(`bad creds ${secretToken}`, { status: 401 });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const client = createMirrorGitHubClient({
+    token: secretToken,
+    fetch: fakeFetch,
+    sleep: async () => {},
+    retries: 2,
+  });
+
+  const releases = await client.listTargetReleases(SAMPLE_TARGET_REPO);
+  NodeAssert.equal(releases.length, 101);
+  NodeAssert.equal(releases[100]?.tag_name, "goat2-v1.0.0");
+
+  const commits = await client.compareTargetCommits(SAMPLE_TARGET_REPO, "goat2-v1.0.0", SAMPLE_SHA);
+  NodeAssert.deepEqual(
+    commits?.map((c) => c.message),
+    ["fix: newer commit (#2)", "feat: older commit (#1)"],
+  );
+
+  const peeledSha = await client.resolveTargetTagSha?.(SAMPLE_TARGET_REPO, "goat2-v1.0.0");
+  NodeAssert.equal(peeledSha, SAMPLE_SHA);
+
+  const retried = await client.getSourceReleaseByTag(SAMPLE_SOURCE_REPO, "retry-me");
+  NodeAssert.equal(retried?.id, 5);
+  NodeAssert.equal(retryAttempts, 2);
+
+  NodeAssert.equal(await client.getSourceReleaseByTag(SAMPLE_SOURCE_REPO, "missing-404"), null);
+
+  await NodeAssert.rejects(
+    () => client.getSourceReleaseByTag(SAMPLE_SOURCE_REPO, "fail-401"),
+    (err: unknown) => {
+      NodeAssert.ok(err instanceof MirrorPublicReleaseError);
+      NodeAssert.equal(err.status, 401);
+      NodeAssert.doesNotMatch(err.message, new RegExp(secretToken));
+      NodeAssert.match(err.message, /\[REDACTED\]/);
+      return true;
+    },
+  );
+  NodeAssert.ok(seenUrls.every((u) => u.startsWith("https://api.github.com/")));
 });
 
 NodeTest.test("parseMirrorCliArgs rejects mirroring onto source-repo or invalid flags", () => {
@@ -427,32 +633,35 @@ NodeTest.test("parseMirrorCliArgs rejects mirroring onto source-repo or invalid 
   );
 });
 
-NodeTest.test("goat2-release.yml publish job mirrors cleanly to goat-si/goat with contents: write, continue-on-error, and github.token only", () => {
-  const workflow = NodeFS.readFileSync(
-    new URL("../../.github/workflows/goat2-release.yml", import.meta.url),
-    "utf8",
-  );
-  const publishIdx = workflow.indexOf("\n  publish:\n");
-  NodeAssert.ok(publishIdx > 0, "goat2-release.yml must define publish job");
-  const publishSection = workflow.slice(publishIdx);
+NodeTest.test("release, promote, and rollback workflows isolate public mirroring in a dedicated contents:write job", () => {
+  for (const [file, requiredNeeds] of [
+    ["goat2-release.yml", "needs: [prepare, publish]"],
+    ["goat2-promote.yml", "needs: [publish_promotion]"],
+    ["goat2-rollback.yml", "needs: [execute_rollback]"],
+  ] as const) {
+    const workflow = NodeFS.readFileSync(
+      new URL(`../../.github/workflows/${file}`, import.meta.url),
+      "utf8",
+    );
+    const mirrorIdx = workflow.indexOf("\n  mirror_public:\n");
+    NodeAssert.ok(mirrorIdx > 0, `${file} must define isolated mirror_public job`);
+    const beforeMirror = workflow.slice(0, mirrorIdx);
+    const mirrorJob = workflow.slice(mirrorIdx);
 
-  NodeAssert.match(
-    publishSection,
-    /permissions:\n\s+contents: write\n\s+issues: read/,
-    "publish job must grant minimal contents: write (plus existing issues: read)",
-  );
-
-  const publishStepIdx = publishSection.indexOf("- name: Publish release and sync feeds");
-  const mirrorStepIdx = publishSection.indexOf("- name: Mirror clean release to goat-si/goat");
-  const summaryStepIdx = publishSection.indexOf("- name: Write release summary");
-  NodeAssert.ok(publishStepIdx > 0 && mirrorStepIdx > publishStepIdx && summaryStepIdx > mirrorStepIdx);
-
-  const mirrorBlock = publishSection.slice(mirrorStepIdx, summaryStepIdx);
-  NodeAssert.match(mirrorBlock, /continue-on-error:\s*true/);
-  NodeAssert.match(mirrorBlock, /GITHUB_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
-  NodeAssert.doesNotMatch(mirrorBlock, /GOAT_RELEASES_TOKEN|app_token/);
-  NodeAssert.match(mirrorBlock, /mirror-public-release\.ts/);
-  NodeAssert.match(mirrorBlock, /--source-repo goat-si\/goat2-releases/);
-  NodeAssert.match(mirrorBlock, /--target-repo goat-si\/goat/);
-  NodeAssert.match(mirrorBlock, /mirror_args\+=\(--stage rc\)/);
+    // Canonical publish/promote/rollback jobs must NOT gain contents: write.
+    NodeAssert.doesNotMatch(
+      beforeMirror,
+      /permissions:\n\s+contents: write/,
+      `${file} canonical publish job must keep contents: read`,
+    );
+    NodeAssert.ok(mirrorJob.includes(requiredNeeds), `${file} mirror_public must declare ${requiredNeeds}`);
+    NodeAssert.match(mirrorJob, /timeout-minutes:\s*10/);
+    NodeAssert.match(mirrorJob, /permissions:\n\s+contents: write\n/);
+    NodeAssert.match(mirrorJob, /continue-on-error:\s*true/);
+    NodeAssert.match(mirrorJob, /GITHUB_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
+    NodeAssert.doesNotMatch(mirrorJob, /GOAT_RELEASES_TOKEN|GOAT_RELEASES_APP_PRIVATE_KEY|app_token/);
+    NodeAssert.match(mirrorJob, /scripts\/release\/mirror-public-release\.ts/);
+    NodeAssert.match(mirrorJob, /--source-repo goat-si\/goat2-releases/);
+    NodeAssert.match(mirrorJob, /--target-repo goat-si\/goat/);
+  }
 });

@@ -48,6 +48,8 @@ export interface CompareCommit {
 
 export interface MirrorGitHubClient {
   getSourceReleaseByTag(sourceRepo: string, tag: string): Promise<SourceRelease | null>;
+  getSourceLatestRelease?(sourceRepo: string): Promise<SourceRelease | null>;
+  resolveTargetTagSha?(targetRepo: string, tag: string): Promise<string | null>;
   listTargetReleases(targetRepo: string): Promise<readonly TargetRelease[]>;
   getTargetReleaseByTag(targetRepo: string, tag: string): Promise<TargetRelease | null>;
   compareTargetCommits(targetRepo: string, baseTag: string, headSha: string): Promise<readonly CompareCommit[] | null>;
@@ -56,7 +58,7 @@ export interface MirrorGitHubClient {
     targetRepo: string,
     input: {
       readonly tag: string;
-      readonly targetCommitish: string;
+      readonly targetCommitish?: string;
       readonly name: string;
       readonly body: string;
       readonly prerelease: boolean;
@@ -82,7 +84,7 @@ export interface MirrorCliOptions {
   readonly tag: string;
   readonly version: string;
   readonly channel: ReleaseChannel;
-  readonly sha: string;
+  readonly sha?: string;
   readonly stage?: ReleaseStage;
   readonly dryRun: boolean;
 }
@@ -142,7 +144,11 @@ const NIGHTLY_DATE_BUILD_PATTERN = /-nightly\.(\d{4})(\d{2})(\d{2})\.(\d+)$/;
 const GITHUB_API_HOST = "api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_RELEASE_LIST_PAGES = 20;
+const MAX_COMPARE_PAGES = 4;
+const COMPARE_PAGE_SIZE = 250;
 export const MAX_CHANGELOG_ITEMS = 20;
+const CHANGELOG_SECTION_QUOTAS = { features: 10, fixes: 7, other: 3 } as const;
 
 const DESKTOP_INSTALLER_SLOTS: readonly {
   readonly platform: string;
@@ -166,6 +172,7 @@ const FIX_PREFIX_PATTERN = /^(?:fix|hotfix)(?:\(([^)]+)\))?!?\s*:\s*(.+)$/i;
 const OTHER_CONVENTIONAL_PATTERN =
   /^(?:perf|refactor|security|docs?|ui|ux|a11y|i18n|revert)(?:\(([^)]+)\))?!?\s*:\s*(.+)$/i;
 const PR_SUFFIX_PATTERN = /\(#(\d+)\)$/;
+const MENTION_PATTERN = /(^|[\s([{"',;:])(@[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.-]+)?)/g;
 
 export function isRcRelease(channel: ReleaseChannel, version: string, stage?: ReleaseStage): boolean {
   return channel === "stable" && (stage === "rc" || /-rc\.\d+$/.test(version));
@@ -192,7 +199,7 @@ export function validateMirrorOptions(options: MirrorCliOptions): void {
   if (options.stage === "rc" && options.channel !== "stable") {
     throw new MirrorPublicReleaseError("--stage rc is only valid with --channel stable.");
   }
-  if (!SHA40_PATTERN.test(options.sha)) {
+  if (options.sha !== undefined && !SHA40_PATTERN.test(options.sha)) {
     throw new MirrorPublicReleaseError("--sha must be a 40-character lowercase hex commit SHA.");
   }
   const versionOk =
@@ -214,6 +221,7 @@ export function formatPublicReleaseTitle(input: {
   readonly channel: ReleaseChannel;
   readonly version: string;
   readonly stage?: ReleaseStage;
+  readonly sourcePrerelease?: boolean;
 }): string {
   if (input.channel === "nightly") {
     const match = NIGHTLY_DATE_BUILD_PATTERN.exec(input.version);
@@ -295,10 +303,29 @@ export function renderDownloadsSection(
   return lines.join("\n");
 }
 
+export function escapeMarkdownText(raw: string): string {
+  const escaped = raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("[", "\\[")
+    .replaceAll("]", "\\]")
+    .replaceAll("`", "\\`");
+  return escaped.replace(MENTION_PATTERN, "$1`$2`");
+}
+
+function sanitizeScope(scope: string | undefined): string {
+  if (!scope) return "";
+  return scope
+    .replace(/[*_`[\]<>@\\|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function formatScopeSummary(scope: string | undefined, summary: string): string {
-  const cleanSummary = summary.trim();
-  const cleanScope = scope?.trim();
-  if (cleanScope && cleanScope.length > 0) {
+  const cleanSummary = escapeMarkdownText(summary.trim());
+  const cleanScope = sanitizeScope(scope);
+  if (cleanScope.length > 0) {
     return `**${cleanScope}**: ${cleanSummary}`;
   }
   return cleanSummary;
@@ -310,6 +337,51 @@ function sanitizeCommitSubject(rawMessage: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s*\([0-9a-f]{7,40}\)$/i, "")
     .trim();
+}
+
+function allocateSectionSlots(
+  counts: { readonly features: number; readonly fixes: number; readonly other: number },
+  cap: number,
+): { readonly features: number; readonly fixes: number; readonly other: number } {
+  const total = counts.features + counts.fixes + counts.other;
+  if (total <= cap) return counts;
+  if (cap <= 0) return { features: 0, fixes: 0, other: 0 };
+
+  const quotaSum =
+    CHANGELOG_SECTION_QUOTAS.features +
+    CHANGELOG_SECTION_QUOTAS.fixes +
+    CHANGELOG_SECTION_QUOTAS.other;
+  const scale = cap / quotaSum;
+  let takeFeatures = Math.min(counts.features, Math.floor(CHANGELOG_SECTION_QUOTAS.features * scale));
+  let takeFixes = Math.min(counts.fixes, Math.floor(CHANGELOG_SECTION_QUOTAS.fixes * scale));
+  let takeOther = Math.min(counts.other, Math.floor(CHANGELOG_SECTION_QUOTAS.other * scale));
+
+  // Ensure every non-empty bucket gets at least 1 slot when cap >= 3.
+  if (cap >= 3) {
+    if (counts.features > 0 && takeFeatures === 0) takeFeatures = 1;
+    if (counts.fixes > 0 && takeFixes === 0) takeFixes = 1;
+    if (counts.other > 0 && takeOther === 0) takeOther = 1;
+  }
+
+  let remaining = cap - (takeFeatures + takeFixes + takeOther);
+  // Redistribute surplus slots in priority order: Features -> Fixes -> Other.
+  if (remaining > 0 && counts.features > takeFeatures) {
+    const add = Math.min(remaining, counts.features - takeFeatures);
+    takeFeatures += add;
+    remaining -= add;
+  }
+  if (remaining > 0 && counts.fixes > takeFixes) {
+    const add = Math.min(remaining, counts.fixes - takeFixes);
+    takeFixes += add;
+    remaining -= add;
+  }
+  if (remaining > 0 && counts.other > takeOther) {
+    const add = Math.min(remaining, counts.other - takeOther);
+    takeOther += add;
+    remaining -= add;
+  }
+
+  return { features: takeFeatures, fixes: takeFixes, other: takeOther };
 }
 
 export function classifyChangelogCommits(
@@ -331,7 +403,7 @@ export function classifyChangelogCommits(
     if (BUMP_SUBJECT_PATTERN.test(subject)) continue;
 
     let bucket: "features" | "fixes" | "other" = "other";
-    let formatted = subject;
+    let formatted = escapeMarkdownText(subject);
 
     const featMatch = FEATURE_PREFIX_PATTERN.exec(subject);
     if (featMatch) {
@@ -350,7 +422,7 @@ export function classifyChangelogCommits(
       }
     }
 
-    const prMatch = PR_SUFFIX_PATTERN.exec(formatted);
+    const prMatch = PR_SUFFIX_PATTERN.exec(subject);
     if (prMatch?.[1]) {
       if (seenPrs.has(prMatch[1])) continue;
       seenPrs.add(prMatch[1]);
@@ -365,27 +437,13 @@ export function classifyChangelogCommits(
   }
 
   const totalFiltered = features.length + fixes.length + other.length;
-  const cap = Math.max(0, maxItems);
-  const shownFeatures: string[] = [];
-  const shownFixes: string[] = [];
-  const shownOther: string[] = [];
-
-  let remaining = cap;
-  for (const item of features) {
-    if (remaining <= 0) break;
-    shownFeatures.push(item);
-    remaining -= 1;
-  }
-  for (const item of fixes) {
-    if (remaining <= 0) break;
-    shownFixes.push(item);
-    remaining -= 1;
-  }
-  for (const item of other) {
-    if (remaining <= 0) break;
-    shownOther.push(item);
-    remaining -= 1;
-  }
+  const slots = allocateSectionSlots(
+    { features: features.length, fixes: fixes.length, other: other.length },
+    Math.max(0, maxItems),
+  );
+  const shownFeatures = features.slice(0, slots.features);
+  const shownFixes = fixes.slice(0, slots.fixes);
+  const shownOther = other.slice(0, slots.other);
 
   return {
     features: shownFeatures,
@@ -412,7 +470,7 @@ export function findPreviousPublicTag(input: {
     const validForChannel =
       channel === "nightly"
         ? NIGHTLY_VERSION_PATTERN.test(version)
-        : STABLE_OR_RC_VERSION_PATTERN.test(version);
+        : !release.prerelease && STABLE_OR_RC_VERSION_PATTERN.test(version) && !/-rc\.\d+$/.test(version);
     if (!validForChannel) continue;
     if (compareSemverVersions(version, currentVersion) >= 0) continue;
     if (best === null || compareSemverVersions(version, best.version) > 0) {
@@ -420,6 +478,22 @@ export function findPreviousPublicTag(input: {
     }
   }
   return best?.tag ?? null;
+}
+
+export function hasNewerPublishedStable(
+  releases: readonly TargetRelease[],
+  candidateVersion: string,
+  candidateTag: string,
+): boolean {
+  for (const release of releases) {
+    if (release.draft || release.prerelease) continue;
+    if (release.tag_name === candidateTag) continue;
+    if (!release.tag_name.startsWith("goat2-v")) continue;
+    const version = release.tag_name.slice("goat2-v".length);
+    if (!STABLE_OR_RC_VERSION_PATTERN.test(version) || /-rc\.\d+$/.test(version)) continue;
+    if (compareSemverVersions(version, candidateVersion) > 0) return true;
+  }
+  return false;
 }
 
 export function renderPublicReleaseBody(input: {
@@ -487,6 +561,11 @@ export async function mirrorPublicRelease(input: {
     );
   }
 
+  const headRef =
+    options.sha ??
+    (client.resolveTargetTagSha ? await client.resolveTargetTagSha(options.targetRepo, options.tag) : null) ??
+    options.tag;
+
   const downloads = selectDesktopDownloads(sourceRelease.assets, options.sourceRepo);
   const targetReleases = await client.listTargetReleases(options.targetRepo);
   const previousTag = findPreviousPublicTag({
@@ -498,18 +577,24 @@ export async function mirrorPublicRelease(input: {
 
   let commits: readonly CompareCommit[] = [];
   if (previousTag !== null) {
-    const compared = await client.compareTargetCommits(options.targetRepo, previousTag, options.sha);
+    const compared = await client.compareTargetCommits(options.targetRepo, previousTag, headRef);
     if (compared !== null) {
       commits = compared;
     }
   } else if (client.listRecentTargetCommits) {
-    commits = await client.listRecentTargetCommits(options.targetRepo, options.sha, 30);
+    commits = await client.listRecentTargetCommits(options.targetRepo, headRef, 30);
   }
 
   const changelog = classifyChangelogCommits(commits, MAX_CHANGELOG_ITEMS);
+  const effectivePrerelease =
+    sourceRelease.prerelease ||
+    options.channel === "nightly" ||
+    isRcRelease(options.channel, options.version, options.stage);
+
   const title = formatPublicReleaseTitle({
     channel: options.channel,
     version: options.version,
+    sourcePrerelease: sourceRelease.prerelease,
     ...(options.stage !== undefined ? { stage: options.stage } : {}),
   });
   const body = renderPublicReleaseBody({
@@ -521,9 +606,19 @@ export async function mirrorPublicRelease(input: {
     previousTag,
   });
 
-  const prerelease =
-    options.channel === "nightly" || isRcRelease(options.channel, options.version, options.stage);
-  const makeLatest: "false" | "true" = prerelease ? "false" : "true";
+  let makeLatest: "false" | "true" = "false";
+  if (!effectivePrerelease) {
+    const sourceLatest = client.getSourceLatestRelease
+      ? await client.getSourceLatestRelease(options.sourceRepo)
+      : null;
+    if (sourceLatest !== null) {
+      makeLatest = sourceLatest.tag_name === options.tag ? "true" : "false";
+    } else {
+      makeLatest = hasNewerPublishedStable(targetReleases, options.version, options.tag)
+        ? "false"
+        : "true";
+    }
+  }
 
   let existing = targetReleases.find((release) => release.tag_name === options.tag) ?? null;
   if (!existing) {
@@ -537,7 +632,7 @@ export async function mirrorPublicRelease(input: {
       releaseUrl: existing?.html_url ?? fallbackUrl,
       title,
       body,
-      prerelease,
+      prerelease: effectivePrerelease,
       makeLatest,
       previousTag,
       downloadCount: downloads.length,
@@ -550,7 +645,7 @@ export async function mirrorPublicRelease(input: {
       tag: options.tag,
       name: title,
       body,
-      prerelease,
+      prerelease: effectivePrerelease,
       makeLatest,
     });
     return {
@@ -558,7 +653,7 @@ export async function mirrorPublicRelease(input: {
       releaseUrl: updated.html_url ?? existing.html_url ?? fallbackUrl,
       title,
       body,
-      prerelease,
+      prerelease: effectivePrerelease,
       makeLatest,
       previousTag,
       downloadCount: downloads.length,
@@ -566,24 +661,55 @@ export async function mirrorPublicRelease(input: {
     };
   }
 
-  const created = await client.createTargetRelease(options.targetRepo, {
-    tag: options.tag,
-    targetCommitish: options.sha,
-    name: title,
-    body,
-    prerelease,
-    makeLatest,
-  });
-  return {
-    outcome: "created",
-    releaseUrl: created.html_url ?? fallbackUrl,
-    title,
-    body,
-    prerelease,
-    makeLatest,
-    previousTag,
-    downloadCount: downloads.length,
-  };
+  try {
+    const created = await client.createTargetRelease(options.targetRepo, {
+      tag: options.tag,
+      ...(options.sha !== undefined ? { targetCommitish: options.sha } : {}),
+      name: title,
+      body,
+      prerelease: effectivePrerelease,
+      makeLatest,
+    });
+    return {
+      outcome: "created",
+      releaseUrl: created.html_url ?? fallbackUrl,
+      title,
+      body,
+      prerelease: effectivePrerelease,
+      makeLatest,
+      previousTag,
+      downloadCount: downloads.length,
+    };
+  } catch (error) {
+    // Handle lost-response create retries or concurrent creation idempotently: re-lookup on HTTP 422.
+    if (error instanceof MirrorPublicReleaseError && error.status === 422) {
+      const raced =
+        (await client.getTargetReleaseByTag(options.targetRepo, options.tag)) ??
+        (await client.listTargetReleases(options.targetRepo)).find((r) => r.tag_name === options.tag) ??
+        null;
+      if (raced !== null) {
+        const updated = await client.updateTargetRelease(options.targetRepo, raced.id, {
+          tag: options.tag,
+          name: title,
+          body,
+          prerelease: effectivePrerelease,
+          makeLatest,
+        });
+        return {
+          outcome: "updated",
+          releaseUrl: updated.html_url ?? raced.html_url ?? fallbackUrl,
+          title,
+          body,
+          prerelease: effectivePrerelease,
+          makeLatest,
+          previousTag,
+          downloadCount: downloads.length,
+          existingReleaseId: updated.id,
+        };
+      }
+    }
+    throw error;
+  }
 }
 
 function assertAllowedGitHubApiUrl(rawUrl: string): URL {
@@ -601,6 +727,12 @@ function parseRetryAfterMs(headerValue: string | null): number | null {
   const dateMs = Date.parse(headerValue);
   if (Number.isFinite(dateMs)) return Math.max(0, dateMs - Date.now());
   return null;
+}
+
+function redactToken(text: string, token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return text;
+  return text.replaceAll(trimmed, "[REDACTED]");
 }
 
 export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGitHubClient {
@@ -642,7 +774,7 @@ export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGi
           return (await response.json()) as T;
         }
         const retryable = response.status === 429 || response.status >= 500;
-        const text = await response.text().catch(() => "");
+        const text = redactToken(await response.text().catch(() => ""), options.token);
         const error = new MirrorPublicReleaseError(
           `GitHub API ${method} ${path} failed (${response.status}): ${text.slice(0, 300)}`,
           response.status,
@@ -663,9 +795,11 @@ export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGi
       }
     }
     if (lastError instanceof MirrorPublicReleaseError) throw lastError;
-    throw new MirrorPublicReleaseError(
-      `GitHub API ${method} ${path} failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    const safeMsg = redactToken(
+      lastError instanceof Error ? lastError.message : String(lastError),
+      options.token,
     );
+    throw new MirrorPublicReleaseError(`GitHub API ${method} ${path} failed: ${safeMsg}`);
   }
 
   return {
@@ -677,12 +811,43 @@ export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGi
         true,
       );
     },
-    async listTargetReleases(targetRepo) {
-      const releases = await requestJson<TargetRelease[]>(
+    async getSourceLatestRelease(sourceRepo) {
+      return requestJson<SourceRelease>("GET", `/repos/${sourceRepo}/releases/latest`, undefined, true);
+    },
+    async resolveTargetTagSha(targetRepo, tag) {
+      const ref = await requestJson<{ readonly object?: { readonly type?: string; readonly sha?: string } }>(
         "GET",
-        `/repos/${targetRepo}/releases?per_page=100`,
+        `/repos/${targetRepo}/git/ref/tags/${encodeURIComponent(tag)}`,
+        undefined,
+        true,
       );
-      return releases ?? [];
+      const objType = ref?.object?.type;
+      const objSha = ref?.object?.sha;
+      if (!objSha) return null;
+      if (objType === "commit") return objSha;
+      if (objType === "tag") {
+        const tagObj = await requestJson<{ readonly object?: { readonly type?: string; readonly sha?: string } }>(
+          "GET",
+          `/repos/${targetRepo}/git/tags/${encodeURIComponent(objSha)}`,
+          undefined,
+          true,
+        );
+        return tagObj?.object?.type === "commit" ? (tagObj.object.sha ?? null) : null;
+      }
+      return null;
+    },
+    async listTargetReleases(targetRepo) {
+      const all: TargetRelease[] = [];
+      for (let page = 1; page <= MAX_RELEASE_LIST_PAGES; page += 1) {
+        const batch = await requestJson<TargetRelease[]>(
+          "GET",
+          `/repos/${targetRepo}/releases?per_page=100&page=${page}`,
+        );
+        if (!batch || batch.length === 0) break;
+        all.push(...batch);
+        if (batch.length < 100) break;
+      }
+      return all;
     },
     async getTargetReleaseByTag(targetRepo, tag) {
       return requestJson<TargetRelease>(
@@ -693,19 +858,28 @@ export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGi
       );
     },
     async compareTargetCommits(targetRepo, baseTag, headSha) {
-      const data = await requestJson<{
-        readonly commits?: readonly { readonly sha?: string; readonly commit?: { readonly message?: string } }[];
-      }>(
-        "GET",
-        `/repos/${targetRepo}/compare/${encodeURIComponent(baseTag)}...${encodeURIComponent(headSha)}`,
-        undefined,
-        true,
-      );
-      if (!data) return null;
-      return (data.commits ?? []).map((item) => ({
-        ...(item.sha ? { sha: item.sha } : {}),
-        message: item.commit?.message ?? "",
-      }));
+      const all: CompareCommit[] = [];
+      for (let page = 1; page <= MAX_COMPARE_PAGES; page += 1) {
+        const data = await requestJson<{
+          readonly commits?: readonly { readonly sha?: string; readonly commit?: { readonly message?: string } }[];
+        }>(
+          "GET",
+          `/repos/${targetRepo}/compare/${encodeURIComponent(baseTag)}...${encodeURIComponent(headSha)}?per_page=${COMPARE_PAGE_SIZE}&page=${page}`,
+          undefined,
+          true,
+        );
+        if (!data) return page === 1 ? null : all.reverse();
+        const batch = data.commits ?? [];
+        for (const item of batch) {
+          all.push({
+            ...(item.sha ? { sha: item.sha } : {}),
+            message: item.commit?.message ?? "",
+          });
+        }
+        if (batch.length < COMPARE_PAGE_SIZE) break;
+      }
+      // GitHub Compare API returns commits oldest-first; reverse so newest changes appear first.
+      return all.reverse();
     },
     async listRecentTargetCommits(targetRepo, headSha, limit) {
       const clamped = Math.max(1, Math.min(100, limit));
@@ -721,7 +895,7 @@ export function createMirrorGitHubClient(options: MirrorClientOptions): MirrorGi
     async createTargetRelease(targetRepo, input) {
       const created = await requestJson<TargetRelease>("POST", `/repos/${targetRepo}/releases`, {
         tag_name: input.tag,
-        target_commitish: input.targetCommitish,
+        ...(input.targetCommitish !== undefined ? { target_commitish: input.targetCommitish } : {}),
         name: input.name,
         body: input.body,
         draft: false,
@@ -756,7 +930,7 @@ export function parseMirrorCliArgs(argv: readonly string[]): MirrorCliOptions {
   let tag = "";
   let version = "";
   let channel = "";
-  let sha = "";
+  let sha: string | undefined;
   let stage: ReleaseStage | undefined;
   let dryRun = false;
 
@@ -797,8 +971,8 @@ export function parseMirrorCliArgs(argv: readonly string[]): MirrorCliOptions {
     tag,
     version,
     channel,
-    sha,
     dryRun,
+    ...(sha !== undefined ? { sha } : {}),
     ...(stage !== undefined ? { stage } : {}),
   };
   validateMirrorOptions(parsed);
