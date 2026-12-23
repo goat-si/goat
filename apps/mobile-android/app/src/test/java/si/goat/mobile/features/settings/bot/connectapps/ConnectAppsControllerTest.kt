@@ -572,7 +572,28 @@ class ConnectAppsControllerTest {
         press(controller(Wire.connector("notion", "connected") { put("accounts", accounts) }), "notion")
         press(controller(Wire.connector("notion", "needs_auth") { put("accounts", JSONArray().put(Wire.account("default", "default", needsSignIn = true))) }), "notion")
         press(controller(Wire.connector("notion", "needs_auth")), "notion")
-        assertEquals(listOf("home", null, null), source.accounts)
+        press(controller(Wire.connector("notion", "expired") { put("accounts", JSONArray().put(Wire.account("work", "Work"))) }), "notion")
+        assertEquals(listOf("home", null, null, "work"), source.accounts)
+    }
+
+    @Test
+    fun anAiThatChangesRightAfterTheYesGetsNoYes() = runTest {
+        val off = Wire.connector("google-calendar", "connected") { put("enabled", false) }
+        val on = Wire.connector("google-calendar", "connected")
+        for ((case, connector) in listOf("sign in" to calendar, "turn on" to off, "confirm again" to on)) {
+            source.calls.clear()
+            source.agreed.clear()
+            if (case == "confirm again") source.agreed["m1/google-calendar"] = "older"
+            source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "ChatGPT", "OpenAI", fingerprint = "openai-plus")
+            val controller = controller(connector, change = managed())
+            press(controller, "google-calendar")
+            controller.agree()
+            source.ai = AiRecipient(AiTransferBranch.PERSONAL_PLAN_CONFIRM, "Claude", "Anthropic", fingerprint = "claude-max")
+            runCurrent()
+            assertTrue("$case: " + source.calls, source.calls.isEmpty())
+            assertFalse(case, source.agreed["m1/google-calendar"] == "claude-max")
+            assertEquals("$case asks about the new one", "Claude", controller.state.value.consentRecipient?.aiName)
+        }
     }
 
     @Test
