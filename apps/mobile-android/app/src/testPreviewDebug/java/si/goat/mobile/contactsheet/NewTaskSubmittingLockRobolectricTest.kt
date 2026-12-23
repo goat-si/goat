@@ -41,12 +41,12 @@ class NewTaskSubmittingLockRobolectricTest {
             }
             ui.typeInto("Ask anything", "Hold this send")
             assertTrue(ui.textFieldEnabled())
-            assertEquals(listOf(true), ui.enabledStates("Remove attachment"))
+            assertEquals(listOf(true), ui.enabledStates("Remove trace.log"))
 
             ui.click("Send message")
             ui.assertShows("Starting the thread…")
             assertFalse("Text field must be disabled while submitting", ui.textFieldEnabled())
-            assertEquals(listOf(false), ui.enabledStates("Remove attachment"))
+            assertEquals(listOf(false), ui.enabledStates("Remove trace.log"))
         } finally {
             client.releaseStart()
             session.close()
