@@ -391,7 +391,7 @@ async fn crash_between_pending_persist_and_live_remove_never_authenticates_stale
 
     // A newer sign-in with different tokens for the same server must NOT be deleted by the older
     // pending revocation.
-    let mut newer_rec = old_rec.clone();
+    let mut newer_rec = old_rec;
     newer_rec.access_token = "brand-new-access-token".into();
     newer_rec.refresh_token = Some("brand-new-refresh-token".into());
     store.save(&newer_rec).unwrap();

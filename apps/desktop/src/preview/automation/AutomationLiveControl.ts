@@ -184,6 +184,8 @@ export interface AutomationLiveControlContext {
   readonly agentTabs: Map<string, LiveControlAgentTab>;
   readonly getSession: (runtimeTabId: string) => Promise<AutomationCdpSession | null>;
   readonly isDisposed: () => boolean;
+  /** A person acts on the tab from a paired device. */
+  readonly onTouch?: (runtimeTabId: string) => void;
   readonly emitState: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
   readonly validateNavigationUrl?: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
   readonly onAfterNavigate?: (runtimeTabId: string) => Promise<void>;
@@ -269,6 +271,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
     if (tab.generation !== ref.generation) {
       return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
     }
+    ctx.onTouch?.(ref.tabId);
     return { tab, state };
   };
 

@@ -14,10 +14,19 @@ impl DeviceService {
             .unwrap_or_else(|p| p.into_inner()) = probe;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_simulator_probe_for_test(&self, probe: SimulatorProbe) {
+        *self
+            .simulator_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = probe;
+    }
+
     /// Bounded "plug in and see it" discovery: every `PRESENCE_WATCH_INTERVAL`, while device
-    /// support is on and at least one client is subscribed to device events, compare the
-    /// attached-phone fingerprint and refresh the device list only when it changed. No work at
-    /// all when disabled or unwatched; aborted on drop and stopped by shutdown.
+    /// support is on and a client is subscribed to device events or a device session is open, compare the
+    /// attached-phone fingerprint and refresh the device list only when it changed, or when a session's
+    /// device may be gone. No work at all when disabled, or unwatched without a session; aborted on drop
+    /// and stopped by shutdown.
     pub(super) fn start_presence_watch(self: &Arc<Self>) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
@@ -56,23 +65,20 @@ impl DeviceService {
 
     /// One presence check. Returns whether it refreshed the device list. The first check after
     /// a client starts listening only records a baseline (that client already listed devices).
+    /// A paired phone cannot subscribe, so an open session is enough to keep checking.
     pub(crate) async fn presence_tick(&self, last: &mut Option<DevicePresence>) -> bool {
-        if self.events_tx.receiver_count() == 0
-            || !self.is_enabled_and_active()
-            || !self
+        let watched = self.events_tx.receiver_count() > 0
+            && self
                 .discovery_requested
-                .load(std::sync::atomic::Ordering::SeqCst)
-        {
+                .load(std::sync::atomic::Ordering::SeqCst);
+        let sessions = self.local_sessions();
+        if !self.is_enabled_and_active() || (!watched && sessions.is_empty()) {
             *last = None;
             return false;
         }
-        let probe = self
-            .presence_probe
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let now = probe().await;
-        let changed = last.as_ref().is_some_and(|prev| prev != &now);
+        let now = self.presence_now().await;
+        let changed = last.as_ref().is_some_and(|prev| prev != &now)
+            || self.needs_absence_listing(&sessions, &now).await;
         *last = Some(now);
         if changed && let Err(err) = self.list(false, None).await {
             tracing::warn!(error = %err.message, "device presence refresh failed");

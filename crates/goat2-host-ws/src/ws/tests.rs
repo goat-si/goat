@@ -9923,6 +9923,7 @@ async fn notification_dismissed_reaches_only_presence_registered_connections() {
 }
 
 /// subscribe_thread.foldSettledTurns over the WebSocket replay (Perf-R3).
+mod browser_tab_list;
 mod fold_settled;
 mod live_view_close_tab;
 mod live_view_remote;

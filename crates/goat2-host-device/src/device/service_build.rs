@@ -213,6 +213,7 @@ impl DeviceService {
             android_control_grants: HashMap::new(),
             android_control_generation: 0,
             pending_android_revokes: Vec::new(),
+            missing_devices: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
@@ -276,6 +277,15 @@ impl DeviceService {
             }),
             phone_bridge: StdRwLock::new(None),
             human_input_sink: StdRwLock::new(None),
+            simulator_probe: StdMutex::new({
+                // Unit tests never run real simctl unless a test injects a probe.
+                #[cfg(test)]
+                let probe: SimulatorProbe = Arc::new(|| Box::pin(async { None }));
+                #[cfg(not(test))]
+                let probe: SimulatorProbe =
+                    Arc::new(|| Box::pin(service_absence::booted_simulators()));
+                probe
+            }),
         });
         // The shared sidecar daemon starts with, and follows, the person's choice.
         #[cfg(feature = "native-rust-ios")]

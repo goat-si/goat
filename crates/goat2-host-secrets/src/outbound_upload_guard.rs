@@ -241,11 +241,11 @@ pub(crate) fn is_sensitive_segments(segments: &[String]) -> bool {
         {
             return true;
         }
-        // GOAT data folder secrets (`<dataDir>/secrets/*` or `.goat2*/host.json`).
+        // GOAT data folder secrets (`<dataDir>/secrets/*`, `secret-files/*` or `.goat2*/host.json`).
         if matches!(pair[0].as_str(), ".goat2" | ".goat2-dev" | ".goat2-release")
             && matches!(
                 pair[1].as_str(),
-                "secrets" | "host.json" | "auth" | "tokens" | "keys"
+                "secrets" | "secret-files" | "host.json" | "auth" | "tokens" | "keys"
             )
         {
             return true;
