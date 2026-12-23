@@ -1036,6 +1036,7 @@ fn menu_and_state_mark_guidance_is_in_the_skill_and_its_references() {
     }
     let workflows = include_str!("../references/workflows.md");
     let errors = include_str!("../references/errors.md");
+    let apps = include_str!("../references/apps.md");
     let playbook = include_str!("../references/playbooks/multi-window-appkit.md");
     assert!(workflows.contains("`[on]`") && workflows.contains("`[off]`"));
     // Each place that names the refusal's own rule also keeps the agent out of the foreground.
@@ -1043,6 +1044,7 @@ fn menu_and_state_mark_guidance_is_in_the_skill_and_its_references() {
         ("skill", mac.as_str(), "do not take the foreground"),
         ("workflows", workflows, "Do not call `app.bringToFront()`"),
         ("errors", errors, "Do not call `app.bringToFront()`"),
+        ("apps", apps, "Do not call `app.bringToFront()`"),
         ("playbook", playbook, "keep the app in the background"),
     ] {
         assert!(

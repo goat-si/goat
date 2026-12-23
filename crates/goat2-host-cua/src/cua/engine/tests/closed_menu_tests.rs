@@ -299,7 +299,12 @@ async fn a_stop_during_the_press_is_reported_and_starts_no_second_route() {
 #[tokio::test]
 async fn what_the_person_does_while_the_helper_is_busy_still_counts() {
     use std::sync::atomic::Ordering;
-    for (stops, code) in [(true, "computer_use_emergency_stopped"), (false, "screen_paused")] {
+    for code in [
+        "computer_use_emergency_stopped",
+        "screen_paused",
+        "computer_use_disabled",
+    ] {
+        let stops = code == "computer_use_emergency_stopped";
         let busy = Arc::new(tokio::sync::Notify::new());
         let entered = Arc::new(tokio::sync::Notify::new());
         let mut helper = helper_says("pressed", true, false);
@@ -314,7 +319,11 @@ async fn what_the_person_does_while_the_helper_is_busy_still_counts() {
                 if stops {
                     let _ = rig.engine.emergency_stop_all("user pressed Esc").await;
                 } else {
-                    note_person(&rig.engine, super::super::input_log::InputKind::Pointer);
+                    if code == "screen_paused" {
+                        note_person(&rig.engine, super::super::input_log::InputKind::Pointer);
+                    } else {
+                        rig.engine.set_enabled(false);
+                    }
                     busy.notify_one();
                 }
             },
@@ -332,4 +341,19 @@ async fn what_the_person_does_while_the_helper_is_busy_still_counts() {
         assert_eq!(helper.pressed.load(Ordering::SeqCst), 0, "{code}");
         assert!(rig.driver_menus().is_empty(), "{code}");
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_settle_follows_a_press_by_the_helper() {
+    use std::sync::atomic::Ordering;
+    let mut rig = SettleRig::start("noisy", true).await;
+    let helper = Arc::new(helper_says("pressed", true, false));
+    rig.engine.closed_menu = helper.clone();
+    let args = json!({"path": ["File", "New"], "waitForSettle": true});
+    let menu = rig.send(AppMethod::InvokeMenu, args).await.expect("menu");
+    assert_eq!(menu.value["settle"]["reason"], "noisy_ceiling", "{:?}", menu.value);
+    assert_eq!(helper.pressed.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.sent("wait_for_window_settle").len(), 1);
+    assert!(rig.sent("invoke_menu").is_empty());
 }

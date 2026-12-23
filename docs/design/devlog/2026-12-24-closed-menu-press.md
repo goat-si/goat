@@ -51,9 +51,9 @@ Observed on 2026-12-24 with a small AppKit test app behind Finder and the pinned
 - The helper's unit checks, the touched crates' suites, and a live run of `AXClosedMenu.swift` on the test app: pressed in
   the background and in front with no menu window, disabled in both, and a second window, a sheet and a modal alert
   handed off without a press.
-- Two goat2-host-screen tests fail on the build Mac and do not come from this change. The upload-roots test compares a
-  path under the /var link with its real path, and passes when TMPDIR is the real path. The browser picture test runs
-  into its 60 s cell limit, and does so with the base prelude.js too.
+- On the build Mac the upload-roots test of goat2-host-screen fails with the default TMPDIR, which is below the /var link,
+  and passes with a short real path. The browser picture test ran into its 60 s cell limit several times under load, with
+  the base prelude.js too, and passed later.
 - NOT RUN: the request inside a signed helper. An ad hoc build refuses to start without its launcher's team.
 - NOT RUN: a menu command on Windows or Linux. Their route did not change.
 
