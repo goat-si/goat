@@ -113,10 +113,10 @@ baseline. All are optional and absent on older hosts.
 |---|---|
 | `googleAiTransfer` | Consent rule for the computer. Missing, unknown or `none` becomes `personal_plan_confirm`. `commercial_or_api_confirm` and `local_only` count only with `providerId` and `planTier`. `free_gemini_blocked` always stands |
 | `googleAiTransferPerBot` | Used when the query names a `botId`. A bot without an entry follows the computer. An entry that cannot be read becomes `personal_plan_confirm`, or `free_gemini_blocked` when the computer is blocked |
-| `googleAiTransferPerProvider` | Returned by key under the same rules |
+| `googleAiTransferPerProvider` | Returned by key under the same rules. `googleAiTransferUnlistedProvider` is the rule for every other provider |
 | `canAttestPaidGeminiKey`, `paidGeminiKeyAttested` | The first is true only while the policy is `free_gemini_blocked`. Neither changes the policy |
 | `catalog[].managedOauthClient` | GOAT's own client signs the app in, so no setup is needed |
-| `catalog[].unavailableReason` | No connect or install, never recommended, and no sign-in request before a first sign-in |
+| `catalog[].unavailableReason` | Any value closes the app. It is never recommended and offers no connect, install, computer hint, setup or sign-in, installed or not. A value this version does not know gives the reason `unknown` |
 | `ownClientIds` | Connector IDs with a saved client ID, so no setup is needed |
 | `reviewTools` | Returned with `needs_reconsent` |
 
@@ -138,6 +138,9 @@ at one of their hosts. `googleAiTransferPolicy` says which consent it is, and is
   offered no new sign-in, although the host keeps an expired session only in its token store
   (`crates/goat2-host-mcp/src/oauth/flow.rs:836`). All were fixed test first, except one part. Apps that register themselves
   (Notion, Linear and others) still offer no own client ID, because they do not need one.
+- Review round 2 (at `c39b67a98a`) returned PASS with no P0 or P1. Its two P2 findings and four smaller ones were fixed test first
+  afterwards. The rule for installed apps that are closed came from the launching thread after that. No reviewer has read
+  these later changes, because two rounds are the limit.
 
 ## Active Branches/SHAs
 

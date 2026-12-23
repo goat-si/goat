@@ -98,6 +98,27 @@ impl AppFacts<'_> {
     }
 
     pub fn actions(&self) -> Vec<Action> {
+        let mut out = self.open_actions();
+        if self.unavailable() {
+            // The provider or GOAT has not opened the app, so every way in would fail.
+            out.retain(|action| {
+                !matches!(
+                    action,
+                    Action::Connect
+                        | Action::Install
+                        | Action::AddOnComputer
+                        | Action::SetUpClient
+                        | Action::ChangeClient
+                        | Action::SignIn
+                        | Action::PasteCallback
+                )
+            });
+        }
+        out
+    }
+
+    /// Actions of an app that anyone may connect.
+    fn open_actions(&self) -> Vec<Action> {
         let signing_in = self.oauth && self.local == Some(ConnectAppLocalState::Connecting);
         if self.host.state == State::PendingApproval {
             return vec![if self.has_approval {

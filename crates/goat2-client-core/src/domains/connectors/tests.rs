@@ -679,3 +679,57 @@ fn the_approval_that_expires_last_is_offered() {
         assert_eq!(approval["expiresAtMs"], 3);
     }
 }
+
+#[test]
+fn an_installed_app_that_is_closed_never_offers_a_way_in() {
+    let account = |id: &str, out: bool| json!({ "id": id, "needsSignIn": out });
+    for (onboarding, health, accounts, state, actions) in [
+        (
+            "needs_auth",
+            "degraded",
+            json!([account("default", false)]),
+            State::Failed,
+            vec![Action::ManageOnComputer, Action::SignOut],
+        ),
+        (
+            "expired",
+            "needs_auth",
+            json!([]),
+            State::NotConnected,
+            vec![Action::ManageOnComputer],
+        ),
+        (
+            "needs_auth",
+            "needs_auth",
+            json!([]),
+            State::NotConnected,
+            vec![Action::ManageOnComputer],
+        ),
+        (
+            "connected",
+            "healthy",
+            json!([account("default", false), account("side", true)]),
+            State::Connected,
+            vec![Action::SignOut],
+        ),
+    ] {
+        let closed = with(
+            entry("a"),
+            "unavailableReason",
+            json!("needs_provider_approval"),
+        );
+        let record = with(connector("a", onboarding, health), "accounts", accounts);
+        for local in [json!({}), json!({ "app:a": "connecting" })] {
+            let projection = project(
+                host(vec![closed.clone()], vec![record.clone()]),
+                json!({ "localStates": local }),
+            );
+            let item = only(&projection);
+            let mut expected = actions.clone();
+            expected.extend([Action::Disable, Action::Remove]);
+            assert_eq!(item.state, state, "{onboarding} {health}");
+            assert_eq!(item.allowed_actions, expected, "{onboarding} {health}");
+            assert!(!projection.show_reauth_dot, "nobody could clear the dot");
+        }
+    }
+}

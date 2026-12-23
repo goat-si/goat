@@ -170,6 +170,18 @@ fn items(snapshot: &Snapshot, query: &ConnectAppsQuery) -> Vec<ConnectAppItem> {
     out
 }
 
+/// An installed app nobody can sign in to. It must not ask for a sign-in, and it keeps what it still is.
+fn closed(host: HostState, reason: Option<ConnectAppStateReason>) -> HostState {
+    match host.state {
+        ConnectAppState::NeedsReconsent => host,
+        ConnectAppState::NeedsReauth => HostState::new(ConnectAppState::NotConnected, reason),
+        _ if host.reason == Some(ConnectAppStateReason::SignInRequired) => {
+            HostState::new(ConnectAppState::NotConnected, reason)
+        }
+        _ => HostState::new(host.state, host.reason),
+    }
+}
+
 /// One app. At least one of `entry` and `connector` is present.
 fn app_item(
     snapshot: &Snapshot,
@@ -190,11 +202,10 @@ fn app_item(
     let host = match connector {
         Some(connector) => {
             let host = connector_state(connector, oauth);
-            // Nobody can finish the first sign-in of such an app, so it must not ask for one.
-            match unavailable.filter(|_| host.reason == Some(ConnectAppStateReason::SignInRequired))
-            {
-                Some(reason) => HostState::new(ConnectAppState::NotConnected, Some(reason)),
-                None => host,
+            if unavailable.is_some() {
+                closed(host, unavailable)
+            } else {
+                host
             }
         }
         None if approval.is_some() => HostState::new(ConnectAppState::PendingApproval, None),
@@ -208,7 +219,7 @@ fn app_item(
         .local_states
         .get(&key)
         .copied()
-        .filter(|_| connector.is_some() || unavailable.is_none());
+        .filter(|_| unavailable.is_none());
     let facts = AppFacts {
         entry,
         connector,
