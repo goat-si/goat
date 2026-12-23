@@ -3,6 +3,7 @@ use crate::cua::driver_setup::DriverMissingCause;
 use crate::screen::app_port::{AppBinding, AppLimits};
 include!("../browser_surface_tests.rs");
 
+#[cfg(unix)]
 impl CuaAppEngine {
     /// A group of key presses, as the cell's Promise.all of app.press sends it.
     async fn call_press_key_batch(
