@@ -958,8 +958,16 @@ tasks.register("verifyProductionReleaseExcludesDemoLaunch") {
     val bundleDir = layout.buildDirectory.dir("outputs/bundle/productionRelease")
     doLast { requireNoDemoLaunch(bundleDir.get().asFile, "aab") }
 }
-// Nobody has to remember it: building the bundle runs the check, and a bundle that fails it fails the build.
+tasks.register("verifyProductionApkExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the production release APK carries the debug demo launch or its fixtures."
+    dependsOn("assembleProductionRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/production/release")
+    doLast { requireNoDemoLaunch(apkDir.get().asFile, "apk") }
+}
+// Nobody has to remember it: building the bundle or the APK runs the check, and one that fails it fails the build.
 tasks.matching { it.name == "bundleProductionRelease" }.configureEach { finalizedBy("verifyProductionReleaseExcludesDemoLaunch") }
+tasks.matching { it.name == "assembleProductionRelease" }.configureEach { finalizedBy("verifyProductionApkExcludesDemoLaunch") }
 
 // Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
 // in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that

@@ -199,7 +199,7 @@ private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Unbinding mesh\u2026" to R.string.settings_suite_account_unbinding_mesh,
     "Permanently delete your GOAT Cloud account, relay access, and bindings." to R.string.settings_suite_account_delete_subtitle,
     "No paired machine connected" to R.string.settings_suite_account_no_machine_title,
-    "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account." to R.string.settings_suite_account_no_machine_detail,
+    "Pair a GOAT 2 computer first to view your account or manage mesh binding. You can delete your account without one." to R.string.settings_suite_account_no_machine_detail,
     "Pair a machine" to R.string.settings_suite_account_pair_machine,
     "Checking account status\u2026" to R.string.settings_suite_account_checking,
     "Could not load account status." to R.string.settings_suite_account_load_error,
