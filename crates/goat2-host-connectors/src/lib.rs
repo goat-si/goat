@@ -155,16 +155,19 @@ impl ConnectorService {
         channels: Option<Vec<ConnectorChannelSummary>>,
     ) -> ConnectorsSnapshot {
         let now = Self::now_ms();
+        let connectors = self.registry.list();
+        let channels = channels.unwrap_or_else(|| {
+            let mut list = vec![builtin_github_summary(false)];
+            list.extend(default_channel_summaries(false, false, false));
+            list
+        });
         ConnectorsSnapshot {
             machine_id,
             is_local,
-            connectors: self.registry.list(),
+            recommended_ids: catalog::recommended_ids(&connectors, &channels),
+            connectors,
             catalog: starter_catalog(),
-            channels: channels.unwrap_or_else(|| {
-                let mut list = vec![builtin_github_summary(false)];
-                list.extend(default_channel_summaries(false, false, false));
-                list
-            }),
+            channels,
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
@@ -172,6 +175,8 @@ impl ConnectorService {
             bot_read_only_allows: self.bot_read_only_allows.list(),
             connector_tools: self.connector_tools(),
             default_write_tier: self.tool_tiers.default_write_tier(),
+            review_tools: self.review_tools(),
+            own_client_ids: Vec::new(),
         }
     }
 
@@ -214,6 +219,27 @@ impl ConnectorService {
 
     /// Tools each connector has shown on a consented surface (any account), sorted by name.
     pub fn connector_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        self.tool_summaries(|_, meta| meta.consented_surface_verified)
+    }
+
+    /// Tools of each connector that waits for the person's consent, as last read from the app.
+    pub fn review_tools(&self) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
+        let waiting: std::collections::BTreeSet<String> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|rec| rec.onboarding_state == ConnectorOnboardingState::NeedsReconsent)
+            .map(|rec| rec.id)
+            .collect();
+        self.tool_summaries(|connector, meta| {
+            !meta.consented_surface_verified && waiting.contains(connector)
+        })
+    }
+
+    fn tool_summaries(
+        &self,
+        keep: impl Fn(&str, &ConsentedToolMetadata) -> bool,
+    ) -> BTreeMap<String, Vec<goat2_contracts::ConnectorToolSummary>> {
         let names: Vec<(String, String)> = {
             let guard = self
                 .tool_meta_cache
@@ -225,7 +251,7 @@ impl ConnectorService {
                     surface
                         .tools
                         .iter()
-                        .filter(|(_, meta)| meta.consented_surface_verified)
+                        .filter(|(_, meta)| keep(connector, meta))
                         .map(|(tool, _)| (connector.clone(), tool.clone()))
                         .collect::<Vec<_>>()
                 })
@@ -301,7 +327,38 @@ impl ConnectorService {
                     });
                 }
             })
-            .map(|_| ())
+            .map(|_| self.health.reset(connector_id))
+    }
+
+    /// Records that an app stopped accepting its stored sign-in and could not be renewed, so every
+    /// client can ask the person to sign in again. The connector leaves `Connected` only when no
+    /// other account of it still works. A server that is not a connector is left alone.
+    pub fn mark_oauth_session_expired(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        const DETAIL: &str = "Sign in again to keep using this app.";
+        let Some(mut rec) = self.registry.get(connector_id) else {
+            return Ok(());
+        };
+        let slot = account_id.unwrap_or("default");
+        for account in rec.accounts.iter_mut().filter(|a| a.id == slot) {
+            account.needs_sign_in = true;
+        }
+        if rec.accounts.iter().all(|a| a.needs_sign_in)
+            && matches!(
+                rec.onboarding_state,
+                ConnectorOnboardingState::Connected | ConnectorOnboardingState::NeedsReconsent
+            )
+        {
+            rec.onboarding_state = ConnectorOnboardingState::Expired;
+            rec.health = ConnectorHealthStatus::NeedsAuth;
+            rec.health_detail = Some(DETAIL.to_owned());
+            self.health
+                .record_needs_auth(connector_id, DETAIL.to_owned(), Self::now_ms());
+        }
+        self.registry.upsert(rec).map(|_| ())
     }
 
     /// Marks a connector degraded when live `tools/list` verification fails after sign-in (never

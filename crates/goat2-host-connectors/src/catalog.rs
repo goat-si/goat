@@ -5,7 +5,8 @@
 //! honest `ConnectorAuthMode` without false zero-config claims.
 
 use goat2_contracts::{
-    ConnectorAuthMode, ConnectorCatalogCategory, ConnectorChannelSummary, ConnectorTier,
+    ConnectorAuthMode, ConnectorCatalogCategory, ConnectorChannelSummary, ConnectorManifestRecord,
+    ConnectorOnboardingState, ConnectorTier, ConnectorTopic, ConnectorUnavailableReason,
     DeclarativeRecipeKind, StarterCatalogAvailability, StarterCatalogEntry,
 };
 
@@ -35,6 +36,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             ),
             channel_platform: Some("github".to_owned()),
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Developer),
+            featured: true,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         // --- Official Remote MCP ---
         StarterCatalogEntry {
@@ -55,6 +60,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: true,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "linear".to_owned(),
@@ -74,6 +83,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Developer),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "figma".to_owned(),
@@ -93,6 +106,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Design),
+            featured: false,
+            unavailable_reason: Some(ConnectorUnavailableReason::NeedsProviderApproval),
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "sentry".to_owned(),
@@ -112,6 +129,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Developer),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "supabase".to_owned(),
@@ -131,6 +152,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Developer),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "cloudflare".to_owned(),
@@ -150,6 +175,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Developer),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         // --- Google Workspace Official Remote MCP (6) ---
         StarterCatalogEntry {
@@ -174,6 +203,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             ),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Communication),
+            featured: true,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "google-calendar".to_owned(),
@@ -197,6 +230,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             ),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: true,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "google-drive".to_owned(),
@@ -220,6 +257,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             ),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: true,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "google-docs".to_owned(),
@@ -239,6 +280,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: Some("Requires a Google OAuth Client ID.".to_owned()),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "google-sheets".to_owned(),
@@ -259,6 +304,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: Some("Requires a Google OAuth Client ID.".to_owned()),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "google-slides".to_owned(),
@@ -278,6 +327,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: Some("Requires a Google OAuth Client ID.".to_owned()),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Productivity),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         // --- macOS Apple Apps Local MCP (desktop_mcp + Pen 2 machineId proxy) ---
         StarterCatalogEntry {
@@ -302,6 +355,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             ),
             channel_platform: None,
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Device),
+            featured: false,
+            unavailable_reason: Some(ConnectorUnavailableReason::NotReleased),
+            managed_oauth_client: false,
         },
         // --- Unified 1st-Party Channels ---
         StarterCatalogEntry {
@@ -322,6 +379,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: Some("slack".to_owned()),
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Communication),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "discord".to_owned(),
@@ -341,6 +402,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: Some("discord".to_owned()),
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Communication),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "telegram".to_owned(),
@@ -360,6 +425,10 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: Some("telegram".to_owned()),
             phase2_recipe_kind: None,
+            topic: Some(ConnectorTopic::Communication),
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
     ]
 }
@@ -387,6 +456,10 @@ fn reserved_recipes() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: Some(DeclarativeRecipeKind::GenericRestApiKey),
+            topic: None,
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "inbound-outbound-webhook".to_owned(),
@@ -408,6 +481,10 @@ fn reserved_recipes() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: Some(DeclarativeRecipeKind::InboundOutboundWebhook),
+            topic: None,
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
         StarterCatalogEntry {
             id: "home-assistant".to_owned(),
@@ -428,6 +505,10 @@ fn reserved_recipes() -> Vec<StarterCatalogEntry> {
             guidance_note: None,
             channel_platform: None,
             phase2_recipe_kind: Some(DeclarativeRecipeKind::SmartHomeRest),
+            topic: None,
+            featured: false,
+            unavailable_reason: None,
+            managed_oauth_client: false,
         },
     ]
 }
@@ -438,6 +519,119 @@ pub fn find_catalog_entry(id: &str) -> Option<StarterCatalogEntry> {
         .into_iter()
         .find(|e| e.id == id)
         .or_else(|| reserved_recipes().into_iter().find(|e| e.id == id))
+}
+
+/// Which entries go well with each connected one, best first. Keys and values are catalog ids.
+const PAIRS: &[(&str, &[&str])] = &[
+    ("github", &["linear", "sentry", "cloudflare", "supabase"]),
+    ("linear", &["github", "figma", "sentry"]),
+    ("sentry", &["github", "linear"]),
+    ("supabase", &["github", "cloudflare"]),
+    ("cloudflare", &["github", "supabase"]),
+    ("figma", &["linear", "notion"]),
+    ("notion", &["google-drive", "google-calendar", "slack"]),
+    ("slack", &["notion", "linear", "google-calendar"]),
+    ("discord", &["github", "notion"]),
+    ("telegram", &["google-calendar", "notion"]),
+    ("gmail", &["google-calendar", "google-drive"]),
+    ("google-calendar", &["gmail", "google-drive"]),
+    ("google-drive", &["google-docs", "google-sheets", "gmail"]),
+    ("google-docs", &["google-drive", "google-sheets"]),
+    ("google-sheets", &["google-drive", "google-docs"]),
+    ("google-slides", &["google-drive", "google-docs"]),
+    ("apple-apps", &["google-calendar", "notion"]),
+];
+
+/// The access GOAT asks for when it signs in to a catalog app that offers more than GOAT needs.
+/// None asks for what the app advertises. Google advertises every permission it has, permanent
+/// deletion of mail included, so its entries name the least that covers what they describe, out of
+/// what Google documents for each app. A sign-in to one of these never asks for more by itself.
+pub fn sign_in_scopes(preset_id: &str) -> Option<&'static [&'static str]> {
+    match preset_id {
+        "gmail" => Some(&[
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
+            "https://www.googleapis.com/auth/gmail.modify",
+        ]),
+        "google-calendar" => Some(&[
+            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+            "https://www.googleapis.com/auth/calendar.events.freebusy",
+            "https://www.googleapis.com/auth/calendar.events.readonly",
+            "https://www.googleapis.com/auth/calendar.events",
+        ]),
+        "google-drive" => Some(&[
+            "https://www.googleapis.com/auth/drive.readonly",
+            "https://www.googleapis.com/auth/drive.file",
+        ]),
+        "google-docs" => Some(&[
+            "https://www.googleapis.com/auth/drive.readonly",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/documents.readonly",
+            "https://www.googleapis.com/auth/documents",
+        ]),
+        "google-sheets" => Some(&[
+            "https://www.googleapis.com/auth/drive.readonly",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/spreadsheets.readonly",
+            "https://www.googleapis.com/auth/spreadsheets",
+        ]),
+        "google-slides" => Some(&[
+            "https://www.googleapis.com/auth/drive.readonly",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/presentations.readonly",
+            "https://www.googleapis.com/auth/presentations",
+        ]),
+        _ => None,
+    }
+}
+
+/// Most suggestions a snapshot carries.
+pub const RECOMMENDED_MAX: usize = 4;
+
+/// Suggestions from what is connected: an entry scores one point per connected app it goes with,
+/// and ties keep catalog order. Installed and connected entries are never suggested.
+pub fn recommended_ids(
+    connectors: &[ConnectorManifestRecord],
+    channels: &[ConnectorChannelSummary],
+) -> Vec<String> {
+    let preset =
+        |c: &ConnectorManifestRecord| c.catalog_preset_id.clone().unwrap_or_else(|| c.id.clone());
+    let present: std::collections::BTreeSet<String> = connectors
+        .iter()
+        .map(preset)
+        .chain(
+            channels
+                .iter()
+                .filter(|c| c.connected)
+                .map(|c| c.platform.clone()),
+        )
+        .collect();
+    let connected: std::collections::BTreeSet<String> = connectors
+        .iter()
+        .filter(|c| c.enabled && c.onboarding_state == ConnectorOnboardingState::Connected)
+        .map(preset)
+        .chain(
+            channels
+                .iter()
+                .filter(|c| c.connected)
+                .map(|c| c.platform.clone()),
+        )
+        .collect();
+    let mut scored: Vec<(usize, String)> = starter_catalog()
+        .into_iter()
+        .filter(|entry| entry.unavailable_reason.is_none() && !present.contains(&entry.id))
+        .map(|entry| {
+            let score = PAIRS
+                .iter()
+                .filter(|(from, to)| connected.contains(*from) && to.contains(&entry.id.as_str()))
+                .count();
+            (score, entry.id)
+        })
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.truncate(RECOMMENDED_MAX);
+    scored.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Built-in GitHub App / Source Control summary surfaced in the unified Connectors Hub.
@@ -514,6 +708,81 @@ mod tests {
                 service.install_from_catalog_human(&id, ConnectorPlacement::RemoteUrl),
                 Err(RegistryError::NotInstallable(rejected)) if rejected == id
             ));
+        }
+    }
+
+    #[test]
+    fn every_entry_has_a_topic_and_pairs_name_real_entries() {
+        let catalog = starter_catalog();
+        assert!(catalog.iter().all(|entry| entry.topic.is_some()));
+        assert!(catalog.iter().any(|entry| entry.featured));
+        let known = |id: &str| catalog.iter().any(|entry| entry.id == id);
+        for (from, to) in PAIRS {
+            assert!(known(from), "{from}");
+            assert!(to.iter().all(|id| known(id) && id != from), "{from}");
+        }
+    }
+
+    #[test]
+    fn recommendations_follow_what_is_connected() {
+        let channels = default_channel_summaries(false, false, false);
+        assert!(recommended_ids(&[], &channels).is_empty());
+
+        // GitHub and Slack both go with Linear, so it leads. Neither connected one is suggested.
+        let mut channels = default_channel_summaries(true, false, false);
+        channels.push(builtin_github_summary(true));
+        let ids = recommended_ids(&[], &channels);
+        assert_eq!(ids.first().map(String::as_str), Some("linear"));
+        assert!(ids.len() <= RECOMMENDED_MAX);
+        assert!(!ids.iter().any(|id| id == "github" || id == "slack"));
+
+        // An installed app that is not signed in yet is not suggested and suggests nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let service = ConnectorService::open(dir.path()).unwrap();
+        let linear = service
+            .install_from_catalog_human("linear", ConnectorPlacement::RemoteUrl)
+            .unwrap();
+        assert_ne!(linear.onboarding_state, ConnectorOnboardingState::Connected);
+        let ids = recommended_ids(&[linear.clone()], &channels);
+        assert!(!ids.iter().any(|id| id == "linear"));
+        assert!(recommended_ids(&[linear], &[]).is_empty());
+    }
+
+    #[test]
+    fn unavailable_entries_are_never_introduced_or_suggested() {
+        let catalog = starter_catalog();
+        let blocked: Vec<_> = catalog
+            .iter()
+            .filter(|entry| entry.unavailable_reason.is_some())
+            .collect();
+        assert_eq!(
+            blocked.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["figma", "apple-apps"]
+        );
+        assert!(blocked.iter().all(|entry| !entry.featured));
+        let mut channels = default_channel_summaries(true, true, true);
+        channels.push(builtin_github_summary(true));
+        let ids = recommended_ids(&[], &channels);
+        assert!(blocked.iter().all(|entry| !ids.contains(&entry.id)));
+    }
+
+    #[test]
+    fn google_sign_in_never_asks_for_permanent_deletion_or_sending() {
+        for entry in starter_catalog() {
+            let Some(scopes) = sign_in_scopes(&entry.id) else {
+                assert_ne!(entry.category, ConnectorCatalogCategory::GoogleWorkspace);
+                continue;
+            };
+            assert!(!scopes.is_empty());
+            assert!(!scopes.contains(&"https://www.googleapis.com/auth/calendar"));
+            assert!(!scopes.contains(&"https://www.googleapis.com/auth/drive"));
+            assert!(scopes.iter().all(|scope| {
+                *scope != "https://mail.google.com/"
+                    && !scope.contains("delete")
+                    && !scope.contains("gmail.send")
+                    && !scope.contains("settings")
+                    && !scope.contains("acls")
+            }));
         }
     }
 }

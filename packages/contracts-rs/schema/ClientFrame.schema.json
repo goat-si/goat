@@ -1128,6 +1128,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "The conversations two or more of this host's bots share, for the Bot Home list on every\nclient. Reads only.",
+          "properties": {
+            "action": {
+              "const": "list_bot_rooms",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The person enrols `threadId` on the board as an explicit member: it sees only what is posted\nfrom its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share\na trust partition; the owner's board is created when it has none yet. Moving a thread under\nanother never enrols it by itself.",
           "properties": {
             "action": {

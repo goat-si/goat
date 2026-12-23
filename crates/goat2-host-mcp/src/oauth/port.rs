@@ -61,6 +61,10 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::save_sealed_connector_secret(self, slot_key, plaintext)
     }
 
+    fn has_sealed_connector_secret(&self, slot_key: &str) -> bool {
+        McpOAuthBroker::has_sealed_connector_secret(self, slot_key)
+    }
+
     async fn resolve_peer_draft(
         &self,
         server: &str,

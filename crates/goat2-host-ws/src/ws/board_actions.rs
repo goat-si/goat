@@ -1,9 +1,9 @@
 //! WebSocket board actions executed as the person ([super::serve]).
 
 use goat2_contracts::{
-    BOARD_WS_LIST_MAX, BoardChannelOp, BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult,
-    BoardMembersInput, BoardThreadBoard, BoardThreadBoards, BoardWsAction, BoardWsActionResult,
-    ThreadId,
+    BOARD_WS_LIST_MAX, BOT_ROOMS_LIST_MAX, BoardChannelOp, BoardErrorCode, BoardId, BoardJoinInput,
+    BoardJoinResult, BoardMembersInput, BoardThreadBoard, BoardThreadBoards, BoardWsAction,
+    BoardWsActionResult, BotId, BotProfile, BotRoom, BotRooms, ThreadId,
 };
 use goat2_host_ports::board::{
     BoardCaller, BoardEffectiveWakePolicy, BoardServiceError, BoardServiceResult, HostBoardRuntime,
@@ -116,6 +116,9 @@ pub(super) async fn act(
         },
         BoardWsAction::ListForThread { thread_id } => BoardWsActionResult::ListForThread {
             result: Box::new(list_for_thread(hub.runtime(), thread_id).await?),
+        },
+        BoardWsAction::ListBotRooms {} => BoardWsActionResult::ListBotRooms {
+            result: Box::new(list_bot_rooms(hub.runtime(), &host.bots()).await?),
         },
         BoardWsAction::JoinThread {
             board_id,
@@ -331,4 +334,72 @@ async fn list_for_thread(
         boards,
         truncated,
     })
+}
+
+/// The boards two or more of `bots` are active on, the most recently active first. A thread counts for
+/// a bot only when it is one of that bot's own chats, so a bot's coding threads never make a room.
+async fn list_bot_rooms(
+    runtime: &HostBoardRuntime,
+    bots: &[BotProfile],
+) -> BoardServiceResult<BotRooms> {
+    if bots.len() < 2 {
+        return Ok(BotRooms {
+            rooms: Vec::new(),
+            truncated: false,
+        });
+    }
+    let bot_of = |thread: &ThreadId| -> Option<BotId> {
+        bots.iter()
+            .find(|bot| bot.archived_at.is_none() && bot.owns_chat(thread))
+            .map(|bot| bot.bot_id.clone())
+    };
+    let owners = runtime.with_store(|store| store.board_owners()).await?;
+    let service = runtime.service_dyn();
+    let mut rooms = Vec::new();
+    for owner_thread_id in owners {
+        let board_id = BoardId::for_owner(&owner_thread_id);
+        let input = BoardMembersInput {
+            board_id: board_id.clone(),
+            include_inactive: false,
+        };
+        let mut members = match service.members(&BoardCaller::Person, input).await {
+            Ok(members) => members.members,
+            // Removed since the folder was listed, or not a readable board.
+            Err(error) if error.code() == BoardErrorCode::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        members.sort_by_key(|member| (member.thread_key != owner_thread_id, member.joined_at_seq));
+        let mut bot_ids: Vec<BotId> = Vec::new();
+        for bot in members
+            .iter()
+            .filter_map(|member| bot_of(&member.thread_key))
+        {
+            if !bot_ids.contains(&bot) {
+                bot_ids.push(bot);
+            }
+        }
+        if bot_ids.len() < 2 {
+            continue;
+        }
+        let Some(summary) = service.summary(&BoardCaller::Person, &board_id).await? else {
+            continue;
+        };
+        if summary.tombstoned {
+            continue;
+        }
+        rooms.push(BotRoom {
+            board_id,
+            owner_thread_id,
+            bot_ids,
+            last_event_at: summary.last_event_at,
+        });
+    }
+    rooms.sort_by(|a, b| {
+        b.last_event_at
+            .cmp(&a.last_event_at)
+            .then_with(|| a.board_id.cmp(&b.board_id))
+    });
+    let truncated = rooms.len() > BOT_ROOMS_LIST_MAX;
+    rooms.truncate(BOT_ROOMS_LIST_MAX);
+    Ok(BotRooms { rooms, truncated })
 }

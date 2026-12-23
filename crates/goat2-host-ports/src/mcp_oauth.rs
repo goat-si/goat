@@ -79,6 +79,10 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     ) -> Result<(), McpOAuthErrorCode> {
         Err(McpOAuthErrorCode::Store)
     }
+    /// Whether a connector vault slot holds a secret. Never returns the value.
+    fn has_sealed_connector_secret(&self, _slot_key: &str) -> bool {
+        false
+    }
     /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
     async fn resolve_peer_draft(
         &self,

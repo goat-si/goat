@@ -35,6 +35,8 @@ impl Drop for NoteOnDrop<'_> {
 
 /// How long a started sign-in stays valid.
 pub const LOGIN_TTL_MS: i64 = 10 * 60 * 1000;
+/// Longest account name kept for display.
+const ACCOUNT_IDENTITY_MAX_CHARS: usize = 120;
 /// Most sign-ins waiting for their callback at once.
 const MAX_PENDING: usize = 16;
 /// Refresh this long before the server's expiry.
@@ -98,6 +100,50 @@ struct TokenSet {
     refresh_token: Option<String>,
     expires_at_ms: Option<i64>,
     scopes: Option<Vec<String>>,
+    /// Who signed in, when the server says ([account_identity]).
+    identity: Option<String>,
+}
+
+/// The signed-in account's name for display, from what the token endpoint answered: the email in an
+/// OpenID Connect ID token, else a workspace, team or account name beside the tokens. None when the
+/// server names nobody. The ID token came straight from the token endpoint over TLS, so its
+/// signature adds nothing here (OpenID Connect Core 3.1.3.7). It is not stored and decides nothing.
+fn account_identity(body: &Value) -> Option<String> {
+    use base64::Engine as _;
+    let claims: Option<Value> = body
+        .get("id_token")
+        .and_then(Value::as_str)
+        .and_then(|jwt| jwt.split('.').nth(1))
+        .and_then(|part| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(part.trim_end_matches('='))
+                .ok()
+        })
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let in_claims = ["/email", "/preferred_username", "/name"]
+        .iter()
+        .filter_map(|path| claims.as_ref()?.pointer(path));
+    let in_body = [
+        "/email",
+        "/user/email",
+        "/owner/user/person/email",
+        "/workspace_name",
+        "/team/name",
+        "/organization/name",
+        "/user/name",
+    ]
+    .iter()
+    .filter_map(|path| body.pointer(path));
+    in_claims
+        .chain(in_body)
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|name| {
+            !name.is_empty()
+                && name.chars().count() <= ACCOUNT_IDENTITY_MAX_CHARS
+                && !name.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
 }
 
 fn parse_token_response(resp: &Fetched) -> Option<TokenSet> {
@@ -132,6 +178,7 @@ fn parse_token_response(resp: &Fetched) -> Option<TokenSet> {
                 .map(str::to_owned)
                 .collect()
         }),
+        identity: account_identity(&body),
     })
 }
 
@@ -192,13 +239,21 @@ impl McpOAuthBroker {
 
     /// Starts a new sign-in epoch for `server` (a login started or a sign-out) and returns it.
     fn bump_sign_in_epoch(&self, server: &str) -> u64 {
-        let mut epochs = self
-            .sign_in_epochs
+        let epoch = {
+            let mut epochs = self
+                .sign_in_epochs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let epoch = epochs.entry(server.to_owned()).or_default();
+            *epoch = epoch.wrapping_add(1);
+            *epoch
+        };
+        // After the bump: a failure recorded for the older epoch is always removed here.
+        self.sign_in_failures
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let epoch = epochs.entry(server.to_owned()).or_default();
-        *epoch = epoch.wrapping_add(1);
-        *epoch
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(server);
+        epoch
     }
 
     fn server_revoke_gen_key(server: &str) -> String {
@@ -275,6 +330,29 @@ impl McpOAuthBroker {
         Ok((client_id, secret, auth))
     }
 
+    /// The exact scopes the catalog fixes for this app, when it does.
+    fn pinned_scopes(&self, server: &str) -> Option<Vec<String>> {
+        let preset = self
+            .connectors_service()?
+            .registry
+            .get(server)?
+            .catalog_preset_id?;
+        let chosen = goat2_host_ports::connectors::catalog::sign_in_scopes(&preset)?;
+        Some(chosen.iter().map(|scope| (*scope).to_owned()).collect())
+    }
+
+    /// Google names the account only when asked who signed in. `openid` and `email` show nothing else.
+    fn with_identity_scopes(issuer: &str, mut scopes: Vec<String>) -> Vec<String> {
+        if issuer == discovery::GOOGLE_ISSUER {
+            for scope in ["openid", "email"] {
+                if !scopes.iter().any(|s| s == scope) {
+                    scopes.push(scope.to_owned());
+                }
+            }
+        }
+        scopes
+    }
+
     // A disabled record must survive for re-enable and revocation, but cannot
     // start discovery, exchange a code or refresh access.
     fn enabled_http_url(&self, server: &str) -> Option<String> {
@@ -313,9 +391,12 @@ impl McpOAuthBroker {
         let storage_key =
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
         let previous = self.store.load(&storage_key).ok().flatten();
-        let scopes = match req.scopes.clone() {
-            Some(explicit) => explicit,
-            None => {
+        let scopes = match (req.scopes.clone(), self.pinned_scopes(&req.server)) {
+            (Some(explicit), _) => explicit,
+            // A pinned app asks for its fixed scopes only. What the server advertises, granted before
+            // or demands in the middle of a tool call never widens them.
+            (None, Some(pinned)) => Self::with_identity_scopes(&d.issuer, pinned),
+            (None, None) => {
                 let mut merged = d.scopes.clone();
                 if let Some(ref challenge) = active_challenge {
                     if let Some(ref prev) = previous
@@ -431,6 +512,12 @@ impl McpOAuthBroker {
             if !scopes.is_empty() {
                 q.append_pair("scope", &scopes.join(" "));
             }
+            // Google issues a refresh token only when asked for offline access with a fresh
+            // consent. Without one the person would have to sign in again every hour.
+            if d.issuer == discovery::GOOGLE_ISSUER {
+                q.append_pair("access_type", "offline")
+                    .append_pair("prompt", "consent");
+            }
         }
         let expires_at_ms = now_ms() + LOGIN_TTL_MS;
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -510,6 +597,26 @@ impl McpOAuthBroker {
         // the record, on success, is stored by then). A callback with no pending login changes
         // nothing and says nothing.
         let _ended = NoteOnDrop(self);
+        let (storage_key, epoch) = (p.storage_key.clone(), p.epoch);
+        let result = self.finish_login(p, cb).await;
+        if let Err(code) = &result {
+            let mut failures = self
+                .sign_in_failures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // A newer sign-in or a sign-out since then is the person's latest word.
+            if self.sign_in_epoch(&storage_key) == epoch {
+                failures.insert(storage_key, *code);
+            }
+        }
+        result
+    }
+
+    async fn finish_login(
+        &self,
+        p: PendingLogin,
+        cb: McpOAuthCallback,
+    ) -> Result<String, McpOAuthErrorCode> {
         if self.enabled_http_url(&p.server).is_none() {
             return Err(McpOAuthErrorCode::InvalidState);
         }
@@ -551,10 +658,12 @@ impl McpOAuthBroker {
         .await
         .map_err(|_| McpOAuthErrorCode::TokenExchange)?;
         let tokens = parse_token_response(&resp).ok_or(McpOAuthErrorCode::TokenExchange)?;
+        // The person's own label for the slot wins over what the server calls the account.
+        let account_label = p.account_label.clone().or(tokens.identity);
         let record = McpOAuthRecord {
             server: p.server.clone(),
             account_id: p.account_id.clone(),
-            account_label: p.account_label.clone(),
+            account_label: account_label.clone(),
             server_url: p.server_url.clone(),
             resource: p.discovered.resource.clone(),
             issuer: p.discovered.issuer.clone(),
@@ -631,7 +740,7 @@ impl McpOAuthBroker {
             svc.mark_oauth_account_authenticated(
                 &p.server,
                 p.account_id.as_deref(),
-                p.account_label.as_deref(),
+                account_label.as_deref(),
             )
             .map_err(|_| McpOAuthErrorCode::Store)?;
             if let Err(err) = self
@@ -840,6 +949,12 @@ impl McpOAuthBroker {
         if self.store.save(rec).is_err() {
             tracing::warn!(server = %rec.server, "could not record that MCP OAuth needs sign-in");
         }
+        if let Some(svc) = self.connectors_service()
+            && let Err(error) =
+                svc.mark_oauth_session_expired(&rec.server, rec.account_id.as_deref())
+        {
+            tracing::warn!(server = %rec.server, %error, "could not record that a connector needs sign-in");
+        }
         self.note_change();
         tracing::info!(server = %rec.server, "MCP OAuth session needs sign-in again");
     }
@@ -984,6 +1099,13 @@ impl McpOAuthBroker {
             self.register_live_secret(&format!("vault:{slot_key}"), text);
         }
         Ok(())
+    }
+
+    /// Whether a connector vault slot holds a readable secret. The value never leaves the store.
+    pub fn has_sealed_connector_secret(&self, slot_key: &str) -> bool {
+        self.store
+            .load_sealed_connector_secret(slot_key)
+            .is_ok_and(|secret| secret.is_some_and(|value| !value.is_empty()))
     }
 
     /// Maximum retention for an undeliverable pending RFC 7009 revocation (7 days).
@@ -1176,13 +1298,61 @@ fn policy_of(rec: &McpOAuthRecord) -> EndpointPolicy {
 
 #[cfg(test)]
 mod tests {
-    use super::pkce_challenge;
+    use super::*;
 
     #[test]
     fn pkce_s256_matches_rfc_7636_appendix_b() {
         assert_eq!(
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    fn id_token_with(claims: Value) -> String {
+        use base64::Engine as _;
+        let part = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        format!("e30.{part}.sig")
+    }
+
+    #[test]
+    fn the_account_name_comes_only_from_what_the_server_said() {
+        let named = |body: Value| account_identity(&body);
+        assert_eq!(
+            named(
+                json!({"id_token": id_token_with(json!({"email": "a@example.com", "name": "A"}))})
+            )
+            .as_deref(),
+            Some("a@example.com")
+        );
+        assert_eq!(
+            named(json!({"workspace_name": " Acme "})).as_deref(),
+            Some("Acme")
+        );
+        assert_eq!(
+            named(json!({"access_token": "at-secret", "refresh_token": "rt-secret"})),
+            None
+        );
+        for unusable in [
+            json!({"id_token": "not-a-token"}),
+            json!({"email": ""}),
+            json!({"email": 7}),
+            json!({"email": "a\nb"}),
+            json!({"workspace_name": "x".repeat(ACCOUNT_IDENTITY_MAX_CHARS + 1)}),
+        ] {
+            assert_eq!(named(unusable), None);
+        }
+    }
+
+    #[test]
+    fn only_google_is_asked_who_signed_in() {
+        let base = vec!["scope.read".to_owned()];
+        assert_eq!(
+            McpOAuthBroker::with_identity_scopes(discovery::GOOGLE_ISSUER, base.clone()),
+            ["scope.read", "openid", "email"]
+        );
+        assert_eq!(
+            McpOAuthBroker::with_identity_scopes("https://auth.example.com", base.clone()),
+            base
         );
     }
 }

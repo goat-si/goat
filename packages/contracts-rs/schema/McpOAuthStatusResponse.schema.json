@@ -55,7 +55,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Why the stored session stopped working, or how the last sign-in ended when it did not\nfinish (`access_denied` when the person declined it). A new sign-in clears it."
         },
         "expiresAtMs": {
           "description": "When the current access token expires (Unix ms), if the server said.",

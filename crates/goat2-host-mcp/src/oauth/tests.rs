@@ -26,6 +26,7 @@ use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
 mod challenge;
+mod connection_states;
 mod issuer;
 mod lifecycle;
 mod records;
@@ -59,6 +60,8 @@ struct Fake {
     valid_refresh: Mutex<String>,
     issued: AtomicUsize,
     upstream_auth_seen: Mutex<Vec<String>>,
+    /// The workspace the token answer names, when set.
+    workspace: Mutex<Option<String>>,
     /// Leaves the refresh token out of every token response.
     omit_refresh: AtomicBool,
     /// Holds the next authorization-code exchange until the sender fires.
@@ -281,6 +284,9 @@ fn issue(s: &S) -> Response {
         "expires_in": *s.expires_in.lock().unwrap(),
         "scope": "mcp:read",
     });
+    if let Some(name) = s.workspace.lock().unwrap().clone() {
+        body["workspace_name"] = json!(name);
+    }
     if s.omit_refresh.load(Ordering::SeqCst) {
         body.as_object_mut().unwrap().remove("refresh_token");
     }

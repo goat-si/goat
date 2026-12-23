@@ -781,6 +781,10 @@ export const board_ws_action__join_thread = {
   "threadId": "thr_worker_1"
 } satisfies BoardWsAction;
 
+export const board_ws_action__list_bot_rooms = {
+  "action": "list_bot_rooms"
+} satisfies BoardWsAction;
+
 export const board_ws_action__list_for_thread = {
   "action": "list_for_thread",
   "threadId": "thr_worker_1"
@@ -810,6 +814,23 @@ export const board_ws_action_result__join_thread = {
       "threadKey": "thr_worker_1",
       "trustPartition": "personal"
     }
+  }
+} satisfies BoardWsActionResult;
+
+export const board_ws_action_result__list_bot_rooms = {
+  "action": "list_bot_rooms",
+  "result": {
+    "rooms": [
+      {
+        "boardId": "brd_thr_main",
+        "botIds": [
+          "main",
+          "reviewer"
+        ],
+        "lastEventAt": "2026-12-23T10:00:00.000Z",
+        "ownerThreadId": "thr_main"
+      }
+    ]
   }
 } satisfies BoardWsActionResult;
 

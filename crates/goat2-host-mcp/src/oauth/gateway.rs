@@ -256,41 +256,12 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{server}'."))?;
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": "goat-host-verify-tools",
-            "method": "tools/list",
-            "params": {}
-        });
-        let resp = client
-            .post(checked.url.clone())
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| {
-                format!("Could not reach upstream MCP server '{server}' for tools/list.")
-            })?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "Upstream tools/list returned HTTP {}.",
-                resp.status().as_u16()
-            ));
-        }
-        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
-        let val: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "Upstream tools/list returned non-JSON body.".to_owned())?;
-        if val.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-            || val.get("id").and_then(Value::as_str) != Some("goat-host-verify-tools")
-        {
-            return Err("Upstream tools/list response failed JSON-RPC 2.0 id check.".to_owned());
-        }
-        if val.get("error").is_some() || val.pointer("/result/isError") == Some(&Value::Bool(true))
-        {
-            return Err("Upstream tools/list returned a JSON-RPC error.".to_owned());
-        }
+        let val = tokio::time::timeout(
+            super::tools_list::DEADLINE,
+            super::tools_list::fetch(&client, checked.url.clone(), &token),
+        )
+        .await
+        .map_err(|_| format!("'{server}' did not list its tools in time."))??;
         let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };
