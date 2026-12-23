@@ -342,8 +342,9 @@ internal class ThreadOperationsController(
     }
 
     /**
-     * Stops every running child, then the thread, whose own stop covers its processes. An idle thread's stop does not
+     * Stops the thread, whose own stop covers its processes, and every running child. An idle thread's stop does not
      * reach its children (RN backgroundStopThreadIds, web threadComposerBanners.ts). A turn that began meanwhile is left alone, and so are the thread's commands without [endsCommands].
+     * The thread goes first: a child that ends wakes it, and a stop after that would end the new turn.
      */
     fun stopBackgroundWork(tasks: List<ThreadBackgroundTask>, endsCommands: Boolean = true) {
         if (tasks.isEmpty() || _pending.value.stoppingTaskIds.isNotEmpty() || STOP_BACKGROUND in _pending.value.inFlight) return
@@ -355,8 +356,8 @@ internal class ThreadOperationsController(
             _pending.update { it.copy(stoppingTaskIds = emptySet()) }
         }
         launchAction(STOP_BACKGROUND, onRefused = { _pending.update { it.copy(stoppingTaskIds = emptySet()) } }) {
-            val targets = tasks.mapNotNull { task -> task.childThreadKey?.let { it to (task.label ?: it) } }.distinct() +
-                listOfNotNull((threadKey to ThreadOperationalCopy.thisThread()).takeIf { endsCommands && !isOwnTurnRunning() })
+            val targets = listOfNotNull((threadKey to ThreadOperationalCopy.thisThread()).takeIf { endsCommands && !isOwnTurnRunning() }) +
+                tasks.mapNotNull { task -> task.childThreadKey?.let { it to (task.label ?: it) } }.distinct()
             val refused = targets.mapNotNull { (key, name) ->
                 actionResultError(coreClient.stopThreadRun(key))?.let { reason -> "$name ($reason)" }
             }

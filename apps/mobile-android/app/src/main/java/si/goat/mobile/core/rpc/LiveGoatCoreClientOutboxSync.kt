@@ -58,6 +58,7 @@ internal class LiveGoatCoreClientOutboxSync(
     internal val older = LiveThreadOlderPages(this, frames, threadFlows, oldestLoadedSeqByThread, ::defaultThreadSnapshot, ::transportAndMachineOf, clockMs)
 
     internal val notices = LiveGoatCoreClientOutboxNotices()
+    internal val uploads = OutboxUploads(bridge, clockMs)
     private val answerRetry = SavedAnswerRetry()
     /** Requests that were sent and not confirmed. A Resend clears their error, so the outbox alone does not tell. */
     internal val triedRequestIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -492,14 +493,8 @@ internal class LiveGoatCoreClientOutboxSync(
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = older.load(resolveScopedThreadId(threadId), DEFAULT_PAGE_LIMIT)
 
-    /**
-     * Messages whose files go up right now, with the connection that carries them. Their claim can run out meanwhile, and nobody else
-     * on that connection may send them then. A new connection takes them over.
-     */
-    private val uploading = ConcurrentHashMap<String, String>()
-
     /** A file is in memory while it goes up, so only a few do at once. */
-    private val uploads = Semaphore(MAX_UPLOADS)
+    private val uploadPermits = Semaphore(MAX_UPLOADS)
 
     /**
      * Sends what is ready and answers as soon as the target has its result. Files go up outside of the lock, and nobody waits for the
@@ -511,35 +506,33 @@ internal class LiveGoatCoreClientOutboxSync(
         targetEntryId: String?,
     ): CoreActionResult {
         fun isTarget(entry: NativeOutboxEntryRecord) = entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId
-        val withFiles = ArrayList<NativeOutboxEntryRecord>()
+        val withFiles = ArrayList<OutboxUploads.Running>()
         val settled = try {
             dispatchRound(attached, targetClientRequestId, targetEntryId, withFiles)
         } catch (failure: Throwable) {
-            release(attached, withFiles)
+            withFiles.forEach(uploads::end)
             throw failure
         }
         // The client's scope: an upload goes on when whoever asked for this round leaves.
-        val uploads = withFiles.map { entry -> entry to scope.async { sendWithFiles(attached, entry) } }
-        return settled ?: uploads.firstOrNull { (entry, _) -> isTarget(entry) }?.second?.await()
+        val sending = withFiles.map { upload -> upload.entry to scope.async { sendWithFiles(attached, upload) } }
+        return settled ?: sending.firstOrNull { (entry, _) -> isTarget(entry) }?.second?.await()
             ?: if (targetEntryId == null) CoreActionResult.Accepted else CoreActionResult.QueuedOffline(targetEntryId, OutboxCopy.messageSaved())
     }
 
-    private fun release(attached: LiveGoatCoreClientRuntime.AttachedSocket, entries: List<NativeOutboxEntryRecord>) =
-        entries.forEach { uploading.remove(it.entryId, attached.socketId) }
-
-    /** Uploads the files of [entry], sends it, and then what waited behind it. Null when it is gone, or another connection has it. */
-    private suspend fun sendWithFiles(attached: LiveGoatCoreClientRuntime.AttachedSocket, entry: NativeOutboxEntryRecord): CoreActionResult? {
+    /** Uploads the files of a message, sends it, and then what waited behind it. Null when it is gone, or another connection has it. */
+    private suspend fun sendWithFiles(attached: LiveGoatCoreClientRuntime.AttachedSocket, upload: OutboxUploads.Running): CoreActionResult? {
         val sent = try {
-            val prepared = uploads.withPermit { uploadFiles(attached, entry) }
+            val prepared = uploadPermits.withPermit { uploadFiles(attached, upload.entry) }
             frames.threadModels.delivery(attached.environmentId).withLock {
                 // A claim that ran out too often lets the person remove the message during a very long upload.
-                val isOurs = uploading[entry.entryId] == attached.socketId &&
-                    bridge.listOutboxEntries(attached.environmentId).any { it.entryId == entry.entryId }
+                val isOurs = uploads.isCurrent(upload) &&
+                    bridge.listOutboxEntries(attached.environmentId).any { it.entryId == upload.entry.entryId }
                 if (!isOurs) return@withLock null
-                deliver(attached, entry, monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch), isFirst = false, prepared, HashMap())
+                // Over before the next round begins, which may have to upload it again.
+                deliver(attached, upload.entry, upload.generation, isFirst = false, prepared, HashMap()).also { uploads.end(upload) }
             }
         } finally {
-            release(attached, listOf(entry))
+            uploads.end(upload)
         }
         refreshOutboxSnapshots()
         if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) {
@@ -556,7 +549,7 @@ internal class LiveGoatCoreClientOutboxSync(
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
         targetClientRequestId: String?,
         targetEntryId: String?,
-        withFiles: MutableList<NativeOutboxEntryRecord>,
+        withFiles: MutableList<OutboxUploads.Running>,
     ): CoreActionResult? = frames.threadModels.delivery(attached.environmentId).withLock {
         val gen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
         val refusalReasons = HashMap<String, String>()
@@ -569,10 +562,8 @@ internal class LiveGoatCoreClientOutboxSync(
             var hasAnswered = false
             val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
             for (entry in ready) {
-                if (uploading[entry.entryId] == attached.socketId) continue
                 if (OutboxAttachmentUploadHelper.hasPendingFiles(entry.payloadJson)) {
-                    uploading[entry.entryId] = attached.socketId
-                    withFiles += entry
+                    uploads.begin(entry, attached.environmentId, attached.socketId, gen)?.let(withFiles::add)
                     continue
                 }
                 val outcome = deliver(attached, entry, gen, isFirst = entry === ready.first(), prepared = null, refusalReasons)
@@ -580,7 +571,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 if (entry.clientRequestId == targetClientRequestId || entry.entryId == targetEntryId) targetOutcome = outcome
             }
             val hasRetired = retireFailedApprovals(attached.environmentId, refusalReasons)
-        } while (hasRetired || hasAnswered)
+            // Taking what is ready is also what ends the claims of an earlier connection, and those that took too long.
+            val hasUnsent = uploads.requeueUnsent(attached.environmentId)
+        } while (hasRetired || hasAnswered || hasUnsent)
         answerRetry.arm(attached.environmentId, isWaiting = notices.keepExhaustedAnswers(bridge, attached.environmentId, clockMs())) {
             if (isAttachedSocketCurrent(attached.environmentId, attached.socketId)) dispatchReadyOutbox(attached, null, null)
         }
@@ -637,6 +630,7 @@ internal class LiveGoatCoreClientOutboxSync(
             frames.threadModels.applyConfirmedOutboxSwitch(HostScopedThreadId.format(logicalEnvironment(entry, params), entry.threadId), config)
         }
         val wasSent = sync !is CoreValueResult.Failure
+        if (wasSent) uploads.leaves(entry.entryId)
         val result = if (sync is CoreValueResult.Failure) sync
         else performCanonicalRpc(attached.environmentId, method, (prepared as? CoreValueResult.Success)?.value ?: params, entry.clientRequestId)
         return when (result) {
@@ -665,7 +659,8 @@ internal class LiveGoatCoreClientOutboxSync(
         notices.retireFailedApprovals(bridge, environmentId, frames.localNodeIdToEnvironmentIdSnapshot(), reasons, clockMs())
 
     fun refreshOutboxSnapshots() {
-        val entries = bridge.listOutboxEntries(null)
+        val listed = bridge.listOutboxEntries(null)
+        val entries = if (uploads.requeueUnsent(listed)) bridge.listOutboxEntries(null) else listed
         notices.settle(entries)
         val activeEnv = activeEnvironmentIdProvider().orEmpty()
         val nodeIds = frames.localNodeIdToEnvironmentIdSnapshot()

@@ -1,10 +1,6 @@
 package si.goat.mobile
 
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1438,8 +1434,10 @@ class AndroidTF5AWireAndCoreTest {
         assertEquals("Studio Frame0", snap.threads.single().environmentName)
     }
 
-    /** The file is read on a real thread, and the wait for the answer runs on the test's clock. */
-    private suspend fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) = withContext(Dispatchers.Default) {
-        withTimeout(5_000) { while (bridge.sentRpcs.toList().none { it.method == "send_input" }) delay(5) }
+    /** The file is read on a real thread. Waiting here keeps the test's clock still, so no request times out meanwhile. */
+    private fun TestScope.awaitSentInput(bridge: FakeNativeClientBridge) {
+        val end = System.nanoTime() + 20_000_000_000L
+        while (bridge.outbox.isNotEmpty() && System.nanoTime() < end) { Thread.sleep(5); runCurrent() }
+        assertTrue("The message was sent", bridge.sentRpcs.toList().any { it.method == "send_input" })
     }
 }

@@ -114,11 +114,13 @@ class Beta26ThreadStatusLineTest : Beta23BranchingHarness() {
         val stopped = CopyOnWriteArrayList<String>()
         val rpcs = CopyOnWriteArrayList<Pair<String, JSONObject>>()
         var refuse: String? = null
-        private val thread = MutableStateFlow(load(branchedLines(), streaming = isStreaming))
+        var onStop: (String) -> Unit = {}
+        val thread = MutableStateFlow(load(branchedLines(), streaming = isStreaming))
         override fun threadKey(environmentId: String, threadId: String) = HostScopedThreadId.format(environmentId, threadId)
         override fun observeThread(threadId: String) = thread
         override suspend fun stopThreadRun(threadId: String): CoreActionResult {
             stopped += threadId
+            onStop(threadId)
             return if (threadId == refuse) CoreActionResult.Rejected("Busy") else CoreActionResult.Accepted
         }
         override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?): CoreValueResult<String> {
@@ -157,6 +159,18 @@ class Beta26ThreadStatusLineTest : Beta23BranchingHarness() {
         operations.stopBackgroundWork(listOf(command))
         runCurrent()
         assertEquals(listOf(key), client.stopped.toList())
+    }
+
+    @Test
+    fun p41_aTurnThatAStoppedChildWakesGoesOn() = operations(isStreaming = false) { client, operations, _ ->
+        val turnWhenStopped = mutableMapOf<String, Boolean>()
+        client.onStop = { stopped ->
+            turnWhenStopped[stopped] = client.thread.value.isStreaming
+            if (stopped == childKey("a")) client.thread.value = client.thread.value.copy(isStreaming = true)
+        }
+        operations.stopBackgroundWork(listOf(ThreadBackgroundTask("t1", "Tests", isSubagent = true, childThreadKey = childKey("a")), command))
+        runCurrent()
+        assertEquals("The thread is asked while it is idle", mapOf(key to false, childKey("a") to false), turnWhenStopped)
     }
 
     @Test
