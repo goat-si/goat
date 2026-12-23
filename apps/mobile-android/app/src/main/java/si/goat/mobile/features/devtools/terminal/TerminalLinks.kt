@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +23,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.terminal.TerminalTap
+import java.net.InetAddress
 
 data class TerminalLink(val start: Int, val end: Int, val url: String)
 
@@ -94,15 +96,16 @@ internal fun isTerminalLinkRefused(url: String): Boolean {
     return route?.name in NEVER_FROM_A_TERMINAL
 }
 
-private val WEB_AUTHORITY = Regex("""^https?://([^/?#\\]*)""", RegexOption.IGNORE_CASE)
+/** Browsers also read a link with too few or too many slashes. */
+private val WEB_AUTHORITY = Regex("""^https?:[/\\]*([^/?#\\]*)""", RegexOption.IGNORE_CASE)
 
 /** The host and port in [url] when they name the computer itself, in any spelling a browser accepts. */
 internal fun loopbackAuthority(url: String): String? {
-    val authority = WEB_AUTHORITY.find(url.trim())?.groupValues?.get(1)?.substringAfterLast('@') ?: return null
+    val authority = WEB_AUTHORITY.find(url.trim())?.groupValues?.get(1)?.let(Uri::decode)?.substringAfterLast('@') ?: return null
     if (authority.startsWith("[")) {
-        val address = authority.substring(1).substringBefore(']').lowercase()
-        val mapped = address.removePrefix("::ffff:").takeIf { it != address }
-        return authority.takeIf { address.trimStart('0', ':') in setOf("", "1") || (mapped != null && isLoopbackV4(mapped)) }
+        // In brackets it can only be an address, so nothing is looked up.
+        val address = runCatching { InetAddress.getByName(authority.substringBefore(']') + "]") }.getOrNull()
+        return authority.takeIf { address != null && (address.isLoopbackAddress || address.isAnyLocalAddress) }
     }
     val host = authority.substringBefore(':').trimEnd('.').lowercase()
     return authority.takeIf { host == "localhost" || host.endsWith(".localhost") || isLoopbackV4(host) }

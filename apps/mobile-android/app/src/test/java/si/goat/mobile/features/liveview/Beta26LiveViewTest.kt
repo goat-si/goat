@@ -193,6 +193,8 @@ class Beta26LiveViewTest {
         try {
             advanceTimeBy(1_000L)
             assertNotNull("the screen says so, with Retry", vm.uiState.value.loadError)
+            // The first quiet try fails as well.
+            advanceTimeBy(7_000L)
             computers.open["a"] = mutableListOf("Pixel")
             advanceTimeBy(10_000L)
             runCurrent()

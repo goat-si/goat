@@ -624,9 +624,9 @@ class AndroidTF5EWireAndWave11FTest {
         val source = checkNotNull(services.remoteBrowserSource)
         val threads = services.thread as LiveWave11FThreadServices
         val vm = RemoteBrowserViewModel(source.client, RemoteBrowserControlState("hub-1::t", RemoteBrowserSurface.BROWSER, "b"))
-        fun tab(id: String, sub: String, closed: Boolean = false) = threads.onBrowserTabOwnerFrame(
+        fun tab(id: String, sub: String, closed: Boolean = false, owner: String = "agent") = threads.onBrowserTabOwnerFrame(
             "hub-1",
-            JSONObject().put("type", "browser_tab_owner").put("subId", sub).put("threadId", "t").put("tabId", id).put("owner", "agent").put("closed", closed),
+            JSONObject().put("type", "browser_tab_owner").put("subId", sub).put("threadId", "t").put("tabId", id).put("owner", owner).put("closed", closed),
         )
         fun listed(sub: String) = threads.onBrowserTabOwnerFrame("hub-1", JSONObject().put("type", "browser_tab_owners_caught_up").put("subId", sub).put("threadId", "t"))
         fun step(status: ToolCallStatus) = client.setThreadDetail(
@@ -667,6 +667,12 @@ class AndroidTF5EWireAndWave11FTest {
             back.onFrame(RemoteBrowserFrame.Unavailable("windowGone"))
             assertEquals("a", back.uiState.value.selectedTabId)
             assertEquals(listOf("a"), back.uiState.value.tabs.map { it.tabId })
+
+            // The desktop app went away and nobody knows whether the page on screen is still open.
+            tab("a", "s1", owner = "unknown"); tab("c", "s1")
+            assertEquals("a", back.uiState.value.selectedTabId)
+            back.onFrame(RemoteBrowserFrame.Unavailable("windowGone"))
+            assertEquals("c", back.uiState.value.selectedTabId)
         } finally {
             again.close()
         }
