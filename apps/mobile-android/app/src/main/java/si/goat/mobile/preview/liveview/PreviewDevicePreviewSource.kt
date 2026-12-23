@@ -80,6 +80,11 @@ internal class PreviewDevicePreviewSource : DevicePreviewSource {
             }
         }
 
+        override suspend fun removeFromThread(key: DevicePreviewKey, threadId: String): Boolean {
+            shutdown(key)
+            return true
+        }
+
         override suspend fun retryHost(hostId: String) {
             _hostState.update { state ->
                 val updatedHosts = if (state.hosts.any { it.id == hostId }) {

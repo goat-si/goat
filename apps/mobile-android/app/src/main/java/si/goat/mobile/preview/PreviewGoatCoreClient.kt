@@ -308,6 +308,7 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
 
     override suspend fun loadThreadsTerminals() = previewThreadsTerminals(devSurfaceStore, _workspace.value)
+    override suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) = devSurfaceStore.closeListedTerminal(terminalId)
 
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =

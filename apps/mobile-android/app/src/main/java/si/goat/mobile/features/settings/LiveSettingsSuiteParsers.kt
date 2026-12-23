@@ -13,6 +13,7 @@ import si.goat.mobile.features.settings.bot.connectorAccessOf
 import si.goat.mobile.features.settings.bot.connectorStatusOf
 import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
 import si.goat.mobile.features.settings.pages.SettingsVoiceModel
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskReadOnlyTrigger
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRunStatus
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
@@ -56,8 +57,15 @@ internal fun JSONObject.optNullableString(key: String): String? =
     if (isNull(key)) null else optString(key).trim().ifBlank { null }
 
 internal object LiveSettingsSuiteParsers {
-    fun isAppEventSchedule(obj: JSONObject): Boolean =
-        obj.optJSONObject("schedule")?.optString("type")?.equals("app_event", ignoreCase = true) == true
+    /** Null for the triggers this app can show in full. */
+    fun readOnlyTrigger(task: JSONObject): ScheduledTaskReadOnlyTrigger? {
+        val schedule = task.optJSONObject("schedule")
+        return when (schedule?.optString("type")?.lowercase(Locale.US)) {
+            "interval", "fixed_time", "webhook" -> null
+            "app_event" -> ScheduledTaskReadOnlyTrigger.AppEvent(schedule.optString("provider"))
+            else -> ScheduledTaskReadOnlyTrigger.Unknown
+        }
+    }
 
     fun isAbsoluteWorkspacePath(path: String): Boolean =
         path.startsWith("/") || (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
@@ -126,7 +134,8 @@ internal object LiveSettingsSuiteParsers {
     }
 
     fun parseSchedule(obj: JSONObject?, fallback: ScheduledTaskSchedule?): ScheduledTaskSchedule {
-        if (obj == null) return fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+        // Never a time for something that has none: such a task is read-only (see [readOnlyTrigger]).
+        if (obj == null) return fallback ?: ScheduledTaskSchedule.Webhook()
         return when (obj.optString("type").lowercase(Locale.US)) {
             "interval" -> ScheduledTaskSchedule.Interval(obj.optLong("everyMs", 3_600_000L).coerceAtLeast(60_000L))
             "fixed_time" -> {
@@ -160,7 +169,7 @@ internal object LiveSettingsSuiteParsers {
                     filters = filters,
                 )
             }
-            else -> fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+            else -> fallback ?: ScheduledTaskSchedule.Webhook()
         }
     }
 
@@ -186,6 +195,8 @@ internal object LiveSettingsSuiteParsers {
         lastRunError = obj.optNullableString("lastRunError") ?: obj.optJSONObject("lastRun")?.optNullableString("error"),
         nextRunAt = obj.optNullableString("nextRunAt"),
         lastRunThreadId = obj.optJSONObject("lastRun")?.optNullableString("threadId"),
+        // An answer to a save can leave the schedule out. The one that was sent is known.
+        readOnlyTrigger = readOnlyTrigger(obj).takeIf { fallback == null || obj.has("schedule") },
     )
 
     /** Where the runs go, or null when the answer does not say. A GOAT 2 host sends the bound thread and freshSession. */

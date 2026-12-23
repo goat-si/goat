@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -44,9 +45,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.max
 import kotlin.math.roundToInt
 import si.goat.mobile.R
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+
+internal const val REMOTE_BROWSER_DOCK_TAG = "remote-browser-dock"
 
 @Composable
 fun RemoteBrowserScreen(
@@ -66,6 +70,12 @@ fun RemoteBrowserScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer); viewModel.cancelAndReleaseControl() }
     }
     BackHandler(enabled = onBack != null) { onBack?.invoke() }
+    LaunchedEffect(state.leaveRequested) {
+        if (state.leaveRequested) {
+            viewModel.consumeLeave()
+            onBack?.invoke()
+        }
+    }
     LaunchedEffect(state.canInteract) { if (!state.canInteract) focusManager.clearFocus() }
     LaunchedEffect(state.selectedTabId) { focusManager.clearFocus() }
 
@@ -351,7 +361,11 @@ private fun RemoteBrowserPictureCard(
 @Composable
 private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
     val colors = GoatTheme.colors
-    val message = state.unavailableMessage
+    val isDesktop = state.control.surface == RemoteBrowserSurface.DESKTOP
+    val message = when (state.unavailableReason) {
+        "windowGone" -> Wave11FText.Res(if (isDesktop) R.string.b26_live_no_window else R.string.b26_live_no_tabs)
+        else -> state.unavailableMessage
+    }
     if (message == null) {
         val loadingLabel = stringResource(R.string.w11f_remote_loading)
         CircularProgressIndicator(
@@ -368,25 +382,23 @@ private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
         Icon(
             imageVector = unavailableIcon(state.unavailableReason),
             contentDescription = null,
-            tint = unavailableIconTint(state.unavailableReason, colors),
+            tint = colors.foregroundMuted,
             modifier = Modifier.size(26.dp),
         )
         Text(message.resolve(), fontSize = 15.sp, lineHeight = 20.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center)
-        if (state.desktopStopped) {
+        if (isDesktop && state.unavailableReason == "windowGone") {
+            Text(
+                text = stringResource(R.string.b26_live_no_window_detail),
+                fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center,
+            )
+        }
+        if (isDesktop && state.unavailableReason == "stopped") {
             Text(
                 text = REMOTE_BROWSER_RESUME_ON_DESKTOP.resolve(),
                 fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center,
             )
         }
     }
-}
-
-private fun unavailableIconTint(
-    reason: String?,
-    colors: si.goat.mobile.designsystem.theme.GoatColorTokens,
-): androidx.compose.ui.graphics.Color = when (reason) {
-    "windowGone", "windowUnknown" -> colors.focus
-    else -> colors.foregroundMuted
 }
 
 private fun unavailableIcon(reason: String?): ImageVector = when (reason) {
@@ -396,6 +408,7 @@ private fun unavailableIcon(reason: String?): ImageVector = when (reason) {
     -> Icons.Rounded.Lock
     "paused", "person_in_control" -> Icons.Rounded.AccountCircle
     "stopped", "host_unsupported", "unsupported", "remote_unsupported" -> Icons.Rounded.Block
+    REMOTE_BROWSER_FINISHED_REASON -> Icons.Rounded.Check
     "windowGone", "windowUnknown" -> Icons.Rounded.Language
     "disconnected" -> Icons.Rounded.WifiOff
     else -> Icons.Rounded.WarningAmber
@@ -408,10 +421,20 @@ private fun RemoteBrowserControlDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val problem = state.errorMessage?.takeUnless { state.showsOpenPageForm || state.askingForNewTab }
+    val notices = buildList {
+        state.statusNotice?.let(::add)
+        if (state.showStop) add(remoteBrowserStopDisclosure(state.remoteMachineName))
+        if (state.browserStopped) add(REMOTE_BROWSER_STOPPED_STATUS)
+    }
+    // Without a page or window nothing here could act on one. A lease the phone still holds can always be given back.
+    val showsControls = !state.hasNothingToControl || state.hasControlLease
+    if (!showsControls && !state.showsAddressBar && problem == null && notices.isEmpty()) return
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.card),
+            .background(colors.card)
+            .testTag(REMOTE_BROWSER_DOCK_TAG),
     ) {
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
         Column(
@@ -421,14 +444,9 @@ private fun RemoteBrowserControlDock(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.showsAddressBar) AddressBar(state, viewModel)
-            state.errorMessage?.takeUnless { state.showsOpenPageForm || state.askingForNewTab }?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
-            val notices = buildList {
-                state.statusNotice?.let(::add)
-                if (state.showStop) add(remoteBrowserStopDisclosure(state.remoteMachineName))
-                if (state.browserStopped) add(REMOTE_BROWSER_STOPPED_STATUS)
-            }
+            problem?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
             notices.forEach { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.foregroundMuted) }
-            ControlRow(state, viewModel)
+            if (showsControls) ControlRow(state, viewModel)
             if (state.canInteract) {
                 TextEntry(state, viewModel)
                 RemoteBrowserKeyRow(onKey = viewModel::pressKey)

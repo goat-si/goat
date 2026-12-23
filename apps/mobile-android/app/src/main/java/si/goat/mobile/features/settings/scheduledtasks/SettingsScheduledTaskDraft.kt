@@ -181,6 +181,8 @@ data class ScheduledTaskDraft(
     val notificationPolicy: String = "all_runs",
     val startFromOrigin: Boolean = true,
     val runtimeMode: ScheduledTaskRuntimeMode = ScheduledTaskRuntimeMode.FULL_ACCESS,
+    /** The chat of the bot a new task goes to. A saved task keeps its thread; only the computer can change it. */
+    val botThreadId: String? = null,
 )
 
 sealed interface ScheduledTaskContextFields {
@@ -233,6 +235,7 @@ private fun draftSignature(draft: ScheduledTaskDraft): List<Any?> = listOf(
     draft.notificationPolicy,
     draft.startFromOrigin,
     draft.runtimeMode,
+    draft.botThreadId,
 )
 
 /** Matches RN features/settings/scheduledTaskDraft.ts:244-249. */
@@ -325,7 +328,7 @@ fun scheduledTaskContextFields(
 
 /** Matches RN features/settings/scheduledTaskDraft.ts:349-383. */
 fun keepsThread(draft: ScheduledTaskDraft, threadModes: Boolean = true): Boolean =
-    draft.task?.threadId != null &&
+    if (draft.task == null) draft.botThreadId != null && draft.threadMode != ScheduledTaskThreadMode.NEW_THREAD else draft.task.threadId != null &&
         draft.threadMode != ScheduledTaskThreadMode.NEW_THREAD &&
         (!threadModes || draft.projectId == draft.task.projectId)
 
@@ -342,6 +345,13 @@ fun withThreadMode(draft: ScheduledTaskDraft, threadMode: ScheduledTaskThreadMod
     } else {
         settleNotice(draft.copy(threadMode = threadMode))
     }
+
+/** Gives a new task to the bot whose chat is [threadId], or takes it back with null. A bot's runs continue in its chat. */
+fun withBot(draft: ScheduledTaskDraft, threadId: String?): ScheduledTaskDraft = when {
+    draft.task != null || threadId == draft.botThreadId -> draft
+    threadId == null -> withThreadMode(draft.copy(botThreadId = null), ScheduledTaskThreadMode.NEW_THREAD)
+    else -> withThreadMode(draft.copy(botThreadId = threadId), ScheduledTaskThreadMode.CONTINUE)
+}
 
 fun withProject(
     draft: ScheduledTaskDraft,

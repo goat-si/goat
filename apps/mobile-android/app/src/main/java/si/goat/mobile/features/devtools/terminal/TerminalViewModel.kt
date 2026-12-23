@@ -89,10 +89,7 @@ class TerminalViewModel(
     internal fun address(sessionId: String): String =
         activeClient.terminalAddress(resolvedEnvironmentId(_uiState.value.sessions.firstOrNull { it.sessionId == sessionId }), sessionId)
 
-    private fun isReattaching(sessionId: String): Boolean = _uiState.value.let { state ->
-        state.sessions.any { it.sessionId == sessionId && it.status == TerminalStatus.RECONNECTING } ||
-            (state.isReconnecting && state.activeSession?.sessionId == sessionId)
-    }
+    private fun isReattaching(sessionId: String): Boolean = _uiState.value.isReattaching(sessionId)
 
     private fun followAccess(client: GoatCoreClient) {
         accessJob?.cancel()
@@ -547,7 +544,12 @@ class TerminalViewModel(
         if (nextActive == fresh.sessionId) observeLiveSession(client, nextActive, op.clientEpoch, subscribeOnHost = true, forceResubscribe = true)
     }
 
-    fun requestKillActiveSession() = _uiState.update { it.copy(pendingKillSessionId = it.activeSession?.sessionId.takeIf { _ -> it.access.canOperate }) }
+    /** Asks first, unless the shell has ended and only its history would go. */
+    fun requestKillActiveSession() {
+        val session = _uiState.value.activeSession?.takeIf { _uiState.value.access.canOperate && it.sessionId != closingSessionId } ?: return
+        _uiState.update { it.copy(pendingKillSessionId = session.sessionId) }
+        if (session.status.hasEnded) confirmKillSession()
+    }
     fun cancelKillSession() = _uiState.update { it.copy(pendingKillSessionId = null) }
 
     fun confirmKillSession() {
@@ -557,6 +559,7 @@ class TerminalViewModel(
         val gen = ++loadGeneration
         val epoch = clientEpoch
         val client = activeClient
+        val closing = _uiState.value.sessions.firstOrNull { it.sessionId == targetId }
         closingSessionId = targetId
         _uiState.update { it.copy(pendingKillSessionId = null, bannerMessage = null, bannerIsError = false) }
         activeScope.launch {
@@ -575,9 +578,9 @@ class TerminalViewModel(
                     terminalStore.removeSession(targetId)
                     opQueue.removeAll { it.sessionId == targetId }
                     pausedFailedBySession.remove(targetId)
-                    val synced = syncStoreFromSnapshot(res.value)
+                    val synced = syncStoreFromSnapshot(res.value.remainingAfter(closing))
                     val nextActiveId = synced.activeSessionId
-                    _uiState.update { it.withClosedSession(targetId, synced) }
+                    _uiState.update { it.withClosedSession(targetId, synced).copy(exitNavigationPending = !synced.hasOpenTerminal) }
                     nextActiveId?.let { observeLiveSession(client, it, epoch, subscribeOnHost = true) }
                 }
             }

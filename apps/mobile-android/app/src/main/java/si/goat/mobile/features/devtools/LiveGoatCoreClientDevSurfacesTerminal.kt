@@ -23,6 +23,7 @@ import si.goat.mobile.features.devtools.terminal.connectTerminalFrames
 import si.goat.mobile.features.devtools.terminal.followTerminal
 import si.goat.mobile.features.devtools.terminal.wire
 import si.goat.mobile.features.threads.ThreadsTerminalSummary
+import si.goat.mobile.features.threads.list.decodeRemoteMachineThreadId
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -125,6 +126,7 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
             put("threadId", rawTid)
             machineRef?.let { put("machine", it) }
         }
+        val askedAt = terminalState.closures.now()
         return owner.mapRpc(transportEnv, METHOD_TERMINAL_LIST, params, cid = owner.freshCid()) { raw ->
             val snapshot = parseTerminalSnapshot(raw)
             val normalized = snapshot.sessions.map { session ->
@@ -132,13 +134,13 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
                     environmentId = session.environmentId.ifBlank { targetEnv.orEmpty() },
                     threadId = session.threadId.ifBlank { rawTid },
                 )
-            }
+            }.filterNot { terminalState.closures.outdates(TerminalKey(it.environmentId, it.sessionId), askedAt) }
             terminalState.seedSessions(targetEnv.orEmpty(), normalized)
             terminalState.forgetEndedSessions(targetEnv.orEmpty(), rawTid, normalized.mapTo(mutableSetOf()) { it.sessionId })
             val merged = normalized.map { terminalState.getSession(TerminalKey(it.environmentId, it.sessionId).address) ?: it }
-            terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged)
+            terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged, askedAt)
             snapshot.copy(
-                activeSessionId = snapshot.activeSessionId ?: merged.firstOrNull()?.sessionId,
+                activeSessionId = snapshot.activeSessionId?.takeIf { id -> merged.any { it.sessionId == id } } ?: merged.firstOrNull()?.sessionId,
                 sessions = merged,
             )
         }
@@ -344,13 +346,54 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
 
     suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {
         val target = resolveTarget(sessionId) ?: return unknownTerminal()
-        return owner.mapRpc(target.transportEnv, METHOD_TERMINAL_CLOSE, terminalParams(target), cid = owner.freshCid()) {
-            unsubscribeTerminalSubscription(target.key)
-            terminalState.removeSession(target.key.address)
-            terminalsStore?.recordClosed(target.environmentId, target.key.terminalId)
-            terminalState.snapshotForThread(target.environmentId, target.existing?.threadId)
+        val environmentId = target.environmentId ?: return unknownTerminal()
+        val threadId = target.rawThreadId ?: terminalsStore?.threadOf(environmentId, target.key.terminalId) ?: return unknownTerminal()
+        return closeTerminal(environmentId, threadId, target.key.terminalId)
+    }
+
+    /**
+     * Closes exactly this terminal. Every computer numbers its own terminals, so nothing is sent while its computer or its
+     * thread is unknown, and no other computer ever takes its place. A direct host does not check the thread, a relay does.
+     */
+    suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String): CoreValueResult<TerminalSnapshot> {
+        val relayed = decodeRemoteMachineThreadId(threadId)
+        val rawTid = relayed?.second ?: HostScopedThreadId.parse(threadId).threadId
+        val key = TerminalKey((relayed?.first ?: environmentId).trim(), TerminalKey.rawId(terminalId).trim())
+        if (key.environmentId.isEmpty() || key.terminalId.isEmpty() || rawTid.isBlank()) return unknownTerminal()
+        val (transportEnv, machineRef) = owner.resolveRoute(key.environmentId)
+        val reachable = !transportEnv.isNullOrBlank() && (runtime == null || runtime.attachedSockets.containsKey(transportEnv))
+        if (!reachable) return CoreValueResult.Failure(TerminalStrings.notConnected, isUnavailable = true)
+        val closures = terminalState.closures
+        if (!closures.begin(key)) return CoreValueResult.Failure(TerminalStrings.failed, errorCode = CLOSE_UNDER_WAY)
+        terminalsStore?.refreshClosures()
+        val target = JSONObject().put("threadId", rawTid).apply { machineRef?.let { put("machine", it) } }
+        var closed = false
+        try {
+            val params = JSONObject(target.toString()).put("terminalId", key.terminalId)
+            val result = owner.performRpcCall(transportEnv, METHOD_TERMINAL_CLOSE, params, owner.freshCid())
+            if (result is CoreValueResult.Failure && (result.isUnavailable || !isGone(transportEnv, target, key.terminalId))) return result
+            closures.confirm(key)
+            closed = true
+            unsubscribeTerminalSubscription(key)
+            terminalState.removeSession(key.address)
+            terminalsStore?.recordClosed(key.environmentId, key.terminalId)
+            return CoreValueResult.Success(terminalState.snapshotForThread(key.environmentId, rawTid))
+        } finally {
+            if (!closed) {
+                closures.cancel(key)
+                terminalsStore?.refreshClosures()
+            }
         }
     }
+
+    /** A relayed computer refuses to close a terminal that is already gone (remote_panel/validate.rs). Its list tells. */
+    private suspend fun isGone(transportEnv: String?, thread: JSONObject, terminalId: String): Boolean {
+        val answer = owner.performRpcCall(transportEnv, METHOD_TERMINAL_LIST, thread, owner.freshCid()) as? CoreValueResult.Success ?: return false
+        return hasTerminalList(answer.value) && parseTerminalSnapshot(answer.value).sessions.none { it.sessionId == terminalId }
+    }
+
+    private fun hasTerminalList(rawJson: String): Boolean =
+        runCatching { JSONObject(rawJson) }.getOrNull()?.let { it.optJSONArray("terminals") ?: it.optJSONArray("sessions") } != null
 
     private fun parseThreadsTerminalEntries(
         rawJson: String,
@@ -408,5 +451,6 @@ internal class LiveGoatCoreClientDevSurfacesTerminal(
         internal const val DEFAULT_TERMINAL_COLS: Int = 80
         internal const val DEFAULT_TERMINAL_ROWS: Int = 24
         private const val MAX_THREADS_TERMINAL_QUERIES: Int = 12
+        internal const val CLOSE_UNDER_WAY: String = "close_under_way"
     }
 }
