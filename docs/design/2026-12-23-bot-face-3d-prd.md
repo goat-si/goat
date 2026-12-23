@@ -2,7 +2,7 @@
 
 - Status: approved to build by the owner on 2026-12-23. Owner request: bring the 3D face prototype to web, desktop and the native apps, for GOAT and every member bot, with shared logic where possible.
 - Base: `origin/goat2` at 2bbf04d3eb.
-- Review: one independent review on 2026-12-23 (1 P0, 6 P1, 10 P2). All findings are folded into this version.
+- Review: one independent review on 2026-12-23 (1 P0, 6 P1, 10 P2), then PASS in the second round. All findings are folded into this version.
 - Coordinator: GOAT thread "GOAT 디자인 철학과 TryGOAT.ai 개선".
 - Reference build: branch `ref/bot-face-3d`, folder `reference/` (`engine.js`, `member.js`, `face.json`, `prototype.html`, captures). It shows the intended motion. It is not production code.
 
@@ -123,7 +123,7 @@ interface FaceEngine {
   dragEnd(): void;
   advance(dtMs: number): void;          // see Time below
   frame(): FaceFrame;
-  nextWakeMs(): number;                 // 0 while moving; otherwise how long the face may sleep. Any other call resets it to 0
+  nextWakeMs(): number;                 // 0 while moving; otherwise how long the face may sleep. Only setState, setSize, play, lookAt, setHover, tap and the drag calls reset it to 0
   rest(): FaceFrame;                    // the still picture of the current state
 }
 
@@ -151,7 +151,7 @@ Painting, the same on every client:
 | z marks | The z shape from the rig, stroke 1, at each mark's position and opacity | Same | Same |
 | Needs-you dot | Drawn by the client at today's place. Does not follow the transform | Same | Same |
 
-Up to 20 px stays one flat colour.
+Up to 20 px stays one flat colour. Paint the sheen and the custom-colour highlight once over the joined outline, after front and near, and never over the eyes.
 
 ### 4.3 Clients
 
@@ -166,7 +166,7 @@ Every place that draws a face:
 | Place | Behaviour |
 |---|---|
 | Web bot home header, empty chat, sidebar, rail, rows | By size, through the arbiter |
-| Web, iOS and Android new-bot and edit previews, iOS settings preview | Always moves while visible, as the picker does today |
+| Web, iOS and Android new-bot and edit previews, iOS settings preview | The large preview always moves while visible, as today. Shape-choice tiles stay still |
 | iOS `GoatBotEmptyChatView` hero, Android `GoatBotHomeSheet` | Hero |
 | iOS and Android bot list rows, chat header | By size, through the arbiter |
 | iOS `InboxFocusView`, `WorkspaceShellView`, `WorkspaceRetainedSlots` | Still, new rest art |
