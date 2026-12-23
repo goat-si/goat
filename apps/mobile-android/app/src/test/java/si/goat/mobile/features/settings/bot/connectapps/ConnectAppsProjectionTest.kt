@@ -191,7 +191,7 @@ class ConnectAppsProjectionTest {
     fun whatAnAppAsksToDoIsReadWithItsClientsAndRulings() {
         val snapshot = Wire.snapshot(Wire.connector("google-calendar", "needs_reconsent", "needs_reconsent")) {
             put("reviewTools", JSONObject().put("google-calendar", JSONArray(listOf("list_events", "create_event")))).put("ownClientIds", JSONArray().put("google-calendar"))
-            put("googleAiTransfer", JSONObject().put("policy", "something_new").put("providerId", "claude:work").put("accountId", "digest"))
+            put("googleAiTransfer", JSONObject().put("policy", "something_new").put("providerId", "claudeAgent").put("accountId", "digest"))
         }
         val app = checkNotNull(view(snapshot).app("google-calendar"))
         assertEquals(listOf("list_events", "create_event") to true, app.reviewTools to app.hasOwnClient)
@@ -200,6 +200,29 @@ class ConnectAppsProjectionTest {
         assertEquals("A ruling this version does not know gets the careful question", AiTransferBranch.PERSONAL_PLAN_CONFIRM, recipient.branch)
         assertEquals("Claude" to "Anthropic", recipient.aiName to recipient.company)
         assertFalse("The account digest goes nowhere", recipient.toString().contains("digest"))
+    }
+
+    @Test
+    fun everyAppHasAnIdOfItsOwn() {
+        val names = listOf("github", "slack", "discord", "telegram", "notion")
+        val all = view(Wire.snapshot(*names.map { id -> Wire.connector(id, "connected") { put("catalogPresetId", JSONObject.NULL) } }.toTypedArray())).apps
+        assertEquals(all.map { it.id }.distinct(), all.map { it.id })
+        assertEquals("The connector and the channel are both there", listOf(null, "github"), all.filter { it.id.endsWith("github") }.map { it.connectorId })
+    }
+
+    @Test
+    fun aGoogleAppIsKnownByItsCategoryOnBothPages() {
+        val snapshot = Wire.snapshot(Wire.connector("google-forms", "needs_auth", "needs_auth")).apply { getJSONArray("catalog").put(Wire.google("google-forms", "Google Forms")) }
+        val parsed = LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null)
+        assertTrue(parsed.connectors.single().googleWorkspace)
+        assertTrue(view(snapshot).app("google-forms")!!.sharesGoogleData)
+    }
+
+    @Test
+    fun aProviderWithoutANameHereIsNotGivenAnothers() {
+        val snapshot = Wire.snapshot { put("googleAiTransfer", JSONObject().put("policy", "personal_plan_confirm").put("providerId", "brand-new-ai").put("fingerprint", "f")) }
+        val recipient = LiveSettingsSuiteParsers.parseConnectorsSnapshot(snapshot, null).apps.recipientFor(AiRecipient(aiName = "ChatGPT", company = "OpenAI", trainingHelpUrl = "https://x"))
+        assertEquals(listOf(null, null, null), listOf(recipient.aiName, recipient.company, recipient.trainingHelpUrl))
     }
 
     @Test

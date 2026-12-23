@@ -466,7 +466,7 @@ private fun ConnectorCard(
                 if (connector.oauthSupported) {
                     val needsSignIn = !connector.signedIn || connector.status == SettingsConnectorStatus.NEEDS_SIGN_IN
                     val oauthLabel = if (needsSignIn) "Sign in" else "Re-authenticate"
-                    AutomationPillButton(label = localizedSettingsText(oauthLabel), enabled = !busy && !isPending, onClick = onOAuthLogin)
+                    if (!connector.unavailable) AutomationPillButton(label = localizedSettingsText(oauthLabel), enabled = !busy && !isPending, onClick = onOAuthLogin)
                     if (connector.signedIn) {
                         AutomationPillButton(label = localizedSettingsText("Sign out"), enabled = !busy, onClick = onSignOut)
                     }
@@ -477,7 +477,7 @@ private fun ConnectorCard(
                     onClick = onToggleEnabled,
                 )
                 // A sign-in reads a client ID and its secret and nothing else, so nothing else can be entered.
-                if (connector.oauthSupported) {
+                if (connector.oauthSupported && !connector.unavailable) {
                     AutomationPillButton(
                         label = stringResource(if (connector.googleWorkspace) R.string.connect_apps_setup_google_action else R.string.connect_apps_own_client),
                         enabled = !busy && !isPending, onClick = onOwnClient,

@@ -326,6 +326,8 @@ data class SettingsConnector(
     val accessKnown: Boolean = true,
     /** Its sign-in needs a clear yes first and, until GOAT has its own Google client, the person's own client. */
     val googleWorkspace: Boolean = false,
+    /** Nobody can sign in to it yet, so the page offers no way to. */
+    val unavailable: Boolean = false,
 )
 
 data class SettingsConnectorApproval(

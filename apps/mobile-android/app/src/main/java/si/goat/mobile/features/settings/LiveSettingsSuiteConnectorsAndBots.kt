@@ -402,6 +402,7 @@ internal suspend fun LiveSettingsSuiteService.refreshConnectorsImpl(envId: Strin
                     access = connectorAccessOf(entry.optString("access")) ?: SettingsConnectorAccess.OFF,
                     accessKnown = connectorAccessOf(entry.optString("access")) != null,
                     enabled = enabled,
+                    googleWorkspace = isGoogleWorkspaceConnector(name, url = entry.optNullableString("url")),
                 ),
             )
         }

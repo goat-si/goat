@@ -10,6 +10,8 @@ import si.goat.mobile.features.settings.bot.connectapps.AppChannel
 import si.goat.mobile.features.settings.bot.connectapps.CatalogApp
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppTopic
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsInput
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsLocal
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsProjection
 import si.goat.mobile.features.settings.bot.connectapps.HostAiTransfer
 import si.goat.mobile.features.settings.bot.connectapps.InstalledApp
 import si.goat.mobile.features.settings.bot.SettingsChannelStatus
@@ -332,6 +334,8 @@ internal object LiveSettingsSuiteParsers {
     /** [bindings] are those of the bot the page shows, or null when the computer did not send them. */
     fun parseConnectorsSnapshot(root: JSONObject, bindings: BotConnectorBindings?): ConnectorsSnapshot {
         val surfaceHashes = LinkedHashMap<String, String>()
+        // The same rules as Connect apps, so both pages say the same about an app.
+        val rules = ConnectAppsProjection.project(parseConnectApps(root, emptyList()), ConnectAppsLocal()).apps.filter { it.connectorId != null }.associateBy { it.connectorId }
         val connectors = root.optJSONArray("connectors").mapObjects { c ->
             val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
             val enabled = c.optBoolean("enabled", true)
@@ -351,7 +355,8 @@ internal object LiveSettingsSuiteParsers {
                 oauthSupported = oauthSupported,
                 signedIn = setupState == "connected",
                 accessKnown = access != null,
-                googleWorkspace = isGoogleWorkspaceConnector(c.optNullableString("catalogPresetId") ?: id, url = spec?.optNullableString("url")),
+                googleWorkspace = rules[id]?.sharesGoogleData ?: isGoogleWorkspaceConnector(id),
+                unavailable = rules[id]?.unavailable == true,
             )
         }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
