@@ -16,9 +16,6 @@ mod manager_outbox;
 mod manager_tools;
 mod manager_views;
 pub mod outbox;
-pub mod progress;
-#[cfg(test)]
-mod progress_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]

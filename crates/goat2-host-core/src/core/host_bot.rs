@@ -188,13 +188,15 @@ impl Host {
         ) {
             Ok(mgr) => {
                 mgr.set_app_event_sink(self.scheduled_tasks().clone());
-                mgr.start(Arc::new(HostUnifiedChannelSink(Arc::downgrade(
-                    &self.inner,
-                ))));
+                mgr.start(self.channel_sink());
                 self.inner.bot.lock_bot_channels().replace(Arc::new(mgr));
             }
             Err(err) => tracing::warn!(%err, "unified bot channels did not open"),
         }
+    }
+    /// This host as channel runtimes see it. It does not keep the host open.
+    pub fn channel_sink(&self) -> Arc<dyn UnifiedChannelInboundSink> {
+        Arc::new(HostUnifiedChannelSink(Arc::downgrade(&self.inner)))
     }
     pub(crate) async fn shutdown_bot_channels(&self) {
         let taken = self.inner.bot.lock_bot_channels().take();
@@ -399,6 +401,25 @@ impl UnifiedChannelInboundSink for HostUnifiedChannelSink {
         let host = self.host().ok()?;
         crate::bot::output_allowed(&host, tid).await.ok()?;
         Some(host.watch(tid).0)
+    }
+    async fn watch_thread_text(
+        &self,
+        tid: &ThreadId,
+    ) -> Option<(
+        tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+        Vec<crate::api::StreamingItem>,
+    )> {
+        let host = self.host().ok()?;
+        crate::bot::output_allowed(&host, tid).await.ok()?;
+        Some(host.watch(tid))
+    }
+    fn thread_streams(&self, tid: &ThreadId, stream: u64) -> bool {
+        self.host()
+            .is_ok_and(|h| h.live_streams(tid, &[stream]).contains(&stream))
+    }
+    fn active_run(&self, tid: &ThreadId) -> Option<String> {
+        let card = self.host().ok()?.store().card(tid)?;
+        Some(card.active_run_id?.as_str().to_owned())
     }
     fn live_output_allowed(&self, tid: &ThreadId) -> bool {
         self.host()
@@ -686,9 +707,14 @@ mod bot_channel_sink_tests {
         };
         tokio::time::timeout(within, idle).await.expect("idle");
 
+        let (_, streaming) = sink.watch_thread_text(&tid).await.expect("the live text");
+        assert!(streaming.is_empty() && !sink.thread_streams(&tid, 1));
+        assert_eq!(sink.active_run(&tid), None);
+
         let _still_draining = host.bot_admission().freeze(dir.path());
         assert!(!sink.live_output_allowed(&tid));
         assert!(sink.watch_thread_live(&tid).await.is_none());
+        assert!(sink.watch_thread_text(&tid).await.is_none());
         host.shutdown().await;
     }
 

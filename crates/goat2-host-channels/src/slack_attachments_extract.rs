@@ -288,7 +288,6 @@ pub fn classify_sidecar_event(event: &Value) -> SlackSidecarDirective {
 #[derive(Debug, Default)]
 pub struct SlackThreadScanItems {
     pub replies: Vec<(u64, ReplyLine)>,
-    pub run_started: Option<bool>,
     pub resolved: Vec<RequestId>,
     pub filed: HashMap<ItemId, TurnItem>,
 }
@@ -305,8 +304,6 @@ pub fn collect_slack_scan_items(lines: &[LogLine]) -> SlackThreadScanItems {
                     run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
                 },
             )),
-            LogEvent::RunStarted(_) => out.run_started = Some(true),
-            LogEvent::RunFinished(_) => out.run_started = Some(false),
             LogEvent::RequestResolved(r) => out.resolved.push(r.request_id.clone()),
             LogEvent::ItemCompleted(done)
                 if matches!(

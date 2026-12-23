@@ -3,7 +3,7 @@
 - **Date:** 2026-12-22
 - **Base:** `goat2` at `0d6a765007cd3ffe4bef10f4c20489e06bd1ace5`
 - **Class:** C4
-- **Status:** PR 1 (engine and Telegram, both modes) built. PR 2 to 6 planned.
+- **Status:** PR 1 (engine and Telegram, both modes) merged. PR 2 (Slack, both modes) built. PR 3 to 6 planned.
 
 ## Goal
 
@@ -247,11 +247,97 @@ One independent read-only audit, verdict "go with fixes", no P0 and two P1. Both
 
 Tests under a paused clock for each rule, a scenario table that runs once per mode against a fake Bot API and a fake bridge with equal visible results, canary strings for commands, paths, arguments and reasoning, and a boundary test for `hop.rs`. F1, F2, F3, F7 and F8 get tests that fail on the base commit's behavior.
 
+## PR 2 build plan (Slack, both modes)
+
+Class C4. Base `041eafec55`.
+
+### What moves where
+
+| Part | Before | After |
+|---|---|---|
+| Status, progress message | Personal bots only: `slack_agent/ops.rs`, `slack/progress.rs`, a refresh loop in `goat2-host-slack` | `live_progress/slack.rs` behind `LiveTransport`, both modes. The old code is deleted |
+| Answer streaming | `goat2-host-slack`, personal bots only | `live_progress/slack_stream.rs`, both modes, same durable record of what Slack confirmed |
+| Stop | Slack's own session Stop, personal bots only | Also a Stop button on the progress message, `live_progress/slack_stop.rs`, both modes |
+| How a call reaches Slack | `TransportSlot` or nothing | `live_progress/hop_slack.rs`: the Socket Mode runtime, or the Web API with the stored workspace token |
+| Web API methods for status, streams, edits | Methods of the Socket Mode runtime | Free functions in `slack_native/ops_agent.rs` that both callers use |
+
+`slack_agent/live.rs` is the public face for both runtimes: `follow`, `clicked`, `sweep`, `leave`. `goat2-host-slack` and
+`unified_runtime.rs` call the same functions with their own hop. `hop.rs` is not touched. Slack's files are submodules of
+`slack.rs`, so `mod.rs` gains one line and the Discord PR adds its own next to it.
+
+### Engine additions
+
+Trait methods with defaults, so Telegram and a later Discord target compile unchanged:
+
+```rust
+trait LiveTransport {
+    /// The platform shows a status text beside the conversation.
+    fn shows_status(&self) -> bool { false }
+    /// Some: show it. None: clear what this target showed.
+    async fn set_status(&self, text: Option<&str>) -> Outcome { Outcome::Refused }
+    /// Requests are answered with a card in the chat itself.
+    fn asks_here(&self) -> bool { false }
+}
+```
+
+`live_progress/status.rs` holds the pure rules, and `Machine` asks it first:
+
+1. The status is the first line of the text. It goes out at once, again when it changes (1.5 s apart at least), every 90 s (F5) and after the progress message is posted, because Slack drops a status when the app writes a message.
+2. While the status text shows, the progress message waits until 8 s after the person's message, or until the plan has two steps. Without a status text the message comes after 1 s, as on Telegram.
+3. The status is cleared when the run ends, is stopped, or a newer message takes over. Three attempts at most.
+4. Statuses share the per-connection breaker that typing uses, so a revoked token is not retried forever.
+
+### Slack rules
+
+- Order of the fallbacks: `assistant.threads.setStatus` with the phase text, `agents.sessions.setStatus`, then an `eyes` reaction. The last two show no text, so the message comes early.
+- A newer message in the same Slack thread owns the status there. The older turn does not clear it. An `eyes` reaction belongs to one message and is removed when its run ends.
+- The progress message is a plain-text section, so plan text cannot mention, link or format. The notification text is the phase line only.
+- Stop: the button carries a random token. A click counts only when token, connection, channel and message match a live turn, and the connection's auth guard allows the person in that channel. The run is interrupted under that person's ceiling, the same rule as Slack's own session Stop.
+- The deployed bridge drops the action id and value of a click. PR 4 (#7068) forwards them once it is deployed. This PR only changes the host, which reads `action_id`, `value` and `messageId` of an `interaction` frame when they are there, and the `agent_session_stopped` frame. With the bridge deployed today, a click names neither button nor message. It stops a run only when exactly one Stop button is in that channel, one of a run that just ended included, no button left the channel since the click, and no message of an earlier process is left there. Nothing else GOAT posts in one-click Slack can be clicked.
+- The bridge may hold an undelivered event for 24 hours and may deliver one twice. A click is dated by `actionTs` and a session Stop by `eventTs`, or by `receivedAt` where the deployed bridge sends neither. One older than two minutes, or without a date, does nothing. Its `dedupKey` is claimed before it acts. One without a token never stops a run that started after it.
+- A run that starts without a Slack message while the conversation is still watched (a follow-up, a message typed in GOAT) gets the same progress.
+- Streaming, both modes: text goes out every 400 ms at most, each part is recorded before and after it is sent, and the outbox posts only what Slack did not confirm. One-click replies keep their `reply:` keys. The read cursor and the stream record change in one transaction, and one read of the replies runs at a time, because a fully streamed answer has no outbox row that would stop a second post.
+
+### Host seam
+
+The reply items carry `is_result`, so a result that is the end of a streamed text counts as shown. `UnifiedChannelInboundSink` gains three methods with defaults: `watch_thread_text` (events with the text so far), `thread_streams` and `active_run`. `Host::channel_sink()` gives `goat2-host-slack` the sink one-click already uses.
+
+### Proof
+
+- `status.rs` rules under a paused clock.
+- One scenario table for Slack, run once per mode against a fake Slack, with equal visible calls: status, plan, Stop, stream, answer, clean-up.
+- One-click end to end through the real runtime and a local Slack Web API: status text, stream, no second post, Stop by a new and an old bridge frame, sweep after a restart.
+- The personal-bot tests in `goat2-host-bot` and `goat2-host-slack` keep passing. Only the order of the status fallbacks changes in them.
+- The boundary test covers `hop.rs` (at most 150 lines) and every `hop_*.rs` (at most 120 each).
+
+### Plan audit
+
+One independent read-only audit, verdict "go with fixes", no P0 and six P1. Five changed the plan above:
+
+| Finding | Answer |
+|---|---|
+| One-click cannot tell that a result is the end of a streamed text | The reply items carry `is_result` |
+| Two one-click scans at once can post a streamed answer again | One lock from the cursor to the outbox and back |
+| The cursor may fail to be stored after the stream record is gone | One transaction. Without a database nothing is streamed |
+| A click without an id can stop the wrong run | Only with a single live button, no leftover message, a fresh date, and a run that started before it |
+| Shutdown does not wait for the new tasks | The personal-bot runtime owns its engine, ends it first and waits for aborted tasks |
+| The bridge forwards too little | PR 4 (#7068) owns the bridge and forwards button, message and time |
+
+The audit also asked to drop the click without an id altogether. It stays, because with the bridge deployed today the button would otherwise do nothing.
+
+### Decisions
+
+- With a status text, `agents.sessions.setStatus` is not called. Slack's own Stop on a session may then not show, and the Stop button takes its place.
+- Progress and answers of one-click do not share a rate limiter. A limited answer waits as Slack asks and is sent again by the outbox.
+- Saving a personal bot's settings or reconnecting takes its progress messages away. Once the connection runs again, runs that go on show again.
+- When a newer turn in the same Slack thread ends first, the status of the older one comes back with its next change, 90 s at most.
+
 ## Active branches
 
 | Branch | Scope | Tip |
 |---|---|---|
-| `feat/unified-channel-live-progress` | This design | based on `0d6a765007c` |
+| `feat/unified-channel-live-progress` | This design and PR 1 | merged as `041eafec55` |
+| `feat/slack-live-progress` | PR 2 | based on `04f0236463` |
 
 ## Verification proofs
 
@@ -272,6 +358,27 @@ PR 1, on macOS:
 - NOT RUN: calls to the real Telegram, Slack or the deployed bridge.
 - NOT RUN: the workspace test suite and Linux builds. CI covers the changed crates.
 
+PR 2, on Linux:
+
+| Check | Result |
+|---|---|
+| `cargo test --locked -p goat2-host-channels -p goat2-host-slack -p goat2-host-bot` | 473, 46 and 501 unit tests and 4 integration tests passed, on base `04f0236463` |
+| `cargo test -p goat2-host-core --lib -- bot_channel_sink_tests` | 7 passed |
+| `slack_tests.rs` | One turn with status, plan, stream, answer and clean-up, and one Stop, each in both modes with equal visible calls |
+| `managed_slack_live_tests.rs` | One-click through the real runtime and a local Slack Web API: streamed answer never posted again, rest of a broken stream posted once, Stop by the new and the deployed bridge frame, clean-up after a restart and on disabling |
+| Without the scan lock | The streamed answer is posted again, the test fails |
+| Without the rule for buttons of ended runs | An unclear click stops another run, the test fails |
+| Clippy with `-D warnings`, all targets, for the three crates and `goat2-host-core` | clean |
+| `cargo check --workspace`, `cargo fmt --all -- --check`, `check-layers.py --manifests`, `check-discipline.ts origin/goat2 HEAD`, `check-ratchets.ts` | clean |
+
+- Independent diff review, round 1: one P1 (an unclear click on the button of a run that just ended could stop another run) and six P2. All are fixed, or listed under open gaps.
+- Round 2 on `d9b3b22059`: PASS, no P0 or P1. Of its three P2, two were fixed after it (a click that arrives when its message is already gone, a mark whose call never answers) with tests, and one is open gap 10.
+- After the last rebase one existing test failed once: `bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resent`. The outbox marks a row and then records the connection error, and the test read between the two. This PR does not change that code. The test now waits for the error. With a 300 ms gap put between the two writes the old test fails and the new one passes, and it passed 50 of 50 runs without the gap (no added CPU load).
+- Joined with PR 3 (Discord, #7074), which landed first. Both changed when a message counts as active. PR 3's rule stays: a message on its way out keeps what it was. `the_button_of_a_leaving_message_does_not_stop_the_next_run` holds it for Slack and fails without it.
+- Review round 2 did not cover the two fixes after it, the repaired test, or the join with PR 3.
+- NOT RUN: calls to the real Slack or the deployed bridge.
+- NOT RUN: macOS and Windows builds, and the workspace test suite. CI covers the changed crates.
+
 ## Open gaps
 
 1. The central Slack app's agent settings and the deployed bridge version are not verified.
@@ -281,3 +388,6 @@ PR 1, on macOS:
 5. After Stop, a message that was queued behind the run starts without a progress message or Stop button, as before this change.
 6. Input that cannot start yet (a signed-out provider, a usage limit) counts as busy, so "Working…" and Stop stay up while it waits.
 7. A progress message whose deletion fails five times stays until the next reconnect or restart.
+8. An `eyes` reaction or a "processing" session stays when the host stops in the middle of a run, because only messages are remembered across restarts. Slack drops a status text by itself after two minutes.
+9. Until the bridge of #7068 is deployed, one-click Stop does nothing while two Stop buttons are in one channel.
+10. The central Slack app must have interactivity turned on for one-click Stop, and must not define shortcuts: the bridge forwards one like a click that names no button. Neither is verified.
