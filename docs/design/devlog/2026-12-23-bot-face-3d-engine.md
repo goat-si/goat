@@ -39,7 +39,7 @@ Commands and numbers are in the pull request, measured on its final commit.
 
 NOT RUN: any client build. The web, iOS and Android lanes own those.
 
-One independent review of `4acc84981b` passed with no P0 or P1. Its P2 findings are fixed in the commit after it.
+The independent review of `4acc84981b` passed with no P0 or P1. Its P2 findings are fixed in `6a06de0c0b`. A second round on that commit passed too, and its two P2 findings are fixed after it.
 
 ## Open Gaps
 - `reading` never rests. A line of reading follows the last one after 0.12 s, or 0.36 s after a minute.

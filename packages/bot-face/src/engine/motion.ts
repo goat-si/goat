@@ -426,7 +426,8 @@ export class FaceMotion {
     this.keepPlans((planned) => planned.asked && this.tick < this.askedUntil);
     this.bag.length = 0;
     this.turnInOrder = 0;
-    this.goHome();
+    // An inspect that goes on keeps its look and goes home by itself.
+    if (!this.plan.some((planned) => planned.kind === "cue" && planned.cue.home === true)) this.goHome();
     for (const cue of this.rule.enter) this.planCue(start, cue, 1, false);
     this.nextMove = this.rule.bag.length > 0 ? start + this.steps(this.pick(this.rule.first)) : NEVER;
     this.nextBlink = this.rule.blink ? start + this.steps(this.pick(this.rig.blink.first)) : NEVER;
@@ -435,7 +436,9 @@ export class FaceMotion {
   /** Clears the stage for something the person asked for. What the state must still play comes after it. */
   private makeWay(steps: number): void {
     this.stopMoves();
-    this.keepPlans((planned) => !planned.asked && planned.kind === "cue" && planned.cue.play !== undefined, steps);
+    // Those plans already wait for an earlier request, so only the time this one adds counts.
+    const delay = this.tick + steps - Math.max(this.tick, this.askedUntil);
+    this.keepPlans((planned) => !planned.asked && planned.kind === "cue" && planned.cue.play !== undefined, delay);
     this.goHome();
     this.askedUntil = this.tick + steps;
     this.waitAtLeast(steps + this.steps(this.rig.touch.pauseAfter));

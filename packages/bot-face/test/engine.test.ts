@@ -473,13 +473,58 @@ describe("interruptions", () => {
     expect(Math.abs(headPitch - 360 * Math.round(headPitch / 360))).toBeLessThan(5);
   });
 
-  it("keep the finished spin when the person taps during the hop", () => {
-    const face = make("finished");
-    run(face, 0.5);
+  it("keep the look of an inspect that goes on in the next state", () => {
+    const yaws = (state: FaceState | null) => {
+      const face = make("idle");
+      run(face, 0.2);
+      face.play("inspect");
+      const seen: number[] = [];
+      run(face, 2.1, (time) => {
+        if (state !== null && Math.abs(time - 0.55) < 0.001) face.setState(state);
+        seen.push(face.pose().gazeYaw);
+      });
+      return seen;
+    };
+    const alone = yaws(null);
+    yaws("reading").forEach((yaw, i) => expect(yaw).toBeCloseTo(alone[i]!, 6));
+  });
+
+  it("make the next state's own moves wait for the one that was asked", () => {
+    const face = make("idle");
+    run(face, 0.2);
     face.play("nod");
+    face.setState("finished");
+    let lift = 0;
+    run(face, 0.75, () => (lift = Math.max(lift, face.frame().lift)));
+    expect(lift).toBeLessThan(0.1);
+    run(face, 0.8, () => (lift = Math.max(lift, face.frame().lift)));
+    expect(lift).toBeGreaterThan(2);
+  });
+
+  it("keep the finished spin when the person taps between the hop and the spin", () => {
+    const face = make("finished");
+    run(face, 1.05);
+    face.tap();
     let most = 0;
-    run(face, 3.5, () => (most = Math.max(most, face.pose().gazeYaw)));
+    run(face, 2.95, () => (most = Math.max(most, face.pose().gazeYaw)));
     expect(most).toBeGreaterThan(330);
+  });
+
+  it("do not add up the waits of requests that replace each other", () => {
+    const face = make("idle");
+    run(face, 0.2);
+    face.setState("finished");
+    let started = 0;
+    for (let i = 0; i < 5; i++) {
+      face.play("nod");
+      run(face, 0.05);
+    }
+    run(face, 3, (time) => {
+      if (started === 0 && face.frame().lift > 1) started = time + 0.25;
+    });
+    // The last nod starts after 0.2 s and takes 0.8 s, then the hop needs a moment to lift off.
+    expect(started).toBeGreaterThan(1);
+    expect(started).toBeLessThan(1.5);
   });
 });
 
