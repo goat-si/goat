@@ -236,6 +236,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<VaultSkipReason>(&cfg)?;
         export::<VaultChoiceSummary>(&cfg)?;
         export::<SecretIntakeReply>(&cfg)?;
+        export::<RemoteVaultItemKind>(&cfg)?;
+        export::<RemoteVaultItem>(&cfg)?;
+        export::<RemoteVaultReply>(&cfg)?;
+        export::<RemoteVaultAction>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
         export::<SecretScope>(&cfg)?;

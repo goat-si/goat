@@ -253,6 +253,9 @@ impl Actor {
             cut.into_iter()
                 .map(|c| LogEvent::ItemCompleted(Box::new(c))),
         );
+        if let Some(secrets) = self.host.secret_requests() {
+            secrets.forget_from_other_vaults(&self.id);
+        }
         // Lane P3-U (cua::desk) and Blocker S6 (RequestKind::Secret): read `fold.open_requests`
         // AFTER all sign-in `.await`s, under `fenced` and right before `self.append(events)`, so
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.

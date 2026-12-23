@@ -39,10 +39,8 @@ impl SecretRequests {
         origin: &str,
     ) -> Result<SecretValue, SecretRequestError> {
         let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| Reason::LoadFailed)?;
+            .scope_of(secret_ref.store_name().as_deref(), thread_id)
+            .await?;
         let _span = tracing::info_span!(
             target: "goat2_host_secrets::requests",
             "SecretRequests.consumeForOrigin"
@@ -62,10 +60,8 @@ impl SecretRequests {
         validate: impl FnOnce(&str) -> Result<T, E>,
     ) -> Result<T, UseError<E>> {
         let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+            .scope_of(secret_ref.store_name().as_deref(), thread_id)
+            .await?;
         let _span = tracing::info_span!(
             target: "goat2_host_secrets::requests",
             "SecretRequests.consumeForDeviceIf"
@@ -104,10 +100,8 @@ impl SecretRequests {
         validate: impl FnOnce(&str) -> Result<T, E>,
     ) -> Result<T, UseError<E>> {
         let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+            .scope_of(secret_ref.store_name().as_deref(), thread_id)
+            .await?;
         let _span = tracing::info_span!(
             target: "goat2_host_secrets::requests",
             "SecretRequests.consumeProviderAuthSecretIf"
@@ -403,10 +397,8 @@ impl SecretRequests {
         Fut: Future<Output = Result<LoginDelivery, E>>,
     {
         let scope = self
-            .ledger
-            .scope(target.thread_id)
-            .await
-            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+            .scope_of(target.secret_ref.store_name().as_deref(), target.thread_id)
+            .await?;
         let name = target
             .secret_ref
             .store_name()
@@ -680,11 +672,7 @@ impl SecretRequests {
             }
             _ => return Err(Reason::NotAFileRequest.into()),
         };
-        let scope = self
-            .ledger
-            .scope(thread_id)
-            .await
-            .map_err(|_| Reason::LoadFailed)?;
+        let scope = self.scope_of(None, thread_id).await?;
         let secret_ref = self.ref_for(thread_id, &item.request_id);
         let hex = secret_ref.hex().ok_or(Reason::InvalidRef)?;
         let name = format!("secret-request-{hex}");

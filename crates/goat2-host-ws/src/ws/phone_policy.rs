@@ -384,6 +384,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::OpenSecretIntake { .. }
         | ClientFrame::AnswerSecretEnvelope { .. }
+        | ClientFrame::RemoteVault { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
         | ClientFrame::RemoveWorktree { .. }

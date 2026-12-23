@@ -430,6 +430,10 @@ fn registry_examples_decode() {
                 "secret.fetch" => {
                     serde_json::from_value::<control_extended::SecretFetchArgs>(a).map(|_| ())
                 }
+                "secret.locate_peer_vault" => serde_json::from_value::<
+                    goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
+                >(a)
+                .map(|_| ()),
                 "channel.list" => {
                     serde_json::from_value::<control_extended::ChannelListArgs>(a).map(|_| ())
                 }

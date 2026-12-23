@@ -1,0 +1,8 @@
+{
+  "type": "run_there",
+  "vaultHost": {
+    "nodeId": "node-a",
+    "name": "Mac Studio"
+  },
+  "itemId": "sec_1"
+}

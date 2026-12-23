@@ -196,6 +196,10 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 crate::core::commands::secret_intake::from_peer(host, &peer.node_id, device, frame);
             return encode_ui_reply(req_id, Box::pin(reply).await);
         }
+        if matches!(frame, goat2_contracts::ClientFrame::RemoteVault { .. }) {
+            let reply = Box::pin(crate::core::commands::on_asking_machine(host, frame)).await;
+            return encode_ui_reply(req_id, reply);
+        }
         let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
         {
             Ok(binding) => binding,

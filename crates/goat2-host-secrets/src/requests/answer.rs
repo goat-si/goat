@@ -107,6 +107,10 @@ impl SecretRequests {
             _ => None,
         };
         let name = self.name_of(&thread_id, &item.request_id);
+        // A value of another machine's Vault goes into a page and nowhere else.
+        if self.held.is_held(&name) && (item.delivery.is_some() || item.site_origin.is_none()) {
+            return Err(Reason::AnswerMismatch.into());
+        }
         // One answer per request at a time from here to the recording and its cleanup (final
         // review 5), with the status checked again under the lock: a second answer then sees the
         // first one's status, so it can neither recreate a value already handed out nor delete a
@@ -187,11 +191,7 @@ impl SecretRequests {
             let is_login = matches!(item.kind, SecretRequestKind::Login);
             let is_card = matches!(item.kind, SecretRequestKind::Card);
             let is_code = matches!(item.kind, SecretRequestKind::Code);
-            let scope = self
-                .ledger
-                .scope(&thread_id)
-                .await
-                .map_err(|_| Reason::LoadFailed)?;
+            let scope = self.scope_of(Some(&name), &thread_id).await?;
             let stored = StoredSecret {
                 scope,
                 value,

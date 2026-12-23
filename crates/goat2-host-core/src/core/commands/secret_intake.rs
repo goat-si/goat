@@ -218,7 +218,14 @@ async fn answer(
     // Everything that can refuse without the value comes before the burn.
     secrets::ready_for_answer(host, &thread_id)?;
     pending_request(host, &thread_id, &request_id)?;
-    let scope = secret_ledger::secret_scope(host, &thread_id).map_err(|error| {
+    let from_peer = matches!(sender, Sender::Peer { .. });
+    let other_vault = sender.is_machine_itself();
+    let scope = if other_vault {
+        secret_ledger::other_vault_scope(host, &thread_id)
+    } else {
+        secret_ledger::secret_scope(host, &thread_id)
+    };
+    let scope = scope.map_err(|error| {
         refusal(
             AgentSurfaceErrorCode::Unavailable,
             "not_available",
@@ -226,7 +233,6 @@ async fn answer(
         )
     })?;
     let now_ms = host.secret_now_ms();
-    let from_peer = matches!(sender, Sender::Peer { .. });
     let (thread, request) = (thread_id.clone(), request_id.clone());
     let received = tokio::task::spawn_blocking(move || {
         intake.receive(
@@ -250,7 +256,7 @@ async fn answer(
             Err(error) => Err(error),
             Ok(answer) => {
                 let (thread, request) = (thread_id.clone(), request_id.clone());
-                secrets::answer_secret_request(host, person, thread, request, answer).await
+                secrets::store_answer(host, person, thread, request, answer, other_vault).await
             }
         },
     };
@@ -281,7 +287,7 @@ fn close_used_up(host: &Host, thread_id: &ThreadId, request_id: &RequestId) {
     }
 }
 
-fn pending_request(
+pub(super) fn pending_request(
     host: &Host,
     thread_id: &ThreadId,
     request_id: &RequestId,
@@ -300,7 +306,7 @@ fn pending_request(
         .ok_or_else(|| intake_error(IntakeError::NotOpen))
 }
 
-fn require_request_key(frame: &Command) -> Result<(), CommandError> {
+pub(super) fn require_request_key(frame: &Command) -> Result<(), CommandError> {
     if frame.client_request_id().is_none_or(str::is_empty) {
         return Err(command_error(
             Reason::InvalidRequest,

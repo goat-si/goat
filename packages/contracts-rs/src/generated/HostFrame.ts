@@ -269,6 +269,10 @@ remoteProviderFlows?: boolean,
  */
 secretIntake?: boolean,
 /**
+ * This host takes `remote_vault`.
+ */
+remoteVault?: boolean,
+/**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
  * Clients send those frames with `machine` only when this is true: an older host drops

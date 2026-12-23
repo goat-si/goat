@@ -31,6 +31,7 @@ mod provider_lifecycle_gate;
 pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod remote_dispatch_framing;
+pub mod remote_vault;
 pub mod repo_map;
 pub mod repo_map_policy;
 pub mod schedule;

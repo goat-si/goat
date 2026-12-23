@@ -23,20 +23,36 @@ impl NotFromRun {
 /// logs the answer value, and never quotes the value in `CommandValue` or `CommandError`.
 pub(super) async fn answer_secret_request(
     host: &Host,
-    _: NotFromRun,
+    person: NotFromRun,
     thread_id: ThreadId,
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
 ) -> CommandReply {
+    store_answer(host, person, thread_id, request_id, answer, false).await
+}
+
+/// [answer_secret_request]. other_vault: another machine sent the value from its Vault, so it stays in memory.
+pub(super) async fn store_answer(
+    host: &Host,
+    _: NotFromRun,
+    thread_id: ThreadId,
+    request_id: goat2_contracts::RequestId,
+    answer: goat2_contracts::SecretRequestAnswer,
+    other_vault: bool,
+) -> CommandReply {
     let secrets = ready_for_answer(host, &thread_id)?;
     let _in_flight = host.begin_secret_answer(&thread_id, &request_id);
-    secrets
-        .answer(goat2_contracts::SecretRequestAnswerInput {
-            thread_id,
-            request_id,
-            answer,
-        })
-        .await
+    let input = goat2_contracts::SecretRequestAnswerInput {
+        thread_id,
+        request_id,
+        answer,
+    };
+    let stored = if other_vault {
+        secrets.answer_from_other_vault(input).await
+    } else {
+        secrets.answer(input).await
+    };
+    stored
         .map(|()| CommandValue::default())
         .map_err(crate::core::secret_ledger::secret_request_command_error)
 }

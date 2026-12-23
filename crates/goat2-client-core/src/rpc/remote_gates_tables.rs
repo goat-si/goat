@@ -292,6 +292,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "read_page",
     "refresh_providers",
     "regenerate_thread_title",
+    "remote_vault",
     "remove_global_skill",
     "remove_mcp_server",
     "remove_worktree",

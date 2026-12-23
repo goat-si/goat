@@ -13,6 +13,10 @@ pub(super) fn decode(root: &str, value: Value) -> Result<Value, String> {
         "vault_skip_reason" => super::roundtrip::<VaultSkipReason>(value),
         "vault_choice_summary" => super::roundtrip::<VaultChoiceSummary>(value),
         "secret_intake_reply" => super::roundtrip::<SecretIntakeReply>(value),
+        "remote_vault_item_kind" => super::roundtrip::<RemoteVaultItemKind>(value),
+        "remote_vault_item" => super::roundtrip::<RemoteVaultItem>(value),
+        "remote_vault_reply" => super::roundtrip::<RemoteVaultReply>(value),
+        "remote_vault_action" => super::roundtrip::<RemoteVaultAction>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -29,6 +33,10 @@ pub(super) fn schema(root: &str) -> Value {
         "vault_skip_reason" => codegen::schema_value::<VaultSkipReason>(),
         "vault_choice_summary" => codegen::schema_value::<VaultChoiceSummary>(),
         "secret_intake_reply" => codegen::schema_value::<SecretIntakeReply>(),
+        "remote_vault_item_kind" => codegen::schema_value::<RemoteVaultItemKind>(),
+        "remote_vault_item" => codegen::schema_value::<RemoteVaultItem>(),
+        "remote_vault_reply" => codegen::schema_value::<RemoteVaultReply>(),
+        "remote_vault_action" => codegen::schema_value::<RemoteVaultAction>(),
         _ => panic!("unknown root {root}"),
     }
 }

@@ -23,6 +23,11 @@ pub enum Sender {
 }
 
 impl Sender {
+    /// The linked machine sent this itself, from its Vault, and not for one of its phones.
+    pub fn is_machine_itself(&self) -> bool {
+        matches!(self, Self::Peer { node_id, device } if device.id == *node_id)
+    }
+
     pub fn ingress(&self) -> Ingress<'_> {
         match self {
             Self::Phone { id, noise_pub } => Ingress::PairedDevice { id, noise_pub },

@@ -83,6 +83,30 @@ pub(crate) fn secret_scope(host: &Host, thread_id: &ThreadId) -> Result<String, 
     Ok(scope)
 }
 
+/// The scope of a value that another machine sent from its Vault. It is apart from the project's, so that a break in
+/// the link to that machine blocks this value and no other.
+pub(crate) fn other_vault_scope(host: &Host, thread_id: &ThreadId) -> Result<String, LedgerError> {
+    let scope = crate::secrets::other_vault_scope(thread_id);
+    if let Some(intake) = host.secret_intake() {
+        intake
+            .check_scope(&scope, host.secret_now_ms())
+            .map_err(|error| LedgerError(error.to_string()))?;
+    }
+    Ok(scope)
+}
+
+const RUN_THERE: &str = "run_there:";
+
+/// How the log records that a person chose to run the step on the machine that has the Vault item.
+pub(crate) fn run_there_option(device_id: &str) -> String {
+    format!("{RUN_THERE}{device_id}")
+}
+
+/// The machine of [run_there_option].
+pub(crate) fn run_there_machine(resolved: &RequestResolved) -> Option<&str> {
+    resolved.option_id.as_deref()?.strip_prefix(RUN_THERE)
+}
+
 /// Active run of `thread_id` according to live host runtime state exclusively.
 ///
 /// Never falls back to `fold.active_run_id`: `actor::finish_run` clears `runtime.active_run`
@@ -146,6 +170,16 @@ pub fn close_secret_request_if_open(
     request_id: &RequestId,
     outcome: RequestOutcome,
 ) -> bool {
+    close_secret_request_with(host, thread_id, request_id, outcome, None)
+}
+
+pub(crate) fn close_secret_request_with(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &RequestId,
+    outcome: RequestOutcome,
+    option_id: Option<String>,
+) -> bool {
     for _ in 0..MAX_CAS_ATTEMPTS {
         let Some(card) = host.inner.store.card(thread_id) else {
             return false;
@@ -163,7 +197,7 @@ pub fn close_secret_request_if_open(
         let resolved = RequestResolved {
             request_id: request_id.clone(),
             outcome: outcome.clone(),
-            option_id: None,
+            option_id: option_id.clone(),
             text: None,
             answers: None,
         };
@@ -264,6 +298,11 @@ impl SecretRequestLedger for HostSecretLedger {
     async fn scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
         let host = self.host()?;
         secret_scope(&host, thread_id)
+    }
+
+    async fn other_vault_scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        let host = self.host()?;
+        other_vault_scope(&host, thread_id)
     }
 
     async fn record(

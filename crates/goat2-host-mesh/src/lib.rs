@@ -46,6 +46,7 @@ pub mod pen_supervisor;
 pub mod phones;
 pub mod qr_crypto;
 pub mod remote_links;
+pub mod remote_vault;
 pub mod secret_intake;
 pub mod secret_route;
 pub mod send_trace;

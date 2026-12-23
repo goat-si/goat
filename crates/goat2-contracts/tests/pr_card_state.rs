@@ -354,6 +354,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_provider_setup: false,
         remote_provider_flows: false,
         secret_intake: false,
+        remote_vault: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,

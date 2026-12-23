@@ -18,18 +18,27 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
    allowCrossMachineAutoTransfer. The type is closed in both directions. The free-text description is left out, because
    people write user names in it. The asker takes hostId and hostName from the Pen handshake and ignores the ones sent.
 3. **Exact site only**, by the rule of `resolve_for_origin`: an item without a domain never matches.
-4. **A person approves on the owner.** Only a tap on a connection to the owner itself counts (its window, its web session,
-   or a phone paired with it). The asker could forge a tap that it passes on, so such a request goes through the automatic
-   gate instead, which refuses today. The card then says to approve on the owner, where the same request is shown.
+4. **A person approves on the owner.** A tap counts only when it arrives at the owner itself, from the window of that
+   computer or from a phone that is in its list and may operate it. A temporary web session is read-only, and the owner
+   cannot place other browsers, so both are refused. The asker could forge a tap that it passes on, so such a request goes
+   through the automatic gate instead, which refuses today. The card then says to approve on the owner, where the same
+   request is shown.
 5. **Automatic gate**: fence enforced on both machines, pen lock on, the item allows it, and the delivery is a browser fill.
    Every fact is false unless proven. No session reports an enforced fence before SV-6B, so the gate always refuses in this change.
 6. **Only a request for one value** (`kind: secret`, a site, no file) can be transferred. A Vault item has no user name, so
    a login would be half filled. For a login the card offers "run there" and typing.
 7. **The existing intake is reused.** The owner acts as the sending device: it opens an offer on the asker, checks it
-   against the asker's Pen node id from the handshake, seals and sends. The asker's one-time ledger, revoke gate, one-use
-   ref and expiry apply unchanged. The asker stores no Vault item.
-8. **"Run there" closes the request** and tells the waiting agent, as the result of its own call, which machine to start a
-   child task on. The owner's own Vault rules decide there.
+   against `PeerRpcClient.peer_node_id` (the Pen node id the handshake proved, never the device id from the hello), reads
+   its Vault only then, seals and sends on the same connection. The asker's one-time ledger applies unchanged.
+8. **A transferred value never reaches the asker's disk.** An ordinary answer waits in an owner-only file for up to 24
+   hours. A transferred one stays in memory, works only in the asking thread, and is wiped after its one use, at the end
+   of the run, after 10 minutes, or with the process. It has its own scope in the revoke gate, so a break in the link to
+   the owner blocks this value and no other secret of the project.
+9. **"Run there" closes the request** as `decided` with `optionId: run_there:<device id>` and no item name. The waiting
+   agent, or a later call with the same key, gets the machine and how to start a child task on it. The owner's own Vault
+   rules decide there.
+10. **Every sending is recorded on the owner** in the remote audit log: the other machine, its thread, who approved and
+    the outcome.
 
 ## Wiring
 
@@ -43,7 +52,7 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
 | 6 | peer | PeerRpcBody::VaultPeer {locate, transfer_once}, capability remote_vault/1, full peers only, audit row | goat2-host-peer |
 | 7 | host | peer handler, fan-out, transfer round trips | goat2-host-core/src/mcp/remote_dispatch/remote_vault.rs |
 | 8 | host | person command through the sealed-sender entry | goat2-host-core/src/core/commands/remote_vault.rs |
-| 9 | host | result of handoff.create after "run there" | goat2-host-core/src/core/tool_access.rs |
+| 9 | host | result of handoff.create after "run there"; values kept in memory | goat2-host-core/src/core/tool_access.rs, goat2-host-secrets/src/requests/held.rs |
 | 10 | agent | secret.locate_peer_vault with delegation guide | goat2-host-mcp-catalog, goat2-host-mcp-dispatch |
 | 11 | client | reader and presentation shared by the web | packages/goat2-client/src/secrets |
 | 12 | web | RemoteVaultLocationBanner.tsx, hook in SecretRequestCard.tsx | apps/web/src/secrets |
@@ -60,6 +69,19 @@ Names used here: the **owner** has the Vault item, the **asker** runs the task t
 - Two hosts: transfer fills the request once, a second transfer is refused, and the asker's Vault stays empty.
 - A worker peer, an outside client and a thread without Vault access can neither locate nor transfer.
 
+## Limits that stay
+
+- A full peer can already list a Vault's metadata with `list_secrets`, descriptions included. The eight fields keep a
+  site's lookup small. They are no boundary against a full peer that was taken over.
+- The window of a computer proves itself with the UI token, which a process of the same user can read. An agent with full
+  access on the owner could forge the tap until sessions run behind the fence (SV-6B).
+- The asker states its own fence and pen lock. SV-6B needs a proof the owner can check before the automatic gate opens.
+- Nothing sets `allowCrossMachineAutoTransfer` yet. The switch comes with SV-6B and must only work in the owner's window.
+- After a value was filled into a page or read by an agent it cannot be taken back.
+
 ## Status
 
-- P: this plan.
+- P: plan at `ab3a1d3eab`.
+- A, round 1 (independent, Opus 5.6): **FAIL** with 1 P1, 8 P2 and 2 P3. The P1 was the value that waited on the asker's
+  disk for up to 24 hours. Decisions 4 and 7 to 10 and the list of limits answer the findings. A limit on lookups per peer
+  was not added, because the same peers can read the whole list.

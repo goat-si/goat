@@ -32,6 +32,7 @@ use tracing::Instrument;
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
 use super::store::{SecretStore, StoreError};
 use files::{TurnFiles, write_value_file};
+use held::HeldStore;
 
 mod answer;
 #[cfg(test)]
@@ -40,6 +41,9 @@ mod files;
 #[cfg(test)]
 mod files_tests;
 mod fill;
+mod held;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod origin_tests;
 
@@ -360,6 +364,10 @@ pub trait SecretRequestLedger: Send + Sync {
     ) -> Result<Option<LedgerRequest>, LedgerError>;
     /// The scope refs from this thread are bound to (v1 `thread.projectId`).
     async fn scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError>;
+    /// The scope of a value that another machine sent from its Vault: this thread alone.
+    async fn other_vault_scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        Ok(other_vault_scope(thread_id))
+    }
     /// Records the request with its new `status` (v1 `secret_request.record`, :283-299). The
     /// request carries no value. Idempotent per request and status (v1 command id
     /// `secret-request:<id>:<status>`); a request no longer pending keeps its status.
@@ -368,6 +376,11 @@ pub trait SecretRequestLedger: Send + Sync {
         thread_id: &ThreadId,
         request: &SecretRequest,
     ) -> Result<(), LedgerError>;
+}
+
+/// See [SecretRequestLedger::other_vault_scope]. The intake records a sealed answer under the same text.
+pub fn other_vault_scope(thread_id: &ThreadId) -> String {
+    format!("other-vault:{}", thread_id.as_str())
 }
 
 /// Stage 2: reads a password manager reference (v1 `resolveSecret`, `secretResolver.ts:50-60`).
@@ -607,6 +620,8 @@ pub struct FillTarget<'a> {
 /// The `secrets` host module's request service (v1 `SecretRequests` service, :95-142).
 pub struct SecretRequests {
     store: Arc<dyn SecretStore>,
+    /// The same store, for the values it keeps in memory.
+    held: Arc<HeldStore>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
     /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
@@ -680,8 +695,10 @@ impl SecretRequests {
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let turn_files = store.directory().map(TurnFiles::for_store);
         let consume_lock = store.consume_lock();
+        let held = HeldStore::new(store);
         let service = Self {
-            store,
+            store: held.clone(),
+            held,
             ledger,
             reader,
             admission,
