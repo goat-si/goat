@@ -16,15 +16,17 @@ import org.json.JSONObject
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.features.secrets.ComposerSecretScanner
 
+/** Files that hold keys by their name. */
+private val SECRET_FILE = Regex("""(?:^|/)(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pgpass|id_[a-z0-9]+|credentials|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$""", RegexOption.IGNORE_CASE)
+
+internal fun isSecretFile(path: String): Boolean = SECRET_FILE.containsMatchIn(path)
+
 /**
  * Unsaved text of edited files, newest last, with the version of the file it was written on. It is also in the app's own storage, which
  * no backup reads, so it is still there after Android ended the app.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal object FileEditDrafts {
-    /** Files that hold keys by their name. */
-    private val SECRET_FILE = Regex("""(?:^|/)(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pgpass|id_[a-z0-9]+|credentials|[^/]*\.(?:pem|key|p12|pfx|jks|keystore))$""", RegexOption.IGNORE_CASE)
-
     private const val MAX = 20
     private const val FOLDER = "file-edits"
     private const val MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L
@@ -97,7 +99,7 @@ internal object FileEditDrafts {
         saved.getJSONArray("machines").let { list -> (0 until list.length()).mapTo(LinkedHashSet()) { list.getString(it) } }
 
     /** Keys stay in memory only, as in the rest of the app. */
-    private fun holdsSecret(editing: FileEditState): Boolean = SECRET_FILE.containsMatchIn(editing.original.path) ||
+    private fun holdsSecret(editing: FileEditState): Boolean = isSecretFile(editing.original.path) ||
         ComposerSecretScanner.detect(editing.draft).isNotEmpty() || ComposerSecretScanner.detect(editing.original.text).isNotEmpty()
 
     private fun flush(key: String) {

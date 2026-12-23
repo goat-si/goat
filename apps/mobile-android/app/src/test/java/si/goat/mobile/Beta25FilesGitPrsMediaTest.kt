@@ -238,6 +238,20 @@ class Beta25FilesGitPrsMediaTest {
     }
 
     @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenDoesNotGoIntoAMergeQueue() {
+        try {
+            answerPullRequest(headMethods = listOf("squash"), queue = """{"enabled":true,"entry":null}""")
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushLive(); settle() }
+                assertEquals(emptyList<JSONObject>(), merges())
+                assertNotNull("${texts()}", find("New commits arrived"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
+        }
+    }
+
+    @Test
     fun p3i2_aMergeThatCannotBeCheckedIsNotSent() {
         answerPullRequest(headMethods = listOf("rebase"))
         onPullRequest {

@@ -33,6 +33,7 @@ import si.goat.mobile.features.devtools.diff.DiffLineCommentTarget
 import si.goat.mobile.features.devtools.diff.DiffReviewCommentDispatcher
 import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
 import si.goat.mobile.features.devtools.terminal.threadDraftStoreFor
+import si.goat.mobile.features.secrets.ComposerSecretScanner
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** A comment on lines of a file, in the shape Web gives it (`buildFileReviewComment`, reviewCommentContext.ts). */
@@ -42,12 +43,25 @@ internal object FileLineComment {
     fun format(path: String, lines: List<FileLineItem>, comment: String): String {
         val first = lines.first().lineNumber
         val last = lines.last().lineNumber
-        val code = lines.joinToString("\n") { it.text }.trimEnd()
+        val code = withoutKeys(lines.joinToString("\n") { if (isSecretFile(path)) withoutValue(it.text) else it.text }.trimEnd())
         val fence = "`".repeat(maxOf(3, (Regex("`+").findAll(code).maxOfOrNull { it.value.length } ?: 0) + 1))
         return "<review_comment sectionId=\"${attribute("file:$path")}\" sectionTitle=\"File comment\" filePath=\"${attribute(path)}\" " +
             "startIndex=\"${first - 1}\" endIndex=\"${last - 1}\" rangeLabel=\"${rangeLabel(first, last)}\">\n" +
-            "${comment.trim()}\n$fence${fenceLanguage(path)}\n$code\n$fence\n</review_comment>"
+            "${withoutKeys(comment.trim())}\n$fence${fenceLanguage(path)}\n$code\n$fence\n</review_comment>"
     }
+
+    /** The comment becomes part of a message, which is saved and sent, so keys in it are only hinted at. */
+    private fun withoutKeys(text: String): String =
+        ComposerSecretScanner.detect(text).asReversed().fold(text) { shown, key -> shown.replaceRange(key.start, key.end, HIDDEN) }
+
+    /** A line of a file such as .env: its name stays, and a line without one says nothing. */
+    private fun withoutValue(line: String): String {
+        if (line.isBlank() || line.trimStart().startsWith("#")) return line
+        val split = line.indexOf('=')
+        return if (split < 0) HIDDEN else line.substring(0, split + 1) + HIDDEN
+    }
+
+    private const val HIDDEN = "••••"
 
     fun fenceLanguage(path: String): String {
         val name = path.replace('\\', '/').substringAfterLast('/').lowercase()

@@ -1,5 +1,8 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.devtools.files.FileLineComment
+import si.goat.mobile.features.devtools.FileLineItem
+import org.junit.Assert.assertFalse
 import si.goat.mobile.core.models.GoatCoreLog
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -158,6 +161,19 @@ class Beta26FileDraftsTest {
         assertEquals("Still there while the app runs", "KEY=$key", editor().apply { resume(opened) }.state.value?.draft)
         FileEditDrafts.restartForTests()
         assertEquals(emptyList<String>(), java.io.File(app.noBackupFilesDir, "file-edits").listFiles().orEmpty().map { it.name })
+    }
+
+    @Test
+    fun aCommentOnALineCarriesNoKey() {
+        val key = "sk-" + "a1B2".repeat(10)
+        fun comment(path: String, words: String, vararg lines: String) =
+            FileLineComment.format(path, lines.mapIndexed { i, text -> FileLineItem(lineNumber = i + 1, text = text) }, words)
+        val env = comment(".env", "Why $key?", "# Login", "PASSWORD=hunter2", "loose words")
+        assertTrue(env, "PASSWORD=••••" in env && "# Login" in env)
+        for (hidden in listOf("hunter2", key, "loose words")) assertFalse(env, hidden in env)
+        assertFalse(key in comment("src/a.kt", "Look", "val token = \"$key\""))
+        val plain = comment("src/a.kt", "Look", "val a = b")
+        assertTrue(plain, "val a = b" in plain && "Look" in plain)
     }
 
     @Test

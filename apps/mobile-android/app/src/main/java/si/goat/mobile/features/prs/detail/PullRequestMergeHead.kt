@@ -18,9 +18,12 @@ internal fun mergeHeadSha(pr: PullRequestDetail, action: PullRequestAction, meth
             method in pr.capabilities.expectedHeadMergeMethods
     }
 
-/** A merge that names no commit takes whatever the branch holds by then. A merge queue tests the newest commit by itself. */
+/**
+ * A merge that names no commit takes whatever the branch holds by then. So does a merge queue, and auto-merge, which merges at once
+ * when the pull request is ready. Commits that come after the person agreed are part of those two.
+ */
 internal fun mergesWithoutHead(pr: PullRequestDetail, action: PullRequestAction, method: PullRequestMergeMethod?): Boolean =
-    action == PullRequestAction.MERGE && pr.mergeQueue?.enabled != true && mergeHeadSha(pr, action, method) == null
+    action == PullRequestAction.ENABLE_AUTO_MERGE || action == PullRequestAction.MERGE && mergeHeadSha(pr, action, method) == null
 
 /** False when the branch still ends where [seen] did. A forge that names no head at all says nothing about that. */
 internal fun hasNewHead(seen: PullRequestDetail, now: PullRequestDetail): Boolean = now.headSha.orEmpty() != seen.headSha.orEmpty()
