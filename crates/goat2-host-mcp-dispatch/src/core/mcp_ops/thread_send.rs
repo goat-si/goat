@@ -5,7 +5,7 @@ use super::*;
 /// `messagePreview` of a `thread.send` result. The host's whole redaction (registered values too) reads
 /// the full text before the cut: a cut value no longer matches.
 pub(crate) fn sent_message_preview(host: &Host, text: &str) -> Option<String> {
-    goat2_contracts::message_preview(&host.mcp().redact_text(text))
+    goat2_contracts::message_preview(&McpSurface::of(host).redact_text(text))
 }
 
 impl McpSurface {
