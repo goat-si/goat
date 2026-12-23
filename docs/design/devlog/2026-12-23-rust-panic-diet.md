@@ -62,4 +62,6 @@ Fewer places where production Rust can panic on a runtime condition. Target: rem
 - If the ACP `state` lock itself is poisoned, the exit path still panics before it reports the exit. This
   needs its own design.
 - Other files of `goat2-host-engines` still panic on the provider locks recovered here. They belong to
-  #7067 and can follow once it lands.
+  #7067 and can follow once it lands. The one to fix first is `Providers::publish` in
+  `providers/entries.rs`: after a poisoned lock, a settings change is now saved and the command then panics
+  there (review finding, P2).
