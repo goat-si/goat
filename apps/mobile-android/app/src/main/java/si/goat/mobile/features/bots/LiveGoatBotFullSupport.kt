@@ -25,6 +25,7 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
+import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -565,6 +566,11 @@ internal object LiveGoatBotFullSupport {
                         pinned = t.optBoolean("pinned", false),
                         done = done,
                         attemptLabel = attemptLabel,
+                        workKind = when (t.string("workKind")) {
+                            "coding" -> GoatBotWorkKind.CODING
+                            "general", "chore" -> GoatBotWorkKind.CHORE
+                            else -> null
+                        },
                         remoteHosts = remoteHosts,
                         threads = threads,
                         ownThread = threads.firstOrNull(),

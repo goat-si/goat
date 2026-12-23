@@ -60,6 +60,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullService
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotUserText
+import si.goat.mobile.features.bots.chat.GoatBotWorkKind
+import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.forgeLinkRoute
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
@@ -406,6 +408,69 @@ class Beta25BotsConnectorsInboxTest {
         assertEquals(null, route("https://github.com@evil.example/acme/widgets/pull/42"))
     }
 
+    // ---- D2-NEW-11, 25, 26 and 27: the work of a bot ----
+
+    @Test
+    fun d2new11_aWorkRowSaysCodingOrChore() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["list_bot_work"] = { workAnswer(workRow("w1", "Fix login", "working"), workRow("w2", "Plan trip", "working")) }
+        live.emitCards(card("w1", "Fix login") { put("botWorkKind", "coding") }, card("w2", "Plan trip") { put("botWorkKind", "general") })
+        val tasks = opened(live.chat()).workTasks.associateBy { it.title }
+        assertEquals(GoatBotWorkKind.CODING, tasks.getValue("Fix login").workKind)
+        assertEquals(GoatBotWorkKind.CHORE, tasks.getValue("Plan trip").workKind)
+    }
+
+    @Test
+    fun d2new25_aFailedWorkerReadsFailed() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["list_bot_work"] = { workAnswer(workRow("w1", "Fix login", "done"), workRow("w2", "Plan trip", "done")) }
+        live.emitCards(card("w1", "Fix login", "failed"), card("w2", "Plan trip", "idle"))
+        val tasks = opened(live.chat()).workTasks.associateBy { it.title }
+        assertEquals("Failed", tasks.getValue("Fix login").statusLabel)
+        assertEquals("Done", tasks.getValue("Plan trip").statusLabel)
+        assertEquals(GoatBotWorkSection.FINISHED, tasks.getValue("Fix login").section)
+    }
+
+    @Test
+    fun d2new26_aWorkerOnAnotherComputerKeepsItsThread() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["list_bot_work"] = { workAnswer(workRow("w9", "Far work", "working").put("machine", "Linux box")) }
+        live.emitCards(card("w9", "Far work") { put("machine", JSONObject().put("nodeId", "node-linux").put("name", "Linux box")) })
+        val task = opened(live.chat()).workTasks.single()
+        assertEquals("node-linux" to "w9", task.ownThread?.let { it.environmentId to it.threadId })
+        assertEquals(listOf("Linux box"), task.remoteHosts)
+    }
+
+    @Test
+    fun d2new27_threadsTheBotLaunchedAreWorkEvenWithoutALedgerRow() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.emitCards(
+            card("w1", "Launched") {
+                remove("parent")
+                put("launchedBy", JSONObject().put("threadId", "thr-main").put("kind", "launch").put("via", "thread.launch"))
+            },
+            card("side", "A side chat") { put("sideChatOf", "thr-main") },
+            card("other", "Somebody else's") { put("parent", JSONObject().put("threadId", "thr-elsewhere")) },
+            card("old", "Archived") { put("archivedAt", "2026-12-20T08:00:00Z") },
+        )
+        val tasks = opened(live.chat()).workTasks
+        assertEquals(listOf("Launched"), tasks.map { it.title })
+        assertEquals(GoatBotWorkSection.RUNNING, tasks.single().section)
+    }
+
+    @Test
+    fun d2new27_theLedgerAndTheCardOfOneThreadAreOneRow() = runTest {
+        val live = attachLive()
+        live.emitBot()
+        live.answers["list_bot_work"] = { workAnswer(workRow("w1", "Fix login", "no_progress")) }
+        live.emitCards(card("w1", "Fix login"))
+        assertEquals("Stalled", opened(live.chat()).workTasks.single().statusLabel)
+    }
+
     // ---- BO-14: bot search ----
 
     @Test
@@ -435,6 +500,16 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     // ---- Harness ----
+
+    private fun workRow(threadId: String, title: String, state: String) = JSONObject().put("workKey", title.lowercase()).put("threadId", threadId)
+        .put("title", title).put("state", state).put("since", "2026-12-23T08:00:00Z")
+
+    private fun workAnswer(vararg rows: JSONObject) = JSONObject().put("botWork", JSONArray(rows.toList())).toString()
+
+    /** The card of a thread the main bot started. */
+    private fun card(id: String, title: String, status: String = "running", change: JSONObject.() -> Unit = {}) = JSONObject().put("id", id)
+        .put("title", title).put("status", status).put("kind", "user").put("updatedAt", "2026-12-23T08:00:00Z")
+        .put("parent", JSONObject().put("threadId", "thr-main")).apply { if (status == "running") put("activeRunId", "run-$id") }.apply(change)
 
     private fun briefingAnswer(pullRequest: String = "https://github.com/acme/widgets/pull/42"): String {
         fun item(cause: String, kind: String, title: String, source: String) = JSONObject().put("causeKey", cause).put("sourceKind", kind)
@@ -566,6 +641,9 @@ class Beta25BotsConnectorsInboxTest {
             emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
             emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
         }
+
+        fun emitCards(vararg cards: JSONObject) =
+            emit(JSONObject().put("type", "cards_changed").put("subId", "sub-cards").put("cards", JSONArray(cards.toList())).toString())
 
         fun emitLines(threadId: String, vararg seqs: Long) {
             val lines = seqs.joinToString(",") { seq ->

@@ -346,7 +346,7 @@ internal class LiveGoatBotFullService(
                 val threadDeferred = rawTid?.let { async { ensureThreadLoaded(route, it, forceReadPage) } }
                 if (directHubEnv == null) {
                     cachedNotes = emptyList()
-                    work.clear()
+                    work.forgetLedger()
                     cachedRoutines = emptyList()
                     routinesError = null
                     cachedProposals = emptyList()
@@ -443,7 +443,7 @@ internal class LiveGoatBotFullService(
             clearDeferred = { pendingDeferredSwitch = null },
         )
         val hasMore = scopedKey?.let { hasMoreHistoryByThread[it] } == true
-        val botKey = resolvedBotId(route, profile).also { work.update(runtime, route.effectiveEnvId, directHubEnv, it, scopedKey) }
+        val botKey = resolvedBotId(route, profile).also { work.update(runtime, route.effectiveEnvId, directHubEnv, it, scopedKey, profile.chatThreadIds(rawTid)) }
         val activeWork = LiveGoatBotFullSupport.buildActiveWork(work.tasks, ws.threads, botKey, rawTid, route.effectiveEnvId)
         return GoatBotFullSnapshot(
             botName = profile?.entry?.name ?: botSummary?.name ?: "GOAT Bot",

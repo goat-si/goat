@@ -47,6 +47,13 @@ internal data class LiveBotProfile(
     val excludeSharedMemory: Boolean = false,
 )
 
+/** The threads of a bot's own chats, closed ones too, and [open], which counts before the profile arrives. */
+internal fun LiveBotProfile?.chatThreadIds(open: String?): Set<String> = buildSet {
+    open?.let(::add)
+    this@chatThreadIds?.session?.takeIf { it.isNotBlank() }?.let { add(LiveGoatBotFullSupport.stripRawThreadId(it)) }
+    this@chatThreadIds?.chatTabs?.forEach { add(LiveGoatBotFullSupport.stripRawThreadId(it.threadId)) }
+}
+
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? =
     LiveGoatBotModelSelection.parseModelSelectionWithDescriptors(raw, descriptors = null)
 
