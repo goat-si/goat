@@ -59,22 +59,18 @@ const subscribeState = (listener: () => void) => {
 
 export const useAppConnectionsState = (): AppConnectionsState => useSyncExternalStore(subscribeState, () => state, () => state);
 
-/** Opens the list, or one app's page. The list is read again so a change made elsewhere shows. */
+/**
+ * Opens the list, or one app's page. The list is read again so a change made elsewhere shows, and what went wrong here last
+ * time is not repeated: the host still says when the app itself has a problem.
+ */
 export function openAppConnections(appId: string | null = null): void {
   settleCancelled();
-  set({ open: true, appId });
+  set({ open: true, appId, flows: Object.fromEntries(Object.entries(state.flows).filter(([, flow]) => flow.kind !== "failed")) });
   void refreshConnectors(null);
 }
 
 export const closeAppConnections = (): void => set({ open: false, appId: null });
 export const showApp = (appId: string | null): void => set({ appId });
-
-/** For tests: forget everything this module holds. */
-export function resetAppConnections(): void {
-  if (notice !== null) clearTimeout(notice.timer);
-  notice = null;
-  set({ open: false, appId: null, flows: {} });
-}
 
 /** A sign-in that started, ended or expired changes what the connector list says: read it again. */
 function subscribeSignIns(oauth: McpOAuthStore): (listener: () => void) => () => void {

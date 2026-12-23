@@ -13,7 +13,7 @@ import { sharedMcpOAuthStore } from "../settings/mcp/mcpOAuthClient.ts";
 import { V1I18n } from "../surfaces.shell.ts";
 import { AppConnectionsButton } from "./AppConnectionsButton.tsx";
 import { AppConnectionsDialog } from "./AppConnectionsDialog.tsx";
-import { CANCEL_NOTICE_MS, openAppConnections, resetAppConnections } from "./appConnectionsStore.ts";
+import { CANCEL_NOTICE_MS, closeAppConnections, openAppConnections } from "./appConnectionsStore.ts";
 
 vi.mock("../hosted/hostedHttp.ts", async (real) => ({ ...(await real<object>()), hostedHttp: () => null }));
 vi.mock("../host/hostHttpBase.ts", async (real) => ({ ...(await real<object>()), hostAuthToken: () => "token", hostHttpBase: () => "http://host.test" }));
@@ -81,13 +81,12 @@ async function press(selector: string) {
 
 const settings = { onOpenChannel: vi.fn(), onOpenAdvanced: vi.fn(), onSwitchAi: vi.fn() };
 async function show(appId: string | null = null) {
-  resetAppConnections();
   const fake = new FakeHost(demoWorld());
   const client = new HostClient(fake, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  close = () => { act(() => { resetAppConnections(); root.unmount(); }); client.close(); fake.close(); document.body.replaceChildren(); };
+  close = () => { act(() => { closeAppConnections(); root.unmount(); }); client.close(); fake.close(); document.body.replaceChildren(); };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-23T00:00:00Z") }}>
       <V1I18n><AppConnectionsButton place="header" /><AppConnectionsButton place="dock" /><AppConnectionsDialog {...settings} /></V1I18n>
