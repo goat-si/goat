@@ -11,16 +11,16 @@ struct GoatBotWorkResultsView: View {
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     static func disclosureKey(_ rowID: String) -> String { "work:" + rowID }
-    static func groupKey(_ rows: [GoatBotChatRow]) -> String { "works:" + (rows.first?.id ?? "") }
+    static func groupKey(_ rowID: String) -> String { "works:" + rowID }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if rows.count > 1 {
-                let key = Self.groupKey(rows), isOpen = viewModel.isActivityLineOpen(key)
+                let isOpen = viewModel.isWorkGroupOpen(rows)
                 line(
                     symbol: Self.groupSymbol(rows), tint: hasFailure ? palette.danger.color : palette.foregroundMuted.color,
                     title: Self.groupTitle(rows, copyLocale), detail: Self.groupDetail(rows, clock: viewModel.clock, copyLocale),
-                    isOpen: isOpen, key: key
+                    isOpen: isOpen, toggle: { viewModel.toggleWorkGroup(rows) }
                 )
                 if isOpen {
                     VStack(alignment: .leading, spacing: 0) { ForEach(rows) { result($0) } }
@@ -69,7 +69,7 @@ struct GoatBotWorkResultsView: View {
                 line(
                     symbol: Self.symbol(work.outcome), tint: work.outcome == .failed ? palette.danger.color : palette.foregroundMuted.color,
                     title: work.title, detail: BotL10n.chatWorkOutcome(work.outcome, copyLocale) + " · " + viewModel.clock.time(row.createdAt),
-                    isOpen: isOpen, key: key
+                    isOpen: isOpen, toggle: { viewModel.toggleActivityLine(key) }
                 )
                 .goatBotMessageActions(work.plainText, actions: actions) { action in
                     if action == .quoteReply { viewModel.quoteReply(text: work.plainText) }
@@ -79,13 +79,13 @@ struct GoatBotWorkResultsView: View {
         }
     }
 
-    private func line(symbol: String, tint: Color, title: String, detail: String, isOpen: Bool, key: String) -> some View {
+    private func line(symbol: String, tint: Color, title: String, detail: String, isOpen: Bool, toggle: @escaping () -> Void) -> some View {
         Button {
             onWillToggleDisclosure?()
             // One pass without animation: a tall report that closes in an animated lazy stack leaves a blank screen.
             var transaction = Transaction()
             transaction.disablesAnimations = true
-            withTransaction(transaction) { viewModel.toggleActivityLine(key) }
+            withTransaction(transaction, toggle)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
@@ -167,8 +167,17 @@ extension GoatBotFullViewModel {
     func openWorkResult(rowID: String) {
         guard let place = chatListIndexByRowID[rowID], chatListItems.indices.contains(place),
               case .workResults(let rows, _) = chatListItems[place] else { return }
-        let keys = [rows.count > 1 ? GoatBotWorkResultsView.groupKey(rows) : nil, GoatBotWorkResultsView.disclosureKey(rowID)]
-        for key in keys.compactMap({ $0 }) where !isActivityLineOpen(key) { toggleActivityLine(key) }
+        if rows.count > 1, !isWorkGroupOpen(rows) { toggleWorkGroup(rows) }
+        let key = GoatBotWorkResultsView.disclosureKey(rowID)
+        if !isActivityLineOpen(key) { toggleActivityLine(key) }
+    }
+
+    /// A group is open under any of its rows, because an older page can put a new row first.
+    func isWorkGroupOpen(_ rows: [GoatBotChatRow]) -> Bool { rows.contains { isActivityLineOpen(GoatBotWorkResultsView.groupKey($0.id)) } }
+
+    func toggleWorkGroup(_ rows: [GoatBotChatRow]) {
+        let open = rows.map { GoatBotWorkResultsView.groupKey($0.id) }.filter(isActivityLineOpen)
+        for key in open.isEmpty ? rows.prefix(1).map({ GoatBotWorkResultsView.groupKey($0.id) }) : open { toggleActivityLine(key) }
     }
 }
 

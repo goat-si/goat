@@ -28,6 +28,8 @@ struct InboxRequestAccess: Sendable, Equatable {
     var state: InboxRequestState
     /// The computer that asks.
     var machineName: String?
+    /// The request on screen, when it was read from its thread. Every answer names it.
+    var requestID: String?
 
     /// A client that does not load requests lists them complete.
     static func complete(_ item: InboxDecisionItem) -> InboxRequestAccess {

@@ -67637,6 +67637,66 @@
         }
       }
     },
+    "source:The request changed before your answer was sent. Check it and answer again." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Anfrage hat sich geändert, bevor deine Antwort gesendet wurde. Prüfe sie und antworte erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The request changed before your answer was sent. Check it and answer again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La solicitud cambió antes de enviar tu respuesta. Revísala y responde de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La demande a changé avant l’envoi de votre réponse. Vérifiez-la et répondez à nouveau."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回答を送信する前にリクエストが変わりました。確認して、もう一度回答してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "답변을 보내기 전에 요청이 바뀌었습니다. 확인한 뒤 다시 답해 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A solicitação mudou antes do envio da sua resposta. Confira e responda novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запрос изменился до отправки ответа. Проверьте его и ответьте снова."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在发送回答之前，请求已更改。请查看后重新回答。"
+          }
+        }
+      }
+    },
     "source:This request can no longer be answered here. Open the thread to see what happened." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,

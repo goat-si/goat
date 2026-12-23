@@ -26,6 +26,8 @@ extension InboxViewModel {
     func access(for item: InboxDecisionItem, client: any GoatCoreClientProtocol) -> InboxRequestAccess {
         _ = accessRevision
         var access = listedAccess(item, client)
+        // `presented` shows a loaded request also while the list already has it complete.
+        access.requestID = loadedRequests[item.id]?.requestID
         guard access.state == .needsLoading else { return access }
         if let loaded = loadedRequests[item.id] {
             access.state = loaded.isOwnerOnly ? .ownerOnly : .ready
@@ -51,9 +53,22 @@ extension InboxViewModel {
         return (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true
     }
 
-    /// The id an answer goes out under.
-    func answerID(for item: InboxDecisionItem) -> String {
-        loadedRequests[item.id].map { InboxAnswerID.make(itemID: item.id, requestID: $0.requestID) } ?? item.id
+    /// The id an answer goes out under, or nil when the card showed another request than the one held now. A tap can arrive
+    /// after the next request of the thread was read, and that one was never on screen.
+    func answerID(for item: InboxDecisionItem, shown: String?) -> String? {
+        let held = loadedRequests[item.id]?.requestID
+        guard held == shown else {
+            reportItemError(InboxRequestCopy.changed(GoatL10n.activeLocale), for: item.id)
+            return nil
+        }
+        return held.map { InboxAnswerID.make(itemID: item.id, requestID: $0) } ?? item.id
+    }
+
+    /// What tells one request of an item from the next one while only the list is known.
+    struct ListedRequest: Equatable {
+        let title: String
+        let createdAt: Date?
+        init(_ item: InboxDecisionItem) { (title, createdAt) = (item.title, item.createdAt) }
     }
 
     /// Reads the request from its thread. Runs when a card opens, when its request changes, and on Retry. What is on screen
@@ -63,6 +78,8 @@ extension InboxViewModel {
             forgetRequest(item.id)
             return
         }
+        // The answered state belongs to the request that was answered. The next one loads like any other.
+        if requestProgress[item.id] == .answered, answeredListings[item.id] != ListedRequest(item) { requestProgress[item.id] = nil }
         let token = UUID()
         requestLoadTokens[item.id] = token
         if loadedRequests[item.id] == nil, requestProgress[item.id] != .answered { requestProgress[item.id] = .loading }
@@ -96,6 +113,8 @@ extension InboxViewModel {
     func noteAnswered(_ item: InboxDecisionItem, answerID: String) {
         guard let requestID = InboxAnswerID.parse(answerID).requestID else { return }
         answeredRequestIDs[item.id, default: []].insert(requestID)
+        answeredListings[item.id] = ListedRequest(item)
+        if refusals == nil { refusals = InboxRefusalObserver { [weak self] in self?.noteRefusedAnswers($0) } }
         // Another request can be on screen by the time a staged answer goes out.
         guard let loaded = loadedRequests[item.id], loaded.requestID == requestID else { return }
         loadedRequests[item.id] = nil
@@ -108,6 +127,16 @@ extension InboxViewModel {
     func noteAnswerFailed(itemID: String) {
         guard loadedRequests[itemID] != nil else { return }
         requestReloads[itemID, default: 0] &+= 1
+    }
+
+    /// The outbox took an answer, and the computer refused it later. The request is still open, so it can be answered again.
+    func noteRefusedAnswers(_ refused: [RefusedOfflineApproval]) {
+        let refusedIDs = Set(refused.compactMap { InboxOutboxEntryID.requestID(in: $0.id) })
+        for (itemID, answered) in answeredRequestIDs where !answered.isDisjoint(with: refusedIDs) {
+            answeredRequestIDs[itemID] = answered.subtracting(refusedIDs)
+            if requestProgress[itemID] == .answered { requestProgress[itemID] = nil }
+            requestReloads[itemID, default: 0] &+= 1
+        }
     }
 
     private func forgetRequest(_ itemID: String) {
@@ -127,4 +156,35 @@ extension InboxViewModel {
         clearSecretDrafts(itemID: item.id)
         dropHandoff(itemID: item.id)
     }
+}
+
+/// The outbox entry of an answer given while its computer was away.
+enum InboxOutboxEntryID {
+    private static let kinds = ["approval-", "dismiss-"]
+
+    static func approval(_ requestID: String, key: String) -> String { kinds[0] + requestID + "-" + key }
+    static func dismissal(_ requestID: String, key: String) -> String { kinds[1] + requestID + "-" + key }
+
+    /// The key is a UUID, so its length says where the request id ends.
+    static func requestID(in entryID: String) -> String? {
+        guard let kind = kinds.first(where: entryID.hasPrefix) else { return nil }
+        let rest = entryID.dropFirst(kind.count)
+        guard rest.count > 37 else { return nil }
+        return String(rest.dropLast(37))
+    }
+}
+
+/// Hears about answers a computer refused after the outbox had taken them.
+@MainActor
+final class InboxRefusalObserver {
+    private var token: (any NSObjectProtocol)?
+
+    init(_ onRefusal: @escaping @MainActor ([RefusedOfflineApproval]) -> Void) {
+        token = NotificationCenter.default.addObserver(forName: .goatOfflineApprovalRefused, object: nil, queue: .main) { note in
+            let refused = ((note.object as? RefusedOfflineApprovalStore) ?? .shared).pending
+            MainActor.assumeIsolated { onRefusal(refused) }
+        }
+    }
+
+    isolated deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }

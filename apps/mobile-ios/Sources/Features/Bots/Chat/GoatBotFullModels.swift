@@ -143,6 +143,8 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public let failureDetail: String?
     /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
     public var attachments: [ThreadMessageAttachment]
+    /// The host wrote this line for work whose report is not known yet.
+    let isHostLine: Bool
 
     public init(
         id: String,
@@ -155,8 +157,10 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         failureDetail: String? = nil,
         delivery: GoatBotDelivery = .sent,
         options: [String] = [],
-        attachments: [ThreadMessageAttachment] = []
+        attachments: [ThreadMessageAttachment] = [],
+        isHostLine: Bool = false
     ) {
+        self.isHostLine = isHostLine
         self.id = id
         self.kind = kind
         self.text = text
@@ -491,6 +495,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let activityPlacement: GoatBotActivityPlacement
     /// The run has given its answer, so the text the agent still writes is not shown.
     public let hidesLiveReply: Bool
+    /// What workers reported on this page and no line of it repeats.
+    public let workReports: [GoatBotWorkReport]
 
     public init(
         botID: String,
@@ -512,8 +518,10 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         hasUnreadAtOpen: Bool = false,
         activityPlacement: GoatBotActivityPlacement = .empty,
         personRequests: [GoatBotPersonRequest] = [],
-        hidesLiveReply: Bool = false
+        hidesLiveReply: Bool = false,
+        workReports: [GoatBotWorkReport] = []
     ) {
+        self.workReports = workReports
         self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID

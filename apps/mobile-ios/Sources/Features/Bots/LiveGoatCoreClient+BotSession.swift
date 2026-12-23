@@ -421,7 +421,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             chatID: chatID,
             canOperate: canOperate,
             runningItems: frames.botSettings.runtimeStore.runningToolItems(environmentID: confirmed.botEnvironmentID, rawThreadID: chatID),
-            cardRun: botCardRun(confirmed, chatID: chatID)
+            cardRun: botCardRun(confirmed, chatID: chatID),
+            earlierLines: savedBotLines(confirmed, chatID: chatID)
         )
         let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
         let isRemote = confirmed.remoteMachine != nil

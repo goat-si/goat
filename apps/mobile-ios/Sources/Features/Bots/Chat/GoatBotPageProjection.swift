@@ -13,7 +13,8 @@ enum GoatBotPageProjection {
         activeMarkdownOverride: String?,
         botID: String,
         chatID: String,
-        canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil
+        canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil,
+        earlierLines: [[String: Any]] = []
     ) -> GoatBotChatSnapshot {
         let prepared = preparePage(pageJSON: pageJSON)
         let rawEntries = prepared.entries
@@ -228,6 +229,7 @@ enum GoatBotPageProjection {
         var activeWorkOrder: [String] = []
         var stepsBuilder = GoatBotActivityStretchBuilder()
         var workResults = GoatBotWorkResultFold(botMachineID: botMachineID)
+        workResults.recordEarlier(earlierLines, before: rawEntries)
 
         func recordOpenQuestion(_ obj: [String: Any], isCheckpoint: Bool = false) {
             guard let parsed = GoatBotQuestionProjection.parsePendingQuestion(obj, isCheckpoint: isCheckpoint, canOperate: canOperate) else { return }
@@ -375,7 +377,7 @@ enum GoatBotPageProjection {
                     rows.append(GoatBotChatRow(id: rowID, kind: .workResult(result), text: result.plainText, createdAt: resolvedDate))
                     continue
                 }
-                rows.append(GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: resolvedDate, isProactive: isProactive, options: inlineOptions))
+                rows.append(GoatBotChatRow(id: rowID, kind: .bot, text: text, createdAt: resolvedDate, isProactive: isProactive, options: inlineOptions, isHostLine: GoatBotWorkResultFold.isHostLine(entry)))
             case "item.started":
                 guard let nested = entry["item"] as? [String: Any] else { continue }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
@@ -588,7 +590,7 @@ enum GoatBotPageProjection {
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
             activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
-            hidesLiveReply: isRunAnswered(activeRunID)
+            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.openReports
         )
     }
 }

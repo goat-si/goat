@@ -13,6 +13,10 @@ final class Build27InboxAnswersTests: XCTestCase {
         return model.presented(item, client: host.client)
     }
 
+    private func shown(_ item: InboxDecisionItem, _ host: Build27InboxHost, _ model: InboxViewModel) -> String? {
+        model.access(for: item, client: host.client).requestID
+    }
+
     private func assertSent(
         _ host: Build27InboxHost, _ requestID: String, _ outcome: String, file: StaticString = #filePath, line: UInt = #line
     ) throws -> [String: Any] {
@@ -38,7 +42,7 @@ final class Build27InboxAnswersTests: XCTestCase {
             let question = try XCTUnwrap(card.questions.first)
             XCTAssertEqual(question.question, summary)
             model.questionSelections[InboxViewModel.draftKey(itemID: card.id, questionID: question.id)] = [choice]
-            let sent = await model.submitAnswers(item: card, routes: host.routes)
+            let sent = await model.submitAnswers(item: card, routes: host.routes, shown: shown(card, host, model))
             XCTAssertTrue(sent)
             _ = try assertSent(host, "resend:r1", outcome)
         }
@@ -55,7 +59,7 @@ final class Build27InboxAnswersTests: XCTestCase {
 
         XCTAssertEqual(card.questions.map(\.id), ["branch"])
         model.questionSelections[InboxViewModel.draftKey(itemID: card.id, questionID: "branch")] = ["dev"]
-        let sent = await model.submitAnswers(item: card, routes: host.routes)
+        let sent = await model.submitAnswers(item: card, routes: host.routes, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         XCTAssertEqual(try assertSent(host, "q1", "answered")["answers"] as? [String: String], ["branch": "dev"])
     }
@@ -71,7 +75,7 @@ final class Build27InboxAnswersTests: XCTestCase {
 
         XCTAssertEqual(card.approval?.detail, "rm -rf build")
         XCTAssertEqual(card.approval?.options.map(\.label), ["Allow", "Refuse"])
-        let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client)
+        let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         _ = try assertSent(host, "a1", "accept")
     }
@@ -87,7 +91,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         XCTAssertEqual(card.decision?.options.map(\.id), ["ship", "hold"])
         XCTAssertEqual(card.decision?.recommendedOptionID, "ship")
         model.decisionOptionIDs[card.id] = "hold"
-        let sent = await model.submitDecision(item: card, using: host.client)
+        let sent = await model.submitDecision(item: card, using: host.client, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         XCTAssertEqual(try assertSent(host, "d1", "decided")["optionId"] as? String, "hold")
     }
@@ -97,7 +101,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         host.server.lines = [Host.opened(1, "h1", "handoff", "Sign in", ["handoff": ["title": "Sign in to the bank", "target": ["kind": "browser"]]])]
         let handoff = await open(try await host.list(Host.summary("handoff", "Sign in")), host, model)
         XCTAssertEqual(handoff.handoff?.title, "Sign in to the bank")
-        let completed = await model.respondHandoff(item: handoff, response: .complete, routes: host.routes)
+        let completed = await model.respondHandoff(item: handoff, response: .complete, routes: host.routes, shown: shown(handoff, host, model))
         XCTAssertTrue(completed)
         _ = try assertSent(host, "h1", "accept")
 
@@ -105,7 +109,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let secret = await open(try await host.list(Host.summary("secret", "API key")), host, model)
         XCTAssertEqual(secret.secret?.label, "API key")
         model.secretValues[secret.id] = "test-value"
-        let saved = await model.submitSecret(item: secret, routes: host.routes, declined: false)
+        let saved = await model.submitSecret(item: secret, routes: host.routes, declined: false, shown: shown(secret, host, model))
         XCTAssertTrue(saved)
         XCTAssertEqual(host.answers("answer_secret_request").last?.params["requestId"] as? String, "s1")
     }
@@ -120,7 +124,7 @@ final class Build27InboxAnswersTests: XCTestCase {
             "createdAt": "2026-12-23T08:00:00Z",
         ])
         let card = await open(listed, host, model)
-        let sent = await model.respondApprovalNow(item: card, action: .deny, client: host.client)
+        let sent = await model.respondApprovalNow(item: card, action: .deny, client: host.client, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         XCTAssertEqual(host.answers().last?.params["requestId"] as? String, "a7")
         XCTAssertNil(host.answers().last?.params["machine"])
@@ -192,11 +196,78 @@ final class Build27InboxAnswersTests: XCTestCase {
         host.server.lines = [approval(1, "a1")]
         let listed = try await host.list(Host.summary("approval", "Run a command"))
         let card = await open(listed, host, model)
-        model.stageApproval(item: card, action: .approve, queue: [card], client: host.client)
+        model.stageApproval(item: card, action: .approve, queue: [card], client: host.client, shown: shown(card, host, model))
         host.server.lines = [approval(1, "a1"), Host.resolved(2, "a1"), approval(3, "a2")]
         await model.loadRequest(listed, client: host.client)
         await model.flushStaged()
         XCTAssertEqual(host.answers().compactMap { $0.params["requestId"] as? String }, ["a1"])
+    }
+
+    /// A tap can run after the next request of the thread was read. That one was never on screen.
+    func testAnAnswerForARequestThatLeftTheScreenIsNotSent() async throws {
+        let host = try await Host(), model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
+        func approval(_ seq: Int, _ id: String) -> [String: Any] {
+            Host.opened(seq, id, "approval", "Run a command", ["approval": ["kind": "command", "prompt": id]])
+        }
+        host.server.lines = [approval(1, "a1")]
+        let listed = try await host.list(Host.summary("approval", "Run a command"))
+        let card = await open(listed, host, model), onScreen = shown(listed, host, model)
+        XCTAssertEqual(onScreen, "a1")
+        host.server.lines = [approval(1, "a1"), Host.resolved(2, "a1"), approval(3, "a2")]
+        await model.loadRequest(listed, client: host.client)
+        for request in [onScreen, nil] {
+            let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: request)
+            XCTAssertFalse(sent)
+            model.stageApproval(item: card, action: .approve, queue: [card], client: host.client, shown: request)
+            await model.flushStaged()
+        }
+        XCTAssertEqual(host.answers().count, 0)
+        XCTAssertNotNil(model.itemErrors[listed.id])
+        let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(listed, host, model))
+        XCTAssertTrue(sent)
+        _ = try assertSent(host, "a2", "accept")
+    }
+
+    func testTheNextRequestOfAnAnsweredItemCanBeTriedAgain() async throws {
+        let host = try await Host(), model = InboxViewModel()
+        host.server.lines = [Host.opened(1, "resend:r1", "resend", "Lost")]
+        let card = await open(try await host.list(Host.summary("resend", "Lost")), host, model)
+        model.questionSelections[InboxViewModel.draftKey(itemID: card.id, questionID: "goat2:resend")] = ["resend"]
+        let sent = await model.submitAnswers(item: card, routes: host.routes, shown: shown(card, host, model))
+        XCTAssertTrue(sent)
+        let next = try await host.list(Host.summary("resend", "Lost too", at: "2026-12-23T09:00:00Z"))
+        XCTAssertEqual(next.id, card.id)
+        host.server.readFails = true
+        _ = await open(next, host, model)
+        XCTAssertEqual(model.access(for: next, client: host.client).state, .failed(.unreachable))
+    }
+
+    /// The outbox took the approval while the hub was away, and the computer refused it later.
+    func testAnApprovalRefusedAfterTheOutboxCanBeAnsweredAgain() async throws {
+        let host = try await Host(), model = InboxViewModel()
+        host.server.lines = [Host.opened(1, "a1", "approval", "Run a command", ["approval": ["kind": "command", "prompt": "make"]])]
+        let listed = try await host.list(Host.summary("approval", "Run a command"))
+        let card = await open(listed, host, model)
+        let sent = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(listed, host, model))
+        XCTAssertTrue(sent)
+        _ = await open(listed, host, model)
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered)
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "b27-refused")), store = RefusedOfflineApprovalStore(defaults: defaults)
+        defer { defaults.removePersistentDomain(forName: "b27-refused") }
+        func refuse(_ requestID: String) {
+            store.record(RefusedOfflineApproval(
+                id: InboxOutboxEntryID.approval(requestID, key: UUID().uuidString), environmentID: Host.hubEnv, machineID: Host.workerNode,
+                threadID: Host.thread, reason: nil
+            ))
+        }
+        refuse("a")
+        _ = await open(listed, host, model)
+        XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered, "another request was refused")
+        refuse("a1")
+        let again = await open(listed, host, model)
+        XCTAssertTrue(again.canOperate)
+        XCTAssertEqual(shown(listed, host, model), "a1")
     }
 
     // MARK: I1, I5: permission and state
@@ -273,7 +344,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let listed = try await host.list(Host.summary("resend", "Lost"))
         let card = await open(listed, host, model)
         model.questionSelections[InboxViewModel.draftKey(itemID: card.id, questionID: "goat2:resend")] = ["resend"]
-        let sent = await model.submitAnswers(item: card, routes: host.routes)
+        let sent = await model.submitAnswers(item: card, routes: host.routes, shown: shown(card, host, model))
         XCTAssertTrue(sent)
         let after = await open(listed, host, model)
         XCTAssertEqual(model.access(for: listed, client: host.client).state, .answered)
@@ -315,7 +386,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         host.server.lines = [Host.opened(1, "a1", "approval", "Run a command", ["approval": ["kind": "command", "prompt": "make"]])]
         let card = await open(try await host.list(Host.summary("approval", "Run a command")), host, model)
         host.server.answerWith(ok: false, message: "The connection closed.")
-        for _ in 0..<2 { _ = await model.respondApprovalNow(item: card, action: .approve, client: host.client) }
+        for _ in 0..<2 { _ = await model.respondApprovalNow(item: card, action: .approve, client: host.client, shown: shown(card, host, model)) }
         let keys = host.answers().compactMap(\.key)
         XCTAssertEqual(keys.count, 2)
         XCTAssertEqual(Set(keys).count, 1)
@@ -327,7 +398,7 @@ final class Build27InboxAnswersTests: XCTestCase {
         let strings = try Self.catalog()
         for key in [
             "Submit answers", "Resend", "Drop", "Delivery uncertain", "Loading the request from %1$@…", "Answer this in GOAT on %1$@.",
-            "Could not load the request from %1$@.", "This request can no longer be answered here. Open the thread to see what happened.",
+            "Could not load the request from %1$@.", "The request changed before your answer was sent. Check it and answer again.", "This request can no longer be answered here. Open the thread to see what happened.",
             "This connection cannot respond to approvals.", "This connection cannot submit answers.",
             "This connection cannot answer decisions.", "This connection cannot respond to secret requests.",
             "This connection cannot respond to handoffs.",
