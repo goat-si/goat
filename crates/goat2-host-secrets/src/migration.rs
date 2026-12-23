@@ -214,11 +214,12 @@ pub(crate) fn start_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError>
 }
 
 /// Seals what is still under the retiring key again, then deletes that key. A record that does not
-/// open keeps it: the damage may be to the metadata, and then the record can still be saved.
+/// open or that the index does not list keeps it: the damage may be to the metadata, and then the
+/// record can still be saved.
 pub(crate) fn finish_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError> {
     let entries = read_index_entries(vault.core.dir())?;
     let active = vault.state.active.epoch;
-    let mut unreadable = 0usize;
+    let mut kept = 0usize;
     for name in vault.record_names()? {
         if vault.record_epoch(&name)? == Some(active) {
             continue;
@@ -226,20 +227,20 @@ pub(crate) fn finish_rotation(vault: &mut Unlocked<'_>) -> Result<(), VaultError
         let Some(record) = record_for_sealed(&name, &entries) else {
             // A newer version's record, or a managed value the index does not list. The index may
             // have been lost and made again, so the value stays, with its key.
-            unreadable += 1;
+            kept += 1;
             continue;
         };
         match vault.open_sealed_record(&record) {
             Ok(Some(value)) => vault.seal_record(&record, value.expose())?,
             Ok(None) => {}
-            Err(_) => unreadable += 1,
+            Err(_) => kept += 1,
         }
         crash_point("record-resealed")?;
     }
-    if unreadable > 0 {
+    if kept > 0 {
         tracing::warn!(
-            unreadable,
-            "sealed secrets do not open; the previous key is kept"
+            kept,
+            "sealed secrets do not open or are not in the metadata index; the previous key is kept"
         );
         return Ok(());
     }

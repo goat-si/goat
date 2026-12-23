@@ -320,7 +320,8 @@ impl ManagedSecretsVault {
     }
 
     /// Seals every record under a new master key and deletes the old one. Interrupted, it is
-    /// finished by the next open; every value stays readable meanwhile.
+    /// finished by the next open; every listed value stays readable meanwhile. Records that open
+    /// cannot move, such as one missing from the metadata index, keep it unfinished.
     ///
     /// Fails with [VaultError::UnlistedValues], before it changes any file or key, when a sealed
     /// value is missing from the metadata index.
