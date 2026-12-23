@@ -39,7 +39,7 @@ Baseline `2f3c2e15df`. Read in the source:
 - **Lost answers**: a repeated save that finds its own text on disk counts as saved.
 - **Drafts**: unsaved text is kept in memory until it is saved or discarded, because on iPad another file can take the screen's
   place. It does not survive the end of the app. An editor puts itself back in the store with every unsaved change, so a screen that
-  is done with it cannot drop what is typed on another one.
+  is done with it cannot drop what is typed on another one. Two windows on one file share one editor. A kept draft opens in Source.
 - **Full paths**: links in chat name files by their full path. One inside the known workspace folder is saved by its relative path.
   Paths outside it, with ".." or with "~" stay read-only.
 - **Editor**: a plain text view without smart quotes, dashes or correction, which would change code. Text being composed in Korean or
@@ -64,19 +64,33 @@ Baseline `2f3c2e15df`. Read in the source:
 
 ## Verification Proofs
 
-At `88abe8b886`, on a Mac with iOS 27.3 simulators:
+At `bfb920918e`, on a Mac with iOS 27.3 simulators:
 
 - Red first, on the baseline sources: 7 probe tests fail (D4-NEW-04, DV-02, DV-03, DV-04, RP-08, NQ-05, I-21), and the drawn diff has
   0 pixels in the color of type names in Light and Dark (D4-NEW-20). DV-02 and DV-03 call code the baseline does not have, so their
   probes only show that the editor and the contents search are missing. DV-10, DV-12 and I-20 are new and have no baseline run.
 - Red first, on the state before the review fixes: the four tests for a page that clicks its own link, a save that ends on an old
-  screen, a save seen from another screen, and a file opened by its full path.
+  screen, a save seen from another screen, and a file opened by its full path. Before the fixes after round 2: two windows that edit
+  one file, and a kept draft of an HTML page.
 - `swift build --build-tests`: 0 warnings, 0 errors.
-- `swift test`: 5,388 tests, 86 skipped, 2 failures. Both fail on the baseline too: Build24BotsTests
+- `swift test`: 5,391 tests, 86 skipped, 2 failures. Both fail on the baseline too: Build24BotsTests
   `testTheWorkDotStopsWhenTheAppGoesAway` and Build24IntegrationTests `testTheThreadsTabShowsNoMadeUpFace`.
+  An earlier full run of the same code had a third failure, Build20BotsCrossProviderTests
+  `testS1P0_2_RemoteHubSecondaryTabSendsChangeThreadWithMachineInsteadOfUpdateBot`: a `list_bots` call was in its log too. It
+  passed 15 of 15 repeats of its suite and the second full run. This lane changes no Bots code.
 - GOAT2Native Debug Simulator build: succeeded, 0 warnings.
-- Simulator tests (Build26FilesReviewTests, Build26FileEditorTests, FileFullScreenPDFTests): 45 passed.
+- Simulator tests (Build26FilesReviewTests, Build26FileEditorTests, FileFullScreenPDFTests): 48 passed.
 - Native mobile ratchets 0 / 0, `pnpm check:ratchets` passed, discipline 0 findings.
 
 NOT RUN: the app paired to a host on a Simulator or a phone. The screens were drawn from the real views with a scripted host.
 NOT RUN: a touch on a link in a web preview on iOS. The click test uses a mouse click in the macOS build of the same view.
+
+## Review
+
+- Round 1 (Sonnet 5.6, high) at `632d45d188`: FAIL with three P1s (a page's own click opened links, a save on an old screen dropped a
+  newer draft, no Edit for full paths). Fixed in `88abe8b886`.
+- Round 2 (Sonnet 5.6, high) at `88abe8b886`: PASS, no P0 or P1, three P2s and one P3. Two P2s are fixed in `bfb920918e`, which no
+  reviewer has read: two windows on one file could lose a draft, and a saved draft of an HTML page was drawn as Markdown.
+- Not changed: marking many matches in a very long line. 2,000 matches in a line of 440,000 characters took 11 ms on a Mac.
+- Open (P3): Git marks in the tree wait while files change without a pause of 250 ms.
+- Open: "Open" in the long-press menu of a link in a downloaded page may do nothing, because no click comes before it.
