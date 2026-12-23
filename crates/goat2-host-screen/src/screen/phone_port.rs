@@ -577,6 +577,24 @@ pub trait PhoneEngine: Send + Sync {
         None
     }
 
+    /// Where the host registers phones that connect to it themselves (the Android companion app).
+    /// None for engines that hold no drivers.
+    fn companion_registrar(
+        &self,
+    ) -> Option<std::sync::Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        None
+    }
+
+    /// The control epoch `thread_id` holds on a companion phone, when this engine would let that
+    /// thread act on it right now; otherwise a refusal code.
+    async fn admit_companion_control(
+        &self,
+        _device_id: &str,
+        _thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        Err("phone_engine_unavailable")
+    }
+
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).
     async fn revoke_device_control(&self, _device_id: &str) {}
 

@@ -1095,6 +1095,7 @@ fn scratch_mesh(data: &Path, lan: Option<crate::pen_lan::LanParts>) -> MeshParts
         local_device_id: None,
         raft_reconnect_policy: RaftReconnectPolicy::default(),
         speech: None,
+        devices: None,
         diagnostics: None,
     }
 }

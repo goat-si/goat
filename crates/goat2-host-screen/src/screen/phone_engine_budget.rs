@@ -206,6 +206,20 @@ impl PhoneEngine for Goat2PhoneEngine {
         Some(self.guard_toggles_sink())
     }
 
+    fn companion_registrar(&self) -> Option<Arc<dyn goat2_phone::CompanionDriverRegistrar>> {
+        Some(self.adapter.clone())
+    }
+
+    async fn admit_companion_control(
+        &self,
+        device_id: &str,
+        thread_id: &str,
+    ) -> Result<u64, &'static str> {
+        self.adapter
+            .admit_companion_control(device_id, &format!("screen-cell:{thread_id}"))
+            .await
+    }
+
     fn note_human_input(
         &self,
         device_id: &str,

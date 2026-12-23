@@ -247,6 +247,13 @@ impl PhoneEngineBridge for DevicePhoneBridge {
             engine.clear_ephemeral_pause(device_id).await;
         }
     }
+
+    async fn admit_control(&self, device_id: &str, thread_id: &str) -> Result<u64, &'static str> {
+        match self.engine.upgrade() {
+            Some(engine) => engine.admit_companion_control(device_id, thread_id).await,
+            None => Err("phone_engine_unavailable"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -287,7 +294,12 @@ pub fn spawn_device_event_watcher(
     let weak_devices = Arc::downgrade(devices);
     let weak_engine = Arc::downgrade(engine);
 
+    let registrar = engine.companion_registrar();
     Some(runtime.spawn(async move {
+        // Companion phones connect to the device service; their drivers belong to this engine.
+        if let (Some(registrar), Some(devices)) = (registrar, weak_devices.upgrade()) {
+            devices.attach_companion_registrar(registrar).await;
+        }
         let mut prev = WatcherSyncState::default();
         loop {
             tokio::select! {
