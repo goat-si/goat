@@ -157,6 +157,29 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(dome?.radii.height ?? 0, 11.2, accuracy: 0.15)
     }
 
+    #if canImport(AppKit)
+    /// The shape buttons of a new bot and every row with a face depend on it.
+    func testAButtonWorksWhereItsStillFaceIs() throws {
+        var clicks = 0
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Button { clicks += 1 } label: {
+            BotDrawnFace(drawing: .preset(BotFacePresets.shapes[13], colorHex: "#3E9DA0"), size: 40)
+        }.buttonStyle(.plain).frame(width: 100, height: 100))
+        window.orderBack(nil)
+        defer { window.close() }
+        for point in [NSPoint(x: 50, y: 50), NSPoint(x: 33, y: 67)] {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+        }
+        XCTAssertEqual(clicks, 2)
+    }
+    #endif
+
     // MARK: - The first connection screen
 
     private func pairing(camera: Bool = true) -> PairingViewModel {
