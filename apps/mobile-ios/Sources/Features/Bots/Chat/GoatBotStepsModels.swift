@@ -164,9 +164,9 @@ public enum GoatBotActivityStepSummary {
         if !earlier {
             summary = baseSummary
         } else if baseSummary.isEmpty {
-            summary = "Earlier work"
+            summary = BotL10n.chatStepsEarlierWork(GoatL10n.activeLocale)
         } else {
-            summary = "\(baseSummary), plus earlier work"
+            summary = BotL10n.chatStepsPlusEarlier(baseSummary, GoatL10n.activeLocale)
         }
         let failedCount = sorted.filter { $0.state == .failed }.count
         let isLive = live || sorted.contains(where: { $0.state == .running })
@@ -181,7 +181,7 @@ public enum GoatBotActivityStepSummary {
         )
     }
 
-    public static func summarize(steps: [GoatBotActivityStep]) -> String {
+    public static func summarize(steps: [GoatBotActivityStep], locale: Locale = GoatL10n.activeLocale) -> String {
         guard !steps.isEmpty else { return "" }
         if steps.count == 1 {
             return steps[0].label
@@ -193,34 +193,31 @@ public enum GoatBotActivityStepSummary {
         let web = steps.filter { $0.category == .webSearch }.count
         let subagents = steps.filter { $0.category == .subagent }.count
         var parts: [String] = []
-        if reads > 0 { parts.append("Read \(reads) \(reads == 1 ? "file" : "files")") }
-        if edits > 0 { parts.append("Edited \(edits) \(edits == 1 ? "file" : "files")") }
-        if commands > 0 { parts.append("Ran \(commands) \(commands == 1 ? "command" : "commands")") }
-        if searches > 0 { parts.append("Searched \(searches) \(searches == 1 ? "time" : "times")") }
-        if web > 0 { parts.append("Searched the web\(web > 1 ? " \(web) times" : "")") }
-        if subagents > 0 { parts.append("Delegated \(subagents) \(subagents == 1 ? "task" : "tasks")") }
+        if reads > 0 { parts.append(BotL10n.chatStepsReadFiles(reads, locale)) }
+        if edits > 0 { parts.append(BotL10n.chatStepsEditedFiles(edits, locale)) }
+        if commands > 0 { parts.append(BotL10n.chatStepsRanCommands(commands, locale)) }
+        if searches > 0 { parts.append(BotL10n.chatStepsSearches(searches, locale)) }
+        if web > 0 { parts.append(BotL10n.chatStepsWebSearches(web, locale)) }
+        if subagents > 0 { parts.append(BotL10n.chatStepsDelegated(subagents, locale)) }
         let accounted = commands + reads + edits + searches + web + subagents
         let remaining = steps.count - accounted
         if remaining > 0 {
-            parts.append("\(remaining) \(remaining == 1 ? "step" : "steps")")
+            parts.append(BotL10n.chatStepsCount(remaining, locale))
         }
         if parts.isEmpty {
-            return "\(steps.count) steps"
+            return BotL10n.chatStepsCount(steps.count, locale)
         }
         return parts.prefix(2).joined(separator: ", ")
     }
 
     public static func elsewhereCaption(host: String?, locale: Locale) -> String {
-        let ko = GoatBotHomeL10n.isKorean(locale)
         let trimmed = host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmed.isEmpty {
-            return ko ? "\(trimmed)에서 실행된 단계" : "Steps ran on \(trimmed)"
-        }
-        return ko ? "다른 서버에서 실행된 단계" : "Steps ran on another server"
+        if !trimmed.isEmpty { return BotL10n.chatStepsElsewhere(trimmed, locale) }
+        return BotL10n.chatStepsElsewhereUnknown(locale)
     }
 
     public static func earlierWorkFootnote(locale: Locale) -> String {
-        GoatBotHomeL10n.isKorean(locale) ? "이전 작업은 표시되지 않음" : "Earlier work, not listed"
+        BotL10n.chatStepsNotListed(locale)
     }
 }
 
@@ -285,35 +282,41 @@ enum GoatBotPageStepsProjection {
         nested: [String: Any],
         toolName: String
     ) -> (String, GoatBotActivityStep.Category) {
+        let locale = GoatL10n.activeLocale
         switch itemType {
         case "command_execution":
             if let actions = nested["commandActions"] as? [[String: Any]], let first = actions.first {
                 let kind = ((first["type"] as? String) ?? "").lowercased()
                 let path = nonEmpty(first["path"]).map { ($0 as NSString).lastPathComponent }
                 if kind == "read" {
-                    return (path.map { "Read \($0)" } ?? "Read file", .fileRead)
+                    return (path.map { BotL10n.chatStepRead($0, locale) } ?? BotL10n.chatStepReadFile(locale), .fileRead)
                 }
                 if kind == "search" {
-                    return (nonEmpty(first["query"]).map { "Searched \"\($0)\"" } ?? "Searched files", .search)
+                    let query = nonEmpty(first["query"])
+                    return (query.map { BotL10n.chatStepSearchedQuoted($0, locale) } ?? BotL10n.chatStepSearchedFiles(locale), .search)
                 }
             }
-            let cmd = nonEmpty(nested["command"]) ?? nonEmpty(nested["input"]) ?? nonEmpty(nested["title"]) ?? "command"
-            let compact = compactLine(cmd)
-            return ("Ran \(compact)", .command)
+            guard let cmd = nonEmpty(nested["command"]) ?? nonEmpty(nested["input"]) ?? nonEmpty(nested["title"]) else {
+                return (BotL10n.chatStepRanCommand(locale), .command)
+            }
+            return (BotL10n.chatStepRan(compactLine(cmd), locale), .command)
         case "file_change":
             let path = (nonEmpty(nested["path"]) ?? nonEmpty(nested["filePath"])).map { ($0 as NSString).lastPathComponent }
-            return (path.map { "Edited \($0)" } ?? "Edited file", .fileEdit)
+            return (path.map { BotL10n.chatStepEdited($0, locale) } ?? BotL10n.chatStepEditedFile(locale), .fileEdit)
         case "file_search":
             let query = nonEmpty(nested["query"]) ?? nonEmpty(nested["pattern"])
-            return (query.map { "Searched \($0)" } ?? "Searched files", .search)
+            return (query.map { BotL10n.chatStepSearched($0, locale) } ?? BotL10n.chatStepSearchedFiles(locale), .search)
         case "web_search":
             let query = nonEmpty(nested["query"]) ?? nonEmpty(nested["title"])
-            return (query.map { "Searched web: \(compactLine($0))" } ?? "Searched the web", .webSearch)
+            let label = query.map { BotL10n.chatStepSearchedWebFor(compactLine($0), locale) }
+            return (label ?? BotL10n.chatStepSearchedWeb(locale), .webSearch)
         case "subagent", "thread_created":
-            let title = nonEmpty(nested["title"]) ?? nonEmpty(nested["name"]) ?? "subagent"
-            return ("Delegated \(compactLine(title))", .subagent)
+            guard let title = nonEmpty(nested["title"]) ?? nonEmpty(nested["name"]) else {
+                return (BotL10n.chatStepDelegatedSubagent(locale), .subagent)
+            }
+            return (BotL10n.chatStepDelegated(compactLine(title), locale), .subagent)
         default:
-            let display = nonEmpty(nested["title"]) ?? (toolName.isEmpty ? "Ran tool" : toolName)
+            let display = nonEmpty(nested["title"]) ?? (toolName.isEmpty ? BotL10n.chatStepRanTool(locale) : toolName)
             return (compactLine(display), .tool)
         }
     }

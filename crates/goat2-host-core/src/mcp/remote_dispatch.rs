@@ -538,6 +538,9 @@ pub use self::state::{LaunchReceipt, receipt_pending};
 mod unit_tests;
 
 #[cfg(test)]
+#[path = "remote_dispatch_options_tests.rs"]
+mod options_tests;
+#[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]
 mod security_tests;
 

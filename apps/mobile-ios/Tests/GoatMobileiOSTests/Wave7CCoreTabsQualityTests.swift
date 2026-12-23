@@ -107,15 +107,13 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
             return XCTFail("Expected activePairingViewModel after presentPairing()")
         }
 
-        firstVM.hostChanged("192.168.1.42:3773")
-        firstVM.codeChanged("ABCD1234")
+        firstVM.penLinkChanged("goat2://pair?pen=half")
 
         // Parent refresh / re-render must NOT replace the active PairingViewModel or clear typed inputs.
         await workspace.refresh()
         workspace.presentPairing()
         XCTAssertTrue(workspace.activePairingViewModel === firstVM)
-        XCTAssertEqual(workspace.activePairingViewModel?.codeInput, "ABCD1234")
-        XCTAssertEqual(workspace.activePairingViewModel?.hostInput, "192.168.1.42:3773")
+        XCTAssertEqual(workspace.activePairingViewModel?.penLinkInput, "goat2://pair?pen=half")
 
         // Dismiss clears it; next presentation allocates a fresh PairingViewModel.
         workspace.dismissPairing()
@@ -124,7 +122,7 @@ final class Wave7CCoreTabsQualityTests: XCTestCase {
         workspace.presentPairing()
         XCTAssertNotNil(workspace.activePairingViewModel)
         XCTAssertFalse(workspace.activePairingViewModel === firstVM)
-        XCTAssertEqual(workspace.activePairingViewModel?.codeInput, "")
+        XCTAssertEqual(workspace.activePairingViewModel?.penLinkInput, "")
     }
 
     func testP0_2_WorkspaceShellDoesNotRecreatePairingViewModelInlineInSheet() throws {

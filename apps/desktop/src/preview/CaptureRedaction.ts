@@ -4,7 +4,7 @@
 // file and captureRedactionPage.ts only find fields and text, mask them, check the masks hold and undo everything.
 //
 // Everything runs over the tab's CDP control session (ControlSession.ts); without one the capture is refused.
-// 1. Target.setAutoAttach (flatten) so cross-process frames get sessions; Page.getFrameTree per session;
+// 1. An auto-attach lease (AutoAttachCoordinator.ts) so cross-process frames get sessions; Page.getFrameTree per session;
 //    Page.createIsolatedWorld per frame (as v1 confirmPreviewPaint.ts).
 // 2. In each frame's isolated world install the default-mask stylesheet (document + every shadow root found with
 //    DOM.getDocument({depth: -1, pierce: true}), closed roots included via DOM.resolveNode + Runtime.callFunctionOn).
@@ -23,7 +23,8 @@
 // capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
 // shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
 import { decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
-import { buildWorkletSafeAutoAttach, isWorkletTargetType } from "./cdpAutoAttach.ts";
+import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
+import { isWorkletTargetType } from "./cdpAutoAttach.ts";
 import {
   captureRedactionPage,
   type CollectedFrame,
@@ -33,39 +34,10 @@ import {
 } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
+import { mergeDriftedGeometry } from "./redactionDrift.ts";
+import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
 
 export { decideFrame, matchesFilledSecret };
-
-const SENSITIVE_SUBFRAME_HOSTS = [
-  "stripe.com",
-  "stripe.network",
-  "paypal.com",
-  "braintreegateway.com",
-  "adyen.com",
-  "checkout.com",
-  "squareup.com",
-  "cardinalcommerce.com",
-  "pay.google.com",
-  "appleid.apple.com",
-  "pay.naver.com",
-  "nid.naver.com",
-  "pay.kakao.com",
-  "accounts.kakao.com",
-  "tosspayments.com",
-  "inicis.com",
-  "kcp.co.kr",
-  "accounts.google.com",
-  "login.microsoftonline.com",
-  "login.live.com",
-  "auth0.com",
-  "okta.com",
-  "oktapreview.com",
-  "1password.com",
-  "bitwarden.com",
-  "lastpass.com",
-  "dashlane.com",
-  "keepersecurity.com",
-] as const;
 
 const SENSITIVE_SUBFRAME_SUBDOMAIN_RE = /^(?:auth|login|signin|sso|oauth|accounts?|id|checkout|pay|billing|vault)\./i;
 
@@ -76,7 +48,7 @@ export const isSensitiveSubframeUrl = (rawUrl: string | undefined): boolean => {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
     if (SENSITIVE_SUBFRAME_SUBDOMAIN_RE.test(host)) return true;
-    return SENSITIVE_SUBFRAME_HOSTS.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+    return isSensitiveOriginHost(host);
   } catch {
     return false;
   }
@@ -164,18 +136,15 @@ interface FrameRecord {
   contextId: number | undefined;
   state: "pending" | "installed" | "verified" | "failed";
   rects: ReadonlyArray<RedactionRect>;
+  /** What redactPng covers: rects, and where they were since the verification before (redactionDrift.ts). */
+  paintRects: ReadonlyArray<RedactionRect>;
+  childFramePad: Readonly<Record<string, number>>;
   childFrameRects: Readonly<Record<string, RedactionRect>>;
   dpr: number | undefined;
   viewportWidth: number | undefined;
   viewportHeight: number | undefined;
   hasRectGeometry: boolean;
-}
-
-interface ChildSession {
-  readonly sessionId: string;
-  readonly parentSessionId: string | undefined;
-  readonly targetId: string;
-  readonly parentFrameId: string | undefined;
+  hiddenOwners: number;
 }
 
 const randomToken = (): string => {
@@ -184,12 +153,9 @@ const randomToken = (): string => {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
-/** Auto-attach state per debugger, so cleanup restores what the capture found (Revision A2 build P2). */
-const autoAttachHeld = new WeakMap<object, boolean>();
-
 /**
  * Debuggers a recording holds (lane P3-B plan 2b, RecordingRedaction.ts): a screenshot taken meanwhile leaves the
- * recording's auto-attach (waitForDebuggerOnStart) and its DOM domain alone. The returned function releases the hold.
+ * recording's DOM domain on. The returned function releases the hold.
  */
 const debuggeeHolds = new WeakMap<object, number>();
 export const holdDebuggee = (debuggee: object): (() => void) => {
@@ -203,8 +169,6 @@ export const holdDebuggee = (debuggee: object): (() => void) => {
     else debuggeeHolds.delete(debuggee);
   };
 };
-
-const AUTO_ATTACH = buildWorkletSafeAutoAttach(false);
 
 export const prepareCaptureRedaction = async (input: {
   readonly debuggee: RedactionDebuggee;
@@ -281,7 +245,9 @@ export const prepareCaptureRedaction = async (input: {
     });
   };
 
-  const children = new Map<string, ChildSession>();
+  /** Held until cleanup: the cross-process iframes stay attached whatever observation or a recording does meanwhile. */
+  let lease: AutoAttachLease | undefined;
+  const children = (): ReadonlyArray<AttachedFrameTarget> => lease?.targets() ?? [];
   const frames = new Map<string, FrameRecord>();
   let topFrameId: string | undefined;
   /** The ruleset hid a field or text in some frame (sensitive()). */
@@ -291,8 +257,6 @@ export const prepareCaptureRedaction = async (input: {
   /** Frames that navigated during capture (never excused even if subsequently detached). */
   const navigatedFrames = new Set<string>();
   const touchedSessions = new Set<string | undefined>([undefined]);
-  const priorAutoAttach = (autoAttachHeld.get(debuggee) ?? false) || debuggeeHolds.has(debuggee);
-  let autoAttachChanged = false;
   let cleaned = false;
   const snapshots = new Map<string | undefined, DomNode>();
   let domGeneration = 0;
@@ -344,16 +308,7 @@ export const prepareCaptureRedaction = async (input: {
           void send("Runtime.runIfWaitingForDebugger", {}, value.sessionId).catch(() => undefined);
         }
         void send("Target.detachFromTarget", { sessionId: value.sessionId }, sessionId).catch(() => undefined);
-        return;
       }
-      children.set(value.sessionId, {
-        sessionId: value.sessionId,
-        parentSessionId: sessionId,
-        targetId: value.targetInfo.targetId,
-        parentFrameId: value.targetInfo.parentFrameId,
-      });
-    } else if (method === "Target.detachedFromTarget" && typeof value.sessionId === "string") {
-      children.delete(value.sessionId);
     }
   };
 
@@ -365,6 +320,7 @@ export const prepareCaptureRedaction = async (input: {
         expression: `globalThis[${JSON.stringify(key)}].${method}(...${JSON.stringify(args)})`,
         contextId: frame.contextId,
         returnByValue: true,
+        awaitPromise: method === "painted",
       },
       frame.sessionId,
       method === "collect" ? documentTimeoutMs : commandTimeoutMs,
@@ -567,45 +523,22 @@ export const prepareCaptureRedaction = async (input: {
         throw refuse("verification-mismatch", error, { subreason: "mask-broken" });
       }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
-      if (frame.hasRectGeometry && Array.isArray(result.rects)) {
-        const rectEq = (a: RedactionRect, b: RedactionRect): boolean =>
-          Math.abs(a.x - b.x) <= 0.5 &&
-          Math.abs(a.y - b.y) <= 0.5 &&
-          Math.abs(a.width - b.width) <= 0.5 &&
-          Math.abs(a.height - b.height) <= 0.5;
-        const nextChildRects =
-          result.childFrameRects && typeof result.childFrameRects === "object"
-            ? result.childFrameRects
-            : frame.childFrameRects;
-        const geomUnchanged =
-          frame.rects.length === result.rects.length &&
-          frame.rects.every((r, idx) => {
-            const cur = result.rects?.[idx];
-            return cur !== undefined && rectEq(r, cur);
-          }) &&
-          Object.keys(frame.childFrameRects).length === Object.keys(nextChildRects).length &&
-          Object.entries(frame.childFrameRects).every(([k, r]) => {
-            const cur = nextChildRects[k];
-            return cur !== undefined && rectEq(r, cur);
-          }) &&
-          (typeof result.dpr !== "number" ||
-            frame.dpr === undefined ||
-            Math.abs(frame.dpr - result.dpr) <= 0.01) &&
-          (typeof result.viewportWidth !== "number" ||
-            frame.viewportWidth === undefined ||
-            Math.abs(frame.viewportWidth - result.viewportWidth) <= 0.5) &&
-          (typeof result.viewportHeight !== "number" ||
-            frame.viewportHeight === undefined ||
-            Math.abs(frame.viewportHeight - result.viewportHeight) <= 0.5);
-        if (!geomUnchanged) {
-          throw refuse(
-            "verification-mismatch",
-            new Error(`capture redaction geometry drifted during capture in frame ${frame.frameId}`),
-            { subreason: "mask-broken" },
-          );
-        }
-      }
       if (Array.isArray(result.rects)) {
+        if (frame.hasRectGeometry) {
+          const drifted = mergeDriftedGeometry(frame, result);
+          if (drifted === null) {
+            throw refuse(
+              "verification-mismatch",
+              new Error(`capture redaction geometry drifted during capture in frame ${frame.frameId}`),
+              { subreason: "mask-broken" },
+            );
+          }
+          frame.paintRects = drifted.paintRects;
+          frame.childFramePad = drifted.childFramePad;
+        } else {
+          frame.paintRects = result.rects;
+          frame.childFramePad = {};
+        }
         frame.rects = result.rects;
         frame.hasRectGeometry = true;
       }
@@ -621,6 +554,7 @@ export const prepareCaptureRedaction = async (input: {
       if (typeof result.viewportHeight === "number" && Number.isFinite(result.viewportHeight) && result.viewportHeight > 0) {
         frame.viewportHeight = result.viewportHeight;
       }
+      frame.hiddenOwners = result.hiddenOwners ?? 0;
       frame.state = "verified";
     }
   };
@@ -637,49 +571,41 @@ export const prepareCaptureRedaction = async (input: {
           log(`capture redaction: cleanup failed in frame ${frame.frameId}: ${String(cause)}`);
         }
       }
-      for (const sessionId of touchedSessions)
+      for (const sessionId of touchedSessions) {
         await send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }, sessionId).catch(() => undefined);
-      debuggee.off("message", onMessage);
-      if (autoAttachChanged && !priorAutoAttach) {
-        for (const child of [...children.values()].reverse())
-          await send("Target.detachFromTarget", { sessionId: child.sessionId }, child.parentSessionId).catch(() => undefined);
-        await send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, undefined).catch(
-          (cause: unknown) => log(`capture redaction: auto-attach not restored: ${String(cause)}`),
-        );
+        // ControlSession never enables the DOM domain (slice 1); DOM.getDocument did, in every session it ran in, and
+        // the sessions may outlive this capture. A recording keeps its own on.
+        if (!debuggeeHolds.has(debuggee)) await send("DOM.disable", {}, sessionId).catch(() => undefined);
       }
-      // ControlSession never enables the DOM domain (slice 1); DOM.getDocument did, so turn it off again (unless a
-      // recording holds it).
-      if (!debuggeeHolds.has(debuggee)) await send("DOM.disable", {}, undefined).catch(() => undefined);
     } finally {
-      // The next capture on this tab must own auto-attach again, whatever happened above.
+      // Whatever happened above, the lease ends here: the next capture on this tab takes its own.
       debuggee.off("message", onMessage);
-      if (autoAttachChanged && !priorAutoAttach) autoAttachHeld.delete(debuggee);
+      await lease?.release().catch((cause: unknown) => log(`capture redaction: auto-attach not restored: ${String(cause)}`));
     }
   };
 
   try {
     // Step 1: sessions for cross-process frames, then every frame of every session.
     debuggee.on("message", onMessage);
-    if (!priorAutoAttach) {
-      autoAttachChanged = true;
-      autoAttachHeld.set(debuggee, true);
-      await send("Target.setAutoAttach", AUTO_ATTACH, undefined);
-      // Chromium reports attached targets before it answers; nested cross-process frames need their own call. All
-      // sessions found so far are asked at once, so silent frames cost one deadline per nesting level, not per frame.
-      const asked = new Set<string>();
-      for (let wave = [...children.keys()]; wave.length > 0; wave = [...children.keys()].filter((id) => !asked.has(id))) {
-        for (const sessionId of wave) asked.add(sessionId);
-        await Promise.all(
-          wave.map((sessionId) =>
-            send("Target.setAutoAttach", AUTO_ATTACH, sessionId).catch((cause: unknown) =>
-              log(`capture redaction: nested auto-attach failed: ${String(cause)}`),
-            ),
-          ),
-        );
-      }
+    lease = autoAttachCoordinatorFor(debuggee).acquire({ send });
+    if (!lease.isEnabled()) await lease.enable();
+    // Chromium reports attached targets before it answers; nested cross-process frames need their own call. All
+    // sessions found so far are asked at once, so silent frames cost one deadline per nesting level, not per frame.
+    const asked = new Set<string>();
+    const unasked = () => children().map((child) => child.sessionId).filter((id) => !asked.has(id));
+    for (let wave = unasked(); wave.length > 0; wave = unasked()) {
+      for (const sessionId of wave) asked.add(sessionId);
+      await Promise.all(
+        wave.map((sessionId) =>
+          lease?.isEnabled(sessionId)
+            ? undefined
+            : lease?.enable(sessionId).catch((cause: unknown) => log(`capture redaction: nested auto-attach failed: ${String(cause)}`)),
+        ),
+      );
     }
-    const childRoots = new Map([...children.values()].map((child) => [child.targetId, child] as const));
-    const sessions: Array<string | undefined> = [undefined, ...children.keys()];
+    const childSessions = new Map(children().map((child) => [child.sessionId, child] as const));
+    const childRoots = new Map([...childSessions.values()].map((child) => [child.targetId, child] as const));
+    const sessions: Array<string | undefined> = [undefined, ...childSessions.keys()];
     for (const sessionId of sessions) {
       let tree: { frameTree?: FrameTreeNode } | undefined;
       try {
@@ -690,7 +616,7 @@ export const prepareCaptureRedaction = async (input: {
         continue;
       }
       touchedSessions.add(sessionId);
-      const sessionRoot = sessionId === undefined ? undefined : children.get(sessionId);
+      const sessionRoot = sessionId === undefined ? undefined : childSessions.get(sessionId);
       const walk = (node: FrameTreeNode, parentId: string | undefined, isSessionRoot: boolean) => {
         const owner = childRoots.get(node.frame.id);
         // A cross-process frame belongs to its own session, not to the session that also lists it.
@@ -707,11 +633,14 @@ export const prepareCaptureRedaction = async (input: {
           contextId: undefined,
           state: "pending",
           rects: [],
+          paintRects: [],
           childFrameRects: {},
+          childFramePad: {},
           dpr: undefined,
           viewportWidth: undefined,
           viewportHeight: undefined,
           hasRectGeometry: false,
+          hiddenOwners: 0,
         });
         for (const child of node.childFrames ?? []) walk(child, node.frame.id, false);
       };
@@ -789,10 +718,14 @@ export const prepareCaptureRedaction = async (input: {
         if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner", frame.frameId)))
           throw new Error("frame owner not found");
         frame.ownerShown = true;
+        // The box over the iframe is gone and its content box is tracked instead: the caller's verify() before the
+        // pixels are taken starts the comparison anew.
+        parent.hasRectGeometry = false;
       } catch (cause) {
         if (cause instanceof CaptureRedactionCommandTimeoutError && cause.sent && cause.method === "Runtime.callFunctionOn") {
           // The page may still run the unmask: hold this frame to the rules of a shown one.
           frame.ownerShown = true;
+          parent.hasRectGeometry = false;
           log(`capture redaction: frame ${frame.frameId} may be shown (owner: ${String(cause)})`);
         } else {
           log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
@@ -813,9 +746,9 @@ export const prepareCaptureRedaction = async (input: {
     const top = topFrameId !== undefined ? frames.get(topFrameId) : undefined;
     const translated: RedactCssRect[] = [];
     for (const frame of frames.values()) {
-      if (frame.state !== "verified" || frame.rects.length === 0) continue;
+      if (frame.state !== "verified" || frame.paintRects.length === 0) continue;
       if (frame.isTop) {
-        for (const r of frame.rects) translated.push(r);
+        for (const r of frame.paintRects) translated.push(r);
         continue;
       }
       if (!frame.ownerShown) continue;
@@ -823,6 +756,8 @@ export const prepareCaptureRedaction = async (input: {
       // and clip to each enclosing iframe content box; fail closed if any ancestor offset is missing.
       let offsetX = 0;
       let offsetY = 0;
+      // How far the enclosing iframes moved together: every box inside grows by it on each side.
+      let pad = 0;
       let clipX0 = -Infinity;
       let clipY0 = -Infinity;
       let clipX1 = Infinity;
@@ -841,17 +776,18 @@ export const prepareCaptureRedaction = async (input: {
         }
         offsetX += ownerBox.x;
         offsetY += ownerBox.y;
+        pad += parent.childFramePad[cur.frameId] ?? 0;
         clipX0 = Math.max(clipX0 + ownerBox.x, ownerBox.x);
         clipY0 = Math.max(clipY0 + ownerBox.y, ownerBox.y);
         clipX1 = Math.min(clipX1 + ownerBox.x, ownerBox.x + ownerBox.width);
         clipY1 = Math.min(clipY1 + ownerBox.y, ownerBox.y + ownerBox.height);
         cur = parent;
       }
-      for (const r of frame.rects) {
-        const x0 = Math.max(r.x + offsetX, clipX0);
-        const y0 = Math.max(r.y + offsetY, clipY0);
-        const x1 = Math.min(r.x + r.width + offsetX, clipX1);
-        const y1 = Math.min(r.y + r.height + offsetY, clipY1);
+      for (const r of frame.paintRects) {
+        const x0 = Math.max(r.x + offsetX, clipX0) - pad;
+        const y0 = Math.max(r.y + offsetY, clipY0) - pad;
+        const x1 = Math.min(r.x + r.width + offsetX, clipX1) + pad;
+        const y1 = Math.min(r.y + r.height + offsetY, clipY1) + pad;
         if (x1 > x0 && y1 > y0) {
           translated.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
         }
@@ -865,10 +801,26 @@ export const prepareCaptureRedaction = async (input: {
     };
   };
 
+  let framesPainted = false;
+  /** Waits until every frame has painted since the first check froze its page: pixels from before would not match it. */
+  const waitForPaint = async (): Promise<void> => {
+    if (framesPainted) return;
+    await Promise.all([...frames.values()].filter((frame) => frame.state === "verified").map((frame) =>
+      // An iframe that is scrolled out of sight paints nothing: it does not hold up the page for as long.
+      callHelper(frame, "painted", frame.isTop ? 500 : 250).catch((cause: unknown) => {
+        // The top page may still be a frame away from its paused place. A session of a cross-process frame that missed a
+        // deadline is not asked again, so the check after the capture refuses that one.
+        if (frame.isTop) throw cause;
+        log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`);
+      })));
+    framesPainted = true;
+  };
+
   return {
     verify: async () => {
       try {
         await verifyFrames();
+        await waitForPaint();
       } catch (error) {
         throw error instanceof PreviewCaptureRedactionError ? error : refuse("verification-mismatch", error);
       }
@@ -893,7 +845,8 @@ export const prepareCaptureRedaction = async (input: {
       hidSomething ||
       navigatedFrames.size > 0 ||
       [...frames.values()].some(
-        (frame) => frame.state !== "verified" || (!frame.isTop && !frame.ownerShown) || isSensitiveSubframeUrl(frame.url),
+        // An iframe that stays masked may have no record here: observation detached its session (a payment frame).
+        (frame) => frame.state !== "verified" || frame.hiddenOwners > 0 || (!frame.isTop && !frame.ownerShown) || isSensitiveSubframeUrl(frame.url),
       ),
   };
 };

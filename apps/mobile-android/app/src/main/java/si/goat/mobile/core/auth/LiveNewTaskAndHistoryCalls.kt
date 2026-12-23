@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
 import si.goat.mobile.core.media.LiveAttachmentUpload
+import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.NewTaskBranch
 import si.goat.mobile.core.models.NewTaskBranchPage
@@ -53,6 +54,7 @@ import si.goat.mobile.features.notes.LiveNotesHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ThreadProjectLabel
 import si.goat.mobile.features.threads.find.ThreadSearchAnswer
 import si.goat.mobile.features.threads.find.ThreadSearchMatches
 import si.goat.mobile.features.threads.find.ThreadSearchReply
@@ -99,9 +101,11 @@ internal class LiveNewTaskAndHistoryCalls(
     ): NewTaskCatalog {
         val fleetByEnvId = runtimeCatalog.environments.associateBy { it.environmentId }
         val envs = workspace.hosts.map { host ->
+            val paired = fleetByEnvId[host.id]?.takeIf { it.fleet == null }
             val phase = when {
                 host.isOnline || runtime.isConnected(host.id) -> NewTaskConnectionPhase.CONNECTED
                 host.authExpired -> NewTaskConnectionPhase.ERROR
+                paired?.phase == NewTaskConnectionPhase.CONNECTING || paired?.phase == NewTaskConnectionPhase.RECONNECTING -> paired.phase
                 else -> NewTaskConnectionPhase.OFFLINE
             }
             NewTaskEnvironment(
@@ -112,9 +116,9 @@ internal class LiveNewTaskAndHistoryCalls(
                 canWriteSourceControl = phase == NewTaskConnectionPhase.CONNECTED,
             )
         }
-        val frameProjects = runtime.frames.allProjects().map { (envId, proj) ->
-            NewTaskProject(environmentId = envId, id = proj.id, title = proj.title, workspaceRoot = proj.workspaceRoot, isArchived = proj.archived)
-        }
+        val pendingProjects = envs.filter { runtime.isDirectlyConnected(it.environmentId) && !runtime.frames.cardsStore.hasReportedProjects(it.environmentId) }
+            .mapTo(HashSet()) { it.environmentId }
+        val frameProjects = runtime.frames.allNewTaskProjects()
         val seenKeys = frameProjects.mapTo(HashSet(frameProjects.size * 2)) { it.environmentId to it.id }
         val projects = ArrayList<NewTaskProject>(frameProjects.size + fleetProjectsByEnv.size * 4).apply {
             addAll(frameProjects)
@@ -129,8 +133,10 @@ internal class LiveNewTaskAndHistoryCalls(
             projectRefByEnvAndTitle[parsed.environmentId to thread.projectName]?.let { threadProjects[parsed.threadId] = it }
         }
         return NewTaskCatalog(
-            attached = true, isLoadingConnections = workspace.isLoading, hasConnections = envs.isNotEmpty(),
-            hasLoadedProjects = projects.isNotEmpty() || envs.none { it.phase == NewTaskConnectionPhase.CONNECTED },
+            attached = true, hasConnections = envs.isNotEmpty(), pendingProjectEnvironmentIds = pendingProjects,
+            // The runtime names its machines once the saved computers are read; an unreadable storage is not waited for.
+            isLoadingConnections = workspace.isLoading || (!runtimeCatalog.attached && workspace.connectionState !is CoreConnectionState.Error),
+            hasLoadedProjects = projects.isNotEmpty() || pendingProjects.isEmpty(),
             environments = envs, projects = projects, threadProjects = threadProjects,
             lastProject = lastProject, useLastProject = true,
         )
@@ -458,7 +464,14 @@ internal class LiveNewTaskAndHistoryCalls(
                 for (i in 0 until projectsArr.length()) {
                     val p = projectsArr.optJSONObject(i) ?: continue
                     val id = p.optString("id", "").trim().ifEmpty { continue }
-                    add(NewTaskProject(environmentId = machineEnvironmentId, id = id, title = p.optString("title", id).trim().ifEmpty { id }, workspaceRoot = p.optString("workspaceRoot", "").trim(), isArchived = p.optBoolean("archived", false)))
+                    val repositoryKey = ThreadProjectLabel.repositoryGroupingKey(p)
+                    add(
+                        NewTaskProject(
+                            environmentId = machineEnvironmentId, id = id, title = p.optString("title", id).trim().ifEmpty { id },
+                            workspaceRoot = p.optString("workspaceRoot", "").trim(), scopeKey = repositoryKey ?: "$machineEnvironmentId:$id",
+                            repositoryKey = repositoryKey, isArchived = p.optBoolean("archived", false),
+                        ),
+                    )
                 }
             }
             fleetProjectsVersion.value += 1L

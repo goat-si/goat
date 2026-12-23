@@ -42,7 +42,7 @@ pub(crate) async fn sweep_secrets(handle: &TabHandle) -> HashSet<String> {
     .await;
     let mut sessions = HashSet::new();
     for (session, values) in swept.into_iter().flatten() {
-        handle.with_tab(|t| ops::remember_secrets(t, &values));
+        handle.with_tab(|t| ops::remember_secrets(t, &values.secret_values()));
         sessions.insert(session);
     }
     sessions
@@ -99,7 +99,7 @@ pub(crate) fn sweep_after_child_log(browser: &Arc<Browser>, tab_id: &str, sessio
             if let Ok(Some(values)) =
                 tokio::time::timeout(CHILD_SWEEP_BUDGET, frame_secrets(&on)).await
             {
-                handle.with_tab(|t| ops::remember_secrets(t, &values));
+                handle.with_tab(|t| ops::remember_secrets(t, &values.secret_values()));
             }
             let again = browser.with_tab(&tab_id, |t| {
                 let again = t.oopif.sweeps.get_mut(&session).is_some_and(std::mem::take);

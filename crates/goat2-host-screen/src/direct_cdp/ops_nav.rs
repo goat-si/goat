@@ -3,7 +3,7 @@
 
 use super::browser::Browser;
 use super::outcome::{dispatched_ok, lost_channel, ok_value, refused};
-use super::redact::{redact_observed_text, redact_url};
+use super::redact::{redact_observed_with, redact_url_with};
 use super::tab::{Controller, OpError, TabEntry, TabHandle};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -26,11 +26,25 @@ enum Nav {
 /// deadline a navigation whose document committed counts as landed (it keeps loading its subresources); one that
 /// never committed is stopped and is lost. A navigation left pending would hold every later page-script call on the
 /// tab (observe, read, status) until its own deadline, so the tab could never be observed back to usable.
+///
+/// A loopback origin is granted to the tab's context for the navigation itself and stays granted only when the
+/// navigation landed: a failed, blocked, expired or cancelled one leaves nothing a later page could use.
 async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
-    let browser = &handle.browser;
-    if browser.egress.allow_loopback {
-        handle.with_tab(|t| t.context.grants.grant(url));
+    let grant = if handle.browser.egress.allow_loopback {
+        handle.with_tab(|t| t.context.grants.begin(url)).flatten()
+    } else {
+        None
+    };
+    let nav = drive_navigation(handle, url).await;
+    if matches!(nav, Nav::Done)
+        && let Some(grant) = grant
+    {
+        grant.commit();
     }
+    nav
+}
+
+async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
     let Some(before) = handle.with_tab(|t| {
         t.load_fired = false;
         t.nav_phase = "loading";
@@ -119,15 +133,11 @@ pub(crate) async fn safe_page_text(
         let withheld = crate::secrets::redact::replacement().to_owned();
         return (withheld.clone(), withheld);
     };
-    let (url, title) = (redact_url(raw_url), redact_observed_text(raw_title));
-    let snapshot = super::dynamic_secrets::DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: secrets,
-    };
-    match super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
-        Some(redactor) => (redactor.redact_text(&url), redactor.redact_text(&title)),
-        None => (url, title),
-    }
+    let redactor = super::dynamic_secrets::DynamicSecretRedactor::new(&secrets);
+    (
+        redact_url_with(raw_url, redactor.as_ref()),
+        redact_observed_with(raw_title, redactor.as_ref()),
+    )
 }
 
 /// A handle on another tab for a read (summaries); None when it closed.

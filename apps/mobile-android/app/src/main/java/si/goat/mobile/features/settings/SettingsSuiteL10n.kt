@@ -2,6 +2,7 @@ package si.goat.mobile.features.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import si.goat.mobile.features.settings.pages.HOST_ONLY_NOTE
@@ -18,12 +19,54 @@ internal const val MEMORY_FORGOTTEN_PREFIX = "Permanently forgot "
  */
 @Composable
 internal fun localizedSettingsText(canonical: String): String {
-    val resId = SETTINGS_TEXT_TO_RES[canonical]
-    if (resId != null) return stringResource(resId)
+    SettingsTextCatalog.exact(canonical)?.let { return stringResource(it) }
     if (canonical.startsWith(MEMORY_FORGOTTEN_PREFIX) && canonical.endsWith(".")) {
         return stringResource(R.string.b22_memory_forgotten, canonical.removePrefix(MEMORY_FORGOTTEN_PREFIX).removeSuffix("."))
     }
-    return canonical
+    val filled = remember(canonical) { SettingsTextCatalog.template(canonical) } ?: return canonical
+    return stringResource(filled.textRes, *filled.values.toTypedArray())
+}
+
+/** [localizedSettingsText] for a row's second line, whose facts are joined with " · " or put on lines of their own. */
+@Composable
+internal fun localizedSettingsFacts(canonical: String): String {
+    // As a state "Open" is an adjective; the button of the same name is a verb.
+    if (canonical == "Open") return stringResource(R.string.b23_state_open)
+    val whole = localizedSettingsText(canonical)
+    if (whole != canonical || (" · " !in canonical && '\n' !in canonical)) return whole
+    val lines = canonical.split('\n').map { line -> line.split(" · ").map { if (it == "Open") stringResource(R.string.b23_state_open) else localizedSettingsText(it) } }
+    return lines.joinToString("\n") { it.joinToString(" · ") }
+}
+
+/** Finds the translation of an English Settings text, also of one that already has its names and numbers filled in. */
+internal object SettingsTextCatalog {
+    class Filled(@StringRes val textRes: Int, val values: List<String>)
+
+    private class Template(@StringRes val textRes: Int, val opening: String, val shape: Regex, val slots: List<Int>, val fixedLetters: Int, val fixedLength: Int)
+
+    private val slot = Regex("""%(\d+)[$]s""")
+    private val parts = listOf(SETTINGS_TEXT_TO_RES, SETTINGS_TEXT_CATALOG_1, SETTINGS_TEXT_CATALOG_2)
+    private val templates: List<Template> by lazy {
+        parts.flatMap { it.entries }.filter { slot.containsMatchIn(it.key) }.map { (text, res) ->
+            val fixed = text.split(slot)
+            Template(
+                res, fixed.first(), Regex(fixed.joinToString("(.+?)") { Regex.escape(it) }, RegexOption.DOT_MATCHES_ALL),
+                slot.findAll(text).map { it.groupValues[1].toInt() }.toList(),
+                fixed.sumOf { part -> part.count(Char::isLetter) },
+                fixed.sumOf { it.length },
+            )
+        // "Remove %1$s from %2$s" also has the shape of "Remove %1$s", so the text with more fixed words goes first.
+        }.sortedWith(compareByDescending<Template> { it.fixedLetters }.thenByDescending { it.fixedLength })
+    }
+
+    @StringRes
+    fun exact(text: String): Int? = parts.firstNotNullOfOrNull { it[text] }
+
+    fun template(text: String): Filled? = templates.firstNotNullOfOrNull { template ->
+        if (!text.startsWith(template.opening)) return@firstNotNullOfOrNull null
+        val found = template.shape.matchEntire(text)?.groupValues?.drop(1) ?: return@firstNotNullOfOrNull null
+        Filled(template.textRes, template.slots.zip(found).sortedBy { it.first }.distinctBy { it.first }.map { it.second })
+    }
 }
 
 @Composable
@@ -61,7 +104,7 @@ internal fun localizedSettingsRouteTitle(route: SettingsRoute): String = when (r
 }
 
 @StringRes
-internal fun settingsTextResId(canonical: String): Int? = SETTINGS_TEXT_TO_RES[canonical]
+internal fun settingsTextResId(canonical: String): Int? = SettingsTextCatalog.exact(canonical)
 
 private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Settings" to R.string.settings_suite_title,

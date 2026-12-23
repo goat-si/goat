@@ -199,35 +199,36 @@ internal object ThreadsBotVisibility {
         selectedProjectKey: String?,
         hostLabelsById: Map<String, String>,
         grouping: ThreadProjectGrouping = ThreadProjectGrouping.Default,
+        heldThreadIds: Set<String> = emptySet(),
     ): List<ThreadSummary> {
         if (threads.isEmpty()) return emptyList()
         return threads.filter { thread ->
             if (thread.isArchived) return@filter false
             val meta = metaMap[thread.id]
             if (meta?.launchedByKind == "promotion") return@filter false
-            val isCoding = meta?.botWorkKind == "coding" || meta?.isCodingBotWork == true
-            val isActivelyRunning = if (meta != null && meta.hasParsedPromptTimestamp) {
-                meta.hasActiveRun
-            } else {
-                meta?.hasActiveRun == true || thread.isRunning
-            }
-            isCoding &&
-                isActivelyRunning &&
+            isBotCoding(meta) &&
+                (isRunning(thread, meta) || thread.id in heldThreadIds) &&
                 threadMatchesMachine(thread, selectedMachineId, hostLabelsById) &&
                 threadMatchesProject(thread, selectedProjectKey, grouping, meta)
         }.sortedWith(
-            compareByDescending<ThreadSummary> { it.activeRunStartedAtMs ?: it.updatedEpochMs }
+            compareByDescending<ThreadSummary> { isRunning(it, metaMap[it.id]) }
+                .thenByDescending { it.activeRunStartedAtMs ?: it.updatedEpochMs }
                 .thenBy { threadScopeKey(it) },
         )
     }
 
+    fun isBotCoding(meta: ThreadListItemMetadata?): Boolean = meta?.botWorkKind == "coding" || meta?.isCodingBotWork == true
+
+    fun isRunning(thread: ThreadSummary, meta: ThreadListItemMetadata?): Boolean =
+        if (meta != null && meta.hasParsedPromptTimestamp) meta.hasActiveRun else meta?.hasActiveRun == true || thread.isRunning
+
     /** Exact port of RN `dispatchingBot` (`threadListBotsFoldRows.ts:69-99`). */
-    fun resolveDispatchingBotName(
+    fun resolveDispatchingBot(
         thread: ThreadSummary,
         allThreadsById: Map<String, ThreadSummary>,
         metaMap: Map<String, ThreadListItemMetadata>,
         bots: List<BotSummary>,
-    ): String {
+    ): BotSummary? {
         val seen = HashSet<String>()
         val pending = ArrayDeque<String>()
         pending.addLast(thread.id)
@@ -244,7 +245,7 @@ internal object ThreadsBotVisibility {
                         val sessionRaw = bot.sessionThreadId?.let { HostScopedThreadId.parse(it, bot.rosterEnvironmentId.orEmpty()).threadId }
                         sessionRaw == rawCurrent && (bot.rosterEnvironmentId.isNullOrBlank() || bot.rosterEnvironmentId == current.environmentId)
                     }
-                if (matched != null && matched.name.isNotBlank()) return matched.name
+                if (matched != null) return matched
                 val meta = metaMap[current.id]
                 val launcher = meta?.rawLaunchedByThreadId ?: meta?.launchedByThreadId ?: current.parentThreadId
                 if (!launcher.isNullOrBlank()) {
@@ -254,6 +255,10 @@ internal object ThreadsBotVisibility {
                 }
             }
         }
-        return bots.firstOrNull { it.isMain && it.name.isNotBlank() }?.name ?: "GOAT"
+        return null
     }
+
+    /** Who a fold row names (`ThreadListBotsFold.tsx:79`): the bot that started the work, else the main bot. */
+    fun botLabel(bot: BotSummary?, bots: List<BotSummary>): String =
+        bot?.name?.takeIf { it.isNotBlank() } ?: bots.firstOrNull { it.isMain && it.name.isNotBlank() }?.name ?: "GOAT"
 }

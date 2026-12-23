@@ -171,6 +171,12 @@ pub fn write(
     Ok(Segment { first, last, path })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Segments this thread opened for reading, so a test can count what one read costs.
+    pub(crate) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Call `f` for every line of a segment, oldest first, until it returns false, enforcing optional
 /// per-line and total decompressed byte caps so a malformed segment cannot allocate or decompress
 /// unbounded memory. Data that does not decompress (a broken frame, a checksum mismatch, a frame
@@ -195,6 +201,8 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
             e.into()
         }
     };
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
     let file = File::open(&seg.path)?;
     let mut decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
     decoder

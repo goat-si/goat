@@ -38,6 +38,9 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 
+/** The computer accepts the head this phone saw only for these and refuses any other action with one (pr_writes_authorization.rs). */
+private val HEAD_BOUND_ACTIONS = setOf(PullRequestAction.MERGE, PullRequestAction.ENABLE_AUTO_MERGE)
+
 /**
  * State holder for the PullRequest detail route (RN `PullRequestRouteScreen.tsx:1-790`,
  * `usePullRequestAction.ts`, `usePullRequestDescription.ts`, `usePullRequestMaintainerEdits.ts`,
@@ -209,10 +212,7 @@ class PullRequestDetailViewModel(
                 val curTarget = activeTarget
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
-                        ref = curTarget.ref,
-                        action = action,
-                        headSha = pr.headSha,
-                        updateMethod = updateMethod,
+                        curTarget.ref, action, headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS }, updateMethod = updateMethod,
                     ),
                 )
                 _state.update { it.copy(actionBusy = false) }
@@ -245,7 +245,7 @@ class PullRequestDetailViewModel(
                     PullRequestActionInput(
                         ref = curTarget.ref,
                         action = action,
-                        headSha = pr.headSha,
+                        headSha = pr.headSha.takeIf { action in HEAD_BOUND_ACTIONS },
                         mergeMethod = if (action == PullRequestAction.DISABLE_AUTO_MERGE) null else method,
                     ),
                 )

@@ -5,6 +5,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -57,7 +58,7 @@ internal data class ThreadOperationsPending(
  * processes, tasks) and runs the commands that go with it.
  *
  * The card comes from the live card frames. The local card store fills it when the screen opens and again when the
- * thread's list row changes, because the frame flow keeps only the newest frame. The thread log is the last resort.
+ * thread's list row changes. The thread log is the last resort.
  */
 internal class ThreadOperationsController(
     private val coreClient: GoatCoreClient,
@@ -85,11 +86,22 @@ internal class ThreadOperationsController(
 
     /** Collects until the caller leaves the screen. */
     suspend fun run(): Unit = coroutineScope {
-        // Unconfined: the frame flow is conflated, so each frame is read on the thread that delivers it.
-        launch(Dispatchers.Unconfined) {
-            coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collectLatest { runtime ->
-                runtime?.frames?.lastRoutedHostFrame?.collect { frame -> if (frame != null) acceptFrame(runtime, frame) }
+        // Started here, before the stored card is read, so no card sent meanwhile is missed.
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            var route: AutoCloseable? = null
+            try {
+                coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collect { runtime ->
+                    route?.close()
+                    // The session outlives this screen and reads the list's metadata all the time.
+                    scope.coroutineContext[Job]?.let { runtime?.frames?.cardsStore?.listVisibility?.doNotCount(it) }
+                    route = runtime?.let { live -> live.frames.cardRoutes.register(ref.threadId) { card -> acceptHostCard(live, card) } }
+                }
+            } finally {
+                route?.close()
             }
+        }
+        launch {
+            coreClient.workspace.map { resolveLiveThreadRuntime(coreClient) }.distinctUntilChanged().collectLatest { it?.let { live -> reportRefusedAnswers(live) } }
         }
         launch {
             if (!loadLocalCard()) loadLoggedCard()
@@ -116,9 +128,23 @@ internal class ThreadOperationsController(
         val cards = root.optJSONArray("cards")
         val candidates = if (cards == null) listOfNotNull(root.optJSONObject("card")) else (0 until cards.length()).mapNotNull(cards::optJSONObject)
         // Newest last. A host republishes a card at the same sequence when only its live fields change.
-        candidates.lastOrNull { isThisThread(runtime, it) }?.let {
-            acceptedFrames.incrementAndGet()
-            acceptCard(ThreadOperationalCard.parse(it))
+        candidates.lastOrNull { isThisThread(runtime, it) }?.let { acceptHostCard(runtime, it) }
+    }
+
+    private fun acceptHostCard(runtime: LiveGoatCoreClientRuntime, card: JSONObject) {
+        if (!isThisThread(runtime, card)) return
+        acceptedFrames.incrementAndGet()
+        acceptCard(ThreadOperationalCard.parse(card))
+    }
+
+    /** Says once that the computer did not take an answer saved for this thread, and loads what is still open. */
+    private suspend fun reportRefusedAnswers(runtime: LiveGoatCoreClientRuntime) {
+        val key = HostScopedThreadId.format(ref.environmentId, ref.threadId)
+        runtime.outboxSync.notices.refused.collect { refused ->
+            val mine = refused.filter { it.scopedThreadId == key && runtime.outboxSync.notices.claim(it) }
+            if (mine.isEmpty()) return@collect
+            onFeedback(mine.last().message)
+            runtime.outboxSync.loadThreadPage(key)
         }
     }
 
@@ -293,8 +319,8 @@ internal class ThreadOperationsController(
                     call()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (error: Throwable) {
-                    CoreActionResult.Rejected("Action could not be completed (${error::class.simpleName ?: "ActionError"}).")
+                } catch (_: Throwable) {
+                    CoreActionResult.Rejected("Action could not be completed.")
                 }
                 if (result != CoreActionResult.Accepted) {
                     if (result !is CoreActionResult.QueuedOffline) onRefused()

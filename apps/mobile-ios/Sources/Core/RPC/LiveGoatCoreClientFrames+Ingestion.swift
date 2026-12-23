@@ -27,6 +27,8 @@ extension LiveGoatCoreClientFrames {
             memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
             livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
         }
+        threadList.facts.record(frameType: frameType, root: root, environmentID: environmentID,
+                                terminalNodeID: botSettings.terminalOutput.remoteNodeID(forSubID: root["subId"] as? String))
         var workspaceChanged = botSettings.handleFrame(frameType, root: root, rawJSON: rawJSON, environmentID: environmentID)
         var workspaceUrgent = (frameType == "bot_changed" || frameType == "bot_removed") && workspaceChanged
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []

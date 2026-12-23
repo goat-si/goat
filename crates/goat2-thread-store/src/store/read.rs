@@ -216,6 +216,26 @@ impl Store {
         lock(&self.shared).cards.len()
     }
 
+    /// Whether `pred` holds for any indexed card. It runs under the card lock, stops at the first
+    /// match and copies nothing, so it may look only at the card it is given: a call back into
+    /// this store would deadlock.
+    pub fn any_card(&self, pred: impl FnMut(&ThreadCard) -> bool) -> bool {
+        lock(&self.shared).cards.values().any(pred)
+    }
+
+    /// The cards `pred` holds for, ordered by `cardSeq`. Only those are copied. The same rule as
+    /// for [Self::any_card]: `pred` runs under the card lock.
+    pub fn cards_where(&self, mut pred: impl FnMut(&ThreadCard) -> bool) -> Vec<ThreadCard> {
+        let mut cards: Vec<ThreadCard> = lock(&self.shared)
+            .cards
+            .values()
+            .filter(|card| pred(card))
+            .cloned()
+            .collect();
+        cards.sort_by_key(|card| card.card_seq);
+        cards
+    }
+
     /// Total open asks and resends across local cards, summed in place without cloning cards.
     pub fn local_open_asks_count(&self) -> u32 {
         lock(&self.shared)

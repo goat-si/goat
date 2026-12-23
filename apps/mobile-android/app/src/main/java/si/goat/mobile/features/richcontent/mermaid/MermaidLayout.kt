@@ -20,6 +20,9 @@ internal class MermaidLayoutStats(
 object MermaidLayoutEngine {
     private const val CANVAS_PAD = 24f
     private const val NODE_MIN_W = 88f
+
+    /** A longer participant name or alias ends with an ellipsis instead of pushing every lifeline apart. */
+    private const val MAX_PARTICIPANT_BOX_WIDTH = 260f
     private const val NODE_H = 42f
     private const val LAYER_GAP = 64f
     private const val SIBLING_GAP = 28f
@@ -361,8 +364,9 @@ object MermaidLayoutEngine {
         val blocks = diagram.sequenceBlocks.take(MAX_MERMAID_SUBGRAPHS)
         val notes = diagram.sequenceNotes.take(MAX_MERMAID_EDGES)
 
-        val boxW = participants.maxOf { name ->
-            (MermaidTextMeasure.estimateTextWidth(name, 12.5f) + 28f).coerceIn(92f, 176f)
+        val labels = participants.map { diagram.participantLabels[it] ?: it }
+        val boxW = labels.maxOf { label ->
+            (MermaidTextMeasure.estimateTextWidth(label, 12.5f) + 28f).coerceIn(92f, MAX_PARTICIPANT_BOX_WIDTH)
         }
         val boxH = 38f
 
@@ -547,6 +551,7 @@ object MermaidLayoutEngine {
             val bottomRect = MermaidRect(baseTop.left, bottomBoxY, baseTop.right, bottomBoxY + boxH)
             PositionedParticipant(
                 name = name,
+                label = labels[idx],
                 topRect = baseTop,
                 bottomRect = bottomRect,
                 lifelineX = baseTop.centerX,

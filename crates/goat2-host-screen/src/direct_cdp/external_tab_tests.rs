@@ -57,6 +57,12 @@ impl CdpTransport for ScriptedTransport {
         let fields = self.fields.lock().expect("fields").clone();
         Ok(match method {
             "Page.createIsolatedWorld" if fields.is_some() => json!({"executionContextId": 5}),
+            "Network.getCookies" if fields.is_some() => {
+                json!({"cookies": [
+                    {"name": "theme", "value": "midnight"},
+                    {"name": "session", "value": "s3ss10n-widget-77"}
+                ]})
+            }
             "Runtime.callFunctionOn" if fields.is_some() => json!({"result": {"value": fields}}),
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
@@ -813,4 +819,54 @@ async fn network_idle_waits_for_no_child_frame_and_no_lost_request() {
     assert!(!quiet());
     handle_transport_event(&browser, TransportEvent::EventsLost { missed: 1 });
     assert!(quiet());
+}
+
+/// A child frame's cookies follow the rule of the tab's own: a preference is no secret.
+#[tokio::test]
+async fn a_child_frames_session_cookie_is_masked_and_its_preferences_are_not() {
+    let (transport, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
+    attach_child(&browser, "S", "F", "https://widget.test/embed");
+    context(&browser, "S", 1, "F", "https://widget.test");
+    *transport.fields.lock().expect("fields") =
+        Some(json!({"values": ["w1dget-pass"], "complete": true}));
+    handle_transport_event(
+        &browser,
+        child_event(
+            "S",
+            "Runtime.consoleAPICalled",
+            json!({"type": "log", "executionContextId": 1, "args": []}),
+        ),
+    );
+    let read = super::test_support::eventually(|| async {
+        browser.with_tab(TAB, |t| !t.seen_secrets.is_empty()) == Some(true)
+    })
+    .await;
+    assert!(read);
+    assert_eq!(
+        browser.with_tab(TAB, |t| t.seen_secrets.clone()),
+        Some(vec![
+            "w1dget-pass".to_owned(),
+            "s3ss10n-widget-77".to_owned()
+        ])
+    );
+}
+
+/// A new document in the tab strip leaves no screenshot whose pixels could be clicked.
+#[tokio::test]
+async fn a_screenshot_point_is_stale_after_the_tab_moved_on() {
+    let (transport, browser, port) = external_tab().await;
+    let pixel = json!({"target": {"kind": "point", "point": {"x": 10, "y": 10, "coordinateSpace": "screenshot"}}});
+    remember_document(&browser);
+    assert_eq!(run(&port, "click", pixel.clone()).await["kind"], "ok");
+    let sent = transport.sent("Input.dispatchMouseEvent");
+    handle_transport_event(
+        &browser,
+        updated(Some("https://shop.test/next"), "Next", "complete"),
+    );
+    assert_eq!(
+        run(&port, "click", pixel).await["reason"],
+        "stale_reference"
+    );
+    assert_eq!(transport.sent("Input.dispatchMouseEvent"), sent);
 }

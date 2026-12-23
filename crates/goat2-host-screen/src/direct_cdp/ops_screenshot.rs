@@ -1,5 +1,6 @@
 //! Masked viewport screenshot capture and script/animation freeze helpers split from `ops.rs`.
 
+use super::super::dynamic_secrets::DynamicSecrets;
 use super::super::outcome::{fits_value_budget, ok_value, refused};
 use super::super::png_mask::{self, MaskRect, PixelBox};
 use super::super::redact;
@@ -16,7 +17,7 @@ struct Collected {
     decision: redact::FrameDecision,
 }
 
-async fn collect(handle: &TabHandle, secrets: &[String]) -> Option<Collected> {
+async fn collect(handle: &TabHandle, secrets: &DynamicSecrets) -> Option<Collected> {
     let raw = handle
         .call_world(scripts::COLLECT_REDACTION_FN, &[])
         .await

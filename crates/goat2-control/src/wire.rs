@@ -17,8 +17,14 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::transport::{ControlTransport, RaftRequest, RaftResponse, TransportError};
+use crate::node::ControlTimings;
+use crate::transport::{
+    ControlTransport, PeerRoles, RaftRequest, RaftResponse, RaftRpc, TransportError,
+};
 use crate::types::NodeId;
+
+mod gate;
+pub use gate::{PeerReport, PeerReportKind};
 
 /// Requests one line answers at once; more wait in the stream.
 pub const MAX_IN_FLIGHT: usize = 64;
@@ -147,6 +153,22 @@ pub trait Dialer: Send + Sync + 'static {
     ) -> impl Future<Output = io::Result<Self::Stream>> + Send;
 }
 
+/// A dial this machine did not make: no transport, no route, or the peer is not allowed. It says
+/// nothing about the peer, so it is no reason to dial it later.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct LocalRefusal(String);
+
+impl LocalRefusal {
+    pub fn error(kind: io::ErrorKind, why: impl Into<String>) -> io::Error {
+        io::Error::new(kind, Self(why.into()))
+    }
+
+    fn is(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|e| e.is::<Self>())
+    }
+}
+
 type Reply = oneshot::Sender<Result<RaftResponse, TransportError>>;
 type Line = mpsc::Sender<(RaftRequest, Reply)>;
 
@@ -163,9 +185,10 @@ pub const DEFAULT_STALL: std::time::Duration = std::time::Duration::from_secs(8)
 /// A dial failure is `Unreachable`; a line that breaks, or stalls (see [`DEFAULT_STALL`]), with
 /// calls in flight fails them with `Network`.
 pub struct StreamTransport<D: Dialer> {
-    dialer: D,
+    dialer: Arc<D>,
     stall: std::time::Duration,
     lines: Mutex<HashMap<NodeId, Arc<tokio::sync::Mutex<Option<Line>>>>>,
+    gate: Option<gate::Gate<D>>,
 }
 
 impl<D: Dialer> StreamTransport<D> {
@@ -175,9 +198,36 @@ impl<D: Dialer> StreamTransport<D> {
 
     pub fn with_stall(dialer: D, stall: std::time::Duration) -> Self {
         Self {
-            dialer,
+            dialer: Arc::new(dialer),
             stall,
             lines: Mutex::default(),
+            gate: None,
+        }
+    }
+
+    /// A transport that shares one dial per peer between its calls and paces the dials to peers
+    /// that do not answer (the rules are in wire/gate.rs). `report` hears of a peer that becomes
+    /// unreachable, stays so and recovers. It is called from the failing or answered call and must
+    /// not block.
+    pub fn gated(
+        dialer: D,
+        timings: ControlTimings,
+        report: impl Fn(PeerReport) + Send + Sync + 'static,
+    ) -> Self {
+        let mut transport = Self::new(dialer);
+        transport.gate = Some(gate::Gate::new(
+            transport.dialer.clone(),
+            transport.stall,
+            timings,
+            Box::new(report),
+        ));
+        transport
+    }
+
+    /// Counts a call refused before it reached this transport into the peer's reports.
+    pub fn note_refused(&self, target: NodeId, addr: &str, rpc: &RaftRpc, why: &str) {
+        if let Some(gate) = &self.gate {
+            gate.note_refused(target, addr, rpc, why);
         }
     }
 
@@ -202,7 +252,7 @@ impl<D: Dialer> StreamTransport<D> {
             .await
             .map_err(|e| TransportError::Unreachable(e.to_string()))?;
         let (tx, rx) = mpsc::channel(64);
-        tokio::spawn(run_client_line(stream, rx, self.stall));
+        tokio::spawn(run_client_line(stream, rx, self.stall, || {}));
         *line = Some(tx.clone());
         Ok(tx)
     }
@@ -219,18 +269,42 @@ impl<D: Dialer> ControlTransport for StreamTransport<D> {
         addr: &str,
         request: RaftRequest,
     ) -> Result<RaftResponse, TransportError> {
+        if let Some(gate) = &self.gate {
+            return gate.call(target, addr, request).await;
+        }
         let line = self.line(target, addr).await?;
-        let (reply, answer) = oneshot::channel();
-        line.send((request, reply)).await.map_err(|_| closed())?;
-        answer.await.map_err(|_| closed())?
+        exchange(line, request).await
+    }
+
+    fn set_peers(&self, roles: &PeerRoles) {
+        if let Some(gate) = &self.gate {
+            gate.set_peers(roles);
+        }
+    }
+
+    fn retry_now(&self, target: NodeId) {
+        if let Some(gate) = &self.gate {
+            gate.retry_now(target);
+        }
     }
 }
 
+async fn exchange(line: Line, request: RaftRequest) -> Result<RaftResponse, TransportError> {
+    let (reply, answer) = oneshot::channel();
+    line.send((request, reply)).await.map_err(|_| closed())?;
+    answer.await.map_err(|_| closed())?
+}
+
+/// Carries calls until the stream breaks or the transport lets go of the line. `on_answer` runs
+/// for every answer, also a late one. Returns whether the peer answered at all and owed nothing at
+/// the end.
 async fn run_client_line<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     stream: S,
     mut calls: mpsc::Receiver<(RaftRequest, Reply)>,
     stall: std::time::Duration,
-) {
+    on_answer: impl Fn(),
+) -> bool {
+    let mut answered = false;
     let (rd, mut wr) = tokio::io::split(stream);
     let (mut frames, reader) = spawn_reader(rd);
     let mut pending: HashMap<u64, Reply> = HashMap::new();
@@ -269,6 +343,8 @@ async fn run_client_line<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
             }
             frame = frames.recv() => match frame {
                 Some(Frame { id, req: None, res: Some(res) }) => {
+                    answered = true;
+                    on_answer();
                     if let Some(reply) = pending.remove(&id) {
                         let _ = reply.send(Ok(res));
                     }
@@ -283,9 +359,11 @@ async fn run_client_line<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     drop(reader);
     // A closed receiver makes the next call dial again.
     calls.close();
+    let owes_nothing = unanswered.is_none() && pending.is_empty();
     for (_, reply) in pending {
         let _ = reply.send(Err(closed()));
     }
+    answered && owes_nothing
 }
 
 /// Answers requests arriving on one accepted line, each on its own task (a slow snapshot install
@@ -389,5 +467,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
     }
 }
 
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod tests;

@@ -21,28 +21,101 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
+import si.goat.mobile.features.threads.newtask.IncomingShareDisk
+import si.goat.mobile.features.threads.newtask.copiedFiles
 import java.util.UUID
 
 /**
- * Process-scoped inbox for Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` share intents (`S1-03` / `P1-20`).
+ * Inbox for Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` share intents (`S1-03` / `P1-20`). A share stays on disk with
+ * private copies of its files until a task takes it, because its addresses stop working when this process ends.
  * Populated by [si.goat.mobile.app.MainActivity] and observed by [LiveGoatCoreClient] and [IncomingShareHandoff].
  */
 object IncomingShareIntentInbox {
     private val _pending = MutableStateFlow<List<IncomingShareDraft>>(emptyList())
     val pendingFlow: StateFlow<List<IncomingShareDraft>> = _pending.asStateFlow()
 
+    private var disk: IncomingShareDisk? = null
+    private val copies = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun pending(): List<IncomingShareDraft> = _pending.value
 
-    fun consume(id: String) {
-        _pending.update { list -> list.filterNot { it.id == id } }
+    fun consume(id: String) = change { list -> list.filterNot { it.id == id } }
+
+    fun clear() = change { emptyList() }
+
+    /** Drops a share nobody wants, with its files. */
+    fun discard(context: Context, id: String) {
+        var files = emptySet<String>()
+        change { list ->
+            files = list.firstOrNull { it.id == id }?.copiedFiles().orEmpty()
+            list.filterNot { it.id == id }
+        }
+        DurableAttachmentCopies.removeDraftCopies(context, files)
     }
 
-    fun clear() {
+    @Synchronized
+    private fun change(edit: (List<IncomingShareDraft>) -> List<IncomingShareDraft>) {
+        val before = _pending.value
+        _pending.update(edit)
+        if (_pending.value != before) disk?.save(_pending.value)
+    }
+
+    /** Brings back what an earlier process left. Runs once per process. */
+    @Synchronized
+    fun restore(context: Context) {
+        val app = context.applicationContext ?: context
+        if (disk?.app === app) return
+        val saved = IncomingShareDisk(app).also { disk = it }.load()
+        if (saved.isEmpty()) return
+        change { current -> (saved + current).distinctBy { it.id } }
+        saved.forEach { copyFiles(app, it, restored = true) }
+    }
+
+    /** Copies the files of [share]. One that cannot be read any more after a restart is lost, and the share says so. */
+    private fun copyFiles(app: Context, share: IncomingShareDraft, restored: Boolean) {
+        for (file in share.attachments.filter { it.uri.startsWith("content:", ignoreCase = true) }) copies.launch {
+            val local = DurableAttachmentCopies.obtain(app, file.uri, file.name)
+            if (local == null && !restored) return@launch
+            var isHandedOver = false
+            change { list ->
+                isHandedOver = false
+                list.map { current ->
+                    when {
+                        current.id != share.id -> current
+                        local == null -> current.copy(
+                            attachments = current.attachments - file,
+                            warnings = (current.warnings + app.getString(R.string.b23_share_files_lost)).distinct(),
+                        )
+                        else -> current.copy(
+                            attachments = current.attachments.map {
+                                if (it != file) return@map it
+                                isHandedOver = true
+                                it.copy(uri = Uri.fromFile(local).toString(), sizeBytes = local.length())
+                            },
+                        )
+                    }
+                }
+            }
+            // A task took the share before this copy was ready and makes its own. A share that got the copy may be taken by
+            // now, and then the file belongs to that task.
+            if (local != null && !isHandedOver) DurableAttachmentCopies.removeDraftCopies(app, setOf(Uri.fromFile(local).toString()))
+        }
+    }
+
+    /** What is left when Android ends the process: only the disk. */
+    @Synchronized
+    internal fun forgetProcessForTests() {
+        disk = null
         _pending.value = emptyList()
     }
 
@@ -54,6 +127,7 @@ object IncomingShareIntentInbox {
         if (intent == null) return null
         val action = intent.action ?: return null
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return null
+        restore(context)
 
         val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
         val extraText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
@@ -98,7 +172,8 @@ object IncomingShareIntentInbox {
             attachments = attachments,
             warnings = emptyList(),
         )
-        _pending.update { it + draft }
+        change { it + draft }
+        copyFiles(context.applicationContext ?: context, draft, restored = false)
         return draft
     }
 

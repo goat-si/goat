@@ -61,6 +61,8 @@ internal data class ThreadsPartitionLocalState(
     val indexHasMore: Boolean? = null,
     val indexHiddenCount: Int = 0,
     val botsFoldExpanded: Boolean = false,
+    /** Counts the times a kept bot thread was due to leave the fold, which projects the list again. */
+    val botsFoldReleases: Int = 0,
 )
 
 /** Lightweight UI chrome state overlaid in O(1) without re-running thread partitioning. */
@@ -365,6 +367,7 @@ internal fun computeThreadsHeavyProjection(
     holdTracker: ThreadsPriorityHoldTracker,
     wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
     liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
+    botsFoldHold: ThreadsBotsFoldHold = ThreadsBotsFoldHold(),
 ): ThreadsHeavyProjection {
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
         threads = workspace.threads,
@@ -437,6 +440,7 @@ internal fun computeThreadsHeavyProjection(
             isDisjointScope = isDisjointScope,
             bots = effectiveWorkspace.bots,
             botsFoldExpanded = localState.botsFoldExpanded,
+            heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
         ),
     )

@@ -27,13 +27,14 @@ public struct GoatBotApprovalCard: View {
         self.onRespond = onRespond
     }
 
-    private var presentation: GoatBotApprovalPresentation { goatBotApprovalPresentation(approval) }
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private var presentation: GoatBotApprovalPresentation { goatBotApprovalPresentation(approval, locale: effectiveLocale) }
     private var isLive: Bool { approval.responseCapability == .live }
     private var buttonsDisabled: Bool { !isLive || isResponding || isClosed || !approval.canOperate }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(approval.heading)
+            Text(approval.localizedHeading(locale: effectiveLocale))
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(palette.foreground.color)
                 .accessibilityAddTraits(.isHeader)
@@ -88,7 +89,7 @@ public struct GoatBotApprovalCard: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            if let note = text.hiddenNote {
+            if let note = text.localizedHiddenNote(locale: effectiveLocale) {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(palette.warning.color)
@@ -109,12 +110,12 @@ public struct GoatBotApprovalCard: View {
                 explanationOpen.toggle()
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(GoatBotFullAccessOverride.question)
+                    Text(BotL10n.chatWhyAsked(effectiveLocale))
                         .font(.caption.weight(.bold))
                         .underline()
                         .foregroundStyle(palette.foregroundMuted.color)
                     if explanationOpen {
-                        Text(override.explanation)
+                        Text(override.localizedExplanation(locale: effectiveLocale))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .multilineTextAlignment(.leading)
@@ -122,10 +123,10 @@ public struct GoatBotApprovalCard: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityValue(explanationOpen ? "Expanded" : "Collapsed")
+            .accessibilityValue(explanationOpen ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
         }
         if !isLive {
-            Text(GoatBotApprovalCopy.notResumable)
+            Text(BotL10n.notResumable(effectiveLocale))
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -141,16 +142,16 @@ public struct GoatBotApprovalCard: View {
     private var actions: some View {
         if isClosed {
             VStack(alignment: .leading, spacing: 4) {
-                Text(GoatBotApprovalCopy.closedTitle)
+                Text(BotL10n.requestClosedTitle(effectiveLocale))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
-                Text(GoatBotApprovalCopy.closedDetail)
+                Text(BotL10n.requestClosedDetail(effectiveLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if approval.isCut {
-            Text(GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).cutRequest)
+            Text(GoatBotParityCopy(effectiveLocale).cutRequest)
                 .font(.subheadline)
                 .foregroundStyle(palette.warning.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -168,12 +169,12 @@ public struct GoatBotApprovalCard: View {
                     }
                 }
                 if isResponding {
-                    Text(GoatBotApprovalCopy.waiting)
+                    Text(BotL10n.chatApprovalWaiting(effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 if !approval.canOperate {
-                    Text(GoatBotApprovalCopy.cannotOperate)
+                    Text(BotL10n.chatApprovalCannotRespond(effectiveLocale))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }

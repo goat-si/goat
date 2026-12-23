@@ -121,6 +121,7 @@ fn scheme_of(href: &str) -> Option<(&str, &str)> {
     if !first.is_ascii_alphabetic()
         || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
         || is_windows_absolute(href)
+        || is_encoded_windows_drive(href)
     {
         return None;
     }
@@ -297,6 +298,16 @@ pub(crate) fn is_windows_absolute(path: &str) -> bool {
     let b = path.as_bytes();
     (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
         || path.starts_with("\\\\")
+}
+
+/// `C:%5Cwork`: a drive path whose first separator is percent-encoded, as Codex file citations write it.
+fn is_encoded_windows_drive(href: &str) -> bool {
+    let b = href.as_bytes();
+    b.len() >= 5
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && b[2] == b'%'
+        && (b[3..5].eq_ignore_ascii_case(b"5c") || b[3..5].eq_ignore_ascii_case(b"2f"))
 }
 
 fn strip_slash_prefixed_windows_drive(path: &str) -> &str {
@@ -679,6 +690,15 @@ mod tests {
             classify_link("C:\\work\\a.rs:9"),
             file("C:\\work\\a.rs", Some(9), None, None)
         );
+        assert_eq!(
+            classify_link("C:%5Cwork%5Ca%26b.rs#L9"),
+            file(r"C:\work\a&b.rs", Some(9), None, None)
+        );
+        assert_eq!(
+            classify_link("c:%2Fa.rs"),
+            file("c:/a.rs", None, None, None)
+        );
+        assert_eq!(classify_link("c:%41"), UNSUPPORTED);
         assert_eq!(
             classify_link("線性代數/考試.pdf"),
             file("線性代數/考試.pdf", None, None, None)

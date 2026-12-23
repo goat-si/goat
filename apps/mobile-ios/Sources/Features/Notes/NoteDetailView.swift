@@ -524,7 +524,7 @@ public struct NoteDetailRouteScreen: View {
                     "path": path,
                 ])))
             } : nil,
-            onStartWork: workspace.navigator.canOpen(.noteStartWork) ? {
+            onStartWork: workspace.navigator.canOpen(.noteStartWork) && workspace.client.offersNotes(environmentID: environmentID) ? {
                 workspace.navigator.navigate(.noteStartWork(GoatRouteParams([
                     "environmentId": environmentID,
                     "path": path,

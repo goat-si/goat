@@ -310,8 +310,6 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
     let mut read = InboxRead::default();
     for c in host
         .store()
-        .cards()
-        .iter()
         // Every item comes from fold.open_requests (asks, approvals, resend holds, usage limits,
         // secrets, handoffs; routes and escalations only annotate one), and the store keeps the
         // invariant "an open request <=> card.needs_you" (goat2-thread-store fold.rs
@@ -319,9 +317,9 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
         // an idle thread is never folded: host start and the inbox feed do not grow with idle
         // threads (demo criterion 1). tests/inbox_feed.rs holds a resend hold and a usage limit
         // on quiet threads to it.
-        .filter(|c| c.needs_you.is_some())
+        .cards_where(&mut |c| c.needs_you.is_some())
     {
-        match project(host, c, None, true) {
+        match project(host, &c, None, true) {
             Ok(items) => read.items.extend(items),
             Err(InboxError::Damaged) => read.unreadable.push(c.id.clone()),
             Err(e) => return Err(e),

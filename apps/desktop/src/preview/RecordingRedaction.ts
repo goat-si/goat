@@ -15,7 +15,7 @@
 //     the frame unverified;
 // (d) every 250 ms each frame's masks are verified (computed styles, inline fallback);
 // (e) new documents get the isolated helper before they run (Page.addScriptToEvaluateOnNewDocument with the world
-//     name), new cross-process frames attach paused (Target.setAutoAttach waitForDebuggerOnStart) and get the scripts
+//     name), new cross-process frames attach paused (AutoAttachCoordinator.ts, waitForDebuggerOnStart) and get the scripts
 //     first; Runtime.runIfWaitingForDebugger runs on every path (success, failure, 2 s timeout); a frame that could
 //     not be set up keeps its owner element hidden;
 // every 500 ms a clear-only decision loop asks each frame for masked fields and texts that changed and takes masks off
@@ -24,7 +24,7 @@
 // the tab private (onPrivate(true)) until it is verified again. cleanup() runs after stopScreencast and undoes all.
 import { isSensitiveField, redactText } from "@goat2/secret-redaction";
 import { AsyncLock } from "./asyncLock.ts";
-import { buildWorkletSafeAutoAttach } from "./cdpAutoAttach.ts";
+import { autoAttachCoordinatorFor, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
 import {
   CAPTURE_REDACTION_COMMAND_TIMEOUT_MS,
   CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS,
@@ -60,7 +60,6 @@ const SCAN_EVERY_TICKS = 4;
 const MAX_FRAME_FAILURES = 3;
 const WORLD_NAME = "goat2-recording-redaction";
 const OBJECT_GROUP = "goat2-recording-redaction";
-const AUTO_ATTACH = buildWorkletSafeAutoAttach(true);
 
 /** Main's clear-only decision for the live candidates of one frame, from the shared ruleset plus any filled secrets. */
 export const decideLive = (
@@ -264,6 +263,7 @@ export const prepareRecordingRedaction = async (input: {
   });
   sourcesReady.catch(() => undefined);
   const releaseHold = holdDebuggee(debuggee);
+  let lease: AutoAttachLease | undefined;
 
   const report = () => {
     const next = reasons.size > 0;
@@ -559,7 +559,7 @@ export const prepareRecordingRedaction = async (input: {
     await send("DOM.enable", {}, sessionId).then(() => domEventsAvailable.add(sessionId)).catch((cause: unknown) =>
       log(`recording redaction: DOM events unavailable: ${String(cause)}`),
     );
-    await send("Target.setAutoAttach", AUTO_ATTACH, sessionId);
+    await lease?.enable(sessionId);
   };
 
   /** A cross-process frame's session: scripts first, then it may run (on every path). */
@@ -790,12 +790,10 @@ export const prepareRecordingRedaction = async (input: {
           await send("Runtime.releaseObjectGroup", { objectGroup: OBJECT_GROUP }, sessionId).catch(() => undefined);
         }
         debuggee.off("message", onMessage as never);
-        for (const session of [...sessions.values()].reverse())
-          if (session.sessionId !== undefined)
-            await send("Target.detachFromTarget", { sessionId: session.sessionId }, session.parentSessionId).catch(() => undefined);
-        await send("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, undefined).catch(
-          (cause: unknown) => log(`recording redaction: auto-attach not restored: ${String(cause)}`),
-        );
+        // Observation may keep the frames' sessions: they stop reporting DOM events like the tab's own.
+        for (const sessionId of sessions.keys())
+          if (sessionId !== undefined) await send("DOM.disable", {}, sessionId).catch(() => undefined);
+        await lease?.release().catch((cause: unknown) => log(`recording redaction: auto-attach not restored: ${String(cause)}`));
         releaseHold();
         await send("DOM.disable", {}, undefined).catch(() => undefined);
       });
@@ -847,10 +845,17 @@ export const prepareRecordingRedaction = async (input: {
       }
       // Scripts for later documents, then cross-process frames (existing ones attach now, not paused).
       try {
+        lease = autoAttachCoordinatorFor(debuggee).acquire({ paused: true, send });
         await setupSession(top);
         top.state = "ready";
       } catch (cause) {
         throw refuse("mask-failed", cause);
+      }
+      // Frames observation or a screenshot attached before this recording: Chromium does not report them again.
+      for (const target of lease?.targets() ?? []) {
+        if (sessions.has(target.sessionId)) continue;
+        const targetInfo = { type: "iframe", targetId: target.targetId, parentFrameId: target.parentFrameId };
+        onMessage(undefined, "Target.attachedToTarget", { sessionId: target.sessionId, targetInfo }, target.parentSessionId);
       }
       while (attaching.size > 0) await Promise.allSettled([...attaching]);
       for (const session of sessions.values()) {

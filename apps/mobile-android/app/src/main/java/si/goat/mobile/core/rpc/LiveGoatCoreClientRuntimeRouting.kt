@@ -19,6 +19,7 @@ import si.goat.mobile.core.models.NewTaskFleetStatus
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.detail.ThreadReplayGapFiller
 import si.goat.mobile.features.threads.detail.ThreadSyncStore
+import si.goat.mobile.features.threads.newtask.newTaskHostPhase
 
 /**
  * Cohesive fleet routing, card pagination, thread LRU/subscription/presence, and foreground zombie
@@ -573,7 +574,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
                 NewTaskEnvironment(
                     environmentId = host.environmentId,
                     label = host.label,
-                    phase = if (online) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                    phase = newTaskHostPhase(rt, host),
                     statusText = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
                 ),
             )

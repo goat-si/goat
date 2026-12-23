@@ -212,7 +212,7 @@ pub(crate) fn own_non_loopback_addresses() -> Vec<IpAddr> {
     tracing::warn!("this computer's own network addresses could not be listed");
     result
 }
-fn normalize(host: &str) -> String {
+pub(crate) fn normalize(host: &str) -> String {
     host.trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -261,6 +261,8 @@ pub(crate) fn is_allowed_egress_host(host: &str, opts: EgressOptions) -> bool {
 fn valid(raw: &str) -> bool {
     !raw.is_empty() && raw.len() <= 8192 && !raw.bytes().any(|b| b < 32 || b == 127)
 }
+/// Whether a tab may load this address at the top level: http(s) to an allowed host or about:blank, the
+/// schemes screen/tabs/agent_url.rs lets an agent ask for.
 pub(crate) fn is_allowed_navigation_url(raw: &str, opts: EgressOptions) -> bool {
     if !valid(raw) {
         return false;
@@ -269,10 +271,9 @@ pub(crate) fn is_allowed_navigation_url(raw: &str, opts: EgressOptions) -> bool 
         return true;
     }
     Url::parse(raw).ok().is_some_and(|u| {
-        u.scheme() == "data"
-            || (matches!(u.scheme(), "http" | "https")
-                && u.host_str()
-                    .is_some_and(|h| is_allowed_egress_host(h, opts)))
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str()
+                .is_some_and(|h| is_allowed_egress_host(h, opts))
     })
 }
 pub(crate) fn is_allowed_subrequest(

@@ -23,6 +23,8 @@ fn sign_in_payment_consent_and_captcha_frames_are_fenced() {
         "https://example.com/start?client_id=a&response_type=code",
         "https://www.blocked.test/",
         "https://user:pw@example.com/",
+        "https://accounts.example.co.id/",
+        "https://eu.id.example.com/",
         "about:blank",
         "data:text/html,hi",
         "",
@@ -33,6 +35,8 @@ fn sign_in_payment_consent_and_captcha_frames_are_fenced() {
         "https://widget.example.com/embed",
         "https://example.com/payload/authors?q=login",
         "http://localhost:8080/player",
+        // Indonesia's top-level domain is no "id" page.
+        "https://toko.example.co.id/embed",
     ] {
         assert!(!is_fenced_frame_url(url, &blocked), "{url}");
     }

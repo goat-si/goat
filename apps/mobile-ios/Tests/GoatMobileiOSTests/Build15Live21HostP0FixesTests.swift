@@ -1112,7 +1112,7 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
 
     // MARK: - 100-Machine Perf Audit: Home-Only `includeRemote`, No `subscribe_fleet`, `push/1` `set_push`
 
-    func testP0_1E_HomeOnlyIncludeRemoteNoRedundantFleetSubAndPush1Coalesce() throws {
+    func testP0_1E_HomeOnlyIncludeRemoteNoRedundantFleetSubAndPush1Coalesce() async throws {
         let (client, bridge, envIDs) = makeFleetClient(machineCount: 3)
         let homeEnv = envIDs[0]
         let peerEnv = envIDs[1]
@@ -1165,6 +1165,8 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             ])
         )
 
+        // The drain queue sends the subscriptions one after another.
+        await client.waitForDrainIdle()
         let subs = bridge.subscribedTopics
         // 1. Redundant `subscribe_fleet` must NEVER be emitted; `subscribe_fleet_summary` MUST be emitted.
         XCTAssertFalse(

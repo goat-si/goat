@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">Editar mensagem</string>
+    <string name="b23_branch_switch">Alternar ramo</string>
+    <string name="b23_branch_fork">Bifurcar</string>
+    <string name="b23_branch_fork_first">Indisponível na primeira mensagem</string>
+    <string name="b23_branch_fork_not_loaded">Carregue as mensagens anteriores para bifurcar aqui</string>
+    <string name="b23_branch_fork_failed">Não foi possível bifurcar a conversa</string>
+    <string name="b23_branch_placeholder">Edite sua mensagem…</string>
+    <string name="b23_branch_previous">Ramo anterior</string>
+    <string name="b23_branch_next">Próximo ramo</string>
+    <string name="b23_branch_position">Ramo %1$d de %2$d</string>
+    <string name="b23_branch_rewound">Voltou para um ponto anterior. Envie uma mensagem para iniciar um novo ramo.</string>
+    <string name="b23_branch_not_loaded">O ramo selecionado está mais atrás e não foi carregado. Estas mensagens são de outro ramo.</string>
+    <string name="b23_branch_return">Retornar</string>
+    <string name="b23_branch_notice">Isto inicia um novo ramo a partir daqui. O atual é mantido. Arquivos e ações externas (git push, pull requests, e-mails, chamadas de API remotas) não são desfeitos.</string>
+    <string name="b23_branch_notice_files">Isto inicia um novo ramo a partir daqui. O atual é mantido. Ações externas (git push, pull requests, e-mails, chamadas de API remotas) não são desfeitas.</string>
+    <string name="b23_branch_resend">Reenviar</string>
+    <string name="b23_branch_restore_and_resend">Restaurar arquivos e reenviar</string>
+    <string name="b23_branch_sending">Voltando…</string>
+    <string name="b23_branch_cancel">Cancelar</string>
+    <string name="b23_branch_turn_running">Pare o turno atual antes de reenviar.</string>
+    <string name="b23_branch_unavailable">Este computador não pode ramificar a conversa agora. Seu texto continua aqui.</string>
+    <string name="b23_branch_restore_files">Restaurar também os arquivos alterados para este ponto</string>
+    <string name="b23_branch_plan_loading">Preparando uma prévia das alterações de arquivos…</string>
+    <string name="b23_branch_plan_none">Nenhum arquivo muda: o espaço de trabalho já corresponde a este checkpoint.</string>
+    <string name="b23_branch_plan_summary">%1$d novos · %2$d alterados · %3$d removidos</string>
+    <string name="b23_branch_plan_overwrites">Arquivos editados fora do GOAT que serão sobrescritos: %1$d</string>
+    <string name="b23_branch_plan_renewed">Arquivos mudaram desde a prévia. Este é o plano atualizado.</string>
+    <string name="b23_branch_plan_refused">Não é possível restaurar os arquivos: %1$s Você ainda pode reenviar sem eles.</string>
+    <string name="b23_branch_plan_failed">Não foi possível preparar a prévia.</string>
+    <string name="b23_branch_rewind_failed">Não foi possível voltar na conversa</string>
+    <string name="b23_branch_switch_failed">Não foi possível alternar o ramo</string>
+    <string name="b23_branch_already_replaced">Esta mensagem já tem uma versão mais nova e não pode ser reenviada daqui. Copie seu texto ou feche.</string>
+</resources>

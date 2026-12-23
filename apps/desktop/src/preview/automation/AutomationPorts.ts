@@ -16,6 +16,7 @@ import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from ".
 import { createNetworkRecorder } from "./AutomationNetworkRecorder.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { isRendererGone } from "../RendererCrashRecovery.ts";
 import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
@@ -245,18 +246,17 @@ export function createAutomationPorts(deps: {
         tab.incidentalHumanGesture = false;
       }
     }
-    if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
+    const wasGone = tab.rendererGone === true, crashed = (tab.rendererGone = isRendererGone(state.navStatus)) && !wasGone; // a dead renderer makes refs, leases and collectors as stale as a new guest does
+    if (state.webContentsId !== null && (state.webContentsId !== tab.webContentsId || crashed)) {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         tab.remoteHumanTakeover = false;
         clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
-        fence.onGuestReplaced(runtimeTabId);
+        if (state.webContentsId !== tab.webContentsId) fence.onGuestReplaced(runtimeTabId); // a crashed guest keeps its history, and a failed-closed fence
         collabGuards.clearTab(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
-        tab.logs?.stop();
-        tab.logs = undefined;
-        tab.network = undefined;
+        tab.logs?.stop(); tab.logs = undefined; tab.network = undefined;
         emulation.drop(tab);
         pendingLogs.delete(runtimeTabId);
       } else reset = "opened";
@@ -825,7 +825,7 @@ export function createAutomationPorts(deps: {
         const baseDraft = { ...draft, ...(dialog !== null ? { dialog } : {}), ...(recentAlerts && recentAlerts.length > 0 ? { recentAlerts } : {}) };
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
-            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
+            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId, ...(draft.frames[0] ? { scopeFrameId: draft.frames[0].frameId } : {}) } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
             : baseDraft;
         const finalized = finalizeObservation(filteredDraft, masking, limits);
         // The whole observation is masked and admitted first, so neither the delivery verdict nor which elements

@@ -81,6 +81,8 @@ public struct ThreadListLifecycle: Sendable, Equatable {
 
     /// RN `wokeAt`: when the snooze ended, the time a Woke dismiss visits at. Nil when the client does not send it.
     public var wokeAt: Date?
+    /// The person marked the thread unread on this phone (`ThreadManualUnreadMarks`).
+    public var isMarkedUnread = false
 
     public var isRemote: Bool { remoteMachineName != nil }
 }
@@ -99,6 +101,8 @@ public struct ThreadListCapabilities: OptionSet, Sendable, Hashable {
     public static let titleRegeneration = ThreadListCapabilities(rawValue: 1 << 6)
     /// RN `remoteThreadCommandsCapability`: the host forwards pin, settle, snooze and rename to other machines.
     public static let remoteThreadCommands = ThreadListCapabilities(rawValue: 1 << 7)
+    /// `HostStatus.remoteDeleteArchive`: the host forwards archive and delete to other machines.
+    public static let remoteDeleteArchive = ThreadListCapabilities(rawValue: 1 << 8)
 
     /// What a host is known to support when its client reports nothing: pinning, because
     /// `GoatCoreClientProtocol.setThreadPinned` exists. RN lists such a host on its legacy branch

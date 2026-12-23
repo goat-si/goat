@@ -7,8 +7,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::{ClientFrame, MachineRef};
@@ -16,12 +16,15 @@ use goat2_host::api::WsHost;
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::memory::links::{PeerSyncOutcome, run_client_sync_round};
+use goat2_host::pen_links::{Bindings, PeerTransport, PenLinks, TransportFuture};
+use goat2_host::remote_links::RemoteLinks;
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{
-    PEER_MEMORY_PATH, Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers,
+    PEER_MEMORY_PATH, Peer, PeerAccess, PeerIo, PeerRole, peer_io, peer_router, serve_peers,
 };
+use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
@@ -332,4 +335,137 @@ async fn three_hosts_converge_via_pen2_relay_and_keep_private_paths_local() {
         search_b.hits.is_empty(),
         "local-* project remember must never leak to peer via episodic shard: {search_b:?}"
     );
+}
+
+/// Answers every memory request of this host with a fixed response, or closes it without one, and counts them.
+struct RefusingPeers {
+    answers: HashMap<&'static str, Option<&'static str>>,
+    dials: Mutex<HashMap<String, usize>>,
+}
+
+impl PeerTransport for RefusingPeers {
+    fn open(&self, target: ServiceTarget) -> TransportFuture {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, mut server) = tokio::io::duplex(4096);
+        let answer = self.answers[target.node_id.as_str()];
+        *self
+            .dials
+            .lock()
+            .unwrap()
+            .entry(target.node_id)
+            .or_default() += 1;
+        tokio::spawn(async move {
+            let _ = server.read(&mut [0u8; 1024]).await;
+            if let Some(answer) = answer {
+                let _ = server.write_all(answer.as_bytes()).await;
+                let _ = server.shutdown().await;
+            }
+        });
+        Box::pin(async move { Ok(peer_io(Vec::new(), client)) })
+    }
+}
+
+/// This host waits before it dials a machine that refused or failed. Only a memory session that machine may open ends
+/// that wait: a revoked machine, one with a narrower role and a stranger are refused by the real route and change
+/// nothing.
+#[tokio::test]
+async fn only_an_authorized_machine_s_session_ends_our_wait_for_it() {
+    const WAITING: &str = "cccccccccccccccccccccccccc";
+    /// A person syncs this one to run a round and see it finish.
+    const MARKER: &str = "dddddddddddddddddddddddddd";
+    const DISABLED: &str = "HTTP/1.1 403 Forbidden\r\nx-goat2-memory-sync-reason: disabled\r\ncontent-length: 0\r\n\r\n";
+
+    let (host, inbound, tx, _machine, _dir) = setup_sync_host("gate", true).await;
+    // An ordinary wait is 5 s here, so the clock stands still while the host works.
+    tokio::time::pause();
+    for answer in [Some(DISABLED), None] {
+        let peers = Arc::new(RefusingPeers {
+            answers: HashMap::from([(WAITING, answer), (MARKER, Some(DISABLED))]),
+            dials: Mutex::default(),
+        });
+        let bindings = Arc::new(Bindings::in_memory());
+        // Its own table, so what the route refuses below is still a machine we may dial.
+        let outbound = PeerAccess::new("pen-self-gate");
+        outbound.set_members(BTreeSet::from([WAITING.to_owned(), MARKER.to_owned()]));
+        let mut members = Vec::new();
+        for node in [WAITING, MARKER] {
+            let device = format!("{node}-device");
+            bindings
+                .check_and_bind(&device, node, "2026-12-01T00:00:00Z")
+                .unwrap();
+            members.push(SnapshotMember {
+                node_id: node.into(),
+                noise_pub: "x".into(),
+                name: node.into(),
+                online: true,
+            });
+        }
+        let links = PenLinks::with_transport(
+            peers.clone(),
+            "pen-self-gate".into(),
+            RemoteLinks::new(),
+            bindings,
+            Arc::default(),
+            None,
+        );
+        links.set_peer_access(outbound);
+        links.sync(&members);
+        *host.pen_links_slot().lock().unwrap() = Some(links.clone());
+
+        let dials = |node: &str| peers.dials.lock().unwrap().get(node).copied().unwrap_or(0);
+        // A local write asks for a round with everyone. The second request is only answered after that round.
+        let round = async |n: usize| {
+            let page = format!("concepts/gate-{n}.md");
+            let text = format!("# Gate {n} {}\n", answer.is_some());
+            goat2_host::memory::commands::write_file(host.memory(), page, text, None, None)
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                let seen = dials(MARKER);
+                let marker = Some(format!("{MARKER}-device"));
+                goat2_host::memory::commands::sync_now(host.memory(), marker)
+                    .await
+                    .unwrap();
+                let answered = async {
+                    while dials(MARKER) == seen {
+                        // discipline-allow: test-fixed-sleep paused virtual clock, polling with a deadline
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(4), answered)
+                    .await
+                    .expect("a round ran");
+            }
+        };
+        let start = tokio::time::Instant::now();
+        round(0).await;
+        assert_eq!(dials(WAITING), 1);
+
+        inbound.set_members(BTreeSet::new());
+        for refused in ["a stranger", "revoked", "a worker"] {
+            match refused {
+                "revoked" => {
+                    inbound.set_members(BTreeSet::from([WAITING.to_owned()]));
+                    inbound.revoke_member(WAITING);
+                }
+                "a worker" => {
+                    inbound.clear_revocation(WAITING);
+                    inbound.set_member_role(WAITING, PeerRole::Worker);
+                }
+                _ => {}
+            }
+            let answer = dial_memory_stream(&tx, WAITING, "Waiting").await;
+            assert!(answer.is_err(), "{refused}");
+            round(1).await;
+            assert_eq!(dials(WAITING), 1, "{refused} ended the wait");
+        }
+        inbound.set_member_role(WAITING, PeerRole::Peer);
+        let mut session = dial_memory_stream(&tx, WAITING, "Waiting").await.unwrap();
+        let hello = futures_util::StreamExt::next(&mut session).await;
+        assert!(hello.is_some_and(|m| m.is_ok()), "the session is served");
+        round(2).await;
+        assert_eq!(dials(WAITING), 2, "its own session ends the wait");
+        assert!(start.elapsed() < Duration::from_secs(5), "no wait ran out");
+        links.stop();
+    }
 }

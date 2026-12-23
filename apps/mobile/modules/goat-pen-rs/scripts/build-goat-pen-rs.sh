@@ -66,9 +66,13 @@ finish_build() {
 
 # cargo with the worktree's own target folder (the paths below read from it) and without RUSTFLAGS, which would replace
 # the per-target flags and could bring debug info back.
+# mobile_cargo staticlib|cdylib [NAME=value...]: builds that one crate type. The manifest also lists "lib" (tests and the
+# binding generator need it), and Cargo skips the profile's LTO for a target that is also a "lib", without a warning.
 mobile_cargo() {
-  (cd "$repo_root" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$@" cargo build -q --locked -p goat2-client-ffi \
-    --profile release-mobile --target-dir "$repo_root/target" ${cargo_args[@]+"${cargo_args[@]}"})
+  local crate_type="$1"
+  shift
+  (cd "$repo_root" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$@" cargo rustc -q --locked --lib --crate-type "$crate_type" \
+    -p goat2-client-ffi --profile release-mobile --target-dir "$repo_root/target" ${cargo_args[@]+"${cargo_args[@]}"})
 }
 
 require_targets() {
@@ -259,11 +263,11 @@ MODULEMAP
 PLIST
 }
 
-# release-mobile uses one codegen unit, so the last crate compiles on a single core. The owner asked (2026-12-20) for
-# iOS builds to split it into 3 units by default; GOAT_PEN_RS_IOS_CODEGEN_UNITS overrides it. The macOS slice follows it.
+# Apple slices ship with the profile's one codegen unit, for the smallest library. Splitting each crate compiles faster on
+# several cores: GOAT_PEN_RS_IOS_CODEGEN_UNITS=3 does that for a local build. The macOS slice follows it.
 # Cargo's job count is left at its default (all logical CPUs).
 read_codegen_units() {
-  codegen_units="${GOAT_PEN_RS_IOS_CODEGEN_UNITS:-3}"
+  codegen_units="${GOAT_PEN_RS_IOS_CODEGEN_UNITS:-1}"
   case "$codegen_units" in ''|*[!0-9]*|0) die "GOAT_PEN_RS_IOS_CODEGEN_UNITS: expected a positive integer, got '$codegen_units'" ;; esac
 }
 
@@ -272,7 +276,7 @@ build_macos_slice() {
   local slice="$work/macos/slice" fw name
   read_codegen_units
   cargo_args=(--target "$macos_target")
-  mobile_cargo "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
+  mobile_cargo staticlib "MACOSX_DEPLOYMENT_TARGET=$macos_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
   rm -rf "$slice"
   mkdir -p "$slice"
   write_roots "$slice"
@@ -361,7 +365,7 @@ build_ios() {
   read_codegen_units
   for target in "${ios_targets[@]}"; do
     cargo_args=(--target "$target")
-    mobile_cargo "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
+    mobile_cargo staticlib "IPHONEOS_DEPLOYMENT_TARGET=$ios_min" "CARGO_PROFILE_RELEASE_MOBILE_CODEGEN_UNITS=$codegen_units"
   done
   rm -rf "$work/ios"
   mkdir -p "$work/ios/device" "$work/ios/simulator"
@@ -405,7 +409,7 @@ build_android() {
     lower="$(echo "$triple" | tr '-' '_')"
     clang="$ndk_bindir/$(abi_clang "$abi")"
     cargo_args=(--target "$triple")
-    mobile_cargo "CARGO_TARGET_${upper}_LINKER=$clang" \
+    mobile_cargo cdylib "CARGO_TARGET_${upper}_LINKER=$clang" \
       "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
       "CC_${lower}=$clang" "AR_${lower}=$ndk_bindir/llvm-ar"
     so="$repo_root/target/$triple/release-mobile/libgoat2_client_ffi.so"
@@ -438,7 +442,7 @@ check_host() {
   bindings
   bash "$scripts/check-apple-deps.sh"
   cargo_args=()
-  mobile_cargo
+  mobile_cargo staticlib
   rm -rf "$out"
   mkdir -p "$out/prelinked" "$out/frameworks" "$out/raw" "$out/expo"
   write_roots "$out/prelinked"

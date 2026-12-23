@@ -1,59 +1,32 @@
 package si.goat.mobile.features.richcontent.markdown
 
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import kotlinx.coroutines.delay
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import si.goat.mobile.R
+import kotlinx.coroutines.delay
+import si.goat.mobile.designsystem.theme.GoatTextAppearance
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.richcontent.LocalRichContentScope
-import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
@@ -63,15 +36,7 @@ import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.features.richcontent.media.ThreadInlineMarkdownVideoCard
 import si.goat.mobile.features.richcontent.media.isMarkdownVideoSource
 import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
-import si.goat.mobile.navigation.GoatDeepLink
-import si.goat.mobile.navigation.GoatNavigator
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
-import si.goat.mobile.designsystem.theme.GoatTextAppearance
-import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 
 /**
  * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
@@ -123,20 +88,17 @@ fun RichMarkdownDocument(
     val alreadySelectable = LocalInsideSelectionContainer.current
     // Every block that draws Markdown text reads the document's math setting (RN passes it to the renderer,
     // EnrichedMarkdownText.tsx:314-317), not only the display-math block (N13-101).
+    val env = RichBlockEnv(
+        body = MaterialTheme.typography.bodyLarge.copy(color = GoatTheme.colors.foreground),
+        streaming = streaming,
+        visualScopeId = visualScopeId,
+        gallery = images,
+        mathRenderingEnabled = mathRenderingEnabled,
+        onUseArtifactTemplate = onUseArtifactTemplate,
+    )
     val renderBlocks: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(contentModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            blocks.forEach { block ->
-                key(block.sourceOffset, block::class) {
-                    RichBlockView(
-                        block = block,
-                        streaming = streaming,
-                        visualScopeId = visualScopeId,
-                        gallery = images,
-                        mathRenderingEnabled = mathRenderingEnabled,
-                        onUseArtifactTemplate = onUseArtifactTemplate,
-                    )
-                }
-            }
+            RichBlockChildren(blocks, env)
         }
     }
     CompositionLocalProvider(
@@ -153,9 +115,6 @@ fun RichMarkdownDocument(
     }
 }
 
-/** The enclosing [RichMarkdownDocument]'s math setting; null outside one, where [MarkdownText] reads the scope. */
-private val LocalDocumentMathRendering = staticCompositionLocalOf<Boolean?> { null }
-
 internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageRef> = buildList {
     for (block in blocks) {
         when (block) {
@@ -163,22 +122,27 @@ internal fun collectMarkdownImages(blocks: List<RichBlock>): List<MarkdownImageR
                 .filterNot { isMarkdownVideoSource(it.source) }
                 .forEach { add(MarkdownImageRef(it.source, it.alt, it.title)) }
             is RichBlock.Details -> addAll(collectMarkdownImages(block.children))
+            is RichBlock.Quote -> addAll(collectMarkdownImages(block.children))
+            is RichBlock.ListBlock -> block.items.forEach { addAll(collectMarkdownImages(it.blocks)) }
             else -> Unit
         }
     }
 }
 
+/** What every block of one document shares, however deep it sits. [body] is the text style of the surrounding block. */
+internal data class RichBlockEnv(
+    val body: TextStyle,
+    val streaming: Boolean,
+    val visualScopeId: String?,
+    val gallery: List<MarkdownImageRef>,
+    val mathRenderingEnabled: Boolean,
+    val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)?,
+    val listDepth: Int = 0,
+)
+
 @Composable
-private fun RichBlockView(
-    block: RichBlock,
-    streaming: Boolean,
-    visualScopeId: String?,
-    gallery: List<MarkdownImageRef>,
-    mathRenderingEnabled: Boolean,
-    onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)?,
-) {
-    val colors = GoatTheme.colors
-    val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
+internal fun RichBlockView(block: RichBlock, env: RichBlockEnv) {
+    val body = env.body
     when (block) {
         is RichBlock.Heading -> {
             val headingSize = markdownHeadingSize(block.level, body.fontSize.value, LocalGoatTextAppearance.current)
@@ -190,28 +154,15 @@ private fun RichBlockView(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = if (block.level <= 2) (-0.3).sp else TextStyle.Default.letterSpacing,
                 ),
+                inline = block.inline,
             )
         }
-        is RichBlock.Paragraph -> ParagraphView(block.text, body, gallery)
-        is RichBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.items.forEachIndexed { index, item ->
-                Row {
-                    Text(
-                        text = if (block.ordered) "${block.start + index}." else "\u2022",
-                        style = body.copy(color = colors.foregroundMuted),
-                        modifier = Modifier.widthIn(min = 22.dp),
-                    )
-                    MarkdownText(item, body, Modifier.weight(1f))
-                }
-            }
-        }
-        is RichBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(colors.border, RoundedCornerShape(2.dp)))
-            MarkdownText(block.text, body.copy(color = colors.foregroundMuted), Modifier.padding(start = 10.dp))
-        }
-        is RichBlock.Rule -> HorizontalDivider(color = colors.divider, thickness = GoatTokens.BorderWidth)
-        is RichBlock.Table -> TableView(block, body)
-        is RichBlock.MathDisplay -> if (mathRenderingEnabled) {
+        is RichBlock.Paragraph -> ParagraphView(block, body, env.gallery)
+        is RichBlock.ListBlock -> RichListView(block, env)
+        is RichBlock.Quote -> RichQuoteView(block, env)
+        is RichBlock.Rule -> HorizontalDivider(color = GoatTheme.colors.divider, thickness = GoatTokens.BorderWidth)
+        is RichBlock.Table -> RichTableView(block, body)
+        is RichBlock.MathDisplay -> if (env.mathRenderingEnabled) {
             NativeMathBlock(tex = block.tex, fallbackCode = block.tex)
         } else {
             MarkdownText(block.rawSource, body)
@@ -221,27 +172,18 @@ private fun RichBlockView(
             initiallyOpen = block.open,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                block.children.forEach { child ->
-                    RichBlockView(
-                        block = child,
-                        streaming = streaming,
-                        visualScopeId = visualScopeId,
-                        gallery = gallery,
-                        mathRenderingEnabled = mathRenderingEnabled,
-                        onUseArtifactTemplate = onUseArtifactTemplate,
-                    )
-                }
+                RichBlockChildren(block.children, env)
             }
         }
         is RichBlock.ArtifactTemplate -> ArtifactTemplateCard(
             template = block.template,
-            onUse = onUseArtifactTemplate,
+            onUse = env.onUseArtifactTemplate,
         )
         is RichBlock.Fence -> RichFenceBlock(
             fence = block,
-            streaming = streaming,
-            visualScopeId = visualScopeId,
-            mathRenderingEnabled = mathRenderingEnabled,
+            streaming = env.streaming,
+            visualScopeId = env.visualScopeId,
+            mathRenderingEnabled = env.mathRenderingEnabled,
         )
     }
 }
@@ -255,17 +197,18 @@ private fun markdownHeadingSize(level: Int, bodySp: Float, appearance: GoatTextA
 }
 
 @Composable
-private fun ParagraphView(text: String, style: TextStyle, gallery: List<MarkdownImageRef>) {
+private fun ParagraphView(block: RichBlock.Paragraph, style: TextStyle, gallery: List<MarkdownImageRef>) {
     val scope = LocalRichContentScope.current
-    val segments = remember(text) { splitMarkdownParagraphMedia(text) }
+    val segments = remember(block.text) { splitMarkdownParagraphMedia(block.text) }
     if (segments.size == 1 && segments[0] is MarkdownParagraphSegment.Text) {
-        MarkdownText(text, style)
+        MarkdownText(block.text, style, inline = block.inline)
         return
     }
+    val inlineTexts = remember(block.inline, segments) { block.inline?.let { splitInlineAtMedia(it, segments) } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEach { segment ->
+        segments.forEachIndexed { index, segment ->
             when (segment) {
-                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style)
+                is MarkdownParagraphSegment.Text -> MarkdownText(segment.text, style, inline = inlineTexts?.get(index))
                 is MarkdownParagraphSegment.Image -> RichMarkdownImage(segment.ref, gallery = gallery)
                 is MarkdownParagraphSegment.Video -> ThreadInlineMarkdownVideoCard(
                     source = segment.source,
@@ -278,257 +221,33 @@ private fun ParagraphView(text: String, style: TextStyle, gallery: List<Markdown
     }
 }
 
-@Composable
-private fun TableView(table: RichBlock.Table, style: TextStyle) {
-    val colors = GoatTheme.colors
-    val columns = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
-    if (columns == 0) return
-    val allRows = remember(table.header, table.rows) { listOf(table.header) + table.rows }
-    val rowCount = allRows.size
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        Modifier
-            .clip(shape)
-            .border(GoatTokens.BorderWidth, colors.border, shape)
-            .horizontalScroll(rememberScrollState()),
-    ) {
-        Layout(
-            content = {
-                // 1. Row background surfaces (indices 0 until rowCount)
-                for (rowIndex in 0 until rowCount) {
-                    Box(Modifier.background(if (rowIndex == 0) colors.groupedCard else colors.card))
-                }
-                // 2. Row horizontal dividers (indices rowCount until 2 * rowCount - 1)
-                for (rowIndex in 0 until (rowCount - 1)) {
-                    Box(Modifier.background(colors.divider))
-                }
-                // 3. Synchronized table cells in row-major order
-                allRows.forEachIndexed { rowIndex, row ->
-                    for (column in 0 until columns) {
-                        val alignment = table.alignments.getOrElse(column) { TableColumnAlignment.START }
-                        val textAlign = when (alignment) {
-                            TableColumnAlignment.START -> TextAlign.Start
-                            TableColumnAlignment.CENTER -> TextAlign.Center
-                            TableColumnAlignment.END -> TextAlign.End
-                        }
-                        val cellAlignment = when (alignment) {
-                            TableColumnAlignment.START -> Alignment.CenterStart
-                            TableColumnAlignment.CENTER -> Alignment.Center
-                            TableColumnAlignment.END -> Alignment.CenterEnd
-                        }
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            contentAlignment = cellAlignment,
-                        ) {
-                            MarkdownText(
-                                text = row.getOrElse(column) { "" },
-                                style = style.copy(
-                                    fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight,
-                                    textAlign = textAlign,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                                tableCell = true,
-                            )
-                        }
-                    }
-                }
-            },
-        ) { measurables, _ ->
-            val minColPx = 96.dp.roundToPx()
-            val maxColPx = 240.dp.roundToPx()
-            val dividerPx = GoatTokens.BorderWidth.roundToPx().coerceAtLeast(1)
-            val dividerOffset = rowCount
-            val cellOffset = rowCount + (rowCount - 1).coerceAtLeast(0)
-
-            val colWidths = IntArray(columns) { col ->
-                var maxWidth = minColPx
-                for (rowIndex in 0 until rowCount) {
-                    val intrinsic = measurables[cellOffset + rowIndex * columns + col]
-                        .maxIntrinsicWidth(Int.MAX_VALUE)
-                    if (intrinsic > maxWidth) maxWidth = intrinsic
-                }
-                maxWidth.coerceIn(minColPx, maxColPx)
-            }
-
-            val totalWidth = colWidths.sum()
-            val cellPlaceables = Array(rowCount) { rowIndex ->
-                Array(columns) { col ->
-                    measurables[cellOffset + rowIndex * columns + col].measure(
-                        Constraints(
-                            minWidth = colWidths[col],
-                            maxWidth = colWidths[col],
-                            minHeight = 0,
-                            maxHeight = Constraints.Infinity,
-                        ),
-                    )
-                }
-            }
-            val rowHeights = IntArray(rowCount) { rowIndex ->
-                cellPlaceables[rowIndex].maxOfOrNull { it.height } ?: 0
-            }
-            val bgPlaceables = Array(rowCount) { rowIndex ->
-                measurables[rowIndex].measure(Constraints.fixed(totalWidth, rowHeights[rowIndex]))
-            }
-            val dividerPlaceables = Array((rowCount - 1).coerceAtLeast(0)) { idx ->
-                measurables[dividerOffset + idx].measure(Constraints.fixed(totalWidth, dividerPx))
-            }
-            val totalHeight = rowHeights.sum() + dividerPlaceables.size * dividerPx
-
-            layout(totalWidth, totalHeight) {
-                var y = 0
-                for (rowIndex in 0 until rowCount) {
-                    val rowHeight = rowHeights[rowIndex]
-                    bgPlaceables[rowIndex].placeRelative(0, y)
-                    var x = 0
-                    for (col in 0 until columns) {
-                        val cell = cellPlaceables[rowIndex][col]
-                        val cellY = y + ((rowHeight - cell.height) / 2).coerceAtLeast(0)
-                        cell.placeRelative(x, cellY)
-                        x += colWidths[col]
-                    }
-                    y += rowHeight
-                    if (rowIndex < dividerPlaceables.size) {
-                        dividerPlaceables[rowIndex].placeRelative(0, y)
-                        y += dividerPx
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
- * Inline Markdown with clickable links: web links open the browser, app links open their route,
- * and workspace file links open [si.goat.mobile.navigation.GoatRoute.ThreadFile] only when
- * `navigator.canOpen(GoatRouteName.ThreadFile)` and the enclosing [RichContentScope] has a thread.
+ * The parts of [inline] between its images, one per text segment and null at the media segments. Null when they do not
+ * line up (an HTML video or an image inside a longer construct), where each text is read from its own source.
  */
-@Composable
-internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = Modifier, tableCell: Boolean = false) {
-    val colors = GoatTheme.colors
-    val context = LocalContext.current
-    val navigator = LocalGoatNavigator.current
-    val scope = LocalRichContentScope.current
-    val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
-    val mathEnabled = LocalDocumentMathRendering.current ?: scope?.mathRenderingEnabled ?: true
-    var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
-    val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled, tableCell) {
-        val parsed = inlineMarkdown(
-            text = text,
-            colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
-            allowFileLinks = allowFileLinks,
-            canOpenAppLink = navigator::canOpenLink,
-            canOpenThreadLink = { threadId -> navigator.canOpenThreadLink(threadId, scope?.environmentId) },
-            mathEnabled = mathEnabled,
-        )
-        withClickableLinks(if (tableCell) MarkdownTableLineBreaks.apply(parsed) else parsed) { href ->
-            openMarkdownLink(context, navigator, scope, href) { target -> unavailableThread = target }
+internal fun splitInlineAtMedia(inline: RustRichMarkdownText, segments: List<MarkdownParagraphSegment>): List<RustRichMarkdownText?>? {
+    val parts = mutableListOf<RustRichMarkdownText?>()
+    var runs = mutableListOf<RustRichMarkdownInlineRun>()
+    fun isBlank(run: RustRichMarkdownInlineRun): Boolean = when (run.kind) {
+        RustRichMarkdownRunKind.SOFT_BREAK, RustRichMarkdownRunKind.HARD_BREAK -> true
+        RustRichMarkdownRunKind.TEXT -> inline.text.substring(run.displayUtf16Start, run.displayUtf16End).isBlank()
+        else -> false
+    }
+    fun flush() {
+        val shown = runs.dropWhile(::isBlank).dropLastWhile(::isBlank)
+        if (shown.isNotEmpty()) parts += inline.copy(runs = shown)
+        runs = mutableListOf()
+    }
+    for (run in inline.runs) {
+        if (run.kind == RustRichMarkdownRunKind.IMAGE) {
+            flush()
+            parts += null
+        } else {
+            runs += run
         }
     }
-    val inlineContent = rememberRichMarkdownInlineContent(annotated, style, colors)
-    if (LocalInsideSelectionContainer.current) {
-        Text(annotated, style = style, inlineContent = inlineContent, modifier = modifier)
-    } else {
-        SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineContent) }
-    }
-    unavailableThread?.let { target ->
-        // RN onMarkdownLinkPress (useThreadFeedMarkdown.tsx:183-189): a link that resolves to no single thread opens nothing.
-        AlertDialog(
-            onDismissRequest = { unavailableThread = null },
-            title = { Text(stringResource(R.string.rich_thread_link_unavailable_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        if (target == ThreadLinkTarget.Ambiguous) R.string.rich_thread_link_ambiguous else R.string.rich_thread_link_unplaced,
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { unavailableThread = null }) { Text(stringResource(R.string.action_ok)) }
-            },
-        )
-    }
-}
-
-internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichContentScope?): Boolean =
-    navigator.canOpen(GoatRouteName.ThreadFile) &&
-        scope != null &&
-        scope.environmentId.isNotBlank() &&
-        !scope.threadId.isNullOrBlank()
-
-private fun withClickableLinks(text: AnnotatedString, onClick: (String) -> Unit): AnnotatedString {
-    val links = text.getStringAnnotations(LINK_TAG, 0, text.length)
-    if (links.isEmpty()) return text
-    return AnnotatedString.Builder().apply {
-        var cursor = 0
-        links.forEach { link ->
-            if (link.start < cursor) return@forEach
-            append(text.subSequence(cursor, link.start))
-            withLink(LinkAnnotation.Clickable(link.item) { onClick(link.item) }) {
-                append(text.subSequence(link.start, link.end))
-            }
-            cursor = link.end
-        }
-        append(text.subSequence(cursor, text.length))
-    }.toAnnotatedString()
-}
-
-private fun openMarkdownLink(
-    context: android.content.Context,
-    navigator: GoatNavigator,
-    scope: RichContentScope?,
-    href: String,
-    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
-) {
-    if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(href)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-        return
-    }
-    openInAppMarkdownLink(navigator, scope, href, onThreadUnavailable)
-}
-
-/**
- * Opens a link that stays in the app. A thread link resolves as RN's `resolveMobileThreadLink` does against the
- * threads the phone holds ([resolveThreadLink]) and selects that thread, or reports an ambiguous or unplaced target
- * to [onThreadUnavailable] and opens nothing (N10-201). An app link opens its route, a workspace file link the file
- * viewer. False when nothing here opened.
- */
-internal fun openInAppMarkdownLink(
-    navigator: GoatNavigator,
-    scope: RichContentScope?,
-    href: String,
-    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
-): Boolean {
-    val threadId = parseThreadLinkHref(href)
-    if (threadId != null) {
-        if (scope == null || !navigator.canOpenThreadLink(threadId, scope.environmentId)) return false
-        val target = resolveThreadLink(
-            environmentId = scope.environmentId,
-            threadId = threadId,
-            contextThreadId = scope.threadId,
-            refs = scope.host.heldThreadRefs(),
-            placeTurnThread = scope.placeTurnThread,
-        )
-        if (target !is ThreadLinkTarget.Thread) {
-            onThreadUnavailable(target)
-            return false
-        }
-        return navigator.selectDetail(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
-    }
-    val appLink = GoatDeepLink.parse(href)
-    if (appLink != null) {
-        return navigator.canOpenLink(appLink) && navigator.open(appLink)
-    }
-    if (canOpenMarkdownFileLinks(navigator, scope)) {
-        val route = resolveMarkdownFileLinkRoute(
-            href = href,
-            environmentId = scope?.environmentId,
-            threadId = scope?.threadId,
-        )
-        if (route != null) {
-            return navigator.navigate(route)
-        }
-    }
-    return false
+    flush()
+    val linesUp = parts.size == segments.size &&
+        parts.indices.all { (parts[it] != null) == (segments[it] is MarkdownParagraphSegment.Text) }
+    return parts.takeIf { linesUp }
 }

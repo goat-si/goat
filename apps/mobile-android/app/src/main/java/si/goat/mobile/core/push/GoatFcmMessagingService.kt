@@ -13,6 +13,7 @@ import org.json.JSONObject
 import si.goat.mobile.app.GoatNativeApplication
 import si.goat.mobile.core.auth.NotificationPrivacyMode
 import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.navigation.withPairedMachine
 
 /**
  * The one entry for FCM traffic. GoatFcmMessagingService exists twice under the same name, so the manifest entry holds
@@ -95,7 +96,8 @@ object GoatPushMessageHandler {
 
     fun onPushBundle(context: Context, extras: Bundle) = onPushData(context, bundleToMap(extras))
 
-    fun onPushData(context: Context, data: Map<String, String>, fallbackEventId: String? = null) {
+    fun onPushData(context: Context, rawData: Map<String, String>, fallbackEventId: String? = null) {
+        val data = rawData.withPairedMachine((context.applicationContext as? GoatNativeApplication)?.coreClient)
         val resolved = GoatDeepLink.resolvePushNotification(data) ?: return
         if (resolved.isSilentDismiss) {
             PhoneAlertPoster.dismissFromPushData(context, data)

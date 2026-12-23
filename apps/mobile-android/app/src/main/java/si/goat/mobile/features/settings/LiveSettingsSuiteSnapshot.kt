@@ -15,7 +15,6 @@ import si.goat.mobile.core.rpc.LiveProjectRecord
 import si.goat.mobile.designsystem.theme.GoatTextAppearance
 import si.goat.mobile.designsystem.theme.GoatTextAppearanceStore
 import si.goat.mobile.features.bots.parseBotModelSelectionJson
-import si.goat.mobile.features.inbox.DecisionHistoryParser
 import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
 import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
 import si.goat.mobile.features.settings.bot.channelsHomeComputer
@@ -74,8 +73,7 @@ private object DiffWordBreakSetting {
 /** Days without activity before the computer settles a thread. Null turns it off, and a host may leave it out. */
 private const val AUTO_SETTLE_DAYS_KEY = "sidebarAutoSettleAfterDays"
 
-internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
-    val cacheSizes = measureCachesImpl()
+internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot {
     val ws = runtime.workspaceFlow.value
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
@@ -175,7 +173,7 @@ internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<Sett
         channels = channelsHomeComputer()?.let { cachedChannelsByEnv[it.environmentId].orEmpty() } ?: cachedChannelsByEnv.values.flatten(),
         connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
         connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
-        scheduledTasks = tasks,
+        scheduledTasks = targetEnvId?.let { cachedTasksByEnv[it] }.orEmpty(),
         providers = buildProviders(ws, targetEnvId),
         server = run {
             val confirmed = targetEnvId?.let { confirmedServerControlsByEnv[it] }
@@ -257,39 +255,6 @@ private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String
     )
 }
 
-internal suspend fun LiveSettingsSuiteService.refreshDecisionHistoryFromHosts(includeClosed: Boolean) {
-    val ws = runtime.workspaceFlow.value
-    val hostLabels = ws.hosts.associate { it.id to it.name }
-    val scopedIds = targetDecisionEnvironmentIds()
-    val params = DecisionHistoryParser.buildListParams(
-        status = if (includeClosed) null else "open",
-        limit = 100,
-    )
-    for (envId in scopedIds) {
-        val currentSocketId = runtime.resolveAttachedSocket(envId)?.socketId.orEmpty()
-        if (currentSocketId.isNotEmpty() && decisionListUnsupportedSocketByEnv[envId] == currentSocketId) {
-            continue
-        }
-        when (val res = performScopedRpc(envId, DecisionHistoryParser.METHOD_DECISION_LIST, params)) {
-            is si.goat.mobile.features.devtools.CoreValueResult.Success -> {
-                if (DecisionHistoryParser.hasCanonicalItemsArray(res.value)) {
-                    cachedDecisionHistoryByEnv[envId] = DecisionHistoryParser.parseSettingsItems(
-                        rawJson = res.value,
-                        fallbackEnvironmentId = envId,
-                        hostLabelFallback = hostLabels[envId],
-                    )
-                    hydratedDecisionHistoryEnvs.add(envId)
-                }
-            }
-            is si.goat.mobile.features.devtools.CoreValueResult.Failure -> {
-                if (currentSocketId.isNotEmpty() && DecisionHistoryParser.isUnsupportedDecisionListFailure(res)) {
-                    decisionListUnsupportedSocketByEnv[envId] = currentSocketId
-                }
-            }
-        }
-    }
-}
-
 private fun LiveSettingsSuiteService.buildMemoryConfigs(
     ws: WorkspaceSnapshot,
 ): Map<String, si.goat.mobile.features.settings.memory.SettingsMemoryV2Config> =
@@ -304,12 +269,6 @@ private fun LiveSettingsSuiteService.buildMemoryConfigs(
 private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSnapshot): List<SettingsDecisionItem> {
     val hostLabels = ws.hosts.associate { it.id to it.name }
     val merged = LinkedHashMap<String, SettingsDecisionItem>()
-    for ((envId, items) in cachedDecisionHistoryByEnv) {
-        for (item in items) {
-            val resolvedEnv = item.environmentId ?: envId
-            merged["$resolvedEnv::${item.id}"] = item
-        }
-    }
     val activeIds = HashSet<String>(ws.inboxItems.size)
     for (item in ws.inboxItems) {
         activeIds.add(item.id)
@@ -325,15 +284,13 @@ private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSna
         knownDecisionsById[item.id] = liveOpen
         merged["${envId.orEmpty()}::${item.id}"] = liveOpen
     }
-    if (hydratedDecisionHistoryEnvs.isEmpty()) {
-        for ((id, existing) in knownDecisionsById.entries.toList()) {
-            val resolved = if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) {
-                existing.copy(state = SettingsDecisionState.ANSWERED).also { knownDecisionsById[id] = it }
-            } else {
-                existing
-            }
-            merged.putIfAbsent("${resolved.environmentId.orEmpty()}::$id", resolved)
+    for ((id, existing) in knownDecisionsById.entries.toList()) {
+        val resolved = if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) {
+            existing.copy(state = SettingsDecisionState.ANSWERED).also { knownDecisionsById[id] = it }
+        } else {
+            existing
         }
+        merged.putIfAbsent("${resolved.environmentId.orEmpty()}::$id", resolved)
     }
     return merged.values.let { all ->
         if (lastIncludeClosedDecisions) all.toList() else all.filter { it.state == SettingsDecisionState.OPEN }

@@ -44,6 +44,8 @@ mod host_services;
 mod host_threads;
 mod host_tokens;
 #[cfg(test)]
+mod idle_cost_tests;
+#[cfg(test)]
 mod idle_reclaim_tests;
 pub mod inbox_feed;
 pub mod instructions;

@@ -480,7 +480,7 @@ public final class NewTaskDraftViewModel {
         let envModels = environmentModels
         let models = envModels?.models ?? []
         if let defaultModelID = project?.defaultModelID {
-            if let option = models.first(where: { $0.id == defaultModelID }) {
+            if let option = models.first(where: { $0.id == defaultModelID && !$0.isUnavailable }) {
                 return configuration(for: option, traits: envModels?.traits[option.id])
             }
             if envModels == nil {
@@ -489,7 +489,7 @@ public final class NewTaskDraftViewModel {
         }
         if let sticky = flow.store.stickyConfiguration?.configuration {
             let inherited = withoutPersistence(sticky)
-            if envModels == nil || models.contains(where: { $0.id == inherited.modelID }) {
+            if envModels == nil || models.contains(where: { $0.id == inherited.modelID && !$0.isUnavailable }) {
                 return inherited
             }
         }

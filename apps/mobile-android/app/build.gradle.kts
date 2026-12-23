@@ -714,6 +714,13 @@ val isolatedComposeRobolectricPatterns = listOf(
     "si.goat.mobile.Beta21ThreadDetailWiringTest",
     "si.goat.mobile.Beta22BotsAndNotesTest",
     "si.goat.mobile.Beta22GhosttyTerminalTest",
+    "si.goat.mobile.Beta23BotsVoiceTest",
+    "si.goat.mobile.Beta23MarkdownMathMermaidTest",
+    "si.goat.mobile.Beta23MarkdownRenderTest",
+    "si.goat.mobile.Beta23NewTaskPushTerminalChromeTest",
+    "si.goat.mobile.Beta23Perf20HostAndCoreTest",
+    "si.goat.mobile.Beta23PrPerfSettingsTest",
+    "si.goat.mobile.Beta23ThreadsTopCollapseParityTest",
     "si.goat.mobile.features.devtools.diff.Beta18DiffLiveSubsWidgetVisTest",
     "si.goat.mobile.features.liveview.Beta18DevicePreviewTest",
     "si.goat.mobile.features.voiceinput.Beta18LiveVoiceV2Test",
@@ -775,6 +782,8 @@ afterEvaluate {
             testClassesDirs = baseTask.testClassesDirs
             classpath = baseTask.classpath
             systemProperties(baseTask.systemProperties)
+            // AGP opens the java.base packages Robolectric needs here, for example to close a file from a content provider.
+            jvmArgs(baseTask.jvmArgs.orEmpty())
             maxHeapSize = "1g"
             maxParallelForks = 2
             forkEvery = 1

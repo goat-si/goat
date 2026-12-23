@@ -37,14 +37,16 @@ final class GoatBotOutbox {
 
     /// Moves to the Rust core's store as soon as the app's client has one, and drops what a removed computer left behind.
     func attach(_ client: any GoatCoreClientProtocol) {
-        guard folder != nil, let live = client as? LiveGoatCoreClient
-            ?? (client as? any GoatCoreClientForwarding)?.readyForwardingTarget as? LiveGoatCoreClient else { return }
+        guard folder != nil, let live = unwrapReadySyncLiveBotClient(client) else { return }
         #if canImport(GoatClientCore)
         if !hasCore, let core = live.goatBotOutboxBackend(files: files) {
             backend = core
             hasCore = true
         }
         #endif
+        // The saved computers may still be unread, and then a missing one was not removed. Asked first: once they are read
+        // they stay read, and they join the list in the same step.
+        guard !live.hasPendingHydrationRetry else { return }
         keepOnly(paired: Set(live.lock.withLock { live.pairedMachines.keys }))
     }
 
@@ -80,20 +82,21 @@ final class GoatBotOutbox {
     /// Keeps the message. After this returns it is on disk and `pump` may send it.
     func submit(_ record: GoatBotOutboxRecord, attachments: [ComposerAttachmentItem]) throws {
         var record = record
-        record.attachments = try attachments.map { try keep($0, for: record.clientKey) }
+        // A message tried again already has its copies, and they can be the only ones. Only new ones go when it is not saved.
+        let hadCopies = folder.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent("files/\(record.clientKey)").path) } ?? false
         do {
+            record.attachments = try attachments.map { try keep($0, for: record.clientKey) }
             _ = try backend.apply(.submit(record), environmentID: record.bot.environmentId)
         } catch {
-            forget(record.clientKey)
+            if !hadCopies { forget(record.clientKey) }
             throw error
         }
         picked[record.clientKey] = attachments
     }
 
-    /// False when the outbox does not hold this message as failed.
-    func retry(clientKey: String, environmentID: String) -> Bool {
-        guard let view = try? backend.apply(.retry(clientKey: clientKey), environmentID: environmentID) else { return false }
-        return view.entries.contains { $0.record.clientKey == clientKey && $0.state == .waiting }
+    /// False when the outbox does not hold this message. Throws when it does and the new state could not be saved.
+    func retry(clientKey: String, environmentID: String) throws -> Bool {
+        try backend.apply(.retry(clientKey: clientKey), environmentID: environmentID).entries.contains { $0.record.clientKey == clientKey && $0.state == .waiting }
     }
 
     func discard(clientKey: String, environmentID: String) {
@@ -138,9 +141,16 @@ final class GoatBotOutbox {
     }
 
     func attachments(of record: GoatBotOutboxRecord) -> [ComposerAttachmentItem] {
-        picked[record.clientKey] ?? record.attachments.map { file in
-            let address = folder.map { $0.appendingPathComponent(file.path).absoluteString } ?? file.path
-            return ComposerAttachmentItem(id: file.id, fileName: file.name, mimeType: file.mimeType, sizeLabel: file.sizeLabel, localURI: address)
+        picked[record.clientKey] ?? keptAttachments(of: record)
+    }
+
+    /// The copies this outbox made. The picked files may be gone or changed by the time the message goes out.
+    private func keptAttachments(of record: GoatBotOutboxRecord) -> [ComposerAttachmentItem] {
+        record.attachments.map { file in
+            let kept = file.path.hasPrefix("files/") ? folder?.appendingPathComponent(file.path).absoluteString : nil
+            return ComposerAttachmentItem(
+                id: file.id, fileName: file.name, mimeType: file.mimeType, sizeLabel: file.sizeLabel, localURI: kept ?? file.path
+            )
         }
     }
 
@@ -158,7 +168,7 @@ final class GoatBotOutbox {
     /// False when the connection is gone, so the next message would fail the same way.
     private func deliver(_ record: GoatBotOutboxRecord, _ service: any GoatBotFullServicing) async -> Bool {
         let key = record.clientKey, environmentID = record.bot.environmentId
-        let attachments = attachments(of: record)
+        let attachments = keptAttachments(of: record)
         if let address = record.addressedBot {
             GoatBotPendingSendTargetBridge.shared.register(GoatBotComposerTarget(botID: address.botID, name: address.name), clientKey: key)
         }
@@ -197,15 +207,23 @@ final class GoatBotOutbox {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// A name for a copy of a picked file. The person's own name can be as long as a file name may be, so only its type is kept.
+    static func fileName(id: String, original: String) -> String {
+        let type = (original as NSString).pathExtension
+        return type.isEmpty || type.utf8.count > 16 ? id : "\(id).\(type)"
+    }
+
     /// The composer's copies sit in a temporary folder that the system may empty.
     private func keep(_ item: ComposerAttachmentItem, for key: String) throws -> GoatBotOutboxRecord.File {
         var path = item.localURI
         if let folder, let source = URL(string: item.localURI), source.isFileURL {
-            path = "files/\(key)/\(item.id)-\(source.lastPathComponent)"
+            path = "files/\(key)/" + Self.fileName(id: item.id, original: source.lastPathComponent)
             let copy = folder.appendingPathComponent(path)
-            try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
-            try FileManager.default.copyItem(at: source, to: copy)
+            // The copy under this message and this file's id is the same file, and it can be the source itself.
+            if !FileManager.default.fileExists(atPath: copy.path) {
+                try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: source, to: copy)
+            }
         }
         return .init(id: item.id, name: item.fileName, mimeType: item.mimeType, sizeLabel: item.sizeLabel, path: path)
     }

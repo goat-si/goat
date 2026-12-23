@@ -536,7 +536,7 @@ data class GoatBotHeaderVisibility(
 /** Multi-occurrence match finder across chat entries (`S2-P1-11`, `ConversationFindModels.kt`). */
 object GoatBotFindMatches {
     fun searchableText(entry: GoatBotEntry): String = when (entry) {
-        is GoatBotEntry.User -> si.goat.mobile.features.threads.detail.ComposerContextDisplay.forCopy(entry.text)
+        is GoatBotEntry.User -> GoatBotUserText.shown(entry.text)
         is GoatBotEntry.Bot -> entry.text
         is GoatBotEntry.Artifact -> entry.displayTitle
         is GoatBotEntry.HtmlRender -> entry.reference?.title.orEmpty().ifBlank { entry.fallbackTitle }

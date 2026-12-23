@@ -34,7 +34,6 @@ import si.goat.mobile.features.threads.isSubagentExcludedFromThreadsList
 internal data class ThreadsListGroupsMountState(
     val controller: ThreadGroupsAndAttentionController,
     val groups: ThreadGroupsUiState,
-    val attention: LiveAttentionUiState,
     val cards: List<ThreadGroupCardInfo>,
     /** False once the host said this phone may only read. */
     val canEditGroups: Boolean = true,
@@ -48,67 +47,30 @@ internal data class ThreadsListGroupsMountState(
     val canCreateGroup: Boolean get() = canEditGroups && groups.loaded
 }
 
-/** The groups of every connected machine, and the attention rows of all of them. */
-internal data class ThreadsGroupsMount(
-    val machines: List<ThreadsListGroupsMountState>,
-    val attention: List<ThreadsAttentionRow> = emptyList(),
-    /** Where Create group makes the first group. */
-    val creationEnvironmentId: String? = null,
-) {
-    private val gap: Pair<ThreadsListGroupsMountState, AttentionGapNotice>?
-        get() = machines.firstNotNullOfOrNull { machine -> machine.attention.gap?.let { machine to it } }
-
+/** The groups of every connected machine. */
+internal data class ThreadsGroupsMount(val machines: List<ThreadsListGroupsMountState>) {
     /** There is something to show even when no thread is listed. */
     val hasContent: Boolean
-        get() = attention.isNotEmpty() || gap != null || machines.any { it.shownGroups.isNotEmpty() || it.groups.errorMessage != null }
+        get() = machines.any { it.shownGroups.isNotEmpty() || it.groups.errorMessage != null }
 
     fun machine(environmentId: String): ThreadsListGroupsMountState? = machines.firstOrNull { it.environmentId == environmentId }
 
-    /** Ends the rows of this event's thread: the event and the older ones, which would otherwise take its place. */
-    fun dismiss(row: ThreadsAttentionRow) {
-        machine(row.environmentId)?.controller?.dismissAttentionThrough(row.event)
-    }
-
-    fun LazyListScope.header(onOpenThreadByRef: (String, String) -> Unit) {
-        val gapNotice = gap
-        if (attention.isNotEmpty() || gapNotice != null) {
-            item(key = "threads-live-attention", contentType = ThreadsListItemContentType.LIVE_ATTENTION) {
-                LiveAttentionStrip(
-                    rows = attention,
-                    gap = gapNotice?.second,
-                    onOpenRow = { row ->
-                        dismiss(row)
-                        onOpenThreadByRef(row.threadEnvironmentId, row.threadId)
-                    },
-                    onDismissRow = ::dismiss,
-                    onDismissGap = { gapNotice?.first?.controller?.dismissAttentionGap() },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
-            }
-        }
+    /**
+     * The machines' groups. Without a group nothing stands here, as on web (`ThreadGroupSections.tsx:39`); React Native
+     * shows none at all. A thread's menu starts the first group.
+     */
+    fun LazyListScope.sections(onOpenThreadByRef: (String, String) -> Unit) {
         val withGroups = machines.filter { it.shownGroups.isNotEmpty() }
         withGroups.forEach { machine ->
             item(key = "threads-manual-groups:${machine.environmentId}", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
                 MachineThreadGroups(machine, machine.machineLabel.takeIf { withGroups.size > 1 }, onOpenThreadByRef)
             }
         }
-        val creation = machines.firstOrNull { it.environmentId == creationEnvironmentId && it.canCreateGroup }
-            ?: machines.firstOrNull { it.canCreateGroup }
-        val offersFirstGroup = creation != null && machines.all { it.groups.groups.isEmpty() }
         // A machine without a section of its own still says why it refused a change.
-        machines.filter { it.shownGroups.isEmpty() && !(offersFirstGroup && it === creation) }.forEach { machine ->
+        machines.filter { it.shownGroups.isEmpty() }.forEach { machine ->
             val message = machine.groups.errorMessage ?: return@forEach
             item(key = "threads-groups-error:${machine.environmentId}", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
                 ThreadGroupsErrorNotice(message, machine.machineLabel.takeIf { machines.size > 1 }, onDismiss = machine.controller::clearError)
-            }
-        }
-        if (creation != null && offersFirstGroup) {
-            item(key = "threads-create-first-group", contentType = ThreadsListItemContentType.THREAD_GROUPS) {
-                ThreadGroupsCreateEntry(
-                    state = creation.groups,
-                    onCreateGroup = { title -> creation.controller.createGroup(title) },
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
             }
         }
     }
@@ -195,14 +157,29 @@ internal class ThreadGroupsScope(
     }
 }
 
-/** Follows the connected machines' groups and attention while the Threads tab is on screen. */
+/**
+ * Where the groups stand among the list's [entries]: after the bots fold and Priority and before the other threads, as
+ * web puts a project's sections before its own threads.
+ */
+internal fun threadGroupsIndex(entries: List<ThreadListV2Entry>): Int {
+    val hasPriority = entries.any { it is ThreadListV2Entry.PriorityHeader }
+    val index = entries.indexOfFirst { entry ->
+        when (entry) {
+            is ThreadListV2Entry.BotsFoldHeader, is ThreadListV2Entry.BotsFoldRow, is ThreadListV2Entry.PriorityHeader -> false
+            is ThreadListV2Entry.ThreadsDivider, is ThreadListV2Entry.ShelfHeader, is ThreadListV2Entry.PendingRow -> true
+            else -> !hasPriority
+        }
+    }
+    return if (index >= 0) index else entries.size
+}
+
+/** Follows the connected machines' groups while the Threads tab is on screen. */
 @Composable
 internal fun rememberThreadsGroupsMount(
     hub: ThreadGroupsHub?,
     state: ThreadsUiState,
     access: ThreadHostAccessSnapshot,
     bots: () -> List<BotSummary>,
-    preferredEnvironmentId: String?,
 ): ThreadsGroupsMount? {
     if (hub == null) return null
     val context = LocalContext.current
@@ -220,11 +197,7 @@ internal fun rememberThreadsGroupsMount(
     val machines = controllers.mapNotNull { controller ->
         key(controller) { rememberMachineGroups(controller, state, access, scope, bots) }
     }
-    val attention = remember(machines.map { it.attention }, state.allThreads, state.metadataByThreadId, state.selectedMachineId) {
-        threadsAttentionRows(machines.associate { it.environmentId to it.attention }, state.allThreads, state.metadataByThreadId)
-            .filter { row -> state.selectedMachineId == null || state.selectedMachineId in setOf(row.environmentId, row.threadEnvironmentId) }
-    }
-    return ThreadsGroupsMount(machines, attention, creationEnvironmentId = state.selectedMachineId ?: preferredEnvironmentId)
+    return ThreadsGroupsMount(machines)
 }
 
 @Composable
@@ -237,7 +210,6 @@ private fun rememberMachineGroups(
 ): ThreadsListGroupsMountState? {
     val environmentId = controller.environmentId ?: return null
     val groups by controller.groupsState.collectAsStateWithLifecycle()
-    val attention by controller.attentionState.collectAsStateWithLifecycle()
     val hasGroups = groups.groups.isNotEmpty()
     // Most machines have no group, and then no card is needed.
     val cards = remember(state.allThreads, state.metadataByThreadId, access.routes, hasGroups) {
@@ -252,7 +224,6 @@ private fun rememberMachineGroups(
     return ThreadsListGroupsMountState(
         controller = controller,
         groups = groups,
-        attention = attention,
         cards = cards,
         canEditGroups = access.accessFor(environmentId)?.canOperate != false,
         environmentId = environmentId,
@@ -294,14 +265,12 @@ private fun MachineThreadGroups(machine: ThreadsListGroupsMountState, machineLab
         },
         onToggleCollapse = controller::toggleCollapse,
         onToggleBoard = controller::toggleBoard,
-        onCreateGroup = { title -> controller.createGroup(title) },
         onRenameGroup = controller::renameGroup,
         onMoveGroup = controller::moveGroup,
         onDeleteGroup = controller::deleteGroup,
         onForceStop = { threadId, machineId, ownerMachine -> controller.forceStopMember(threadId, machineId, ownerMachine) },
         onAddMember = if (machine.canEditGroups) controller::addMember else null,
         onRemoveMember = if (machine.canEditGroups) controller::removeMember else null,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     )
 }
 

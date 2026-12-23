@@ -1,4 +1,5 @@
 use super::{parse_storage_kinds, protected_storage_origin};
+use crate::direct_cdp::dynamic_secrets::DynamicSecrets;
 use crate::direct_cdp::tab::{redact_dialog_location_field, sanitize_dialog_location};
 use serde_json::json;
 
@@ -157,12 +158,7 @@ fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() 
     // P1-1: lowercase percent-encoding, prefix collisions, whitespace secrets, Luhn cards, max_chars=0.
     let redacted_pct = redact_dialog_location_field(
         "https://app.example/a%2fb%3ac/4111111111111111/abcdef",
-        &[
-            "   ".to_owned(),
-            "abc".to_owned(),
-            "abcdef".to_owned(),
-            "a/b:c".to_owned(),
-        ],
+        &DynamicSecrets::of_values(&["   ", "abc", "abcdef", "a/b:c"]),
         8192,
         false,
     );
@@ -174,11 +170,21 @@ fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() 
         "prefix collision leaked tail: {redacted_pct}"
     );
     assert_eq!(
-        redact_dialog_location_field("https://app.example", &[], 8192, true),
+        redact_dialog_location_field(
+            "https://app.example",
+            &DynamicSecrets::default(),
+            8192,
+            true
+        ),
         "https://app.example"
     );
     assert_eq!(
-        redact_dialog_location_field("https://app.example/x", &[], 0, false),
+        redact_dialog_location_field(
+            "https://app.example/x",
+            &DynamicSecrets::default(),
+            0,
+            false
+        ),
         ""
     );
 }

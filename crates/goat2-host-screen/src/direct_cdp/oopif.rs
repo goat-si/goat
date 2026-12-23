@@ -8,8 +8,9 @@
 //! before every op, against the browser's current frame tree. Anything that cannot be read or
 //! proven leaves that one frame omitted and never fails the tab's own observation.
 
-use super::pierce::{SENSITIVE_HOST_LABELS, is_sensitive_origin};
-use super::redact::is_sensitive_subframe_url;
+use super::dynamic_secrets::{DynamicSecrets, merge};
+use super::pierce::is_sensitive_origin;
+use super::redact::{has_sensitive_host_label, is_sensitive_subframe_url};
 use super::tab::{FrameScope, OpError, TabHandle};
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
@@ -74,10 +75,8 @@ pub(crate) fn is_fenced_frame_url(url: &str, blocked_hosts: &[String]) -> bool {
         return true;
     };
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if host
-        .split('.')
-        .any(|label| SENSITIVE_HOST_LABELS.contains(&label))
-    {
+    // Every label counts here except the last one: "id" is a country's domain there.
+    if host.rsplit('.').skip(1).any(has_sensitive_host_label) {
         return true;
     }
     let sensitive_path = parsed.path().split('/').any(|part| {
@@ -402,34 +401,33 @@ async fn locate(parent: &Observed, frame_id: &str) -> Option<(usize, Placement)>
 
 /// Every sensitive value the frame's document (and its same-origin frames) holds, plus its cookies
 /// when the browser is external. None when the list may be incomplete.
-async fn frame_secrets(on: &TabHandle) -> Option<Vec<String>> {
+async fn frame_secrets(on: &TabHandle) -> Option<DynamicSecrets> {
     let swept = on.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    let mut values: Vec<String> = swept["values"]
+    let sensitive_values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     if swept["complete"] != true {
         // Not enough to call the session read, but what is known still masks later lines.
-        on.with_tab(|t| super::ops::remember_secrets(t, &values));
+        on.with_tab(|t| super::ops::remember_secrets(t, &sensitive_values));
         return None;
     }
-    // A headless tab's cookies are read for its whole browser context (ops.rs cookie_values).
-    if on.external_tab_id.is_some() {
-        let cookies = on.cdp("Network.getCookies", json!({})).await.ok()?;
-        values.extend(
-            cookies["cookies"]
-                .as_array()?
-                .iter()
-                .filter_map(|c| c["value"].as_str().map(str::to_owned)),
-        );
-    }
-    Some(values)
+    // A headless tab's cookies are read for its whole browser context, which its frames share.
+    let cookies = if on.external_tab_id.is_some() {
+        super::ops::cookie_values(on).await?
+    } else {
+        Vec::new()
+    };
+    Some(DynamicSecrets {
+        cookies,
+        sensitive_values,
+    })
 }
 
 struct FrameRead {
     raw: Value,
-    secrets: Vec<String>,
+    secrets: DynamicSecrets,
 }
 
 async fn read_frame(
@@ -581,8 +579,8 @@ pub(crate) async fn merge_frames(
     raw: &mut Value,
     query: Option<&Value>,
     max_elements: usize,
-) -> Vec<String> {
-    let mut secrets = Vec::new();
+) -> DynamicSecrets {
+    let mut secrets = DynamicSecrets::default();
     if handle.with_tab(|t| t.frame_sessions.is_empty()) != Some(false) {
         return secrets;
     }
@@ -663,8 +661,8 @@ pub(crate) async fn merge_frames(
                 raw: mut child,
                 secrets: values,
             } = read;
-            handle.with_tab(|t| super::ops::remember_secrets(t, &values));
-            secrets.extend(values);
+            handle.with_tab(|t| super::ops::remember_secrets(t, &values.secret_values()));
+            secrets = merge(&secrets, &values);
             let mut elements = match child["elements"].take() {
                 Value::Array(elements) => elements,
                 _ => Vec::new(),

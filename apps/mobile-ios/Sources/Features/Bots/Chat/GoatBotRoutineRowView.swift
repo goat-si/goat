@@ -79,7 +79,7 @@ struct GoatBotRoutineRowView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityValue(expanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
                 GoatBotRoutineSwitch(
                     isOn: routine.enabled,
@@ -209,7 +209,7 @@ struct GoatBotRoutineRowView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(run.accessibleName(clock: viewModel.clock))
-                .accessibilityValue(selected ? "Expanded" : "Collapsed")
+                .accessibilityValue(selected ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
             }
         }
         .accessibilityElement(children: .contain)
@@ -237,10 +237,13 @@ struct GoatBotRoutineRowView: View {
 /// Drawn 51 by 31 capsule. The system switch is not used.
 struct GoatBotRoutineSwitch: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let isOn: Bool
     let disabled: Bool
     let label: String
     let action: () -> Void
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
         Button(action: action) {
@@ -266,7 +269,7 @@ struct GoatBotRoutineSwitch: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel(label)
-        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityValue(isOn ? BotL10n.chatSwitchOn(effectiveLocale) : BotL10n.chatSwitchOff(effectiveLocale))
         .accessibilityAddTraits(.isToggle)
         .accessibilityRemoveTraits(.isButton)
     }
@@ -400,7 +403,7 @@ private struct GoatBotRunReplyView: View {
                 .buttonStyle(.plain)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                 .accessibilityLabel(expanded ? GoatBotHomeL10n.showLess(locale: effectiveLocale) : GoatBotHomeL10n.showMore(locale: effectiveLocale))
-                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityValue(expanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
             }
         }
     }

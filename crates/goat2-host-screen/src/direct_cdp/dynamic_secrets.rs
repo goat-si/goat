@@ -7,6 +7,41 @@ pub(crate) struct DynamicSecrets {
     pub cookies: Vec<(String, String)>,
     pub sensitive_values: Vec<String>,
 }
+impl DynamicSecrets {
+    /// Every value that counts as a secret: the sensitive field values and the cookie values the
+    /// cookie rule ([cookie_boundary]) does not spare.
+    pub(crate) fn secret_values(&self) -> Vec<String> {
+        let cookies = self
+            .cookies
+            .iter()
+            .filter(|(name, value)| cookie_boundary(name, value).is_some())
+            .map(|(_, value)| value.clone());
+        self.sensitive_values
+            .iter()
+            .cloned()
+            .chain(cookies)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_values(values: &[&str]) -> Self {
+        Self {
+            cookies: Vec::new(),
+            sensitive_values: values.iter().map(|v| (*v).to_owned()).collect(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_cookies(cookies: &[(&str, &str)]) -> Self {
+        Self {
+            cookies: cookies
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            sensitive_values: Vec::new(),
+        }
+    }
+}
 pub(crate) fn merge(a: &DynamicSecrets, b: &DynamicSecrets) -> DynamicSecrets {
     let mut cookies = Vec::new();
     let mut sensitive_values = Vec::new();
@@ -73,10 +108,13 @@ fn secret_name(s: &str) -> bool {
         "otp",
         "cvc",
         "cvv",
+        "jwt",
     ]
     .iter()
     .any(|v| s.contains(v))
-        || s == "auth"
+        || ["auth", "pin"].contains(&s.as_str())
+        || s.ends_with("_pin")
+        || s.ends_with("-pin")
         || s == "sid"
         || s.ends_with(".sid")
         || s.ends_with("_sid")
@@ -173,12 +211,53 @@ fn low(s: &str) -> bool {
     s.len() < 3
         || ["on", "off", "true", "false", "yes", "no"].contains(&s.to_ascii_lowercase().as_str())
 }
+/// Whether a value looks like a credential whatever its cookie is called: a run of 12 or more token
+/// characters with both letters and digits, or a value the static secret rules mask.
+fn opaque(value: &str) -> bool {
+    value
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "+/=_-".contains(c)))
+        .any(|run| {
+            run.len() >= 12
+                && run.bytes().any(|b| b.is_ascii_digit())
+                && run.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+        || goat2_host_secrets::redact::redact_text(value) != value
+}
+/// Whether a cookie value is a secret, and then whether it only matches as a whole word. None for
+/// low-entropy values, short values of ordinary cookies and preference cookies (theme, locale), whose
+/// values are everyday words; a preference cookie holding an opaque value is still a secret.
+fn cookie_boundary(name: &str, value: &str) -> Option<bool> {
+    let trimmed = value.trim();
+    if low(trimmed) {
+        return None;
+    }
+    let spared =
+        !secret_name(name) && (trimmed.len() < 6 || (preference(name) && !opaque(trimmed)));
+    (!spared).then_some(trimmed.len() < 6)
+}
 fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
+/// Whether text[start..end] stands as a word of its own. Korean, Japanese and Chinese attach particles
+/// straight to a value, so a letter outside ASCII never continues an ASCII one.
 pub(crate) fn word_boundaries(text: &str, start: usize, end: usize) -> bool {
-    !text[..start].chars().next_back().is_some_and(word)
-        && !text[end..].chars().next().is_some_and(word)
+    let continues = |neighbor: Option<char>, edge: Option<char>| {
+        neighbor.is_some_and(|c| word(c) && (c.is_ascii() || !edge.is_some_and(|e| e.is_ascii())))
+    };
+    let value = &text[start..end];
+    !continues(text[..start].chars().next_back(), value.chars().next())
+        && !continues(text[end..].chars().next(), value.chars().next_back())
+}
+/// The JSON number a value of digits and phone or card punctuation reads as.
+fn as_number(value: &str) -> Option<u64> {
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+().-".contains(c))
+    {
+        return None;
+    }
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    digits.parse::<f64>().ok().map(f64::to_bits)
 }
 fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     let Some(part) = text.get(pos..pos + needle.len()) else {
@@ -209,13 +288,65 @@ fn matches_at(text: &str, pos: usize, needle: &str) -> bool {
     }
     true
 }
+type Needles = HashMap<u8, Vec<(String, bool)>>;
+
+/// Searched forms with whether each needs word boundaries, by first byte and longest first.
+fn by_first_byte(forms: impl IntoIterator<Item = (String, bool)>) -> Needles {
+    let mut needles = Needles::new();
+    for (form, bounded) in forms {
+        if let Some(&first) = form.as_bytes().first() {
+            needles.entry(first).or_default().push((form, bounded));
+        }
+    }
+    for bucket in needles.values_mut() {
+        bucket.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    }
+    needles
+}
+/// The length of the longest form that matches at byte pos of text.
+fn match_len(needles: &Needles, text: &str, pos: usize) -> Option<usize> {
+    needles
+        .get(text.as_bytes().get(pos)?)?
+        .iter()
+        .find(|(s, w)| {
+            matches_at(text, pos, s) && (!*w || word_boundaries(text, pos, pos + s.len()))
+        })
+        .map(|(s, _)| s.len())
+}
+/// text with every match of needles replaced.
+fn hide(needles: &Needles, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        if let Some(len) = match_len(needles, text, i) {
+            out.push_str(goat2_host_secrets::redact::replacement());
+            i += len;
+        } else {
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
 pub(crate) struct DynamicSecretRedactor {
-    needles: Vec<(String, bool)>,
+    /// The searched forms by first byte (a match always starts with that exact byte), longest first.
+    needles: Needles,
     raw_secrets: Vec<(String, bool)>,
     numbers: HashSet<u64>,
+    /// The forms of values with 13 or more digits, which a card rule could cut before they match.
+    digit_forms: Needles,
 }
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
+        Self::build(snapshot, false)
+    }
+    /// [Self::new] for what is read off the page as a whole (observations, screenshots, prints): every
+    /// value of four or more bytes matches anywhere, also inside a longer word or number.
+    pub(crate) fn strict(snapshot: &DynamicSecrets) -> Option<Self> {
+        Self::build(snapshot, true)
+    }
+    fn build(snapshot: &DynamicSecrets, strict: bool) -> Option<Self> {
+        let bounded = |s: &str| s.len() < 4 || (!strict && short_digits(s));
         let mut needles: HashMap<String, bool> = HashMap::new();
         let mut raw_secrets: Vec<(String, bool)> = Vec::new();
         let mut numbers = HashSet::new();
@@ -228,36 +359,22 @@ impl DynamicSecretRedactor {
             if trimmed.is_empty() {
                 continue;
             }
-            let short = trimmed.len() < 4 || short_digits(trimmed);
+            let short = bounded(trimmed);
             raw_secrets.push((raw.clone(), short));
             for form in forms(raw) {
                 if !form.is_empty() {
-                    let w = short || form.len() < 4 || short_digits(&form);
+                    let w = short || bounded(&form);
                     add(form, w);
                 }
             }
-            if trimmed
-                .chars()
-                .all(|c| c.is_ascii_digit() || c.is_whitespace() || "+().-".contains(c))
-            {
-                let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
-                if !digits.is_empty()
-                    && let Ok(v) = digits.parse::<f64>()
-                {
-                    numbers.insert(v.to_bits());
-                }
-            }
+            numbers.extend(as_number(trimmed));
         }
         for (name, val) in &snapshot.cookies {
-            let trimmed = val.trim();
-            if low(trimmed) {
+            let Some(w) = cookie_boundary(name, val) else {
                 continue;
-            }
-            let secret = secret_name(name);
-            if !secret && (preference(name) || trimmed.len() < 6) {
-                continue;
-            }
-            let w = trimmed.len() < 6;
+            };
+            let w = w && (!strict || val.trim().len() < 4);
+            numbers.extend(as_number(val.trim()));
             raw_secrets.push((val.clone(), w));
             for form in forms(val) {
                 if form.len() >= 3 {
@@ -271,36 +388,43 @@ impl DynamicSecretRedactor {
         if needles.is_empty() && numbers.is_empty() {
             return None;
         }
-        let mut needles: Vec<_> = needles.into_iter().collect();
-        needles.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        let digit_forms = raw_secrets
+            .iter()
+            .filter(|(s, _)| s.bytes().filter(u8::is_ascii_digit).count() >= 13)
+            .flat_map(|(s, _)| forms(s))
+            .map(|form| (form, false));
+        let digit_forms = by_first_byte(digit_forms);
         Some(Self {
-            needles,
+            digit_forms,
+            needles: by_first_byte(needles),
             raw_secrets,
             numbers,
         })
     }
+    /// Hides the known values that hold 13 or more digits, which a card rule could cut before they match.
+    pub(crate) fn redact_long_digits(&self, text: &str) -> String {
+        hide(&self.digit_forms, text)
+    }
+    /// The secret values this redactor hides, as the page holds them.
+    pub(crate) fn secret_values(&self) -> Vec<String> {
+        self.raw_secrets.iter().map(|(s, _)| s.clone()).collect()
+    }
+    /// Whether [Self::redact_text] would hide anything in text.
+    pub(crate) fn contains(&self, text: &str) -> bool {
+        text.char_indices()
+            .any(|(at, _)| match_len(&self.needles, text, at).is_some())
+            || super::sensitive_redaction::redact_normalized_secrets_with_flags(
+                text,
+                &self.raw_secrets,
+                "",
+            ) != text
+    }
+    /// Hides the searched forms only: values written with invisible characters or other spacing stay.
+    pub(crate) fn redact_forms(&self, text: &str) -> String {
+        hide(&self.needles, text)
+    }
     pub(crate) fn redact_text(&self, text: &str) -> String {
-        let mut out = String::new();
-        let mut i = 0;
-        while i < text.len() {
-            let mut found = None;
-            for (s, w) in &self.needles {
-                if matches_at(text, i, s) && (!*w || word_boundaries(text, i, i + s.len())) {
-                    found = Some(s.len());
-                    break;
-                }
-            }
-            if let Some(len) = found {
-                out.push_str(goat2_host_secrets::redact::replacement());
-                i += len;
-            } else {
-                let Some(c) = text[i..].chars().next() else {
-                    break;
-                };
-                out.push(c);
-                i += c.len_utf8();
-            }
-        }
+        let out = self.redact_forms(text);
         super::sensitive_redaction::redact_normalized_secrets_with_flags(
             &out,
             &self.raw_secrets,

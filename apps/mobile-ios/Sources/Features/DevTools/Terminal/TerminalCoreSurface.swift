@@ -52,9 +52,9 @@ extension GoatTerminalCoreView {
     ghostty_app_set_color_scheme(createdApp, appearance.ghosttyColorScheme)
     ghostty_surface_set_color_scheme(createdSurface, appearance.ghosttyColorScheme)
     resizeSurface()
-    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the
-    // replies into the live shell. Feed and write-callback changes run in order on the surface's
-    // I/O thread, so a replay fed before the callback is set gets no replies, as on the web.
+    // A replay repeats old device queries (DA, DSR, OSC colors); answering them would type the replies into the
+    // live shell. While the host is still replaying, `answersQueries` keeps the callback off. After that,
+    // TerminalReplayFence tells the answers to this replay from later ones.
     if let streamedOutput {
       feedData(streamedOutput.data)
     } else if !hasPendingBuffer {
@@ -84,9 +84,11 @@ extension GoatTerminalCoreView {
     resizeConvergence.cancel()
     targetSurfacePointSize = .zero
     if let surface {
-      ghostty_surface_set_write_callback(surface, nil, nil)
+      removeWriteCallback()
       ghostty_surface_free(surface)
     }
+    replySinks.removeAll()
+    replayFencePending = false
     if let app {
       ghostty_app_free(app)
     }
@@ -138,6 +140,7 @@ extension GoatTerminalCoreView {
       createSurfaceIfPossible()
     } else {
       feedData(bytes)
+      if replayFencePending { setupWriteCallback() }
     }
   }
 
@@ -161,10 +164,21 @@ extension GoatTerminalCoreView {
   }
 
   func setupWriteCallback() {
-    guard let surface else { return }
+    guard let surface, answersQueries else { return }
+    replayFencePending = !TerminalReplayFence.canFollow(streamedOutput?.data ?? Data(lastAppliedBuffer.utf8))
+    guard !replayFencePending else { return }
+    let sink = TerminalReplySink { [weak self] reply in self?.emitQueryReply(reply) }
+    replySinks.append(sink)
+    installTerminalWriteCallback(surface: surface, sink: sink)
+    // After the callback: an answer that finds none set is lost.
+    feedData(TerminalReplayFence.query)
+  }
 
-    let userdata = Unmanaged.passUnretained(self).toOpaque()
-    installTerminalWriteCallback(surface: surface, userdata: userdata)
+  /// The I/O thread may still be inside the callback, so its sink stays in `replySinks` until the surface is freed.
+  func removeWriteCallback() {
+    replayFencePending = false
+    replySinks.forEach { $0.close() }
+    if let surface { ghostty_surface_set_write_callback(surface, nil, nil) }
   }
 
   func resizeSurface() {
@@ -353,6 +367,11 @@ extension GoatTerminalCoreView {
   func emitInput(_ data: String) {
     guard !readOnly, !data.isEmpty else { return }
     onInput?(["data": data])
+  }
+
+  func emitQueryReply(_ reply: String) {
+    guard !readOnly else { return }
+    onQueryReply?(reply)
   }
 
   func textInputModeDidChange() {

@@ -18,7 +18,8 @@ public struct ComposerPickerRouteView: View {
             models: viewModel.availableModels,
             currentConfig: viewModel.composerConfig,
             initialStage: initialStage,
-            mode: Self.mode(for: initialStage)
+            mode: Self.mode(for: initialStage),
+            favorites: .thread(viewModel)
         ) { updated in
             Task { await viewModel.updateComposerConfiguration(updated) }
         }
