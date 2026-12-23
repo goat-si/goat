@@ -131,7 +131,8 @@ final class Build26ShellA11yIpadTests: XCTestCase {
 
     func testTheDateScanFindsDatesAndLeavesNumbersAlone() {
         let dates = ["now >= expiresAt", "if now >= snapshot.expiresAt, let activity {", "until <= now", "x.map { $0.updatedAt >= cutoff }",
-                     "guard Date() <= limit else { return }", "a.snoozedUntil! <= b", "if now() >= deadline.at {"]
+                     "guard Date() <= limit else { return }", "a.snoozedUntil! <= b", "if now() >= deadline.at {",
+                     "precondition(startedAt <= limit)", "isValid(startedAt <= limit)", "min(count, (startedAt >= limit) ? 1 : 0)"]
         for line in dates { XCTAssertEqual(DateComparisonScan.violations(in: line).count, 1, line) }
         let fine = ["count >= 2", "!(now < expiresAt)", "// now >= expiresAt", "let s = \"now >= expiresAt\"", "expiresAtMs >= nowMs", "width <= maxWidth",
                     "elapsed(since: lastPushedAt) >= minInterval", "now.timeIntervalSince(entry.startedAt) >= cutoff", "updatedAt >= 0",

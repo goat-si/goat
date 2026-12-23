@@ -51,12 +51,24 @@ enum DateComparisonScan {
         return tokens.indices.contains { index in
             guard tokens[index] == "<=" || tokens[index] == ">=", index > 0, index + 1 < tokens.count else { return false }
             // "elapsed(since: updatedAt) >= 5" compares the call's result, and the date is only its argument.
-            let left = tokens[index - 1]
+            let left = operand(tokens[index - 1])
             let endsCall = left.filter { $0 == ")" }.count > left.filter { $0 == "(" }.count
             let right = tokens[index + 1]
             if isNumber(left) || isNumber(right) { return false }
             return (!endsCall && isDate(left)) || isDate(right)
         }
+    }
+
+    /// The comparison in "precondition(startedAt <= limit)" starts after the bracket that is still open.
+    private static func operand(_ token: String) -> String {
+        var closed = 0
+        for index in token.indices.reversed() {
+            if token[index] == ")" { closed += 1 }
+            guard token[index] == "(" else { continue }
+            if closed == 0 { return String(token[token.index(after: index)...]) }
+            closed -= 1
+        }
+        return token
     }
 
     /// The last name of an operand. A call counts by its own name, since its arguments say nothing about the result.

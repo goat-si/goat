@@ -59,6 +59,7 @@ final class Build26IntegrationLinksTests: XCTestCase {
                 let link = "\(scheme)://\(path)"
                 XCTAssertEqual(RustRichMarkdownBridge.classifyMarkdownLink(link), .context(href: link), link)
                 XCTAssertEqual(ThreadInlineMarkdownRenderer.resolveOpenURL(try url(link), handler: nil), .fallbackToSystemURL(try url(link)), link)
+                XCTAssertNotNil(GoatAppLink.destination(of: try url(link)), "\(link) is drawn as a link")
             }
             for path in blocked {
                 let link = "\(scheme)://\(path)"
@@ -75,7 +76,7 @@ final class Build26IntegrationLinksTests: XCTestCase {
 
     func testASentMentionOpensItsThread() throws {
         for (link, id) in [
-            ("thread:thr_a", "thr_a"), ("THREAD:thr_a", "thr_a"), ("thread:thr_%28c%29", "thr_(c)"), ("thread:thr%255Fa", "thr%5Fa"),
+            ("thread:thr_a", "thr_a"), ("THREAD:thr_a", "thr_a"), ("thread:thr_%28c%29", "thr_(c)"), ("thread:thr%255Fa", "thr%5Fa"), ("thread:1234567890", "1234567890"),
             ("thread:mac-studio:thr_a", "goat2-remote:mac-studio:thr_a"), ("thread:node%3A1:thr_a", "goat2-remote:node%3A1:thr_a"),
         ] {
             XCTAssertEqual(RustRichMarkdownBridge.classifyMarkdownLink(link), .thread(threadID: id), link)
@@ -112,10 +113,23 @@ final class Build26IntegrationLinksTests: XCTestCase {
             XCTAssertTrue(try open(link), "the system must not get it either")
             XCTAssertEqual(workspace.navigator.path, before, link)
             XCTAssertTrue(workspace.navigator.presentations.isEmpty, link)
+            XCTAssertEqual(workspace.navigator.linkAlert, .noPage, link)
+            workspace.navigator.linkAlert = nil
         }
         external = []
         XCTAssertTrue(try open("goat2://threads/env-1/thr-9"))
-        XCTAssertEqual(workspace.navigator.path.last, .thread(.existing(GoatThreadRef(environmentId: "env-1", threadId: "thr-9"))))
+        XCTAssertEqual(workspace.navigator.path.last, .thread(.existing(GoatThreadRef(environmentId: "env-1", threadId: "env-1::thr-9"))))
+        let depth = workspace.navigator.path.count
+        XCTAssertTrue(try open("goat2://threads/env-1/thr-9"))
+        XCTAssertEqual(workspace.navigator.path.count, depth, "a link to the open thread opens no second page of it")
+
+        XCTAssertTrue(try open("goat2://artifact/env-1/a1"))
+        guard case .artifactViewer(let artifact)? = workspace.navigator.path.last else { return XCTFail("no artifact") }
+        XCTAssertEqual([artifact["environmentId"], artifact["artifactId"]], ["env-1", "a1"])
+        XCTAssertNil(workspace.navigator.linkAlert)
+        XCTAssertTrue(try open("goat2://media/env-1/x/y"))
+        XCTAssertEqual(workspace.navigator.linkAlert, .noPage, "a tap is never silent")
+        workspace.navigator.linkAlert = nil
         XCTAssertTrue(try open("goat://inbox"))
         XCTAssertEqual(workspace.navigator.selectedTab, .inbox)
         XCTAssertEqual(external, [])

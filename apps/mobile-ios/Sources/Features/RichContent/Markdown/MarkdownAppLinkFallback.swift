@@ -11,7 +11,7 @@ enum MarkdownAppLinkFallback {
 
     /// Nil when `href` is a file position (`thread:42`).
     static func target(scheme: String, rest: String, href: String) -> RustRichMarkdownLinkTargetDTO? {
-        if rest.range(of: #"^\d+(?::\d+|-\d+)?$"#, options: .regularExpression) != nil { return nil }
+        if rest.range(of: #"^\d{1,9}(?::\d{1,9}|-\d{1,9})?$"#, options: .regularExpression) != nil { return nil }
         guard scheme == "thread" else { return isPlaceInApp(rest) ? .context(href: href) : .blocked(isDangerous: false) }
         return mentionedThread(rest).map { .thread(threadID: $0) } ?? .blocked(isDangerous: false)
     }

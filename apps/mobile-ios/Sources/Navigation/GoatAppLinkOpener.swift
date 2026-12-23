@@ -10,10 +10,24 @@ enum GoatAppLink {
     /// Nil for a link that names no place in the app or one a message must not lead to.
     static func destination(of url: URL) -> GoatDeepLink? {
         guard isAppLink(url), case .context = RustRichMarkdownBridge.classifyMarkdownLink(url.absoluteString),
-              let link = GoatDeepLink.parse(url) else { return nil }
+              let link = GoatDeepLink.parse(url) ?? sharedPlace(url) else { return nil }
         // The classifier already refuses the links that end in a pairing. This holds if the two ever disagree.
         if case .route(.pair) = link { return nil }
         return link
+    }
+
+    /// Places the app has and its deep link parser does not name: an artifact, and one decision or handoff, which waits in
+    /// the Inbox.
+    private static func sharedPlace(_ url: URL) -> GoatDeepLink? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let head = parts.host?.lowercased() else { return nil }
+        let ids = parts.percentEncodedPath.split(separator: "/").compactMap { String($0).removingPercentEncoding }
+        switch head {
+        case "artifact", "artifacts":
+            guard ids.count == 2 else { return nil }
+            return .route(ArtifactViewerDestination.route(for: ArtifactViewerRoute(machineID: ids[0], machineLabel: "", artifactID: ids[1])))
+        case "approvals", "decisions", "handoff", "handoffs": return .tab(.inbox)
+        default: return nil
+        }
     }
 }
 
@@ -22,7 +36,12 @@ extension WorkspaceViewModel {
     /// to the system. An app link never goes there, since the system would open it without the check.
     func openLink(_ url: URL, context: InAppWebLinkContext?, openExternal: (URL) -> Void) -> Bool {
         guard GoatAppLink.isAppLink(url) else { return openWebLink(url, context: context, openExternal: openExternal) }
-        openAppLink(url)
+        if !openAppLink(url) {
+            _ = navigator.aboveLocalSheets { navigator in
+                navigator.linkAlert = .noPage
+                return true
+            }
+        }
         return true
     }
 
@@ -41,9 +60,21 @@ extension WorkspaceViewModel {
     }
 
     private func show(_ link: GoatDeepLink) -> Bool {
-        // Back returns to the page with the link.
-        if case .detail(.thread(.existing(let ref))) = link { return navigator.openLinkedThread(ref) }
-        return navigator.aboveLocalSheets { $0.open(link) }
+        switch link {
+        // As a mention does: the thread's own id, no second page of the same thread, and Back returns to the page with the link.
+        case .detail(.thread(.existing(let ref))):
+            guard machines.contains(where: { $0.id == ref.environmentId || $0.name == ref.environmentId }) else { return navigator.openLinkedThread(ref) }
+            return openThreadReference(HostScopedThreadID.format(
+                environmentID: ref.environmentId, threadID: HostScopedThreadID.rawThreadID(from: ref.threadId)
+            ))
+        case .route(.artifactViewer(let params)):
+            guard let viewer = ArtifactViewerDestination.viewerRoute(from: params) else { return false }
+            let named = ArtifactViewerRoute(
+                machineID: viewer.machineID, machineLabel: machines.first { $0.id == viewer.machineID }?.name ?? viewer.machineID, artifactID: viewer.artifactID
+            )
+            return navigator.aboveLocalSheets { $0.navigate(ArtifactViewerDestination.route(for: named)) }
+        default: return navigator.aboveLocalSheets { $0.open(link) }
+        }
     }
 }
 

@@ -180,11 +180,13 @@ public enum InAppWebLinkOpener {
 public enum GoatLinkAlert: Equatable, Sendable {
     case ambiguousThread
     case unreachable(address: String, computer: String)
+    /// A link into the app that names no page of this version.
+    case noPage
 
     func title(locale: Locale) -> String {
         switch self {
         case .ambiguousThread: return GoatL10n.sourceText("Thread unavailable", ko: "스레드 사용 불가", locale: locale)
-        case .unreachable: return GoatL10n.sourceText("Unable to open link", ko: "링크를 열 수 없어요", locale: locale)
+        case .unreachable, .noPage: return GoatL10n.sourceText("Unable to open link", ko: "링크를 열 수 없어요", locale: locale)
         }
     }
 
@@ -194,6 +196,8 @@ public enum GoatLinkAlert: Equatable, Sendable {
             return GoatL10n.sourceText(
                 "More than one machine has a thread with this id.", ko: "이 ID의 스레드가 둘 이상의 기기에 있어요.", locale: locale
             )
+        case .noPage:
+            return GoatL10n.sourceText("This app has no page for this link.", ko: "이 링크를 열 수 있는 화면이 앱에 없어요.", locale: locale)
         case .unreachable(let address, let computer):
             return GoatL10n.sourceText(
                 "\(address) runs on \(computer), and this device has no direct connection to it. Open the link in a browser on that computer.",
@@ -330,7 +334,7 @@ struct GoatInAppLinks: ViewModifier {
             })
             .environment(\.openURL, OpenURLAction { [weak workspace] url in
                 guard GoatAppLink.isAppLink(url) else { return .systemAction }
-                return MainActor.assumeIsolated { workspace?.openAppLink(url) == true } ? .handled : .discarded
+                return MainActor.assumeIsolated { workspace?.openLink(url, context: nil, openExternal: { _ in }) == true } ? .handled : .discarded
             })
             .modifier(GoatLinkAlertModifier(navigator: workspace.navigator, level: 0))
             #if canImport(UIKit) && os(iOS)

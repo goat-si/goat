@@ -242,7 +242,7 @@ final class Build26InAppLinksTests: XCTestCase {
     }
 
     func testLinkAlertsAreTranslated() {
-        for alert in [GoatLinkAlert.ambiguousThread, .unreachable(address: "localhost:3000", computer: "Studio")] {
+        for alert in [GoatLinkAlert.ambiguousThread, .noPage, .unreachable(address: "localhost:3000", computer: "Studio")] {
             let locales = GoatSupportedLocale.allCases.map { Locale(identifier: $0.rawValue) }
             XCTAssertEqual(Set(locales.map { alert.title(locale: $0) }).count, locales.count)
             XCTAssertEqual(Set(locales.map { alert.message(locale: $0) }).count, locales.count)
