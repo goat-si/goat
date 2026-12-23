@@ -677,7 +677,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "notifications" => "Cross-surface notification policy is person-only.",
         "proactiveBot" => {
-            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only when the person asks in its own chat, with bot.proactive_update, and never opens a channel."
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",

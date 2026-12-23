@@ -1,8 +1,12 @@
 //! Proactive Bot Activity Memory, Morning Briefings, Contextual Nudges, and Draft Replies.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod channel_fakes;
+pub(crate) mod channels;
 pub mod chat_tool;
 pub mod checkpoint;
 pub(crate) mod continuity;
+pub(crate) mod discovery;
 pub mod drafts;
 pub mod engine;
 #[cfg(test)]
@@ -44,6 +48,9 @@ pub struct ProactiveState {
     /// The last log line each bot session was given proactive messages up to.
     seen: Mutex<HashMap<ThreadId, u64>>,
     copied: Mutex<Option<ProactiveBotSettings>>,
+    /// The channels the activity log last described.
+    logged: Mutex<Option<channels::Logged>>,
+    pub(crate) platforms: channels::PlatformsSlot,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
