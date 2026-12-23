@@ -394,36 +394,33 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
 
     @Test
     fun c7_aGapNobodyFillsIsReadAsPages() = open { bridge, client ->
-        loaded(bridge)
-        var isOpen = false
-        val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
-            when (method.name) {
-                "replayGapState", "applyThreadCaughtUpJson" ->
-                    RustThreadBackfillState(HUB, raw, "e", 1_300L, if (isOpen) RustReplayGap(1_001L, 1_250L, 250L, "e", 1_300L) else null, null, null, isOpen)
-                "beginHistoryBackfill" -> RustHistoryBackfillCommand(args[2] as String, raw, null, 1_001L, 1_251L, args[4] as Int, null, "{\"type\":\"history_backfill\"}")
-                "clearReplayGap" -> true.also { isOpen = false }
-                "openThreadSession", "closeThreadSession", "failHistoryBackfill" -> true
-                else -> null
-            }
-        } as RustThreadSessionBinding
-        client.runtime.frames.setThreadSessionForTests(session)
-        client.runtime.clearActiveThreadPresence(HUB, raw)
-        client.runtime.setActiveThreadPresence(HUB, raw)
-        bridge.answer(bridge.newestReads().last(), page(1_271..1_300))
-        isOpen = true
-        bridge.frame(batch(1_251..1_300))
-        bridge.frame("""{"type":"thread_caught_up","threadId":"$raw","cursor":{"epoch":"e","seq":1300},"replayGap":{"fromSeq":1001,"toSeq":1250}}""")
-        runCurrent()
+        val gap = Gap(bridge, client)
         val reads = bridge.reads().size
-        // The connection works all the time. A silent one would be replaced, and the gap would wait for the next one.
         busy(bridge, seconds = 70)
+        assertEquals("After one that did not come, smaller parts", listOf(null, 131_072, 131_072), gap.asked)
         val first = bridge.reads().drop(reads).first()
-        assertEquals("The parts never came, the pages have the lines too", 1_251L, first.before())
-        bridge.answer(first, page(1_051..1_250))
+        assertEquals("The parts never came, the pages have the lines too", 1_251L to 200, first.before() to first.limit())
+        busy(bridge, seconds = 65)
+        assertEquals("And smaller pages when one does not come", 1_251L to 25, bridge.reads().last().before() to bridge.reads().last().limit())
+        while (bridge.reads().last().before() > 1_001) {
+            val read = bridge.reads().last()
+            bridge.answer(read, page((read.before() - read.limit()).toInt() until read.before().toInt()))
+            runCurrent()
+            if (bridge.reads().last() === read) break
+        }
+        assertEquals("Nothing is missing", (1_300 downTo 901).map { "Line $it" }, client.texts().take(400))
+    }
+
+    @Test
+    fun c7_aGapBeforeTheRowsIsLeftToTheOlderPages() = open { bridge, client ->
+        Gap(bridge, client)
+        bridge.emitChange(NativeClientChange(revision = ++revision, kind = NativeChangeKind.RESYNC_REQUESTED, environmentId = HUB, threadId = raw))
         runCurrent()
-        bridge.answer(bridge.reads().last(), page(851..1_050))
-        runCurrent()
-        assertEquals("Nothing is missing", (1_300 downTo 851).map { "Line $it" }, client.texts())
+        bridge.answer(bridge.newestReads().last(), page(1_871..1_900))
+        busy(bridge, seconds = 70)
+        assertEquals("Nothing is put far below the rows", (1_900 downTo 1_871).map { "Line $it" }, client.texts())
+        assertTrue(bridge.reads().none { it.before() == 1_251L })
+        assertEquals(1_871L, client.now().oldestSeq)
     }
 
     // ---- C8: an older page for a window that is gone ----
@@ -582,6 +579,37 @@ class Beta25ScrollUpPaginationTest : Beta22ThreadSteerSyncHarness() {
         connect(bridge, epoch = 1)
         client.observeThread(thread)
         block(bridge, client)
+    }
+
+    /** A return after a long time: rows 901 to 1000 and 1251 to 1300 show, and nobody answers when the lines in between are asked for. */
+    private inner class Gap(bridge: FakeNativeClientBridge, client: LiveGoatCoreClient, var isOpen: Boolean = false) {
+        val asked = mutableListOf<Int?>()
+
+        init {
+            bridge.answer(bridge.newestReads().single(), page(971..1_000))
+            bridge.answer(bridge.reads().last(), page(901..970))
+            bridge.frame(caughtUp(1_000))
+            val session = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(RustThreadSessionBinding::class.java)) { _, method, args ->
+                when (method.name) {
+                    "replayGapState", "applyThreadCaughtUpJson" ->
+                        RustThreadBackfillState(HUB, raw, "e", 1_300L, if (isOpen) RustReplayGap(1_001L, 1_250L, 250L, "e", 1_300L) else null, null, null, isOpen)
+                    "beginHistoryBackfill" -> {
+                        asked += args[5] as Int?
+                        RustHistoryBackfillCommand(args[2] as String, raw, null, 1_001L, 1_251L, args[4] as Int, args[5] as Int?, "{\"type\":\"history_backfill\"}")
+                    }
+                    "clearReplayGap" -> true.also { isOpen = false }
+                    "openThreadSession", "closeThreadSession", "failHistoryBackfill" -> true
+                    else -> null
+                }
+            } as RustThreadSessionBinding
+            client.runtime.frames.setThreadSessionForTests(session)
+            client.runtime.clearActiveThreadPresence(HUB, raw)
+            client.runtime.setActiveThreadPresence(HUB, raw)
+            bridge.answer(bridge.newestReads().last(), page(1_271..1_300))
+            isOpen = true
+            bridge.frame(batch(1_251..1_300))
+            bridge.frame("""{"type":"thread_caught_up","threadId":"$raw","cursor":{"epoch":"e","seq":1300},"replayGap":{"fromSeq":1001,"toSeq":1250}}""")
+        }
     }
 
     /** Lines 901 to 1000: the first page, the part behind it and the end of the replay. */

@@ -471,8 +471,10 @@ internal class LiveGoatCoreClientOutboxSync(
         older.hasMore[scopedId] = window.hasMore
     }
 
-    /** Lets go of the rows up to line [after]. Everything before line [before] comes with "Load earlier". */
-    internal fun dropRowsBefore(scoped: HostScopedThreadId, after: Long, before: Long) {
+    /** Lets go of the rows up to line [after]. Everything before line [firstLeft] comes with "Load earlier". */
+    internal fun dropRowsBefore(scoped: HostScopedThreadId, after: Long, firstLeft: Long) {
+        // Rows that begin even later have everything before them still to come.
+        val before = maxOf(firstLeft, older.oldestSeq[scoped.compositeId] ?: 0L)
         older.oldestSeq[scoped.compositeId] = before
         oldestLoadedSeqByThread[scoped.compositeId] = before
         older.hasMore[scoped.compositeId] = true

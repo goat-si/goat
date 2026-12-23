@@ -271,7 +271,7 @@ internal class LiveThreadOpenLoader(
     private suspend fun fillHole(scoped: HostScopedThreadId, hole: LiveThreadCoverage.Hole) {
         val key = scoped.compositeId
         var before = hole.before
-        var parts = 0
+        var lines = HOLE_LINES
         var failures = 0
         while (coverage.isOpen(key, hole)) {
             if (runtime?.subscribedThreads?.contains(key) != true) {
@@ -282,7 +282,7 @@ internal class LiveThreadOpenLoader(
                 coverage.close(key, hole)
                 return
             }
-            if (parts == MAX_HOLE_PARTS) {
+            if (hole.before - before >= MAX_HOLE_LINES) {
                 synchronized(sync.pageLock) {
                     coverage.whileOpen(key, hole) {
                         sync.dropRowsBefore(scoped, hole.after, before)
@@ -292,12 +292,14 @@ internal class LiveThreadOpenLoader(
                 return
             }
             val (transport, machine) = sync.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
-            val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", HOLE_LINES)
+            val params = JSONObject().put("threadId", scoped.threadId).put("before", before).put("limit", lines)
+            val askedAt = clockMs()
             machine?.let { params.put("machine", it) }
             val result = readPage(transport, params)
             val page = (result as? CoreValueResult.Success)?.let { runCatching { LiveGoatCoreClientProjections.parseThreadPage(it.value) }.getOrNull() }
             if (page == null) {
                 failures += 1
+                lines = FEW_HOLE_LINES
                 if (failures == MAX_HOLE_FAILURES) {
                     // Open, so that the next newest page replaces the rows it does not reach.
                     if (coverage.isOpen(key, hole)) fail(scoped, result as? CoreValueResult.Failure ?: CoreValueResult.Failure("read_page answer"))
@@ -307,7 +309,7 @@ internal class LiveThreadOpenLoader(
                 continue
             }
             failures = 0
-            parts += 1
+            if (clockMs() - askedAt < QUICK_MS) lines = minOf(lines * 2, HOLE_LINES)
             if (!synchronized(sync.pageLock) { coverage.whileOpen(key, hole) { sync.mergeMissingPage(scoped, page) } }) return
             sync.joinSavedRows(key, page.items.mapTo(HashSet()) { it.id })
             val oldest = page.oldestSeq
@@ -334,7 +336,10 @@ internal class LiveThreadOpenLoader(
         const val FIRST_PAGE_LINES = 30
         const val FILL_LINES = 70
         const val HOLE_LINES = 200
-        const val MAX_HOLE_PARTS = 3
+        const val MAX_HOLE_LINES = 600L
+        /** After a page that did not arrive. */
+        private const val FEW_HOLE_LINES = 25
+        private const val QUICK_MS = 5_000L
         private const val MAX_HOLE_FAILURES = 5
         private const val SOCKET_CHECK_MS = 1_000L
         const val PAGE_HEAD_START_MS = 2_000L

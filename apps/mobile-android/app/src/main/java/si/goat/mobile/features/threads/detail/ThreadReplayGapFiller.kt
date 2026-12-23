@@ -46,12 +46,14 @@ internal object ThreadReplayGapFiller {
         val isOwned = open() != null
         var isSlow = false
         val isClosed = if (!isOwned) fillByRange(runtime, scopedThreadId, gap) else fillOnce(scopedThreadId, isOpen = { open()?.replayGap != null }) {
-            loadNextPart(runtime, scoped, maxBytes = if (isSlow) SMALL_PART_BYTES else null).also { isSlow = !it }
+            loadNextPart(runtime, scoped, maxBytes = if (isSlow) SMALL_PART_BYTES else null).also { if (!it) isSlow = true }
         }
         if (isClosed != false) return
         if (isOwned && runtime.resolveAttachedSocket(runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null }).first) == null) return
         val left = if (isOwned) open()?.replayGap?.let { ThreadReplayGap(it.fromSeq, it.toSeq) } ?: return else gap
         runtime.frames.threadFrames.forgetReplayGap(scoped)
+        // The rows were replaced meanwhile and begin after the gap, so the older pages bring these lines too.
+        if ((runtime.outboxSync.older.oldestSeq[scoped.compositeId] ?: 0L) > left.toSeq) return
         runtime.outboxSync.openLoader.attach(runtime)
         runtime.frames.coverage.gapStaysOpen(scoped.compositeId, after = left.fromSeq - 1, before = left.toSeq + 1)
     }
