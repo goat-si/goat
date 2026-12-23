@@ -47,6 +47,15 @@ final class Build28HostWireTests: XCTestCase {
         XCTAssertEqual(tabs(broker), ["b"], "a was named only before the first end marker")
     }
 
+    /// One list can be behind another. Its old record of an open tab still says that the tab is open.
+    func testAnOldRecordStillNamesItsTab() {
+        let broker = LivePreviewRelayBroker()
+        owner(broker, "a", 7, sub: "s1")
+        owner(broker, "a", 6, sub: "s2")
+        endMarker(broker, sub: "s2", ["tabsComplete": true])
+        XCTAssertEqual(tabs(broker), ["a"])
+    }
+
     // MARK: - One request from its owner and from a hub (P1-2)
 
     private static let thread = "thr-worker"
@@ -129,6 +138,26 @@ final class Build28HostWireTests: XCTestCase {
             let sent = try pair.lastAnswer().params
             XCTAssertEqual(sent["outcome"] as? String, "decided", "hub last: \(hubLast)")
             XCTAssertEqual(sent["optionId"] as? String, "opt-ship", "hub last: \(hubLast)")
+        }
+    }
+
+    /// The owner's words, the hub's way: the phone lost its own connection to the computer that asks.
+    func testTheHubCarriesTheAnswerWhileTheOwnerIsAway() async throws {
+        for hubLast in [false, true] {
+            let pair = try await Pair.make()
+            if hubLast { await pair.list("env-owner", [question("req-1")]) }
+            await pair.list("env-hub", [summary("question", "req-1")])
+            if !hubLast { await pair.list("env-owner", [question("req-1")]) }
+            pair.stack.bridge.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(
+                environmentID: "env-owner", socketID: pair.stack.sockets["env-owner"] ?? "", state: "closed", detail: nil
+            )], hasMore: false))
+            await pair.stack.client.waitForDrainIdle()
+
+            try await pair.stack.client.answerDecision(decisionID: "req-1", answer: "Postgres")
+            let sent = try pair.lastAnswer()
+            XCTAssertEqual(sent.socket, pair.stack.sockets["env-hub"], "hub last: \(hubLast)")
+            XCTAssertEqual((sent.params["machine"] as? [String: Any])?["nodeId"] as? String, "node-env-owner")
+            XCTAssertEqual(sent.params["answers"] as? [String: String], ["q-db": "Postgres"], "hub last: \(hubLast)")
         }
     }
 

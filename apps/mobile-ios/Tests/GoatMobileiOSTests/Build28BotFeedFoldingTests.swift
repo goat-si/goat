@@ -126,17 +126,20 @@ final class Build28BotFeedFoldingTests: XCTestCase {
     }
 
     #if os(macOS)
-    /// The row on screen reads the state that Find sets.
+    /// The row that is already on screen redraws when Find opens it.
     func testTheRowOnScreenOpensWithFind() async throws {
         let model = await openChat(rows)
         let held = try update(holding: "p4", in: model)
-        func height() -> CGFloat {
-            NSHostingView(rootView: GoatBotPeerUpdateRowView(row: held.row, update: held.update, viewModel: model).frame(width: 360))
-                .fittingSize.height
-        }
-        let folded = height()
+        var height: CGFloat = 0
+        let row = GoatBotPeerUpdateRowView(row: held.row, update: held.update, viewModel: model)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        let screen = Build24Window(row, size: CGSize(width: 360, height: 400))
+        defer { screen.close() }
+        XCTAssertTrue(screen.waits { height > 0 })
+        let folded = height
         model.openFoldedRow(rowID: "p4")
-        XCTAssertGreaterThan(height(), folded + 40, "three messages are on screen")
+        XCTAssertTrue(screen.waits { height > folded + 40 }, "three messages are on screen: \(folded) to \(height)")
     }
     #endif
 }

@@ -543,14 +543,19 @@ extension LiveGoatCoreClientFrames {
     }
 
     /// What an answer to this item or request needs. The computer that asks lists its request whole, and a hub can list the same
-    /// request without its question and options, so the owner's record goes first. Otherwise the newest list counts.
+    /// request without its question and options, so the owner's record goes first. Otherwise the newest list counts. While the owner
+    /// is away, the answer goes the way of a connected computer that lists the same request.
     func inboxResolutionMeta(for id: String) -> InboxResolutionMeta? {
-        lock.withLock {
-            guard let held = inboxMetaByID[id] else { return nil }
-            let newestFirst = inboxListOrder.reversed().compactMap { held[$0] }
-            guard let newest = newestFirst.first else { return nil }
-            return newestFirst.first { $0.remoteMachineNodeID == nil && $0.threadID == newest.threadID } ?? newest
+        let newestFirst: [InboxResolutionMeta] = lock.withLock {
+            guard let held = inboxMetaByID[id] else { return [] }
+            return inboxListOrder.reversed().compactMap { held[$0] }
         }
+        guard let newest = newestFirst.first else { return nil }
+        let sameRequest = newestFirst.filter { $0.threadID == newest.threadID }
+        let whole = sameRequest.first { $0.remoteMachineNodeID == nil } ?? newest
+        func isConnected(_ meta: InboxResolutionMeta) -> Bool { livePreview.currentSessionGeneration(for: meta.environmentID) != nil }
+        guard !isConnected(whole), let carrier = sameRequest.first(where: isConnected) else { return whole }
+        return whole.carried(by: carrier)
     }
 
     /// One computer's list replaces only what that computer said before. The caller holds the lock.

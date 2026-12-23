@@ -15,6 +15,15 @@ struct InboxResolutionMeta: Sendable {
         let name = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
         return ["nodeId": nodeID, "name": (name?.isEmpty == false ? name! : nodeID)]
     }
+
+    /// The same request with its answer sent through the computer of `other`.
+    func carried(by other: InboxResolutionMeta) -> InboxResolutionMeta {
+        InboxResolutionMeta(
+            itemID: other.itemID, environmentID: other.environmentID, threadID: threadID, requestID: requestID, source: source,
+            requestKind: requestKind, firstQuestionID: firstQuestionID, options: options, remoteMachineNodeID: other.remoteMachineNodeID,
+            remoteMachineName: other.remoteMachineName, secretRequestKind: secretRequestKind
+        )
+    }
 }
 
 struct LiveProjectRecord: Sendable {
