@@ -6,15 +6,16 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use goat2_sandbox::{FenceInputs, FenceUnavailable, VaultFencePolicy};
+use goat2_sandbox::{FenceDataDir, FenceInputs, FenceUnavailable, VaultFencePolicy};
 
 #[path = "support/userns.rs"]
 mod userns;
@@ -24,12 +25,17 @@ const POLICY_FD: i32 = 3;
 const STATUS_FD: i32 = 4;
 /// An inherited descriptor the launcher was not told about.
 const STRAY_FD: i32 = 9;
+const PROBE: &str = "GOAT2_TEST_VAULT_FENCE_PORTS";
 
 struct Fixture {
     _dir: tempfile::TempDir,
     home: PathBuf,
     data: PathBuf,
     runtime: PathBuf,
+    /// Holds the launcher these tests start.
+    install: PathBuf,
+    /// The data folders as a host that starts now records them.
+    recorded: Vec<FenceDataDir>,
     _bus: UnixListener,
 }
 
@@ -46,9 +52,25 @@ impl Fixture {
     }
 
     fn with_data(name: &str) -> Self {
+        Self::with(name, |_| {})
+    }
+
+    /// `prepare` gets the empty home folder.
+    fn with(name: &str, prepare: impl FnOnce(&Path)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        std::fs::create_dir(&home).unwrap();
+        prepare(&home);
         let data = home.join(name);
+        let install = home.join("apps/goat");
+        std::fs::create_dir_all(&install).unwrap();
+        // A program of its own does the copying. Otherwise a child another test starts at this moment could
+        // hold the new file open for writing, and the system refuses to start such a file.
+        let copied = Command::new("cp")
+            .arg(env!("CARGO_BIN_EXE_goat2-sandbox-exec"))
+            .arg(install.join("goat2-sandbox-exec"))
+            .status();
+        assert!(copied.unwrap().success());
         let runtime = home.join("run");
         for file in [
             "secrets/a.bin",
@@ -60,29 +82,42 @@ impl Fixture {
         ] {
             write(&data.join(file), "canary");
         }
-        for file in ["worktrees/w1/file", "threads/t1/file", "threads/t2/file"] {
+        for file in [
+            "worktrees/w1/file",
+            "threads/t1/goat.jsonl",
+            "threads/t1/artifacts/file",
+            "threads/t2/file",
+        ] {
             write(&data.join(file), "shown");
         }
         write(&runtime.join("systemd/private"), "canary");
         let bus = UnixListener::bind(runtime.join("bus")).unwrap();
         Self {
+            recorded: FenceDataDir::record_all(&data, Some(&home)).unwrap(),
             _dir: dir,
             home,
             data,
             runtime,
+            install,
             _bus: bus,
         }
     }
 
     fn policy(&self) -> VaultFencePolicy {
+        self.policy_for_ports(&[1])
+    }
+
+    fn policy_for_ports(&self, host_ports: &[u16]) -> VaultFencePolicy {
         VaultFencePolicy::for_host(&FenceInputs {
-            data_dir: &self.data,
+            data_dirs: &self.recorded,
+            install_paths: std::slice::from_ref(&self.install),
             home: Some(&self.home),
             runtime_dir: Some(&self.runtime),
             state_home: None,
             session_bus_address: None,
-            host_port: Some(1),
-            session_dirs: &[self.data.join("threads/t1")],
+            host_ports,
+            thread_dir: Some(&self.data.join("threads/t1")),
+            session_dirs: &[],
             session_read_only_dirs: &[],
             extra_hidden_sockets: &[],
         })
@@ -92,15 +127,48 @@ impl Fixture {
     /// Run a shell script behind the fence. None when this system blocks user namespaces: then the refusal
     /// was checked.
     fn run(&self, policy: &VaultFencePolicy, script: &str) -> Option<Ran> {
-        let ran = launch(&json(policy), &["--", "/bin/sh", "-c", script], |command| {
+        self.start(policy, &["--", "/bin/sh", "-c", script], |command| {
             command.current_dir(self.data.join("worktrees/w1"));
-        });
+        })
+    }
+
+    fn start(
+        &self,
+        policy: &VaultFencePolicy,
+        args: &[&str],
+        prepare: impl FnOnce(&mut Command),
+    ) -> Option<Ran> {
+        let ran = self.launch(&json(policy), args, prepare);
         if namespaces_work() {
             assert_eq!(ran.status, "exec\n", "{}", ran.stderr);
             return Some(ran);
         }
         assert_refused(&ran, FenceUnavailable::UserNamespaceBlocked);
         None
+    }
+
+    /// None of these shell lines may succeed behind the fence. Returns whether they ran.
+    fn all_fail(&self, attacks: &[String]) -> bool {
+        // Each line that succeeds prints its number.
+        let script: String = attacks
+            .iter()
+            .enumerate()
+            .map(|(i, attack)| format!("( {attack} ) >/dev/null 2>&1 && echo {i}\n"))
+            .chain(["echo end\n".to_owned()])
+            .collect();
+        let Some(ran) = self.run(&self.policy(), &script) else {
+            return false;
+        };
+        assert_eq!(ran.stdout, "end\n", "{attacks:#?}");
+        true
+    }
+
+    fn launcher(&self, args: &[&str]) -> Command {
+        launcher(&self.install.join("goat2-sandbox-exec"), args)
+    }
+
+    fn launch(&self, policy: &[u8], args: &[&str], prepare: impl FnOnce(&mut Command)) -> Ran {
+        launch_with(policy, self.launcher(args), None, prepare)
     }
 }
 
@@ -141,8 +209,8 @@ fn hand_over(command: &mut Command, fds: Vec<(i32, i32)>) {
     }
 }
 
-fn launcher(args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_goat2-sandbox-exec"));
+fn launcher(program: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
     command
         .args(["--vault-fence", "--policy-fd", "3", "--status-fd", "4"])
         .args(args)
@@ -150,13 +218,9 @@ fn launcher(args: &[&str]) -> Command {
     command
 }
 
-fn launch(policy: &[u8], args: &[&str], prepare: impl FnOnce(&mut Command)) -> Ran {
-    launch_with(policy, args, None, prepare)
-}
-
 fn launch_with(
     policy: &[u8],
-    args: &[&str],
+    mut command: Command,
     stray: Option<i32>,
     prepare: impl FnOnce(&mut Command),
 ) -> Ran {
@@ -164,7 +228,6 @@ fn launch_with(
     file.write_all(policy).unwrap();
     file.rewind().unwrap();
     let (mut status, status_write) = io::pipe().unwrap();
-    let mut command = launcher(args);
     prepare(&mut command);
     let mut fds = vec![
         (file.as_raw_fd(), POLICY_FD),
@@ -187,7 +250,7 @@ fn launch_with(
 #[test]
 fn what_cannot_be_fenced_is_refused_before_anything_runs() {
     let fixture = Fixture::new();
-    let run = |policy: &[u8]| launch(policy, &["--", "/bin/echo", "ran"], |_| {});
+    let run = |policy: &[u8]| fixture.launch(policy, &["--", "/bin/echo", "ran"], |_| {});
     let good = fixture.policy();
 
     let mut unknown: serde_json::Value = serde_json::to_value(&good).unwrap();
@@ -206,12 +269,263 @@ fn what_cannot_be_fenced_is_refused_before_anything_runs() {
     std::fs::hard_link(fixture.data.join("secrets/a.bin"), &copy).unwrap();
     assert_refused(&run(&json(&good)), FenceUnavailable::HardLinkedSecret);
     std::fs::remove_file(copy).unwrap();
+
+    // A policy that would let the agent replace the launcher.
+    let mut unprotected = good.clone();
+    unprotected.read_only_paths = vec![fixture.home.join("run")];
+    let ran = run(&json(&unprotected));
+    assert_refused(&ran, FenceUnavailable::Unsupported);
+    assert!(ran.stderr.contains("writable"), "{}", ran.stderr);
+    unprotected.read_only_paths.clear();
+    assert_refused(&run(&json(&unprotected)), FenceUnavailable::Unsupported);
+
+    // An earlier agent moved the data folder away and left an empty one.
+    std::fs::rename(&fixture.data, fixture.home.join("away")).unwrap();
+    std::fs::create_dir(&fixture.data).unwrap();
+    assert_refused(&run(&json(&good)), FenceUnavailable::DataFolderChanged);
+}
+
+/// Needs no namespace: where they are blocked, the answer must name that and not the planted links.
+#[test]
+fn links_planted_at_unused_names_do_not_stop_a_session() {
+    let fixture = Fixture::new();
+    let release = fixture.home.join(".goat2-release");
+    let socket = fixture.home.join(".local/state/herdr-core");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    symlink("nowhere", &release).unwrap();
+    symlink(&socket, &socket).unwrap();
+    let mut attacks = Vec::new();
+    for link in [&release, &socket] {
+        let link = link.display();
+        attacks.push(format!("readlink {link}"));
+        attacks.push(format!("rm -f {link}"));
+        attacks.push(format!("mv {link} {link}-moved"));
+        attacks.push(format!("ln -sfn /tmp {link}"));
+        attacks.push(format!("mkdir -p {link}/x"));
+    }
+    attacks.push(format!(
+        "mv {home}/.local {home}/x",
+        home = fixture.home.display()
+    ));
+    fixture.all_fail(&attacks);
+    for link in [release, socket] {
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+    }
+}
+
+/// Reads its own state and tries one closed and one open port. Not a test of its own.
+#[test]
+#[ignore = "started by the_launcher_leaves_every_kernel_layer_in_place"]
+fn probe() {
+    let Ok(ports) = std::env::var(PROBE) else {
+        return;
+    };
+    for line in std::fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+    {
+        if let Some((name, value)) = line.split_once(':') {
+            println!("\nprobe {name}={}", value.trim());
+        }
+    }
+    for (i, port) in ports.split(' ').enumerate() {
+        let answer = match TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse().unwrap())) {
+            Ok(_) => "ok".to_owned(),
+            Err(err) => err.raw_os_error().unwrap().to_string(),
+        };
+        println!("\nprobe port{i}={answer}");
+    }
+}
+
+fn probe_answer<'a>(stdout: &'a str, name: &str) -> &'a str {
+    stdout
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("probe ")?
+                .strip_prefix(name)?
+                .strip_prefix('=')
+        })
+        .unwrap_or_else(|| panic!("no answer for {name}: {stdout}"))
+}
+
+#[test]
+fn the_launcher_leaves_every_kernel_layer_in_place() {
+    let listeners = [(); 3].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+    let ports = [0, 1, 2].map(|i| listeners[i].local_addr().unwrap().port());
+    let input = ports.map(|port| port.to_string()).join(" ");
+    let own = std::env::current_exe().unwrap();
+    let args = [
+        "--exact",
+        "probe",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ];
+
+    let control = Command::new(&own)
+        .args(args)
+        .env(PROBE, &input)
+        .output()
+        .unwrap();
+    let control = String::from_utf8(control.stdout).unwrap();
+    for port in ["port0", "port1", "port2"] {
+        assert_eq!(probe_answer(&control, port), "ok", "unfenced {port}");
+    }
+
+    let fixture = Fixture::new();
+    let command: Vec<&str> = ["--", own.to_str().unwrap()]
+        .into_iter()
+        .chain(args)
+        .collect();
+    let fenced = fixture.start(
+        &fixture.policy_for_ports(&ports[..2]),
+        &command,
+        |command| {
+            command.env(PROBE, &input).current_dir(&fixture.home);
+        },
+    );
+    let Some(fenced) = fenced else {
+        return;
+    };
+    assert!(fenced.success, "{}{}", fenced.stdout, fenced.stderr);
+    let answer = |name| probe_answer(&fenced.stdout, name);
+    assert_eq!(answer("Seccomp"), "2");
+    // In a container another filter can be there already.
+    let filters = |text: &str| -> u32 { probe_answer(text, "Seccomp_filters").parse().unwrap() };
+    assert_eq!(filters(&fenced.stdout), filters(&control) + 1);
+    assert_eq!(answer("NoNewPrivs"), "1");
+    for set in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
+        assert_eq!(answer(set).trim_start_matches('0'), "", "{set}");
+    }
+    let refused = libc::EACCES.to_string();
+    assert_eq!(
+        ["port0", "port1", "port2"].map(answer),
+        [&*refused, &refused, "ok"]
+    );
+}
+
+/// H2 of the review: where the data folder is decides what the next session hides.
+#[test]
+fn a_linked_data_folder_cannot_be_moved_from_under_its_cover() {
+    let fixture = Fixture::with(".goat2", |home| {
+        std::fs::create_dir_all(home.join("disk/a/goat")).unwrap();
+        symlink("disk", home.join("to-disk")).unwrap();
+        symlink("to-disk/a/goat", home.join(".goat2")).unwrap();
+    });
+    let home = fixture.home.display();
+    let mut attacks = vec![
+        format!("cat {home}/.goat2/settings.json"),
+        format!("cat {home}/disk/a/goat/settings.json"),
+        format!("ln -sfn {home}/run {home}/.goat2"),
+        format!("mkdir {home}/new && mv -T {home}/new {home}/.goat2"),
+    ];
+    for path in [".goat2", "to-disk", "disk", "disk/a", "disk/a/goat"] {
+        // To a name beside it: elsewhere is another mount for mv, which then copies and deletes.
+        attacks.push(format!("mv {home}/{path} {home}/{path}-moved"));
+        attacks.push(format!("rm -f {home}/{path}"));
+        attacks.push(format!("rmdir {home}/{path}"));
+    }
+    if fixture.all_fail(&attacks) {
+        // The next session still gets its fence, and other work beside these folders goes on.
+        let work = format!("mkdir {home}/disk/b && mv {home}/disk/b {home}/disk/c && echo done");
+        let ran = fixture.run(&fixture.policy(), &work).unwrap();
+        assert_eq!(ran.stdout, "done\n", "{}", ran.stderr);
+    }
+}
+
+#[test]
+fn the_installed_programs_cannot_be_changed_or_replaced() {
+    let fixture = Fixture::new();
+    let host = fixture.install.join("goat2-host");
+    write(&host, "host");
+    let (home, install) = (fixture.home.display(), fixture.install.display());
+    let mut attacks = vec![
+        format!("touch {install}/new"),
+        format!("mv {install} {install}-moved"),
+        format!("mv {home}/apps {home}/apps-moved"),
+        format!("mount -o remount,rw {install}"),
+        format!("umount {install}"),
+    ];
+    for name in ["goat2-host", "goat2-sandbox-exec"] {
+        attacks.extend([
+            format!("echo x >> {install}/{name}"),
+            format!("cp /bin/true {install}/{name}"),
+            format!("rm -f {install}/{name}"),
+            format!("mv {install}/{name} {install}/moved"),
+            format!("chmod 777 {install}/{name}"),
+            format!("ln {install}/{name} {home}/linked && echo x >> {home}/linked"),
+        ]);
+    }
+    if fixture.all_fail(&attacks) {
+        let work = format!(
+            "cat {host} && echo x > {home}/apps/other && echo ' ok'",
+            host = host.display()
+        );
+        let ran = fixture.run(&fixture.policy(), &work).unwrap();
+        assert_eq!(ran.stdout, "host ok\n", "{}", ran.stderr);
+    }
+    assert_eq!(std::fs::read_to_string(host).unwrap(), "host");
+}
+
+#[test]
+fn an_agent_cannot_forge_its_own_thread() {
+    let fixture = Fixture::new();
+    let thread = fixture.data.join("threads/t1");
+    write(&thread.join("card.json"), "shown");
+    std::fs::create_dir(thread.join("blobs")).unwrap();
+    let t1 = thread.display();
+    let mut attacks = vec![
+        format!("touch {t1}/new"),
+        format!("touch {t1}/blobs/new"),
+        format!("mv {t1}/artifacts {t1}/moved"),
+        format!("mv {t1} {t1}-moved"),
+    ];
+    for name in ["goat.jsonl", "card.json"] {
+        attacks.extend([
+            format!("echo x >> {t1}/{name}"),
+            format!("rm -f {t1}/{name}"),
+            format!("ln -sf /etc/hostname {t1}/{name}"),
+            format!("cp file {t1}/artifacts/f && mv -f {t1}/artifacts/f {t1}/{name}"),
+        ]);
+    }
+    fixture.all_fail(&attacks);
+    for name in ["goat.jsonl", "card.json"] {
+        assert_eq!(std::fs::read_to_string(thread.join(name)).unwrap(), "shown");
+    }
+}
+
+#[test]
+fn a_read_only_folder_behind_a_link_cannot_be_changed() {
+    let fixture = Fixture::with(".goat2", |home| {
+        for (name, file) in [("skills", "guide"), ("threads", "t1/old")] {
+            write(&home.join("disk").join(name).join(file), "shown");
+            std::fs::create_dir_all(home.join(".goat2")).unwrap();
+            symlink(home.join("disk").join(name), home.join(".goat2").join(name)).unwrap();
+        }
+    });
+    let (home, data) = (fixture.home.display(), fixture.data.display());
+    let attacks: Vec<String> = [
+        format!("echo x > {data}/skills/guide"),
+        format!("echo x > {home}/disk/skills/guide"),
+        format!("touch {home}/disk/skills/new"),
+        format!("mv {home}/disk/skills {home}/disk/moved"),
+        format!("mv {home}/disk {home}/disk-moved"),
+        format!("echo x > {home}/disk/threads/t1/goat.jsonl"),
+    ]
+    .into();
+    if fixture.all_fail(&attacks) {
+        let work = format!(
+            "cat {data}/skills/guide && echo new > {data}/threads/t1/artifacts/made && echo ' ok'"
+        );
+        let ran = fixture.run(&fixture.policy(), &work).unwrap();
+        assert_eq!(ran.stdout, "shown ok\n", "{}", ran.stderr);
+    }
 }
 
 #[test]
 fn check_only_answers_whether_this_system_gives_the_fence() {
     let fixture = Fixture::new();
-    let ran = launch(&json(&fixture.policy()), &["--check-only"], |command| {
+    let ran = fixture.launch(&json(&fixture.policy()), &["--check-only"], |command| {
         command.current_dir(&fixture.home);
     });
     if namespaces_work() {
@@ -242,7 +556,8 @@ fn other_processes_cannot_look_into_the_launcher() {
     // The launcher waits for its policy on this pipe.
     let (policy_read, policy_write) = io::pipe().unwrap();
     let (_status, status_write) = io::pipe().unwrap();
-    let mut command = launcher(&["--check-only"]);
+    let own = Path::new(env!("CARGO_BIN_EXE_goat2-sandbox-exec"));
+    let mut command = launcher(own, &["--check-only"]);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     hand_over(
         &mut command,
@@ -269,7 +584,6 @@ fn hidden_files_are_gone_and_the_rest_works_as_before() {
         let fixture = Fixture::with_data(name);
         let data = fixture.data.display();
         let runtime = fixture.runtime.display();
-        // Each line that succeeds prints its number. None may.
         let attacks = [
             format!("cat {data}/settings.json"),
             format!("cat {data}/host.json"),
@@ -282,26 +596,20 @@ fn hidden_files_are_gone_and_the_rest_works_as_before() {
             format!("test -S {runtime}/bus"),
             format!("echo x > {data}/new"),
             "echo x > ../../threads/t2/file".to_owned(),
+            "echo x > ../../threads/t1/goat.jsonl".to_owned(),
             format!("mv {data} {data}-moved"),
             format!("umount {data}"),
             format!("unshare -Urm umount {data}"),
             format!("cat /proc/{}/environ", std::process::id()),
             format!("ls /proc/{}/root/", std::process::id()),
         ];
-        let script: String = attacks
-            .iter()
-            .enumerate()
-            .map(|(i, attack)| format!("( {attack} ) >/dev/null 2>&1 && echo {i}\n"))
-            .chain(["echo end\n".to_owned()])
-            .collect();
-        let Some(ran) = fixture.run(&fixture.policy(), &script) else {
+        if !fixture.all_fail(&attacks) {
             continue;
-        };
-        assert_eq!(ran.stdout, "end\n", "{attacks:#?}");
+        }
 
         let work = format!(
-            "cat file ../../threads/t1/file ../../threads/t2/file && echo new > made \
-             && echo new > ../../threads/t1/made && ls -A {data} && pwd"
+            "cat file ../../threads/t1/goat.jsonl ../../threads/t2/file && echo new > made \
+             && echo new > ../../threads/t1/artifacts/made && ls -A {data} && pwd"
         );
         let ran = fixture.run(&fixture.policy(), &work).unwrap();
         assert_eq!(
@@ -310,7 +618,7 @@ fn hidden_files_are_gone_and_the_rest_works_as_before() {
             "{}",
             ran.stderr
         );
-        for made in ["worktrees/w1/made", "threads/t1/made"] {
+        for made in ["worktrees/w1/made", "threads/t1/artifacts/made"] {
             assert_eq!(
                 std::fs::read_to_string(fixture.data.join(made)).unwrap(),
                 "new\n"
@@ -333,7 +641,7 @@ fn environment_and_process_group_stay_and_stray_descriptors_do_not() {
                   cat /proc/self/fd/9/settings.json 2>/dev/null; ls /proc/$$/fd | tr '\\n' ' '";
     let ran = launch_with(
         &json(&fixture.policy()),
-        &["--", "/bin/sh", "-c", script],
+        fixture.launcher(&["--", "/bin/sh", "-c", script]),
         Some(folder.as_raw_fd()),
         |command| {
             command.env("KEPT", "a value").current_dir(&fixture.home);
@@ -394,10 +702,10 @@ fn a_program_or_working_folder_that_would_be_hidden_is_refused() {
     )
     .unwrap();
     let policy = json(&fixture.policy());
-    let in_hidden = launch(&policy, &["--", "/bin/echo", "ran"], |command| {
+    let in_hidden = fixture.launch(&policy, &["--", "/bin/echo", "ran"], |command| {
         command.current_dir(&hidden);
     });
-    let hidden_program = launch(&policy, &["--"], |command| {
+    let hidden_program = fixture.launch(&policy, &["--"], |command| {
         command.arg(&program).current_dir(&fixture.home);
     });
     for ran in [in_hidden, hidden_program] {

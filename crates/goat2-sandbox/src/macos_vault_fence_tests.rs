@@ -1,7 +1,7 @@
 //! The profile as text. Only a Mac can load it.
 
 use super::*;
-use crate::vault_fence::FenceMount;
+use crate::vault_fence::{FenceMount, HiddenKind};
 
 fn plan() -> FencePlan {
     let data = PathBuf::from("/Users/a/.goat2");
@@ -25,13 +25,20 @@ fn plan() -> FencePlan {
             },
             FenceMount::Hide {
                 path: "/private/var/run/bus".into(),
-                directory: false,
+                kind: HiddenKind::File,
+            },
+            FenceMount::Protect {
+                path: "/Users/a/apps/goat".into(),
+            },
+            FenceMount::Pin {
+                path: "/Users/a/to-disk".into(),
+                link: true,
             },
         ],
         hidden: Vec::new(),
         aliases: Vec::new(),
         denied: vec![data.join("secrets"), data.join("settings.json")],
-        denied_loopback_port: Some(4100),
+        denied_loopback_ports: vec![4100, 4101],
     }
 }
 
@@ -120,6 +127,15 @@ fn the_last_matching_rule_hides_everything_but_the_visible_folders() {
         ("network-outbound", "/private/var/run/bus", "deny"),
         ("file-write-unlink", "/Users/a", "deny"),
         ("file-write-unlink", "/Users/a/project", "allow"),
+        // The installed programs, and what leads to them.
+        ("file-read-data", "/Users/a/apps/goat/host", "allow"),
+        ("file-write-data", "/Users/a/apps/goat/host", "deny"),
+        ("file-write-create", "/Users/a/apps/goat/new", "deny"),
+        ("file-link", "/Users/a/apps/goat/host", "deny"),
+        ("file-write-unlink", "/Users/a/apps/goat", "deny"),
+        ("file-write-unlink", "/Users/a/apps", "deny"),
+        ("file-write-create", "/Users/a/apps/other", "allow"),
+        ("file-write-unlink", "/Users/a/to-disk", "deny"),
     ] {
         assert_eq!(
             decision(&profile, operation, path),
@@ -140,10 +156,13 @@ fn keychain_services_and_the_host_port_are_denied() {
         let rule = format!("(deny mach-lookup (global-name \"{service}\"))\n");
         assert!(profile.contains(&rule), "{service}");
     }
-    assert!(profile.contains("(deny network-outbound (remote ip \"*:4100\"))\n"));
+    for port in [4100, 4101] {
+        let rule = format!("(deny network-outbound (remote ip \"*:{port}\"))\n");
+        assert!(profile.contains(&rule), "{port}");
+    }
 
     let open = FencePlan {
-        denied_loopback_port: None,
+        denied_loopback_ports: Vec::new(),
         ..plan()
     };
     assert!(
@@ -153,15 +172,43 @@ fn keychain_services_and_the_host_port_are_denied() {
     );
 }
 
+/// The profile allows by default, so each of these must be there, and nothing after it may allow it again.
+#[test]
+fn nothing_starts_outside_the_profile_and_other_processes_stay_closed() {
+    let profile = compile_vault_fence_profile(&plan()).unwrap();
+    let rules = |name: &str| -> Vec<&str> {
+        (profile.lines())
+            .filter(|line| line.split([' ', '(', ')']).any(|word| word == name))
+            .collect()
+    };
+    for operation in ["job-creation", "lsopen", "appleevent-send"] {
+        assert_eq!(rules(operation), [format!("(deny {operation})")]);
+    }
+    for operation in ["process-info*", "mach-priv-task-port"] {
+        assert_eq!(
+            rules(operation),
+            [
+                format!("(deny {operation})"),
+                format!("(allow {operation} (target same-sandbox))"),
+            ]
+        );
+    }
+}
+
 #[test]
 fn a_linked_data_folder_is_denied_under_both_names_and_odd_paths_cannot_add_rules() {
     let linked = FencePlan {
-        aliases: vec![("/Users/a/link".into(), "/Users/a/.goat2".into())],
+        aliases: vec![("/Users/a/links/goat".into(), "/Users/a/.goat2".into())],
         ..plan()
     };
     let profile = compile_vault_fence_profile(&linked).unwrap();
-    for path in ["/Users/a/link/secrets/x", "/Users/a/.goat2/secrets/x"] {
+    for path in ["/Users/a/links/goat/secrets/x", "/Users/a/.goat2/secrets/x"] {
         assert_eq!(decision(&profile, "file-read-data", path), "deny", "{path}");
+    }
+    // Whoever moves the link or the folder it is in decides what the next session hides.
+    for path in ["/Users/a/links/goat", "/Users/a/links"] {
+        let answer = decision(&profile, "file-write-unlink", path);
+        assert_eq!(answer, "deny", "{path}");
     }
 
     let mut quoted = plan();

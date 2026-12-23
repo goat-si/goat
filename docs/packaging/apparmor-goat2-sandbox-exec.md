@@ -9,6 +9,11 @@ Ubuntu 23.10 and later stop ordinary programs from creating user namespaces
 Without the profile, a full-access agent still starts, but without the fence. GOAT then reports
 `user_namespace_blocked` and does not use saved secrets on its own. A sandboxed run that writes to a workspace is refused.
 
+Only three reasons let a full-access agent start without the fence: `user_namespace_blocked`, `launcher_missing` and
+`kernel_too_old`. They describe the machine. After any other refusal, for example `data_folder_changed`, the agent does
+not start, because an earlier agent could have caused it. With the profile installed, the second kind can appear on a
+machine that only showed `user_namespace_blocked` before.
+
 GOAT does not install this profile. An administrator of the machine decides.
 
 ## Before you install it
@@ -53,6 +58,9 @@ sudo apparmor_parser -r /etc/apparmor.d/goat2-sandbox-exec
 ```
 
 The profile has an effect only when GOAT starts the launcher from exactly this path.
+
+The launcher refuses to start an agent that could change the launcher's own folder. GOAT has to name
+`/usr/lib/goat2` as a read-only folder in the fence policy, beside the folder of the running host.
 
 ## Check
 

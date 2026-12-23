@@ -96,7 +96,9 @@ mod live {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Child, Command, Stdio};
 
-    use super::super::enter::{KernelLayers, can_start, landlock_abi, landlock_ruleset};
+    use super::super::enter::{
+        KernelLayers, can_start, landlock_abi, landlock_ruleset, namespace_refusal_for,
+    };
     use crate::vault_fence::FenceUnavailable;
 
     const PROBE: &str = "GOAT2_TEST_VAULT_FENCE_PROBE";
@@ -206,7 +208,7 @@ mod live {
             return;
         };
         let input: Vec<&str> = input.split(' ').collect();
-        let [fenced, denied, open, host, victim, name] = input[..] else {
+        let [fenced, denied, second, open, host, victim, name] = input[..] else {
             panic!("bad probe input");
         };
         let (denied, open): (u16, u16) = (denied.parse().unwrap(), open.parse().unwrap());
@@ -215,6 +217,11 @@ mod live {
         say(
             "tcp4",
             outcome(TcpStream::connect((Ipv4Addr::LOCALHOST, denied))),
+        );
+        let second: u16 = second.parse().unwrap();
+        say(
+            "second",
+            outcome(TcpStream::connect((Ipv4Addr::LOCALHOST, second))),
         );
         let mapped = SocketAddr::from((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), denied));
         say("mapped", outcome(TcpStream::connect(mapped)));
@@ -280,8 +287,10 @@ mod live {
     fn run_probe(fenced: bool) -> Answers {
         // Both listen on IPv6 as well, so a mapped address has somewhere to go.
         let denied = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+        let second = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
         let open = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
         let denied_port = denied.local_addr().unwrap().port();
+        let second_port = second.local_addr().unwrap().port();
         let mut victim = Victim::new();
         let name = format!("goat2-fence-test-{}-{fenced}", std::process::id());
         let address = UnixAddr::from_abstract_name(&name).unwrap();
@@ -299,7 +308,7 @@ mod live {
             .env(
                 PROBE,
                 format!(
-                    "{} {denied_port} {} {} {} {name}",
+                    "{} {denied_port} {second_port} {} {} {} {name}",
                     u8::from(fenced),
                     open.local_addr().unwrap().port(),
                     std::process::id(),
@@ -308,7 +317,7 @@ mod live {
             )
             .stdin(Stdio::null());
         if fenced {
-            let mut layers = KernelLayers::prepare(Some(denied_port)).unwrap();
+            let mut layers = KernelLayers::prepare(&[denied_port, second_port]).unwrap();
             // SAFETY: only plain syscalls on memory made ready before the fork.
             unsafe {
                 command.pre_exec(move || {
@@ -346,7 +355,7 @@ mod live {
         if abi < 4 {
             eprintln!("Landlock version {abi}: only the refusal can be checked here");
             assert_eq!(
-                KernelLayers::prepare(None).err().unwrap().reason,
+                KernelLayers::prepare(&[]).err().unwrap().reason,
                 FenceUnavailable::KernelTooOld
             );
         }
@@ -363,6 +372,7 @@ mod live {
 
         for (what, expected) in [
             ("tcp4", errno(libc::EACCES)),
+            ("second", errno(libc::EACCES)),
             ("mapped", errno(libc::EACCES)),
             ("mptcp", errno(libc::EPROTONOSUPPORT)),
             ("smc", errno(libc::EPROTONOSUPPORT)),
@@ -378,7 +388,7 @@ mod live {
             assert_eq!(fenced.get(what), "ok", "{what}");
             assert_eq!(control.get(what), "ok", "unfenced {what}");
         }
-        for what in ["tcp4", "mapped"] {
+        for what in ["tcp4", "second", "mapped"] {
             assert_eq!(control.get(what), "ok", "unfenced {what}");
         }
         // With a null parameter block an allowed io_uring_setup fails otherwise.
@@ -412,8 +422,28 @@ mod live {
     #[test]
     fn an_old_kernel_gives_its_own_reason() {
         for abi in [0, 1, 3] {
-            let refusal = landlock_ruleset(abi, Some(1)).unwrap_err();
+            let refusal = landlock_ruleset(abi, &[1]).unwrap_err();
             assert_eq!(refusal.reason, FenceUnavailable::KernelTooOld, "{abi}");
+        }
+    }
+
+    /// A program can use up the user's namespaces. The next agent must not start without the fence for that.
+    #[test]
+    fn a_shortage_is_no_reason_to_start_without_the_fence() {
+        let reason = |code, turned_off| {
+            namespace_refusal_for(&io::Error::from_raw_os_error(code), turned_off)
+        };
+        for code in [libc::EPERM, libc::EACCES, libc::EINVAL, libc::ENOSYS] {
+            assert_eq!(reason(code, false), FenceUnavailable::UserNamespaceBlocked);
+        }
+        assert_eq!(
+            reason(libc::ENOSPC, true),
+            FenceUnavailable::UserNamespaceBlocked
+        );
+        for code in [libc::ENOSPC, libc::ENOMEM, libc::EAGAIN, libc::EUSERS] {
+            let reason = reason(code, false);
+            assert_eq!(reason, FenceUnavailable::Unsupported);
+            assert!(!reason.allows_unfenced_start());
         }
     }
 

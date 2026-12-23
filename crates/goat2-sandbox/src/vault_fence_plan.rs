@@ -5,7 +5,11 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::{FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenPath, VaultFencePolicy};
+use super::paths::{self, Found, can_be_replaced, is_missing, passed};
+use super::{
+    FenceDataDir, FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenKind, HiddenPath,
+    VaultFencePolicy,
+};
 use crate::unix_paths::is_static_forbidden_write_root_bytes;
 
 /// Most files and folders looked at in the secret folders.
@@ -21,110 +25,295 @@ enum Place {
     Link { path: PathBuf, target: PathBuf },
 }
 
+/// The data folders of a policy as they are now.
+#[derive(Default)]
+struct DataFolders {
+    /// To cover, resolved.
+    covers: BTreeSet<PathBuf>,
+    aliases: Vec<(PathBuf, PathBuf)>,
+    /// Given paths that hold no data folder. Nothing below them counts.
+    absent: BTreeSet<PathBuf>,
+    /// What lies at some of the absent ones instead. It is hidden, so that no one can use the name.
+    in_the_way: BTreeMap<PathBuf, HiddenKind>,
+}
+
+impl DataFolders {
+    fn is_absent(&self, given: &Path) -> bool {
+        self.absent.iter().any(|dir| given.starts_with(dir))
+    }
+}
+
 pub(crate) fn plan_for_homes(
     policy: &VaultFencePolicy,
     homes: &[PathBuf],
 ) -> Result<FencePlan, FenceRefusal> {
     policy.validate()?;
-    let mut aliases = Vec::new();
-    let mut covers = BTreeSet::new();
-    for given in &policy.data_dirs {
-        let Some(real) = resolved(given)? else {
-            continue;
-        };
-        check_data_folder(given, &real, homes)?;
-        if *given != real {
-            aliases.push((given.clone(), real.clone()));
-        }
-        covers.insert(real);
+    let mut data = DataFolders::default();
+    for (i, dir) in policy.data_dirs.iter().enumerate() {
+        add_data_folder(&mut data, dir, i == 0, homes)?;
     }
-    if covers.is_empty() {
+    if data.covers.is_empty() {
         return Err(FenceRefusal::unsupported("no data folder exists"));
+    }
+    let covers = &data.covers;
+
+    // Kept as they are, but read-only.
+    let mut protected: BTreeSet<PathBuf> = BTreeSet::new();
+    for given in &policy.read_only_paths {
+        let Found::At(real) = find(given)? else {
+            return Err(FenceRefusal::unsupported(format!(
+                "{given:?} must stay unchanged and does not exist"
+            )));
+        };
+        if holds_home(&real, homes) {
+            return Err(FenceRefusal::unsupported(format!(
+                "{given:?} cannot be read-only: it holds the home folder"
+            )));
+        }
+        protected.insert(real);
     }
 
     // Folders to show again. A path in both lists ends up read-only.
     let mut shown: BTreeMap<PathBuf, bool> = BTreeMap::new();
-    let mut links: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    for (given, read_only) in (policy.visible_subdirs.iter().map(|dir| (dir, false)))
-        .chain(policy.read_only_subdirs.iter().map(|dir| (dir, true)))
+    let mut links: BTreeMap<PathBuf, (PathBuf, bool)> = BTreeMap::new();
+    for (given, read_only) in (policy.read_only_subdirs.iter().map(|dir| (dir, true)))
+        .chain(policy.visible_subdirs.iter().map(|dir| (dir, false)))
+        .filter(|(given, _)| !data.is_absent(given))
     {
-        match visible_place(given, &covers)? {
+        if !read_only && (policy.data_dirs.iter()).any(|dir| holds_thread_log(given, &dir.path)) {
+            return Err(thread_log(given));
+        }
+        match visible_place(given, covers, &links)? {
             None => {}
             Some(Place::Folder(path)) => {
+                if !read_only && covers.iter().any(|cover| holds_thread_log(&path, cover)) {
+                    return Err(thread_log(given));
+                }
                 *shown.entry(path).or_default() |= read_only;
             }
             Some(Place::Link { path, target }) => {
-                links.insert(path, target);
+                links.entry(path).or_insert((target, false)).1 |= read_only;
             }
         }
     }
 
     let mut denied = BTreeSet::new();
-    let mut existing: BTreeMap<PathBuf, std::fs::Metadata> = BTreeMap::new();
-    for given in (policy.secret_paths.iter())
-        .chain(&policy.control_paths)
-        .chain(&policy.hidden_sockets)
+    let mut existing: BTreeMap<PathBuf, HiddenKind> = BTreeMap::new();
+    let secrets = (policy.secret_paths.iter()).chain(&policy.control_paths);
+    for (given, is_secret) in (secrets.map(|path| (path, true)))
+        .chain(policy.hidden_sockets.iter().map(|path| (path, false)))
+        .filter(|(given, _)| !data.is_absent(given))
     {
         denied.insert(given.clone());
-        if let Some(real) = resolved(given)? {
-            let meta = std::fs::metadata(&real).map_err(|err| cannot("inspect", &real, &err))?;
-            denied.insert(real.clone());
-            existing.insert(real, meta);
+        let (path, kind) = match find(given)? {
+            Found::Missing => continue,
+            // A secret saved through this link later would appear in a place that cannot be hidden now.
+            Found::BrokenLink(link) if is_secret && !appeared_later(policy, given) => {
+                return Err(FenceRefusal::unsupported(format!(
+                    "{link:?} is a link to something that does not exist"
+                )));
+            }
+            Found::BrokenLink(link) => (link, HiddenKind::Link),
+            Found::At(real) if real.is_dir() => (real, HiddenKind::Folder),
+            Found::At(real) => (real, HiddenKind::File),
+        };
+        denied.insert(path.clone());
+        existing.insert(path, kind);
+    }
+    refuse_overlaps(covers, &shown, &links, &denied)?;
+    check_hard_links(policy, &data, &shown)?;
+
+    for (target, read_only) in links.values() {
+        if !read_only {
+            continue;
+        }
+        if let Some(listed) = shown.get_mut(target) {
+            // The same folder under another name in the data folder.
+            *listed = true;
+        } else if holds_home(target, homes) {
+            return Err(FenceRefusal::unsupported(format!(
+                "{target:?} cannot be read-only: it holds the home folder"
+            )));
+        } else {
+            protected.insert(target.clone());
         }
     }
-    refuse_overlaps(&covers, &shown, &links, &denied)?;
-    check_hard_links(policy, &covers, &shown)?;
+    denied.extend(data.absent.iter().cloned());
+    denied.extend(data.in_the_way.keys().cloned());
+    existing.extend(data.in_the_way.clone());
 
-    let mounts = ordered(&covers, &shown, &links, &existing);
-    let mut hidden: Vec<HiddenPath> = Vec::new();
-    for path in &covers {
-        let meta = std::fs::metadata(path).map_err(|err| cannot("inspect", path, &err))?;
-        hidden.push(identity(path, &meta));
-    }
-    hidden.extend(existing.iter().map(|(path, meta)| identity(path, meta)));
+    let mut steps: Vec<FenceMount> = Vec::new();
+    steps.extend((covers.iter().cloned()).map(|path| FenceMount::Cover { path }));
+    steps.extend(shown.into_iter().map(|(path, read_only)| FenceMount::Show {
+        path,
+        read_only,
+        create: false,
+    }));
+    steps.extend((links.iter()).map(|(path, (target, _))| FenceMount::Link {
+        path: path.clone(),
+        target: target.clone(),
+    }));
+    steps.extend((existing.iter()).map(|(path, kind)| FenceMount::Hide {
+        path: path.clone(),
+        kind: *kind,
+    }));
+    steps.extend((protected.iter().cloned()).map(|path| FenceMount::Protect { path }));
+    let pins = pins(policy, &data, &steps);
+    steps.extend(
+        pins.into_iter()
+            .map(|(path, link)| FenceMount::Pin { path, link }),
+    );
+
+    let hidden = (covers.iter())
+        .chain(existing.keys())
+        .map(|path| identity(path))
+        .collect::<Result<_, _>>()?;
     Ok(FencePlan {
-        mounts,
+        mounts: ordered(steps),
         hidden,
-        aliases,
+        aliases: data.aliases,
         denied: denied.into_iter().collect(),
-        denied_loopback_port: policy.denied_loopback_port,
+        denied_loopback_ports: policy.denied_loopback_ports.clone(),
     })
 }
 
-fn identity(path: &Path, meta: &std::fs::Metadata) -> HiddenPath {
-    HiddenPath {
+fn add_data_folder(
+    data: &mut DataFolders,
+    dir: &FenceDataDir,
+    is_own: bool,
+    homes: &[PathBuf],
+) -> Result<(), FenceRefusal> {
+    let given = &dir.path;
+    let now = find(given)?;
+    if let Some(recorded) = &dir.found {
+        let same = match &now {
+            Found::At(real) => {
+                paths::folder_identity(real.clone()).is_ok_and(|identity| identity == *recorded)
+            }
+            Found::Missing | Found::BrokenLink(_) => false,
+        };
+        if !same {
+            return Err(FenceRefusal::new(
+                FenceUnavailable::DataFolderChanged,
+                format!("data folder {given:?} is not the one GOAT started with"),
+            ));
+        }
+    }
+    match now {
+        Found::Missing => {
+            data.absent.insert(given.clone());
+        }
+        Found::BrokenLink(link) => {
+            data.absent.insert(given.clone());
+            data.in_the_way.insert(link, HiddenKind::Link);
+        }
+        Found::At(real) => match check_data_folder(given, &real, homes) {
+            Ok(()) => {
+                if *given != real {
+                    data.aliases.push((given.clone(), real.clone()));
+                }
+                data.covers.insert(real);
+            }
+            Err(refusal) if is_own => return Err(refusal),
+            // No host keeps its data there. An agent may have put it there, before or after this host
+            // started, to stop later sessions. So hide the name and go on.
+            Err(refusal) => {
+                let entry = entry_itself(given)?;
+                let kind = match entry.symlink_metadata() {
+                    Ok(meta) if meta.is_symlink() => HiddenKind::Link,
+                    Ok(meta) if !meta.is_dir() => HiddenKind::File,
+                    _ => return Err(refusal),
+                };
+                data.absent.insert(given.clone());
+                data.in_the_way.insert(entry, kind);
+            }
+        },
+    }
+    Ok(())
+}
+
+/// `given` below its resolved folder. If it is a link, this is the link.
+fn entry_itself(given: &Path) -> Result<PathBuf, FenceRefusal> {
+    let (Some(parent), Some(name)) = (given.parent(), given.file_name()) else {
+        return Ok(given.to_path_buf());
+    };
+    let parent = std::fs::canonicalize(parent).map_err(|err| cannot("resolve", parent, &err))?;
+    Ok(parent.join(name))
+}
+
+/// Whether `given` lies in a data folder that was not there when the host started.
+fn appeared_later(policy: &VaultFencePolicy, given: &Path) -> bool {
+    (policy.data_dirs.iter()).any(|dir| dir.found.is_none() && given.starts_with(&dir.path))
+}
+
+/// Every folder and link that leads to a step's path and that this user could replace. In the covers there is
+/// nothing to replace, so what a step inside them passes there does not count: [ordered] drops it.
+fn pins(
+    policy: &VaultFencePolicy,
+    data: &DataFolders,
+    steps: &[FenceMount],
+) -> BTreeMap<PathBuf, bool> {
+    let given = (policy.data_dirs.iter().map(|dir| &*dir.path))
+        .filter(|dir| !data.is_absent(dir))
+        .chain(
+            (policy.read_only_paths.iter())
+                .chain(&policy.secret_paths)
+                .chain(&policy.control_paths)
+                .chain(&policy.hidden_sockets)
+                .filter(|path| !data.is_absent(path))
+                .map(PathBuf::as_path),
+        );
+    let resolved = steps.iter().filter_map(|step| match step {
+        FenceMount::Cover { path }
+        | FenceMount::Hide { path, .. }
+        | FenceMount::Protect { path } => Some(&**path),
+        _ => None,
+    });
+    let mut out = BTreeMap::new();
+    for path in given.chain(resolved) {
+        out.extend(passed(path));
+    }
+    out.retain(|entry, _| can_be_replaced(entry));
+    out
+}
+
+fn holds_home(folder: &Path, homes: &[PathBuf]) -> bool {
+    homes.iter().any(|home| {
+        let real_home = std::fs::canonicalize(home);
+        home.starts_with(folder) || real_home.is_ok_and(|home| home.starts_with(folder))
+    })
+}
+
+/// Whether `path` is the folder of all threads in `data_dir`, or the whole folder of one thread. The host
+/// takes the log and the card in it for its own.
+fn holds_thread_log(path: &Path, data_dir: &Path) -> bool {
+    path.strip_prefix(data_dir.join("threads"))
+        .is_ok_and(|rest| rest.components().count() < 2)
+}
+
+fn thread_log(given: &Path) -> FenceRefusal {
+    FenceRefusal::unsupported(format!(
+        "{given:?} holds a thread's log and cannot be writable"
+    ))
+}
+
+fn identity(path: &Path) -> Result<HiddenPath, FenceRefusal> {
+    let meta = path
+        .symlink_metadata()
+        .map_err(|err| cannot("inspect", path, &err))?;
+    Ok(HiddenPath {
         path: path.to_path_buf(),
         dev: meta.dev(),
         ino: meta.ino(),
-    }
+    })
 }
 
 fn cannot(what: &str, path: &Path, err: &io::Error) -> FenceRefusal {
     FenceRefusal::unsupported(format!("cannot {what} {path:?}: {err}"))
 }
 
-fn is_missing(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
-}
-
-/// Where `path` really is, or None when nothing is there. A dangling link is refused: whatever later appears
-/// at its target could not be hidden.
-fn resolved(path: &Path) -> Result<Option<PathBuf>, FenceRefusal> {
-    match std::fs::canonicalize(path) {
-        Ok(real) => Ok(Some(real)),
-        Err(err) if is_missing(&err) => {
-            if path.symlink_metadata().is_ok() {
-                return Err(FenceRefusal::unsupported(format!(
-                    "{path:?} is a link to something that does not exist"
-                )));
-            }
-            Ok(None)
-        }
-        Err(err) => Err(cannot("resolve", path, &err)),
-    }
+fn find(path: &Path) -> Result<Found, FenceRefusal> {
+    paths::find(path).map_err(|err| cannot("resolve", path, &err))
 }
 
 /// Hiding a home folder or a system folder would leave the agent without its tools.
@@ -135,11 +324,8 @@ fn check_data_folder(given: &Path, real: &Path, homes: &[PathBuf]) -> Result<(),
             "data folder {given:?} is not a folder"
         )));
     }
-    let holds_home = homes.iter().any(|home| {
-        let real_home = std::fs::canonicalize(home);
-        home.starts_with(real) || real_home.is_ok_and(|home| home.starts_with(real))
-    });
-    if holds_home || is_static_forbidden_write_root_bytes(real.as_os_str().as_bytes()) {
+    if holds_home(real, homes) || is_static_forbidden_write_root_bytes(real.as_os_str().as_bytes())
+    {
         return Err(FenceRefusal::unsupported(format!(
             "data folder {given:?} is a home or system folder"
         )));
@@ -152,13 +338,17 @@ fn inside(path: &Path, folder: &Path) -> bool {
     path != folder && path.starts_with(folder)
 }
 
-fn visible_place(given: &Path, covers: &BTreeSet<PathBuf>) -> Result<Option<Place>, FenceRefusal> {
+fn visible_place(
+    given: &Path,
+    covers: &BTreeSet<PathBuf>,
+    links: &BTreeMap<PathBuf, (PathBuf, bool)>,
+) -> Result<Option<Place>, FenceRefusal> {
     let (Some(parent), Some(name)) = (given.parent(), given.file_name()) else {
         return Err(FenceRefusal::unsupported(format!(
             "{given:?} cannot be shown"
         )));
     };
-    let Some(parent) = resolved(parent)? else {
+    let Found::At(parent) = find(parent)? else {
         return Ok(None);
     };
     let path = parent.join(name);
@@ -167,7 +357,9 @@ fn visible_place(given: &Path, covers: &BTreeSet<PathBuf>) -> Result<Option<Plac
         Err(err) if is_missing(&err) => return Ok(None),
         Err(err) => return Err(cannot("inspect", &path, &err)),
     };
-    if !covers.iter().any(|cover| inside(&path, cover)) {
+    // A listed folder can be a link to another disk. What lies in it is as good as in the data folder.
+    let is_listed = (links.values()).any(|(target, _)| inside(&path, target));
+    if !is_listed && !covers.iter().any(|cover| inside(&path, cover)) {
         return Err(FenceRefusal::unsupported(format!(
             "visible folder {given:?} is not inside a data folder"
         )));
@@ -193,7 +385,7 @@ fn visible_place(given: &Path, covers: &BTreeSet<PathBuf>) -> Result<Option<Plac
 fn refuse_overlaps(
     covers: &BTreeSet<PathBuf>,
     shown: &BTreeMap<PathBuf, bool>,
-    links: &BTreeMap<PathBuf, PathBuf>,
+    links: &BTreeMap<PathBuf, (PathBuf, bool)>,
     denied: &BTreeSet<PathBuf>,
 ) -> Result<(), FenceRefusal> {
     let refuse = |visible: &Path, hidden: &Path| {
@@ -214,7 +406,7 @@ fn refuse_overlaps(
             }
         }
     }
-    for target in links.values() {
+    for (target, _) in links.values() {
         // Inside a data folder only a folder that is listed itself may be the target.
         if let Some(cover) = covers.iter().find(|cover| {
             cover.starts_with(target) || (target.starts_with(cover) && !shown.contains_key(target))
@@ -231,60 +423,52 @@ fn refuse_overlaps(
     Ok(())
 }
 
-/// Parents first. What lies in a cover is hidden already, unless a shown folder is in between.
-fn ordered(
-    covers: &BTreeSet<PathBuf>,
-    shown: &BTreeMap<PathBuf, bool>,
-    links: &BTreeMap<PathBuf, PathBuf>,
-    existing: &BTreeMap<PathBuf, std::fs::Metadata>,
-) -> Vec<FenceMount> {
-    let mut steps: Vec<FenceMount> = Vec::new();
-    steps.extend(
-        covers
-            .iter()
-            .map(|path| FenceMount::Cover { path: path.clone() }),
-    );
-    steps.extend(shown.iter().map(|(path, read_only)| FenceMount::Show {
-        path: path.clone(),
-        read_only: *read_only,
-        create: false,
-    }));
-    steps.extend(links.iter().map(|(path, target)| FenceMount::Link {
-        path: path.clone(),
-        target: target.clone(),
-    }));
-    steps.extend(existing.iter().map(|(path, meta)| FenceMount::Hide {
-        path: path.clone(),
-        directory: meta.is_dir(),
-    }));
+/// Parents first, and only what still makes a difference: what lies in a cover is hidden already, unless a
+/// shown folder is in between.
+fn ordered(mut steps: Vec<FenceMount>) -> Vec<FenceMount> {
     steps.sort_by_cached_key(|step| {
         let path = step_path(step);
-        (path.components().count(), path.to_path_buf())
+        let last = matches!(step, FenceMount::Pin { .. });
+        (path.components().count(), path.to_path_buf(), last)
     });
 
     let mut mounts: Vec<FenceMount> = Vec::new();
     for mut step in steps {
-        let path = step_path(&step).to_path_buf();
-        // The deepest earlier step above this path decides what is there now.
-        let above = mounts
-            .iter()
-            .filter(|done| path.starts_with(step_path(done)))
-            .max_by_key(|done| step_path(done).components().count());
-        let keep = match (&mut step, above) {
-            (FenceMount::Cover { .. } | FenceMount::Hide { .. }, None) => true,
-            (FenceMount::Cover { .. }, Some(FenceMount::Show { .. })) => true,
-            (FenceMount::Show { create, .. }, Some(FenceMount::Cover { .. })) => {
-                *create = true;
-                true
+        let above = deepest_above(&mounts, step_path(&step));
+        // Whether the agent can still change what is here now.
+        let writable = matches!(
+            above,
+            None | Some(FenceMount::Show {
+                read_only: false,
+                ..
+            })
+        );
+        let hidden = matches!(
+            above,
+            Some(FenceMount::Cover { .. } | FenceMount::Hide { .. })
+        );
+        let keep = match &mut step {
+            FenceMount::Cover { .. } | FenceMount::Hide { .. } => !hidden,
+            FenceMount::Protect { .. } => writable,
+            // A path that has a mount of its own cannot be moved.
+            FenceMount::Pin { path, .. } => {
+                writable && above.is_none_or(|above| step_path(above) != path)
             }
-            (
-                FenceMount::Show { read_only, .. },
+            FenceMount::Show {
+                read_only, create, ..
+            } => match above {
+                Some(FenceMount::Cover { .. }) => {
+                    *create = true;
+                    true
+                }
                 Some(FenceMount::Show {
                     read_only: outer, ..
-                }),
-            ) => read_only != outer,
-            (FenceMount::Link { .. }, Some(FenceMount::Cover { .. })) => true,
-            _ => false,
+                }) => read_only != outer,
+                // In a listed folder that is a link to another disk.
+                Some(FenceMount::Protect { .. }) => !*read_only,
+                _ => false,
+            },
+            FenceMount::Link { .. } => matches!(above, Some(FenceMount::Cover { .. })),
         };
         if keep {
             mounts.push(step);
@@ -293,23 +477,33 @@ fn ordered(
     mounts
 }
 
+/// The step that decides what is at `path`. A pin changes nothing there.
+pub(super) fn deepest_above<'a>(mounts: &'a [FenceMount], path: &Path) -> Option<&'a FenceMount> {
+    mounts
+        .iter()
+        .filter(|done| !matches!(done, FenceMount::Pin { .. }) && path.starts_with(step_path(done)))
+        .max_by_key(|done| step_path(done).components().count())
+}
+
 pub(crate) fn step_path(step: &FenceMount) -> &Path {
     match step {
         FenceMount::Cover { path }
         | FenceMount::Show { path, .. }
         | FenceMount::Link { path, .. }
-        | FenceMount::Hide { path, .. } => path,
+        | FenceMount::Hide { path, .. }
+        | FenceMount::Protect { path }
+        | FenceMount::Pin { path, .. } => path,
     }
 }
 
 fn check_hard_links(
     policy: &VaultFencePolicy,
-    covers: &BTreeSet<PathBuf>,
+    data: &DataFolders,
     shown: &BTreeMap<PathBuf, bool>,
 ) -> Result<(), FenceRefusal> {
     let mut tries = 1;
     loop {
-        match find_hard_links(policy, covers, shown) {
+        match find_hard_links(policy, data, shown) {
             Err(refusal)
                 if refusal.reason == FenceUnavailable::HardLinkedSecret
                     && tries < HARD_LINK_TRIES =>
@@ -326,12 +520,16 @@ fn check_hard_links(
 /// store leaves two there when the host stops while it creates a file.
 fn find_hard_links(
     policy: &VaultFencePolicy,
-    covers: &BTreeSet<PathBuf>,
+    data: &DataFolders,
     shown: &BTreeMap<PathBuf, bool>,
 ) -> Result<(), FenceRefusal> {
     let mut queue: Vec<PathBuf> = Vec::new();
     for given in policy.secret_paths.iter().chain(&policy.control_paths) {
-        queue.extend(resolved(given)?);
+        if !data.is_absent(given)
+            && let Found::At(real) = find(given)?
+        {
+            queue.push(real);
+        }
     }
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     // Per file: how many names it has, and those found here.
@@ -355,7 +553,7 @@ fn find_hard_links(
             let Ok(target) = std::fs::canonicalize(&path) else {
                 continue;
             };
-            let is_hidden = covers.iter().any(|cover| target.starts_with(cover))
+            let is_hidden = data.covers.iter().any(|cover| target.starts_with(cover))
                 && !shown.keys().any(|visible| target.starts_with(visible));
             if !is_hidden {
                 return Err(FenceRefusal::unsupported(format!(

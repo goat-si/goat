@@ -13,7 +13,9 @@ use crate::error::SandboxError;
 use crate::linux::{
     LANDLOCK_ACCESS_NET_CONNECT_TCP, LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, SeccompArch, protect_ns,
 };
-use crate::vault_fence::{FenceMount, FencePlan, FenceRefusal, FenceUnavailable, VaultFencePolicy};
+use crate::vault_fence::{
+    FenceMount, FencePlan, FenceRefusal, FenceUnavailable, HiddenKind, VaultFencePolicy,
+};
 
 /// The first Landlock version with TCP port rules (Linux 6.7).
 const MIN_FENCE_LANDLOCK_ABI: i64 = 4;
@@ -29,7 +31,8 @@ pub fn enter_vault_fence(
     program: Option<&OsStr>,
 ) -> Result<(), FenceRefusal> {
     let plan = policy.plan()?;
-    let mut layers = KernelLayers::prepare(plan.denied_loopback_port)?;
+    plan.require_protected(std::env::current_exe())?;
+    let mut layers = KernelLayers::prepare(&plan.denied_loopback_ports)?;
     let cwd = std::env::current_dir()
         .map_err(|err| FenceRefusal::unsupported(format!("the working folder: {err}")))?;
 
@@ -54,7 +57,7 @@ pub fn enter_vault_fence(
     layers
         .restrict_processes_and_ports()
         .map_err(|err| step("Landlock", err))?;
-    protect_ns::drop_mount_privilege().map_err(|err| FenceRefusal::unsupported(err.to_string()))?;
+    protect_ns::drop_all_privileges().map_err(|err| FenceRefusal::unsupported(err.to_string()))?;
     no_new_privileges().map_err(|err| step("no_new_privs", err))?;
     layers
         .install_filter()
@@ -103,7 +106,31 @@ fn enter_namespaces() -> Result<(), FenceRefusal> {
     let entered = protect_ns::enter_user_and_mount_namespace()
         .and_then(|()| protect_ns::make_mounts_private());
     dumpable(false)?;
-    entered.map_err(|err| FenceRefusal::new(FenceUnavailable::UserNamespaceBlocked, err))
+    entered.map_err(|refused| {
+        FenceRefusal::new(namespace_refusal(&refused.source), refused.to_string())
+    })
+}
+
+fn namespace_refusal(err: &io::Error) -> FenceUnavailable {
+    let turned_off = ["max_user_namespaces", "max_mnt_namespaces"]
+        .iter()
+        .any(|limit| {
+            std::fs::read_to_string(format!("/proc/sys/user/{limit}"))
+                .is_ok_and(|text| text.trim() == "0")
+        });
+    namespace_refusal_for(err, turned_off)
+}
+
+/// Whether the machine refuses namespaces, or only this one now. A program can use up the user's namespaces or
+/// processes, and that must not let the next agent start without the fence.
+pub(super) fn namespace_refusal_for(err: &io::Error, turned_off: bool) -> FenceUnavailable {
+    match err.raw_os_error() {
+        Some(libc::EPERM | libc::EACCES | libc::EINVAL | libc::ENOSYS) => {
+            FenceUnavailable::UserNamespaceBlocked
+        }
+        Some(libc::ENOSPC) if turned_off => FenceUnavailable::UserNamespaceBlocked,
+        _ => FenceUnavailable::Unsupported,
+    }
 }
 
 fn mount(plan: &FencePlan) -> Result<(), SandboxError> {
@@ -127,9 +154,11 @@ fn mount(plan: &FencePlan) -> Result<(), SandboxError> {
     for step in &plan.mounts {
         match step {
             FenceMount::Cover { path } => {
-                cover_folder(path)?;
+                cover_folder(plan, path)?;
                 covers.push(path);
             }
+            FenceMount::Pin { path, link } => protect_ns::mount_over_itself(path, *link, false)?,
+            FenceMount::Protect { path } => protect_ns::mount_over_itself(path, false, true)?,
             FenceMount::Show { path, create, .. } => {
                 if *create {
                     std::fs::create_dir_all(path).map_err(|err| failed("make", path, &err))?;
@@ -148,19 +177,18 @@ fn mount(plan: &FencePlan) -> Result<(), SandboxError> {
             }
             FenceMount::Hide {
                 path,
-                directory: true,
+                kind: HiddenKind::Folder,
             } => {
-                cover_folder(path)?;
+                cover_folder(plan, path)?;
                 covers.push(path);
             }
-            FenceMount::Hide {
-                path,
-                directory: false,
-            } => {
-                // Reads as empty, and connecting to it is refused.
+            FenceMount::Hide { path, kind } => {
+                // Reads as empty, and connecting to it is refused. Over a link this takes the place of the
+                // link, so nothing follows it any more.
                 let empty = Path::new("/dev/null");
                 let copy = protect_ns::copy_mount(&protect_ns::open_entry(empty, false)?, empty)?;
-                protect_ns::attach_mount(&copy, &protect_ns::open_entry(path, false)?, path)?;
+                let target = open_planned(plan, path, *kind == HiddenKind::Link)?;
+                protect_ns::attach_mount(&copy, &target, path)?;
             }
         }
     }
@@ -178,9 +206,27 @@ fn failed(what: &str, path: &Path, err: &io::Error) -> SandboxError {
     }
 }
 
-fn cover_folder(path: &Path) -> Result<(), SandboxError> {
+fn cover_folder(plan: &FencePlan, path: &Path) -> Result<(), SandboxError> {
     let cover = new_tmpfs().map_err(|err| failed("cover", path, &err))?;
-    protect_ns::attach_mount(&cover, &protect_ns::open_entry(path, false)?, path)
+    protect_ns::attach_mount(&cover, &open_planned(plan, path, false)?, path)
+}
+
+/// Open what is about to be hidden, and make sure it is still what the plan found there. Otherwise the
+/// original would stay visible under the name it was moved to.
+fn open_planned(plan: &FencePlan, path: &Path, is_link: bool) -> Result<OwnedFd, SandboxError> {
+    let entry = protect_ns::open_entry(path, is_link)?;
+    // SAFETY: an all-zero `stat` is valid and the kernel fills it in.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `entry` is open and `stat` is writable.
+    check(unsafe { libc::fstat(entry.as_raw_fd(), &mut stat) })
+        .map_err(|err| failed("inspect", path, &err))?;
+    let planned = (plan.hidden.iter()).any(|hidden| {
+        hidden.path == path && (hidden.dev, hidden.ino) == (stat.st_dev, stat.st_ino)
+    });
+    if !planned {
+        return Err(failed("hide", path, &io::Error::other("it was replaced")));
+    }
+    Ok(entry)
 }
 
 /// A small, empty, detached tmpfs.
@@ -234,7 +280,7 @@ fn new_tmpfs() -> io::Result<OwnedFd> {
 /// do what the plan says, or that something changed since.
 fn verify(plan: &FencePlan) -> Result<(), FenceRefusal> {
     for hidden in &plan.hidden {
-        match std::fs::metadata(&hidden.path) {
+        match hidden.path.symlink_metadata() {
             Ok(meta) if (meta.dev(), meta.ino()) == (hidden.dev, hidden.ino) => {
                 return Err(FenceRefusal::unsupported(format!(
                     "{:?} is still visible behind the fence",
@@ -284,7 +330,7 @@ pub(super) struct KernelLayers {
 }
 
 impl KernelLayers {
-    pub(super) fn prepare(denied_port: Option<u16>) -> Result<Self, FenceRefusal> {
+    pub(super) fn prepare(denied_ports: &[u16]) -> Result<Self, FenceRefusal> {
         #[cfg(target_arch = "x86_64")]
         let arch = Some(SeccompArch::X86_64);
         #[cfg(target_arch = "aarch64")]
@@ -305,7 +351,7 @@ impl KernelLayers {
             })
             .collect();
         Ok(Self {
-            ruleset: landlock_ruleset(landlock_abi(), denied_port)?,
+            ruleset: landlock_ruleset(landlock_abi(), denied_ports)?,
             filter,
         })
     }
@@ -351,11 +397,8 @@ pub(super) fn landlock_abi() -> i64 {
     abi.max(0)
 }
 
-/// Rules for connecting to every TCP port but `denied_port`.
-pub(super) fn landlock_ruleset(
-    abi: i64,
-    denied_port: Option<u16>,
-) -> Result<OwnedFd, FenceRefusal> {
+/// Rules for connecting to every TCP port but `denied_ports`.
+pub(super) fn landlock_ruleset(abi: i64, denied_ports: &[u16]) -> Result<OwnedFd, FenceRefusal> {
     const RULE_NET_PORT: u32 = 2;
     if abi < MIN_FENCE_LANDLOCK_ABI {
         return Err(FenceRefusal::new(
@@ -395,7 +438,7 @@ pub(super) fn landlock_ruleset(
     }
     // SAFETY: a new descriptor this function owns.
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-    for port in (0..=u16::MAX).filter(|port| Some(*port) != denied_port) {
+    for port in (0..=u16::MAX).filter(|port| !denied_ports.contains(port)) {
         let rule = NetPortAttr {
             allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP,
             port: u64::from(port),

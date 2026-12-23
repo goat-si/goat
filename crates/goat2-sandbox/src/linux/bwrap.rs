@@ -831,12 +831,14 @@ mod tests;
 ///
 /// Bubblewrap has no Landlock, so on its own this neither blocks the host's port nor keeps the program from
 /// looking into other processes. It is not a replacement for the launcher.
+///
+/// Bubblewrap follows links, so it cannot mount over one. A plan that needs that is refused.
 pub fn build_vault_fence_bwrap_args(
     plan: &crate::vault_fence::FencePlan,
     seccomp_fd: i32,
     working_dir: &Path,
-) -> Vec<OsString> {
-    use crate::vault_fence::FenceMount;
+) -> Result<Vec<OsString>, SandboxError> {
+    use crate::vault_fence::{FenceMount, HiddenKind};
 
     let mut args: Vec<OsString> = Vec::new();
     let mut push = |parts: &[&OsStr]| args.extend(parts.iter().map(|part| part.to_os_string()));
@@ -848,7 +850,7 @@ pub fn build_vault_fence_bwrap_args(
             FenceMount::Cover { path }
             | FenceMount::Hide {
                 path,
-                directory: true,
+                kind: HiddenKind::Folder,
             } => {
                 push(&[OsStr::new("--tmpfs"), path.as_os_str()]);
                 covers.push(path);
@@ -866,9 +868,25 @@ pub fn build_vault_fence_bwrap_args(
                     path.as_os_str(),
                 ]);
             }
+            FenceMount::Pin { path, link: false } => {
+                push(&[OsStr::new("--bind"), path.as_os_str(), path.as_os_str()]);
+            }
+            FenceMount::Protect { path } => {
+                push(&[OsStr::new("--ro-bind"), path.as_os_str(), path.as_os_str()]);
+            }
+            FenceMount::Pin { path, link: true }
+            | FenceMount::Hide {
+                path,
+                kind: HiddenKind::Link,
+            } => {
+                return Err(SandboxError::EnforcementFailed {
+                    stage: "linux_vault_fence",
+                    detail: format!("Bubblewrap cannot mount over the link {}", diag_path(path)),
+                });
+            }
             FenceMount::Hide {
                 path,
-                directory: false,
+                kind: HiddenKind::File,
             } => {
                 push(&[
                     OsStr::new("--ro-bind"),
@@ -884,5 +902,5 @@ pub fn build_vault_fence_bwrap_args(
     push(&[OsStr::new("--chdir"), working_dir.as_os_str()]);
     let seccomp_fd = seccomp_fd.to_string();
     push(&[OsStr::new("--seccomp"), OsStr::new(&seccomp_fd)]);
-    args
+    Ok(args)
 }

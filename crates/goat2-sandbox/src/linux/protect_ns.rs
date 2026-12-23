@@ -82,32 +82,45 @@ fn enter_private_mount_namespace() -> Result<(), SandboxError> {
     make_mounts_private().map_err(no_namespace)
 }
 
-fn no_namespace(what: String) -> SandboxError {
-    failed(format!("{what}: {NO_NAMESPACE}"))
+fn no_namespace(refused: NamespaceRefused) -> SandboxError {
+    failed(format!("{refused}: {NO_NAMESPACE}"))
 }
 
-/// A new user namespace that maps this user to itself, and a mount namespace that belongs to it. The error
-/// names the step the kernel refused.
-pub(crate) fn enter_user_and_mount_namespace() -> Result<(), String> {
+/// The step on the way to private mounts that the kernel refused.
+#[derive(Debug, thiserror::Error)]
+#[error("{step} ({source})")]
+pub(crate) struct NamespaceRefused {
+    step: &'static str,
+    pub(crate) source: io::Error,
+}
+
+impl NamespaceRefused {
+    fn new(step: &'static str, source: io::Error) -> Self {
+        Self { step, source }
+    }
+}
+
+/// A new user namespace that maps this user to itself, and a mount namespace that belongs to it.
+pub(crate) fn enter_user_and_mount_namespace() -> Result<(), NamespaceRefused> {
     // SAFETY: infallible queries.
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: a plain syscall without pointers; the launcher has one thread.
     if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
         let err = io::Error::last_os_error();
-        return Err(format!("no user namespace ({err})"));
+        return Err(NamespaceRefused::new("no user namespace", err));
     }
     for (file, text) in [
         ("/proc/self/setgroups", "deny".to_owned()),
         ("/proc/self/uid_map", format!("{uid} {uid} 1")),
         ("/proc/self/gid_map", format!("{gid} {gid} 1")),
     ] {
-        std::fs::write(file, text).map_err(|err| format!("{file} ({err})"))?;
+        std::fs::write(file, text).map_err(|err| NamespaceRefused::new(file, err))?;
     }
     Ok(())
 }
 
 /// Mounts made here from now on stay in this namespace.
-pub(crate) fn make_mounts_private() -> Result<(), String> {
+pub(crate) fn make_mounts_private() -> Result<(), NamespaceRefused> {
     // SAFETY: constant NUL-terminated strings; the other pointers may be null for this call.
     let rc = unsafe {
         libc::mount(
@@ -120,7 +133,7 @@ pub(crate) fn make_mounts_private() -> Result<(), String> {
     };
     if rc != 0 {
         let err = io::Error::last_os_error();
-        return Err(format!("private mounts ({err})"));
+        return Err(NamespaceRefused::new("private mounts", err));
     }
     Ok(())
 }
@@ -168,7 +181,11 @@ fn c_name(name: &OsStr) -> Result<CString, SandboxError> {
 }
 
 /// Mount `path` over itself, read-only or only to hold its place.
-fn mount_over_itself(path: &Path, is_link: bool, read_only: bool) -> Result<(), SandboxError> {
+pub(crate) fn mount_over_itself(
+    path: &Path,
+    is_link: bool,
+    read_only: bool,
+) -> Result<(), SandboxError> {
     let target = open_entry(path, is_link)?;
     let tree = copy_mount(&target, path)?;
     if read_only {
@@ -379,6 +396,20 @@ fn create_common_dir_file(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
 
 /// Give up CAP_SYS_ADMIN for good, including across exec as uid 0.
 pub(crate) fn drop_mount_privilege() -> Result<(), SandboxError> {
+    drop_capabilities(&[CAP_SYS_ADMIN])
+}
+
+/// Give up every capability for good, including across exec as uid 0.
+pub(crate) fn drop_all_privileges() -> Result<(), SandboxError> {
+    // The kernel answers EINVAL for the first number it does not know. Two sets of 32 fit in its interface.
+    // SAFETY: prctl with integer arguments only.
+    let known: Vec<libc::c_ulong> = (0..64)
+        .take_while(|cap| unsafe { libc::prctl(libc::PR_CAPBSET_READ, *cap, 0, 0, 0) } >= 0)
+        .collect();
+    drop_capabilities(&known)
+}
+
+fn drop_capabilities(dropped: &[libc::c_ulong]) -> Result<(), SandboxError> {
     let zero: libc::c_ulong = 0;
     // SAFETY: prctl with integer arguments only.
     let rc = unsafe {
@@ -396,9 +427,11 @@ pub(crate) fn drop_mount_privilege() -> Result<(), SandboxError> {
             Path::new("self"),
         ));
     }
-    // SAFETY: as above.
-    if unsafe { libc::prctl(libc::PR_CAPBSET_DROP, CAP_SYS_ADMIN, zero, zero, zero) } != 0 {
-        return Err(os_failed("cannot drop CAP_SYS_ADMIN of", Path::new("self")));
+    for cap in dropped {
+        // SAFETY: as above.
+        if unsafe { libc::prctl(libc::PR_CAPBSET_DROP, *cap, zero, zero, zero) } != 0 {
+            return Err(os_failed("cannot drop capabilities of", Path::new("self")));
+        }
     }
 
     #[repr(C)]
@@ -423,9 +456,12 @@ pub(crate) fn drop_mount_privilege() -> Result<(), SandboxError> {
     if unsafe { libc::syscall(libc::SYS_capget, &mut header, data.as_mut_ptr()) } != 0 {
         return Err(os_failed("cannot read capabilities of", Path::new("self")));
     }
-    let bit = !(1u32 << CAP_SYS_ADMIN);
-    data[0].effective &= bit;
-    data[0].permitted &= bit;
+    for cap in dropped {
+        let kept = !(1u32 << (cap % 32));
+        let set = &mut data[usize::from(*cap >= 32)];
+        set.effective &= kept;
+        set.permitted &= kept;
+    }
     for set in &mut data {
         set.inheritable = 0;
     }
