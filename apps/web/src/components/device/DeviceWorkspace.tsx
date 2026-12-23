@@ -73,6 +73,7 @@ export function DeviceWorkspace(props: {
   hostDiagnostics: string | undefined;
   visible: boolean;
   onClose: () => void;
+  onRemoveFromThread?: (() => void) | undefined;
   onPowerOff: () => void;
   onOpenSettings?: () => void;
 }) {
@@ -344,6 +345,7 @@ export function DeviceWorkspace(props: {
                   if (runsHostCommands) setToolsOpen(!toolsOpen);
                 }}
                 onClose={props.onClose}
+                onRemoveFromThread={props.onRemoveFromThread}
                 onPowerOff={props.onPowerOff}
                 onOpenSettings={props.onOpenSettings}
               />

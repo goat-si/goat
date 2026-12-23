@@ -1,7 +1,7 @@
 // Portrait mobile/physical device mini-popup helpers for PreviewSessionStack.
 // Keeps 0 useEffect hooks by using a React 19 ref cleanup callback for the non-passive wheel shield.
 import { useState } from "react";
-import type { DeviceServiceState } from "@goat2/contracts";
+import { LOCAL_DEVICE_HOST_ID, type DeviceServiceState } from "@goat2/contracts";
 import { PhoneUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -165,6 +165,17 @@ export function DeviceSessionInfoButton({
   );
 }
 
+/** The session's host listed every device of its platform, so a device it does not name is gone. */
+function deviceListIsComplete(state: DeviceServiceState, session: DeviceServiceState["sessions"][number]): boolean {
+  const host = state.hostStatuses[session.hostId];
+  const status = host?.status ?? (session.hostId === LOCAL_DEVICE_HOST_ID ? state.hostStatus : undefined);
+  return (
+    status === "ready" &&
+    host?.incompletePlatforms?.includes(session.platform) !== true &&
+    !(session.platform === "android" && host?.androidDiscoveryIncomplete === true)
+  );
+}
+
 /** Map active host DeviceSessions onto unified portrait `PreviewCard` entries (`kind === "device"`). */
 export function deviceSessionsToPreviewCards(input: {
   readonly state: DeviceServiceState;
@@ -180,12 +191,15 @@ export function deviceSessionsToPreviewCards(input: {
   for (const session of input.state.sessions) {
     const device = byKey.get(`${session.hostId}:${session.deviceId}`);
     const meta = device ? readDevicePhysicalMeta(device) : null;
+    // A session can outlive its device (unplugged, or a simulator quit elsewhere): that card never reads as working.
     const status: PreviewCard["status"] =
-      meta?.paused === true
-        ? "paused"
-        : meta?.waitAuth
-          ? "waiting"
-          : "working";
+      device === undefined
+        ? "stopped"
+        : meta?.paused === true
+          ? "paused"
+          : meta?.waitAuth
+            ? "waiting"
+            : "working";
     cards.push({
       id: JSON.stringify([session.threadId, "device", session.hostId, session.deviceId]),
       threadId: session.threadId,
@@ -197,6 +211,7 @@ export function deviceSessionsToPreviewCards(input: {
       deviceHostId: session.hostId,
       devicePlatform: session.platform,
       ...(device?.physical ? { devicePhysical: true } : {}),
+      ...(device === undefined && deviceListIsComplete(input.state, session) ? { ended: true as const } : {}),
       ...(meta?.waitAuth?.reason ? { handoffReason: meta.waitAuth.reason } : {}),
     });
   }

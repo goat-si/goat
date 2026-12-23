@@ -65,7 +65,7 @@ export function DevicePanel(props: {
     setStopError, isStopping, isErasing, hostDisabled, sessions, activeSession, activeDevice,
     waitAuthDevice, waitAuthMeta, waitAuthKey, waitAuthReason, grouped, stoppable, selectDevice,
     stopDevices, toggleAgentAccess, revokeAllProjectGrants, eraseDevice, closeSurface, closeActive,
-    bootingDevices, hostReady, hostBusy, loading, loadError, diagnostics,
+    removeFromThread, bootingDevices, hostReady, hostBusy, loading, loadError, diagnostics,
   } = useDevicePanelController(props);
 
   if (loaded && (hostDisabled || (!state.onboardingCompleted && !state.devices.some((device) => device.physical) && sessions.length === 0))) {
@@ -172,6 +172,7 @@ export function DevicePanel(props: {
               visible={props.visible}
               onOpenSettings={() => void navigate({ to: "/settings/devices" })}
               onClose={() => closeActive(false)}
+              onRemoveFromThread={removeFromThread}
               onPowerOff={() => closeActive(true)}
             />
           ) : loading ? (

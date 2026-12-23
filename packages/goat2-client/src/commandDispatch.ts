@@ -166,11 +166,17 @@ function remoteThreadOpBlock(body: { readonly type: string }, ctx: CommandPlanCo
   return { code: "failed_precondition", reason: "remote_unsupported", message: remoteThreadOpRefusal(op, machine.name || machine.nodeId), retryable: false };
 }
 
-/** A frame the host forwards (REMOTE_THREAD_OPS owner) leaves with the thread's own id and machine; an explicit machine is kept. */
+/** A frame the host forwards (REMOTE_THREAD_OPS owner) leaves with the thread's own id and machine. An explicit machine is
+ * kept, and a thread key beside it still becomes the thread's id: the owner does not know the key. A key that names
+ * another machine stays as it is, so the owner refuses it instead of acting on its own thread with the same id. */
 function scopeRemoteThreadBody<T extends { readonly type: string }>(body: T, ctx: CommandPlanContext): T {
   const threadId = (body as { threadId?: unknown }).threadId;
-  if (typeof threadId !== "string" || (body as { machine?: unknown }).machine) return body;
-  if (remoteThreadOp(body.type, ctx.remoteCaps)?.remote !== "owner") return body;
+  if (typeof threadId !== "string" || remoteThreadOp(body.type, ctx.remoteCaps)?.remote !== "owner") return body;
+  const explicit = (body as { machine?: MachineRef | null }).machine;
+  if (explicit) {
+    const key = threadKeyParts(threadId);
+    return key?.nodeId === explicit.nodeId ? { ...body, threadId: key.threadId } : body;
+  }
   const target = resolveThreadTarget(ctx.cards, threadId);
   return target.machine ? { ...body, threadId: target.threadId, machine: target.machine } : body;
 }
