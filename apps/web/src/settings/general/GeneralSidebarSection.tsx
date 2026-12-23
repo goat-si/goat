@@ -1,9 +1,11 @@
 // Settings › General: live client-local Sidebar & navigation preferences plus destination rail reset.
 import {
-  DEFAULT_GENERAL_CLIENT_SETTINGS,
   DEFAULT_SIDEBAR_ROW_LAYOUT,
   setSidebarRowLayout,
   useSidebarRowLayout,
+} from "../../surfaces.ts";
+import {
+  DEFAULT_GENERAL_CLIENT_SETTINGS,
   updateGeneralClientSettings,
   useGeneralClientSettings,
   V1SettingResetButton,
@@ -12,7 +14,7 @@ import {
   V1SettingsSection,
   V1SettingsSelect,
   type GeneralClientSettings,
-} from "../../surfaces.ts";
+} from "../../surfaces.settings.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export interface GeneralSidebarSectionProps {
