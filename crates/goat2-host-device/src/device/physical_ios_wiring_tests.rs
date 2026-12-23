@@ -2228,6 +2228,7 @@ async fn an_unplugged_iphone_ends_its_session_and_credentials_after_two_complete
     assert_eq!(open(&f), 1);
     assert!(config.exists());
     f.backend.state.lock().unwrap().list_devices_error = None;
+    f.service.age_absences_for_test();
     f.service.list(false, None).await.unwrap();
     assert_eq!(open(&f), 0);
     assert!(!config.exists(), "the issued credential file is deleted");

@@ -76,12 +76,7 @@ impl DeviceService {
             *last = None;
             return false;
         }
-        let probe = self
-            .presence_probe
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let now = probe().await;
+        let now = self.presence_now().await;
         let changed = last.as_ref().is_some_and(|prev| prev != &now)
             || self.needs_absence_listing(&sessions, &now).await;
         *last = Some(now);

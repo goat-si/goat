@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use super::test_support::{FakeDeviceHost, FakeHubDevice, enable_device_support};
 use super::{DeviceOpenInput, DevicePlatform, DevicePresence, DeviceService, PhoneEngineBridge};
 
-const SIM: &str = "11111111-2222-3333-4444-555555555555";
+const SIM: &str = "1111111A-2222-3333-4444-55555555555B";
+const SIM_LOWER: &str = "1111111a-2222-3333-4444-55555555555b";
 const OTHER_SIM: &str = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
 const EMULATOR: &str = "emulator-5554";
 const PHONE: &str = "R5CT1ABC";
@@ -139,7 +140,42 @@ async fn an_emulator_killed_outside_goat_leaves_the_thread() {
     f.open("t", EMULATOR, DevicePlatform::Android).await;
     f.open("t", PHONE, DevicePlatform::Android).await;
     assert!(f.fake.hub().simulate_external_emulator_exit(EMULATOR));
+    assert_eq!(
+        f.sessions_after_list().await.len(),
+        2,
+        "a restarting adb server hides a running emulator for a moment"
+    );
+    f.svc.age_absences_for_test();
     assert_eq!(f.sessions_after_list().await, [format!("t {PHONE}")]);
+}
+
+/// `adb reboot`, `adb root` or another SDK's adb: the hub lists the emulator as stopped while it still runs.
+#[tokio::test]
+async fn an_emulator_that_adb_still_names_keeps_its_session() {
+    let f = fixture(vec![emulator()]).await;
+    let now = Arc::new(Mutex::new(DevicePresence::default()));
+    presence(&f.svc, &now);
+    f.open("t", EMULATOR, DevicePlatform::Android).await;
+    assert!(f.fake.hub().simulate_external_emulator_exit(EMULATOR));
+    let set = |entries: &[&str]| {
+        now.lock().unwrap().adb = entries.iter().map(|e| (*e).to_owned()).collect();
+    };
+    set(&["emulator-5554:Offline"]);
+    for _ in 0..3 {
+        assert_eq!(f.sessions_after_list().await.len(), 1);
+        f.svc.age_absences_for_test();
+    }
+    // Hidden once, then named again: the count starts over.
+    set(&["emulator-55540:Device"]);
+    assert_eq!(f.sessions_after_list().await.len(), 1);
+    f.svc.age_absences_for_test();
+    set(&["emulator-5554:Offline"]);
+    assert_eq!(f.sessions_after_list().await.len(), 1);
+    set(&[]);
+    assert_eq!(f.sessions_after_list().await.len(), 1);
+    f.svc.age_absences_for_test();
+    assert!(f.sessions_after_list().await.is_empty());
+    assert!(f.bridge.released.lock().unwrap().len() == 1);
 }
 
 #[tokio::test]
@@ -152,6 +188,8 @@ async fn an_incomplete_listing_keeps_sessions() {
     assert_eq!(f.sessions_after_list().await.len(), 2);
     // Only the platform that could not be listed is skipped.
     assert!(f.fake.hub().simulate_external_emulator_exit(EMULATOR));
+    assert_eq!(f.sessions_after_list().await.len(), 2);
+    f.svc.age_absences_for_test();
     assert_eq!(f.sessions_after_list().await, [format!("t {SIM}")]);
     f.fake.hub().fail_simulator_list(false);
     assert!(f.sessions_after_list().await.is_empty());
@@ -173,6 +211,11 @@ async fn an_unplugged_phone_ends_only_after_two_complete_listings() {
         open,
         "the listings without it are counted in a row"
     );
+    // Several clients refresh within the same moment: that is still one absence.
+    for _ in 0..3 {
+        assert_eq!(f.sessions_after_list().await, open);
+    }
+    f.svc.age_absences_for_test();
     assert!(f.sessions_after_list().await.is_empty());
     assert_eq!(
         *f.bridge.released.lock().unwrap(),
@@ -202,6 +245,7 @@ async fn presence_runs_for_an_open_session_without_listeners() {
     assert!(f.svc.presence_tick(&mut last).await, "unplugged");
     assert_eq!(f.svc.sessions_for_thread("t").await.len(), 1);
     // Nothing changes any more, but the first absence is still waiting for its second listing.
+    f.svc.age_absences_for_test();
     assert!(f.svc.presence_tick(&mut last).await);
     assert!(f.svc.sessions_for_thread("t").await.is_empty());
     assert!(
@@ -247,7 +291,8 @@ async fn closing_one_device_of_one_thread_leaves_every_other_session_and_the_dev
         .close(super::DeviceCloseInput {
             host_id: Some("local".into()),
             thread_id: "t1".into(),
-            device_id: Some(SIM.into()),
+            // A client may spell a simulator's UUID in lower case; it is the same device.
+            device_id: Some(SIM_LOWER.into()),
             shutdown: Some(false),
         })
         .await

@@ -20,8 +20,9 @@ pub const TAB_LIST_CAPABILITY: &str = "tab_list";
 pub const TABS_LISTED_CAPABILITY: &str = "tabs_listed";
 
 /// How long after this host's start a desktop from before the start may still come back with tabs the host does not
-/// know. Until then a host without a desktop does not call its list complete.
-const DESKTOP_RETURN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+/// know. Until then a host without a desktop does not call its list complete. Well above the desktop's longest wait
+/// between two connection attempts (30 s, ScreenRelay.ts).
+const DESKTOP_RETURN_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What an attaching desktop can do, from the capabilities its attach listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

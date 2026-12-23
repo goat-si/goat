@@ -1,14 +1,27 @@
 //! Ends the sessions of devices that are gone.
 //!
-//! A simulator or emulator that a complete listing no longer shows running was closed or deleted outside GOAT: its
-//! sessions end at once. A phone is only unplugged, often for a moment, so its sessions end after
-//! [LISTINGS_WITHOUT_PHONE] complete listings in a row without it. A platform that could not be listed says nothing
+//! A simulator that a complete listing no longer shows running was closed or deleted outside GOAT: its sessions end at
+//! once. A phone is only unplugged, often for a moment, and a restarting adb server hides a running emulator, so
+//! their sessions end after [LISTINGS_WITHOUT_DEVICE] complete listings in a row without them, [ABSENCE_SPACING]
+//! apart. An emulator that adb still names in any state is running, whatever the listing says: while it reboots, the
+//! hub lists it as stopped. A platform that could not be listed says nothing
 //! about its devices. Every session ends through [DeviceService::close_if], which releases the thread's control and its
 //! issued credentials, and never powers a device off.
 use super::*;
 
-/// Complete listings in a row without a phone before its sessions end: a loose cable does not end work.
-const LISTINGS_WITHOUT_PHONE: u8 = 2;
+/// Complete listings in a row without a phone or emulator before its sessions end: a loose cable does not end work.
+const LISTINGS_WITHOUT_DEVICE: u8 = 2;
+
+/// How far apart two of those listings are. Several clients can refresh within one moment, which is still the same
+/// absence. Shorter than the presence interval, so the next check is always far enough away.
+const ABSENCE_SPACING: Duration = Duration::from_secs(PRESENCE_WATCH_INTERVAL.as_secs() / 2);
+
+/// A device with an open session that the last complete listings did not show.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Absence {
+    listings: u8,
+    counted_at: std::time::Instant,
+}
 
 /// Which devices one [DeviceService::list] pass listed completely.
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,7 +74,22 @@ fn device_key(session: &DeviceSession) -> (String, String) {
     )
 }
 
+/// Whether adb names the emulator, running or not reachable right now (`offline` while it reboots).
+fn adb_names(adb: &std::collections::BTreeSet<String>, serial: &str) -> bool {
+    let entry = format!("{serial}:");
+    adb.iter().any(|known| known.starts_with(&entry))
+}
+
 impl DeviceService {
+    /// The next listing counts as far enough from the last one.
+    #[cfg(test)]
+    pub(super) fn age_absences_for_test(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        for absence in guard.missing_devices.values_mut() {
+            absence.counted_at -= ABSENCE_SPACING;
+        }
+    }
+
     pub(super) fn local_sessions(&self) -> Vec<DeviceSession> {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let sessions = guard.state.sessions.iter();
@@ -78,7 +106,12 @@ impl DeviceService {
         before: &[DeviceSession],
         listed: ListedCompletely,
     ) {
-        for session in self.sessions_to_end(before, listed) {
+        let adb = if self.misses_an_emulator(before) {
+            self.presence_now().await.adb
+        } else {
+            Default::default()
+        };
+        for session in self.sessions_to_end(before, listed, &adb) {
             let input = DeviceCloseInput {
                 host_id: Some(session.host_id.clone()),
                 thread_id: session.thread_id.clone(),
@@ -96,13 +129,30 @@ impl DeviceService {
         }
     }
 
+    pub(super) async fn presence_now(&self) -> DevicePresence {
+        let probe = self
+            .presence_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        probe().await
+    }
+
+    fn misses_an_emulator(&self, sessions: &[DeviceSession]) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        sessions.iter().any(|s| {
+            s.platform == DevicePlatform::Android && !is_phone(&guard, s) && !is_there(&guard, s)
+        })
+    }
+
     fn sessions_to_end(
         &self,
         before: &[DeviceSession],
         listed: ListedCompletely,
+        adb: &std::collections::BTreeSet<String>,
     ) -> Vec<DeviceSession> {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let mut missing = std::mem::take(&mut guard.missing_phones);
+        let mut missing = std::mem::take(&mut guard.missing_devices);
         let open: std::collections::HashSet<_> =
             guard.state.sessions.iter().map(device_key).collect();
         missing.retain(|key, _| open.contains(key));
@@ -122,25 +172,35 @@ impl DeviceService {
                 continue;
             }
             let key = device_key(session);
-            if is_there(&guard, session) {
+            let running_emulator = session.platform == DevicePlatform::Android
+                && !phone
+                && adb_names(adb, &session.device_id);
+            if is_there(&guard, session) || running_emulator {
                 missing.remove(&key);
-            } else if !phone {
+            } else if session.platform == DevicePlatform::Ios && !phone {
                 ended.push(session.clone());
             } else {
-                let listings = missing.entry(key.clone()).or_insert(0);
-                if counted.insert(key) {
-                    *listings = listings.saturating_add(1);
+                let now = std::time::Instant::now();
+                let absence = missing.entry(key.clone()).or_insert(Absence {
+                    listings: 0,
+                    counted_at: now,
+                });
+                let apart = absence.listings == 0
+                    || now.duration_since(absence.counted_at) >= ABSENCE_SPACING;
+                if counted.insert(key) && apart {
+                    absence.listings = absence.listings.saturating_add(1);
+                    absence.counted_at = now;
                 }
-                if *listings >= LISTINGS_WITHOUT_PHONE {
+                if absence.listings >= LISTINGS_WITHOUT_DEVICE {
                     ended.push(session.clone());
                 }
             }
         }
-        guard.missing_phones = missing;
+        guard.missing_devices = missing;
         ended
     }
 
-    /// Whether a session's device needs another listing even though no phone was attached or detached: a phone that was
+    /// Whether a session's device needs another listing even though no phone was attached or detached: one that was
     /// missing once, or an emulator or simulator that no longer runs.
     pub(super) async fn needs_absence_listing(
         &self,
@@ -149,7 +209,7 @@ impl DeviceService {
     ) -> bool {
         let simulators: Vec<&str> = {
             let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if !guard.missing_phones.is_empty() {
+            if !guard.missing_devices.is_empty() {
                 return true;
             }
             let mut simulators = Vec::new();
@@ -161,8 +221,7 @@ impl DeviceService {
                     DevicePlatform::Ios => simulators.push(session.device_id.as_str()),
                     // An adb server that did not answer lists nothing; the listing then decides.
                     DevicePlatform::Android => {
-                        let serial = format!("{}:", session.device_id);
-                        if !now.adb.iter().any(|entry| entry.starts_with(&serial)) {
+                        if !adb_names(&now.adb, &session.device_id) {
                             return true;
                         }
                     }

@@ -201,7 +201,12 @@ async fn the_list_is_complete_only_once_every_open_tab_is_known() {
         !complete(&relay),
         "a desktop from before this host's start may still come back"
     );
-    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::advance(Duration::from_secs(35)).await;
+    assert!(
+        !complete(&relay),
+        "it waits up to 30 s between two attempts"
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
     assert!(complete(&relay), "a host without a desktop");
     let mut told = relay.list_changes();
     told.mark_unchanged();

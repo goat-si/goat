@@ -227,9 +227,9 @@ struct DeviceServiceInner {
     /// Android serials whose grant discovery dropped (unplugged, or moved from USB to Wi-Fi): the phone
     /// engine's control of them is ended by the next [DeviceService::settle_android_grants].
     pending_android_revokes: Vec<String>,
-    /// Phones with an open session that the last complete listings did not show, and how many in a row
+    /// Phones and emulators with an open session that the last complete listings did not show
     /// (service_absence.rs), keyed by `(host_id, upper-case device id)`.
-    missing_phones: HashMap<(String, String), u8>,
+    missing_devices: HashMap<(String, String), service_absence::Absence>,
     shutting_down: bool,
 }
 

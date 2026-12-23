@@ -160,12 +160,19 @@ pub(super) async fn thread(
                     if changed.is_err() {
                         list_rx = None;
                     } else if let (Some(relay), Some(old)) = (&owner_relay, owner_rx.as_mut()) {
-                        // Read before the queue is emptied, so no close falls between the two. The queued records go
-                        // first: the closed ones are not in the list.
+                        // Read before the queue is emptied, so no close falls between the two. Of the queued records
+                        // only the closed ones go first: the list leaves them out, and it has every other one, or
+                        // the new receiver does.
                         let list = relay.watch_list(&id);
-                        while let Ok(owner) = old.try_recv() {
-                            if owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) {
-                                send_owner(&tx, &sub, &id, owner);
+                        loop {
+                            match old.try_recv() {
+                                Ok(owner) => {
+                                    if owner.closed && owner_key.as_ref().is_some_and(|key| owner.tab_ref.thread_id.as_str() == key.as_str()) {
+                                        send_owner(&tx, &sub, &id, owner);
+                                    }
+                                },
+                                Err(broadcast::error::TryRecvError::Lagged(_)) => {},
+                                Err(_) => break,
                             }
                         }
                         owner_rx = Some(send_tab_list(&tx, &sub, &id, list, relay));

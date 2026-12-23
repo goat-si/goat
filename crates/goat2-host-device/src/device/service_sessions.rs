@@ -627,6 +627,9 @@ impl DeviceService {
                         && input.host_id.as_deref().is_none_or(|h| s.host_id == h)
                         && input.device_id.as_deref().is_none_or(|d| {
                             s.device_id == d
+                                // Only a simulator or iPhone id is the same in any case; adb serials are not.
+                                || (s.platform == DevicePlatform::Ios
+                                    && s.device_id.eq_ignore_ascii_case(d))
                                 || self.resolve_device_alias(&s.host_id, d) == s.device_id
                                 // AND-19: an emulator killed outside GOAT is listed again under its
                                 // AVD name, so the name no longer resolves to the serial the session

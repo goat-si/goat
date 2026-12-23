@@ -213,7 +213,7 @@ impl DeviceService {
             android_control_grants: HashMap::new(),
             android_control_generation: 0,
             pending_android_revokes: Vec::new(),
-            missing_phones: HashMap::new(),
+            missing_devices: HashMap::new(),
             shutting_down: false,
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
