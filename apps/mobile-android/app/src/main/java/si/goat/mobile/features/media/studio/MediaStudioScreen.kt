@@ -102,20 +102,23 @@ fun MediaStudioDestination(
         return
     }
 
-    val fleetTransportEnvId = newTaskCatalog.environments
-        .firstOrNull { it.environmentId == route.environmentId }
+    val environment = newTaskCatalog.environments.firstOrNull { it.environmentId == route.environmentId }
+    val fleetTransportEnvId = environment
         ?.fleet
         ?.transportEnvironmentId
         ?.takeIf { it.isNotBlank() && it != route.environmentId }
+    val relayedNotice = fleetTransportEnvId?.let {
+        stringResource(R.string.b25_media_relayed, environment.label.ifBlank { route.environmentId })
+    }
     val isLiveClient = coreClient is si.goat.mobile.core.rpc.LiveGoatCoreClient ||
         coreClient is si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
-    val routedHostCalls = remember(coreClient, isLiveClient, route.environmentId, fleetTransportEnvId) {
+    val routedHostCalls = remember(coreClient, isLiveClient, route.environmentId, fleetTransportEnvId, relayedNotice) {
         if (fleetTransportEnvId != null && isLiveClient) {
             val wireTarget = si.goat.mobile.core.media.LiveMediaHostCalls.encodeFleetTarget(
                 fleetTransportEnvId,
                 route.environmentId,
             )
-            FleetRoutedMediaHostCalls(coreClient, route.environmentId, wireTarget)
+            FleetRoutedMediaHostCalls(coreClient, route.environmentId, wireTarget, relayedNotice.orEmpty())
         } else {
             coreClient
         }
@@ -215,6 +218,7 @@ fun MediaStudioDestination(
         hostCalls = routedHostCalls,
         loadBitmap = loadBitmap,
         canOpenProviderSettings = canOpenProviderSettings,
+        relayedNotice = relayedNotice,
         onOpenProviderSettings = {
             val target = GoatRoute.settingsPageRoute(GoatRouteName.SettingsProviderAccounts)
             if (target != null && navigator.canOpen(GoatRouteName.SettingsProviderAccounts)) {
@@ -280,15 +284,21 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MediaStudioContent(
+internal fun MediaStudioContent(
     controller: MediaStudioController,
     hostCalls: si.goat.mobile.core.media.MediaHostCalls,
     loadBitmap: suspend (String, Int) -> ImageBitmap?,
     canOpenProviderSettings: Boolean,
     onOpenProviderSettings: () -> Unit,
     onBack: () -> Unit,
+    /** Set for a computer reached through another one: says what needs a direct pairing, and those controls are gone. */
+    relayedNotice: String? = null,
 ) {
     val colors = GoatTheme.colors
+    val relayed = relayedNotice != null
+    val setDraft: ((MediaStudioDraft) -> MediaStudioDraft) -> Unit = { update ->
+        controller.setDraft { cur -> if (relayed) relayedMediaDraft(update(cur)) else update(cur) }
+    }
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -303,6 +313,7 @@ private fun MediaStudioContent(
     var maskEditorOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(controller, lifecycleOwner) {
+        if (relayed) setDraft { it }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (controller.capabilities.value.status == MediaCapabilitiesStatus.IDLE) {
                 controller.loadCapabilities()
@@ -373,7 +384,7 @@ private fun MediaStudioContent(
                             contentDescription = stringResource(R.string.a8_media_cancel),
                             onClick = { picking = false },
                         )
-                    } else if (hasProviders) {
+                    } else if (hasProviders && !relayed) {
                         DomainHeaderIconButton(
                             icon = Icons.Rounded.Tune,
                             contentDescription = stringResource(R.string.a8_media_providers),
@@ -382,6 +393,14 @@ private fun MediaStudioContent(
                     }
                 },
             )
+            relayedNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -497,7 +516,7 @@ private fun MediaStudioContent(
                             MediaLibraryEmptyView(
                                 isFiltered = isFiltered,
                                 onShowAll = { controller.setFilter(MediaLibraryFilter.ALL) },
-                                onSelectStarter = { prompt -> controller.setDraft { it.copy(prompt = prompt) } },
+                                onSelectStarter = { prompt -> setDraft { it.copy(prompt = prompt) } },
                             )
                         }
                     }
@@ -513,7 +532,7 @@ private fun MediaStudioContent(
                                 loadBitmap = loadTileBitmap,
                                 onClick = {
                                     if (picking) {
-                                        controller.setDraft { cur ->
+                                        setDraft { cur ->
                                             mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REFERENCE)
                                         }
                                         picking = false
@@ -535,9 +554,9 @@ private fun MediaStudioContent(
             MediaPromptCapsule(
                 draft = draft,
                 capabilities = capabilities.data,
-                canConnectKey = hasProviders || canOpenProviderSettings,
+                canConnectKey = !relayed && (hasProviders || canOpenProviderSettings),
                 loadThumbnail = { path -> loadBitmap(path, refThumbWidthPx) },
-                onUpdateDraft = controller::setDraft,
+                onUpdateDraft = setDraft,
                 onGenerate = controller::generate,
                 onAddReferenceBytes = controller::addReferenceBytes,
                 onConnectKey = {
@@ -550,6 +569,7 @@ private fun MediaStudioContent(
                 onOpenOption = { activeOption = it },
                 onOpenMaskEditor = { maskEditorOpen = true },
                 onClearMask = controller::clearMask,
+                imagesOnly = relayed,
             )
         }
 
@@ -573,12 +593,12 @@ private fun MediaStudioContent(
                 draft = draft,
                 capabilities = capabilities.data,
                 option = option,
-                onUpdateDraft = controller::setDraft,
+                onUpdateDraft = setDraft,
                 onClose = { activeOption = null },
             )
         }
 
-        if (providersOpen) {
+        if (providersOpen && !relayed) {
             MediaProvidersSheet(
                 capabilities = capabilities.data,
                 onToggleProvider = controller::toggleProvider,
@@ -598,14 +618,18 @@ private fun MediaStudioContent(
                 findItem = { id -> controller.state.value.items.firstOrNull { it.id == id } },
                 loadMediaBitmap = { path -> loadBitmap(path, viewerWidthPx) },
                 onClose = { viewerId = null },
-                onToggleSaved = { item -> controller.setSaved(item.id, !item.saved) },
-                onDelete = { item -> controller.remove(item.id) },
-                onEdit = { item ->
-                    controller.setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.EDIT) }
-                    viewerId = null
+                onToggleSaved = if (relayed) null else { item -> controller.setSaved(item.id, !item.saved) },
+                onDelete = if (relayed) null else { item -> controller.remove(item.id) },
+                onEdit = if (relayed) {
+                    null
+                } else {
+                    { item ->
+                        setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.EDIT) }
+                        viewerId = null
+                    }
                 },
                 onReuse = { item ->
-                    controller.setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REUSE) }
+                    setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REUSE) }
                     viewerId = null
                 },
             )

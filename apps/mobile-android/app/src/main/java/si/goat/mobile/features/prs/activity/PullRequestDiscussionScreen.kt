@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import androidx.compose.foundation.BorderStroke
 import si.goat.mobile.features.prs.ui.rememberRetained
@@ -72,6 +73,7 @@ internal fun PullRequestDiscussionRoute(
     coreClient: GoatCoreClient,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val navigator = LocalGoatNavigator.current
     val target = remember(route.params) { PullRequestTarget.from(route.params) }
     val discussionId = remember(route.params) { PullRequestRoutes.discussionId(route.params) }
@@ -79,11 +81,11 @@ internal fun PullRequestDiscussionRoute(
     if (target == null || discussionId == null) {
         Column(modifier = modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
             PullRequestCardHeader(
-                title = "Discussion",
+                title = tr("Discussion"),
                 onBack = { navigator.goBack() },
             )
             Text(
-                text = "This discussion is no longer available.",
+                text = tr("This discussion is no longer available."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = GoatTheme.colors.foregroundMuted,
                 modifier = Modifier.padding(20.dp),
@@ -151,10 +153,11 @@ internal fun PullRequestDiscussionScreenContent(
     onDismissReactionError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val thread = state.thread
-    val resolveLabel = if (thread?.isResolved == true) "Unresolve" else "Resolve"
+    val resolveLabel = if (thread?.isResolved == true) tr("Unresolve") else tr("Resolve")
 
     PullRequestReactionErrorDialog(
         title = state.reactionErrorTitle,
@@ -170,7 +173,7 @@ internal fun PullRequestDiscussionScreenContent(
             .imePadding(),
     ) {
         PullRequestCardHeader(
-            title = "Discussion",
+            title = tr("Discussion"),
             subtitle = "#${target.number}",
             onBack = onBack,
             actions = {
@@ -223,8 +226,8 @@ internal fun PullRequestDiscussionScreenContent(
                         }
                         Text(
                             text = buildString {
-                                append(if (thread.isResolved) "Resolved" else "Unresolved")
-                                if (thread.isOutdated) append(" · Outdated")
+                                append(if (thread.isResolved) tr("Resolved") else tr("Unresolved"))
+                                if (thread.isOutdated) append(" · " + tr("Outdated"))
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
@@ -245,7 +248,7 @@ internal fun PullRequestDiscussionScreenContent(
                                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                                 ) {
-                                    Text("View file diff", style = MaterialTheme.typography.labelLarge)
+                                    Text(tr("View file diff"), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -262,7 +265,7 @@ internal fun PullRequestDiscussionScreenContent(
             } else if (!state.activityLoading) {
                 item(key = "discussion:missing") {
                     Text(
-                        text = "This discussion is no longer available.",
+                        text = tr("This discussion is no longer available."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -295,7 +298,7 @@ internal fun PullRequestDiscussionScreenContent(
                             modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                         ) {
                             Text(
-                                text = if (state.busy) "Loading…" else "Load more replies",
+                                text = if (state.busy) tr("Loading…") else tr("Load more replies"),
                                 style = MaterialTheme.typography.labelLarge,
                             )
                         }
@@ -347,6 +350,7 @@ private fun DiscussionCommentRow(
     onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
     onEditOpening: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -362,7 +366,7 @@ private fun DiscussionCommentRow(
             ) {
                 PullRequestAvatar(actor = comment.author, size = 28.dp)
                 Text(
-                    text = comment.author?.login ?: "Unknown author",
+                    text = comment.author?.login ?: tr("Unknown author"),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                     modifier = Modifier.weight(1f),
@@ -399,6 +403,7 @@ private fun DiscussionReplyComposer(
     onBodyChange: (String) -> Unit,
     onPost: () -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     Box(
         modifier = Modifier
@@ -427,7 +432,7 @@ private fun DiscussionReplyComposer(
                 ) {
                     if (body.isEmpty()) {
                         Text(
-                            text = "Reply…",
+                            text = tr("Reply…"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.foregroundMuted,
                         )
@@ -440,7 +445,7 @@ private fun DiscussionReplyComposer(
                         cursorBrush = SolidColor(colors.foreground),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "Discussion reply" },
+                            .semantics { contentDescription = tr("Discussion reply") },
                     )
                 }
                 Button(
@@ -454,7 +459,7 @@ private fun DiscussionReplyComposer(
                     modifier = Modifier.heightIn(min = 40.dp),
                 ) {
                     Text(
-                        text = if (busy) "Posting…" else "Reply",
+                        text = if (busy) tr("Posting…") else tr("Reply"),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }

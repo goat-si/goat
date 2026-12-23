@@ -1,5 +1,13 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.features.prs.data.locate
+import si.goat.mobile.features.prs.data.PullRequestRoutes
+import si.goat.mobile.features.prs.data.PullRequestAnchorTarget
+import si.goat.mobile.features.prs.data.PullRequestAnchor
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.clickable
 import si.goat.mobile.features.prs.ui.PullRequestToolbarClearance
 import si.goat.mobile.features.prs.ui.rememberRetained
@@ -68,6 +76,9 @@ fun PullRequestActivityTab(
     refreshGeneration: Int,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
+    /** What a tapped address asked to see here; [onLinkShown] once it is on screen, or is not there. */
+    linkAnchor: PullRequestAnchor? = null,
+    onLinkShown: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val holder = rememberRetained(retainedKey("PullRequestActivityStateHolder", coreClient, target)) { retainedScope ->
@@ -88,6 +99,36 @@ fun PullRequestActivityTab(
     val state by holder.uiState.collectAsStateWithLifecycle()
     val permissions = holder.permissions
     val locale = forgeLocale()
+    val navigator = LocalGoatNavigator.current
+    val listState = rememberLazyListState()
+    LaunchedEffect(linkAnchor, state.activity, state.pending) {
+        when (linkAnchor) {
+            PullRequestAnchor.Commits -> {
+                holder.setFilter(holder.uiState.value.filter.copy(kind = ActivityFilterKind.COMMITS))
+                onLinkShown()
+            }
+            is PullRequestAnchor.Timeline -> {
+                val activity = state.activity
+                if (activity == null) {
+                    if (!state.pending) onLinkShown()
+                    return@LaunchedEffect
+                }
+                when (val place = activity.locate(linkAnchor.anchor)) {
+                    is PullRequestAnchorTarget.Discussion -> {
+                        val discussion = PullRequestRoutes.discussion(target, place.threadId)
+                        if (navigator.canDraw(discussion)) navigator.push(discussion)
+                    }
+                    is PullRequestAnchorTarget.Comment -> {
+                        val row = holder.showComment(place.commentId)
+                        if (row >= 0) listState.scrollToItem(row + if (holder.uiState.value.showsStatus) 3 else 2)
+                    }
+                    null -> Unit
+                }
+                onLinkShown()
+            }
+            else -> Unit
+        }
+    }
     val terminology = remember(detail.provider) { ChangeRequestTerminology.forProvider(detail.provider) }
 
     PullRequestActivityTabContent(
@@ -102,6 +143,7 @@ fun PullRequestActivityTab(
         onDismissReview = { id, reason -> holder.dismissReview(id, reason, locale) },
         modifier = modifier,
         header = header,
+        listState = listState,
     )
 }
 
@@ -118,7 +160,9 @@ internal fun PullRequestActivityTabContent(
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
     onDismissReview: (String, String) -> Unit = { _, _ -> },
+    listState: LazyListState = rememberLazyListState(),
 ) {
+    val tr = pullRequestTranslator()
     var dismissing by remember(target) { mutableStateOf<PullRequestComment?>(null) }
     dismissing?.let { review ->
         DismissReviewDialog(
@@ -137,6 +181,7 @@ internal fun PullRequestActivityTabContent(
     )
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = PullRequestToolbarClearance),
     ) {
@@ -149,7 +194,7 @@ internal fun PullRequestActivityTabContent(
                 hiddenCount = state.hiddenCount,
             )
         }
-        if (state.pending || state.error != null || state.unavailable != null) {
+        if (state.showsStatus) {
             item(key = "activity:status") {
                 PullRequestReadStatus(
                     pending = state.pending,
@@ -182,13 +227,13 @@ internal fun PullRequestActivityTabContent(
                     commit = row.commit,
                 )
                 TimelineRowItem.Truncated -> Text(
-                    text = "More activity is available on the provider.",
+                    text = tr("More activity is available on the provider."),
                     style = MaterialTheme.typography.bodySmall,
                     color = GoatTheme.colors.foregroundMuted,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
                 TimelineRowItem.Empty -> Text(
-                    text = "No activity matches these filters.",
+                    text = tr("No activity matches these filters."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = GoatTheme.colors.foregroundMuted,
                     modifier = Modifier.padding(vertical = 24.dp),
@@ -206,6 +251,7 @@ internal fun PullRequestActivityFiltersBar(
     hiddenCount: Int,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     var kindMenuOpen by remember { mutableStateOf(false) }
     var filterMenuOpen by remember { mutableStateOf(false) }
@@ -222,7 +268,7 @@ internal fun PullRequestActivityFiltersBar(
                 modifier = Modifier
                     .heightIn(min = 44.dp)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "Activity type, ${value.kind.label}"
+                        contentDescription = tr("Activity type, ${value.kind.label}")
                     }
                     .clickable(role = Role.Button) { kindMenuOpen = true }
                     .padding(end = 8.dp),
@@ -230,7 +276,7 @@ internal fun PullRequestActivityFiltersBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = value.kind.label,
+                    text = tr(value.kind.label),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
@@ -246,7 +292,7 @@ internal fun PullRequestActivityFiltersBar(
                 items = ActivityFilterKind.entries.map { kind ->
                     PullRequestMenuItem(
                         id = kind.id,
-                        title = kind.label,
+                        title = tr(kind.label),
                         checked = value.kind == kind,
                     )
                 },
@@ -269,7 +315,7 @@ internal fun PullRequestActivityFiltersBar(
                     modifier = Modifier
                         .heightIn(min = 44.dp)
                         .semantics(mergeDescendants = true) {
-                            contentDescription = "Filter activity, $hiddenCount hidden"
+                            contentDescription = tr("Filter activity, $hiddenCount hidden")
                         }
                         .clickable(role = Role.Button) { filterMenuOpen = true }
                         .padding(horizontal = 4.dp),
@@ -278,7 +324,7 @@ internal fun PullRequestActivityFiltersBar(
                 ) {
                     if (hiddenCount > 0) {
                         Text(
-                            text = "$hiddenCount hidden",
+                            text = tr("$hiddenCount hidden"),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
@@ -293,10 +339,10 @@ internal fun PullRequestActivityFiltersBar(
                 PullRequestMenu(
                     expanded = filterMenuOpen,
                     items = listOf(
-                        PullRequestMenuItem(id = "bots", title = "Bot comments", checked = value.bots),
+                        PullRequestMenuItem(id = "bots", title = tr("Bot comments"), checked = value.bots),
                         PullRequestMenuItem(
                             id = "resolved",
-                            title = "Resolved or dismissed",
+                            title = tr("Resolved or dismissed"),
                             checked = value.resolved,
                         ),
                     ),
@@ -315,7 +361,7 @@ internal fun PullRequestActivityFiltersBar(
                 modifier = Modifier
                     .heightIn(min = 44.dp)
                     .semantics(mergeDescendants = true) {
-                        contentDescription = if (value.newestFirst) "Newest first" else "Oldest first"
+                        contentDescription = if (value.newestFirst) tr("Newest first") else tr("Oldest first")
                     }
                     .clickable(role = Role.Button) {
                         onChange(value.copy(newestFirst = !value.newestFirst))
@@ -331,7 +377,7 @@ internal fun PullRequestActivityFiltersBar(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = if (value.newestFirst) "Newest" else "Oldest",
+                    text = if (value.newestFirst) tr("Newest") else tr("Oldest"),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,6 +99,7 @@ internal fun PullRequestCommentFooter(
     modifier: Modifier = Modifier,
     onEditOpening: (() -> Unit)? = null,
 ) {
+    val tr = pullRequestTranslator()
     val navigator = LocalGoatNavigator.current
     val editableKind = when (commentKind) {
         PullRequestCommentKind.ISSUE_COMMENT -> PullRequestEditableCommentKind.ISSUE_COMMENT
@@ -140,7 +142,7 @@ internal fun PullRequestCommentFooter(
                 modifier = Modifier
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(50))
-                    .semantics(mergeDescendants = true) { contentDescription = "Edit comment" }
+                    .semantics(mergeDescendants = true) { contentDescription = tr("Edit comment") }
                     .clickable(role = Role.Button) {
                         onEditOpening?.invoke()
                         navigator.navigate(editRoute)
@@ -156,7 +158,7 @@ internal fun PullRequestCommentFooter(
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    text = "Edit",
+                    text = tr("Edit"),
                     style = MaterialTheme.typography.labelMedium,
                     color = GoatTheme.colors.foregroundMuted,
                 )
@@ -171,6 +173,7 @@ internal fun PullRequestReactionPills(
     canReact: Boolean,
     onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -214,7 +217,7 @@ internal fun PullRequestReactionPills(
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(50))
                     .border(GoatTokens.BorderWidth, colors.border, RoundedCornerShape(50))
-                    .semantics(mergeDescendants = true) { contentDescription = "Add a reaction" }
+                    .semantics(mergeDescendants = true) { contentDescription = tr("Add a reaction") }
                     .clickable(role = Role.Button) { menuOpen = true }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -230,7 +233,7 @@ internal fun PullRequestReactionPills(
                 val reacted = reactions.any { it.content == content && it.viewerHasReacted }
                 PullRequestMenuItem(
                     id = content.wire,
-                    title = "${pullRequestReactionEmoji(content)}  ${pullRequestReactionName(content)}",
+                    title = "${pullRequestReactionEmoji(content)}  ${tr(pullRequestReactionName(content))}",
                     checked = reacted,
                 )
             }

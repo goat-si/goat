@@ -41,7 +41,9 @@ data class PullRequestActivityUiState(
     val reactionErrorTitle: String? = null,
     val reactionErrorDetail: String? = null,
     val dismissingReviewId: String? = null,
-)
+) {
+    val showsStatus: Boolean get() = pending || error != null || unavailable != null
+}
 
 /**
  * State holder for the PR Activity tab (RN usePullRequestActivityRows.tsx + PullRequestReactions.tsx
@@ -129,6 +131,18 @@ class PullRequestActivityStateHolder(
                 }
             }
         }
+    }
+
+    /** The row of a comment a link names, or -1. A filter that hides it is lifted for now; the saved choice stays. */
+    fun showComment(commentId: String): Int {
+        val key = "comment:$commentId"
+        _uiState.update { state ->
+            val activity = state.activity
+            if (activity == null || state.rows.any { it.key == key }) return@update state
+            val open = state.filter.copy(kind = ActivityFilterKind.ALL, bots = true, resolved = true)
+            state.copy(filter = open, rows = buildTimelineRows(activity, open), hiddenCount = filterPullRequestActivity(activity, open).hiddenCount)
+        }
+        return _uiState.value.rows.indexOfFirst { it.key == key }
     }
 
     fun setFilter(next: ActivityFilter) {

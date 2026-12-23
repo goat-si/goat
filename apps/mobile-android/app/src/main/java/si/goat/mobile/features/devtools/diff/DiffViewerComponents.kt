@@ -1,20 +1,15 @@
 package si.goat.mobile.features.devtools.diff
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -65,29 +59,23 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
 import si.goat.mobile.features.devtools.DiffHunkItem
-import si.goat.mobile.features.devtools.DiffLineItem
-import si.goat.mobile.features.devtools.DiffLineKind
 import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.PrReviewCommentItem
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuItem
-import si.goat.mobile.designsystem.components.GoatSheetGrabber
 import si.goat.mobile.designsystem.components.goatFloatingSurface
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
-import si.goat.mobile.designsystem.theme.sheet
 
 /**
  * Recessed concentric segmented selector for diff scopes (PHIL-03 / PHIL-05 / INV-05).
@@ -388,100 +376,6 @@ fun DiffHunkHeaderRow(
     }
 }
 
-/**
- * Virtualized single diff line item rendered directly inside [LazyColumn], sharing a synchronized
- * [horizontalScrollState] and uniform [sharedRowWidth] so `+`/`-` background tints span edge-to-edge.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun DiffCodeLineRow(
-    line: DiffLineItem,
-    renderedText: String,
-    isContinuationChunk: Boolean,
-    sharedRowWidth: Dp,
-    horizontalScrollState: ScrollState,
-    isLastInHunk: Boolean,
-    modifier: Modifier = Modifier,
-    wordWrap: Boolean = false,
-    selected: Boolean = false,
-    onClick: (() -> Unit)? = null,
-    onLongClick: (() -> Unit)? = null,
-) {
-    val colors = GoatTheme.colors
-    val bg = when (line.kind) {
-        DiffLineKind.ADDITION -> colors.diffAddSurface
-        DiffLineKind.DELETION -> colors.diffRemoveSurface
-        DiffLineKind.CONTEXT -> colors.card
-        DiffLineKind.NO_NEWLINE -> colors.groupedCard
-    }
-    val fg = when (line.kind) {
-        DiffLineKind.ADDITION -> colors.diffAddForeground
-        DiffLineKind.DELETION -> colors.diffRemoveForeground
-        DiffLineKind.CONTEXT -> colors.foreground
-        DiffLineKind.NO_NEWLINE -> colors.foregroundMuted
-    }
-    val shape = groupedRowShape(isFirst = false, isLast = isLastInHunk, radius = GoatTokens.CardRadius)
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .drawGroupedFrameOverlay(
-                borderColor = colors.border,
-                drawTop = false,
-                drawBottom = isLastInHunk,
-                radius = GoatTokens.CardRadius,
-            )
-            .then(
-                if (onClick != null) {
-                    Modifier
-                        .semantics { this.selected = selected }
-                        .combinedClickable(
-                            role = Role.Button,
-                            onLongClickLabel = "Select a range from this line",
-                            onLongClick = onLongClick,
-                            onClick = onClick,
-                        )
-                } else {
-                    Modifier
-                },
-            )
-            // Drawn over the +/- tint, so a selected line still shows what changed.
-            .then(if (selected) Modifier.background(colors.foreground.copy(alpha = 0.14f)) else Modifier)
-            .then(if (wordWrap) Modifier else Modifier.horizontalScroll(horizontalScrollState)),
-    ) {
-        Row(
-            modifier = (if (wordWrap) Modifier.fillMaxWidth() else Modifier.width(sharedRowWidth))
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = if (isContinuationChunk) "" else line.oldLine?.toString().orEmpty(),
-                style = GoatTokens.MonoStyle,
-                color = colors.foregroundMuted,
-                textAlign = TextAlign.End,
-                modifier = Modifier.width(34.dp),
-            )
-            Text(
-                text = if (isContinuationChunk) "" else line.newLine?.toString().orEmpty(),
-                style = GoatTokens.MonoStyle,
-                color = colors.foregroundMuted,
-                textAlign = TextAlign.End,
-                modifier = Modifier.width(34.dp),
-            )
-            Text(
-                text = renderedText,
-                style = GoatTokens.MonoStyle,
-                color = fg,
-                softWrap = wordWrap,
-                maxLines = if (wordWrap) Int.MAX_VALUE else 1,
-                modifier = if (wordWrap) Modifier.weight(1f) else Modifier,
-            )
-        }
-    }
-}
-
 @Composable
 fun DiffHunkCommentRow(
     comment: PrReviewCommentItem,
@@ -564,7 +458,7 @@ fun DiffReviewCommentCard(
     }
 }
 
-private fun groupedRowShape(isFirst: Boolean, isLast: Boolean, radius: Dp): Shape =
+internal fun groupedRowShape(isFirst: Boolean, isLast: Boolean, radius: Dp): Shape =
     RoundedCornerShape(
         topStart = if (isFirst) radius else 0.dp,
         topEnd = if (isFirst) radius else 0.dp,
@@ -576,7 +470,7 @@ private fun groupedRowShape(isFirst: Boolean, isLast: Boolean, radius: Dp): Shap
  * Draws the grouped-container hairline frame AFTER child content using true rounded corner arcs
  * so opaque inner row fills never paint over borders and rounded corners stay continuous.
  */
-private fun Modifier.drawGroupedFrameOverlay(
+internal fun Modifier.drawGroupedFrameOverlay(
     borderColor: Color,
     drawTop: Boolean,
     drawBottom: Boolean,

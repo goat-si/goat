@@ -230,7 +230,7 @@ internal class LiveGitInitPatchCalls(
             cwdOnlyIntent?.let { put("cwdOnlyIntent", it.wireValue) }
             route.machineRef?.let { put("machine", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_INIT, params, freshCid())) {
+        return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_INIT, params, freshCid(), LiveGitHostCalls.GIT_ACTION_TIMEOUT_MS)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -275,7 +275,7 @@ internal class LiveGitInitPatchCalls(
             cwdOnlyIntent?.let { put("cwdOnlyIntent", it.wireValue) }
             route.machineRef?.let { put("machine", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_APPLY_PATCH, params, freshCid())) {
+        return when (val res = runtime.performCanonicalRpc(route.transportEnvId, METHOD_GIT_APPLY_PATCH, params, freshCid(), LiveGitHostCalls.GIT_ACTION_TIMEOUT_MS)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()

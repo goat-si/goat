@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
@@ -71,6 +72,7 @@ internal fun PullRequestGuideStopRoute(
     coreClient: GoatCoreClient,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val navigator = LocalGoatNavigator.current
     val target = remember(route.params) { PullRequestTarget.from(route.params) }
     val requestedPosition = remember(route.params) { PullRequestRoutes.guidePosition(route.params) }
@@ -79,9 +81,9 @@ internal fun PullRequestGuideStopRoute(
 
     if (target == null || requestedPosition == null || guideHeadSha == null || guideGeneratedAt == null) {
         Column(modifier = modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
-            PullRequestCardHeader(title = "Review guide", onBack = { navigator.goBack() })
+            PullRequestCardHeader(title = tr("Review guide"), onBack = { navigator.goBack() })
             Text(
-                text = "Loading stop…",
+                text = tr("Loading stop…"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = GoatTheme.colors.foregroundMuted,
                 modifier = Modifier.padding(20.dp),
@@ -177,6 +179,7 @@ internal fun PullRequestGuideStopContent(
     onFinishTour: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
     val derived = guideState.derived
@@ -204,14 +207,14 @@ internal fun PullRequestGuideStopContent(
             .navigationBarsPadding(),
     ) {
         PullRequestCardHeader(
-            title = "Stop ${requestedPosition + 1}",
+            title = tr("Stop ${requestedPosition + 1}"),
             onBack = onBack,
             actions = {
                 PullRequestMenuButton(
-                    contentDescription = "Guide options",
+                    contentDescription = tr("Guide options"),
                     icon = Icons.Rounded.MoreHoriz,
                     items = listOf(
-                        PullRequestMenuItem(id = "word-wrap", title = "Word wrap", checked = wordWrap),
+                        PullRequestMenuItem(id = "word-wrap", title = tr("Word wrap"), checked = wordWrap),
                     ),
                     onSelect = { onToggleWordWrap() },
                 )
@@ -227,7 +230,7 @@ internal fun PullRequestGuideStopContent(
                 !guideState.enabled -> {
                     item(key = "stop:disabled") {
                         Text(
-                            text = "Review guides are disabled for this server.",
+                            text = tr("Review guides are disabled for this server."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -236,7 +239,7 @@ internal fun PullRequestGuideStopContent(
                 changedGuide -> {
                     item(key = "stop:rewritten") {
                         Text(
-                            text = "This guide was rewritten. Go back to start the new tour.",
+                            text = tr("This guide was rewritten. Go back to start the new tour."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -245,7 +248,7 @@ internal fun PullRequestGuideStopContent(
                 stop == null -> {
                     item(key = "stop:loading") {
                         Text(
-                            text = guideState.error ?: "Loading stop…",
+                            text = guideState.error ?: tr("Loading stop…"),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -312,7 +315,7 @@ internal fun PullRequestGuideStopContent(
                     if (stale) {
                         item(key = "stop:stale-excerpts") {
                             Text(
-                                text = "Excerpts are hidden until the guide is rewritten for the current head.",
+                                text = tr("Excerpts are hidden until the guide is rewritten for the current head."),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -354,7 +357,7 @@ internal fun PullRequestGuideStopContent(
                         item(key = "stop:notes") {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text(
-                                    text = "Notes on this stop",
+                                    text = tr("Notes on this stop"),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.foreground,
                                     modifier = Modifier.semantics { heading() },
@@ -427,7 +430,7 @@ internal fun PullRequestGuideStopContent(
                         item(key = "stop:questions") {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Questions to consider",
+                                    text = tr("Questions to consider"),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.foreground,
                                     modifier = Modifier.semantics { heading() },
@@ -464,19 +467,19 @@ internal fun PullRequestGuideStopContent(
                         }
                         if (footerAction != null) {
                             val footerA11y = when {
-                                hasNext -> "Next stop"
-                                canReview -> "Finish review"
-                                else -> "Finish tour"
+                                hasNext -> tr("Next stop")
+                                canReview -> tr("Finish review")
+                                else -> tr("Finish tour")
                             }
                             val overline = if (hasNext) {
-                                "Next · ${position + 2} of ${guide!!.stops.size}"
+                                tr("Next · ${position + 2} of ${guide!!.stops.size}")
                             } else {
-                                "End of guide"
+                                tr("End of guide")
                             }
                             val headline = when {
                                 hasNext -> guide!!.stops[position + 1].title
-                                canReview -> "Finish review"
-                                else -> "Finish tour"
+                                canReview -> tr("Finish review")
+                                else -> tr("Finish tour")
                             }
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)

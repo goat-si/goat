@@ -125,6 +125,8 @@ internal fun resolveThreadFileArgs(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .joinToString("/")
+        // A full path starts with an empty segment (fileRoutePathSegments) and stays full: it can name a file outside the workspace.
+        .let { if (route.path.firstOrNull()?.let { first -> first.isEmpty() || first.startsWith("/") } == true) "/" + it.trimStart('/') else it }
     return ResolvedThreadFileArgs(
         environmentId = scope.environmentId,
         scopedThreadId = scopedThreadId,

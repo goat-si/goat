@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.detail
 
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 
@@ -67,6 +68,7 @@ internal fun PullRequestReactionsRow(
     onToggle: (PullRequestReactionContent, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     if (reactions.isEmpty() && !canReact) return
     val colors = GoatTheme.colors
     var addMenuOpen by remember { mutableStateOf(false) }
@@ -86,7 +88,7 @@ internal fun PullRequestReactionsRow(
                 modifier = Modifier
                     .heightIn(min = 32.dp)
                     .semantics {
-                        contentDescription = PullRequestReactionsLogic.tooltip(reaction)
+                        contentDescription = tr(PullRequestReactionsLogic.tooltip(reaction))
                         this.selected = reaction.viewerHasReacted
                     }
                     .clickable(enabled = canReact, role = Role.Button) {
@@ -115,7 +117,7 @@ internal fun PullRequestReactionsRow(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     modifier = Modifier
                         .heightIn(min = 32.dp)
-                        .semantics { contentDescription = "Add a reaction" }
+                        .semantics { contentDescription = tr("Add a reaction") }
                         .clickable(role = Role.Button) { addMenuOpen = true },
                 ) {
                     Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
@@ -133,7 +135,7 @@ internal fun PullRequestReactionsRow(
                         val reacted = reactions.any { it.content == content && it.viewerHasReacted }
                         PullRequestMenuItem(
                             id = content.wire,
-                            title = "${content.emoji}  ${PullRequestReactionsLogic.name(content)}",
+                            title = "${content.emoji}  ${tr(PullRequestReactionsLogic.name(content))}",
                             checked = reacted,
                         )
                     },
@@ -166,6 +168,7 @@ internal fun PullRequestActionToolbar(
     onOpenFiles: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     val pr = state.detail ?: return
     val colors = GoatTheme.colors
     val canReview = state.permissions.verdicts.isNotEmpty() && canDrawReview
@@ -174,7 +177,7 @@ internal fun PullRequestActionToolbar(
     val canOpenThread = canDrawThread && (state.linkedThreads.isNotEmpty() || (showAgentControls && state.canStartNewThread))
     val shortLabel = state.terminology.shortLabel
     val threadLabel = if (state.linkedThreads.isNotEmpty()) "Continue thread" else "Work on $shortLabel"
-    val primaryLabel = if (pendingReview) "Submit review \u00B7 $pendingReviewCommentCount" else threadLabel
+    val primaryLabel = tr(if (pendingReview) "Submit review \u00B7 $pendingReviewCommentCount" else threadLabel)
     val chooseThread = PullRequestAgentLogic.needsThreadChooser(state.linkedThreads)
     val agentDisabled = state.connected && state.linkedThreadsLoading && state.linkedThreads.isEmpty()
     val agentActions = PullRequestAgentLogic.actions(pr, state.canWatch).filter { it.task != PullRequestAgentTask.ASK }
@@ -210,7 +213,7 @@ internal fun PullRequestActionToolbar(
                     Box {
                         PullRequestCircleButton(
                             icon = Icons.Rounded.Build,
-                            contentDescription = "$shortLabel agent actions",
+                            contentDescription = tr("$shortLabel agent actions"),
                             enabled = !agentDisabled,
                             onClick = { agentMenuOpen = true },
                         )
@@ -219,7 +222,7 @@ internal fun PullRequestActionToolbar(
                             items = agentActions.map { item ->
                                 PullRequestMenuItem(
                                     id = item.task.wire,
-                                    title = item.title,
+                                    title = tr(item.title),
                                     enabled = !agentDisabled && state.agentActionEnabled(item),
                                 )
                             },
@@ -310,13 +313,14 @@ internal fun PullRequestActionToolbar(
 /** Skeleton loading state (RN `PullRequestOverviewLoading.tsx:1-112`). */
 @Composable
 internal fun PullRequestOverviewLoading(modifier: Modifier = Modifier) {
+    val tr = pullRequestTranslator()
     val colors = GoatTheme.colors
     val loadingStateLabel = stringResource(R.string.common_loading)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
-                contentDescription = "Loading pull request details"
+                contentDescription = tr("Loading pull request details")
                 stateDescription = loadingStateLabel
             },
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -354,7 +358,7 @@ internal fun PullRequestOverviewLoading(modifier: Modifier = Modifier) {
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(text = "Description", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(text = tr("Description"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             SkeletonBar(widthFraction = 1f, height = 14.dp)
             SkeletonBar(widthFraction = 0.95f, height = 14.dp)
             SkeletonBar(widthFraction = 0.72f, height = 14.dp)

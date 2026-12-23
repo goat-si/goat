@@ -1,24 +1,16 @@
 package si.goat.mobile.features.git
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,17 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,12 +35,10 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.designsystem.components.DomainButtonTone
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.designsystem.theme.GoatTokens
 
 data class GitBranchesUiState(
     val status: GitThreadStatusSnapshot? = null,
@@ -66,6 +51,10 @@ data class GitBranchesUiState(
     val newBranchName: String = "",
     val worktreeBaseBranchOverride: String? = null,
     val worktreeBranchName: String = "",
+    val query: String = "",
+    val remoteRefs: List<GitBranchRef> = emptyList(),
+    val remoteNextCursor: Int? = null,
+    val isLoadingRemote: Boolean = true,
 ) {
     val currentBranchLabel: GitText
         get() = (status?.refName ?: status?.threadBranch)?.let(GitText::Raw)
@@ -79,7 +68,13 @@ data class GitBranchesUiState(
             ?: (status?.refName ?: status?.threadBranch ?: "main")
 
     val localBranches: List<GitBranchRef>
-        get() = branches.filterNot { it.isRemote }
+        get() = branches.filter { !it.isRemote && matches(it) }
+
+    /** Branches only the remote has; one with a local copy is in [localBranches] already. */
+    val remoteBranches: List<GitBranchRef>
+        get() = dedupeRemoteBranchesWithLocalMatches(branches + remoteRefs).filter { it.isRemote && matches(it) }
+
+    private fun matches(branch: GitBranchRef) = branch.name.contains(query.trim(), ignoreCase = true)
 
     val branchesLoading: Boolean
         get() = !hasLoadedFirstPage && isLoadingFirstPage && localBranches.isEmpty()
@@ -106,6 +101,7 @@ data class GitBranchesUiState(
                 GitText.Res(R.string.a8_git_branch_checked_out_other)
             }
         }
+        branch.isRemote -> GitText.Res(R.string.b25_git_branch_remote)
         branch.isDefault -> GitText.Res(R.string.a8_git_branch_default)
         else -> GitText.Res(R.string.a8_git_branch_local)
     }
@@ -120,12 +116,14 @@ class GitBranchesController(
     private val gitHostCalls: GitHostCalls,
     private val scope: CoroutineScope,
     private val actionStore: GitActionStateStore = GitActionStateStore,
+    private val extraCalls: GitExtraHostCalls? = null,
 ) {
     private val _uiState = MutableStateFlow(GitBranchesUiState())
     val uiState: StateFlow<GitBranchesUiState> = _uiState.asStateFlow()
 
     private val loadedCursors = mutableSetOf<Int?>()
     private var loadGeneration = 0L
+    private var searchJob: Job? = null
     private var liveSubscriptionJob: Job? = null
     private var liveBaselineSeeded = false
     private var lastAppliedBranchesByCwd: Map<String, VcsBranchChangedEvent> = emptyMap()
@@ -174,16 +172,7 @@ class GitBranchesController(
                     is CoreValueResult.Failure -> if (gen == loadGeneration) actionStore.showError(ref, statusResult.message)
                 }
                 if (gen != loadGeneration) return@launch
-                when (
-                    val pageResult = gitHostCalls.listGitBranches(
-                        environmentId = ref.environmentId,
-                        threadId = ref.threadId,
-                        cursor = null,
-                        limit = 100,
-                        refKind = GitRefKind.LOCAL,
-                        refresh = refresh,
-                    )
-                ) {
+                when (val pageResult = loadPage(GitRefKind.LOCAL, cursor = null, refresh = refresh)) {
                     is CoreValueResult.Success -> {
                         if (gen != loadGeneration) return@launch
                         val page = pageResult.value
@@ -203,10 +192,59 @@ class GitBranchesController(
                         actionStore.showError(ref, pageResult.message)
                     }
                 }
+                loadRemote(gen, cursor = null, refresh = refresh)
             } finally {
                 if (gen == loadGeneration) _uiState.update { if (it.isRefreshing) it.copy(isRefreshing = false) else it }
             }
         }
+    }
+
+    private suspend fun loadPage(kind: GitRefKind, cursor: Int?, refresh: Boolean): CoreValueResult<GitBranchPage> {
+        val query = _uiState.value.query.trim()
+        return if (query.isNotEmpty() && extraCalls != null) {
+            extraCalls.searchGitBranches(ref.environmentId, ref.threadId, query, cursor, kind)
+        } else {
+            gitHostCalls.listGitBranches(ref.environmentId, ref.threadId, cursor, limit = 100, refKind = kind, refresh = refresh)
+        }
+    }
+
+    private suspend fun loadRemote(gen: Long, cursor: Int?, refresh: Boolean) {
+        _uiState.update { it.copy(isLoadingRemote = true) }
+        val result = loadPage(GitRefKind.REMOTE, cursor, refresh)
+        if (gen != loadGeneration) return
+        when (result) {
+            is CoreValueResult.Success -> _uiState.update {
+                val page = result.value
+                it.copy(
+                    remoteRefs = mergeRefs(if (cursor == null) emptyList() else it.remoteRefs, page.refs.filter(GitBranchRef::isRemote)),
+                    remoteNextCursor = page.nextCursor, isLoadingRemote = false,
+                )
+            }
+            is CoreValueResult.Failure -> {
+                _uiState.update { it.copy(isLoadingRemote = false) }
+                actionStore.showError(ref, result.message)
+            }
+        }
+    }
+
+    /** Narrows both lists at once, then asks the computer, which also knows the branches not loaded yet. */
+    fun updateQuery(query: String) {
+        if (query == _uiState.value.query) return
+        _uiState.update { it.copy(query = query) }
+        searchJob?.cancel()
+        if (extraCalls == null) return
+        searchJob = scope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            load()
+        }
+    }
+
+    fun loadMore(kind: GitRefKind) {
+        if (kind != GitRefKind.REMOTE) return loadNextPage()
+        val cursor = _uiState.value.remoteNextCursor ?: return
+        if (_uiState.value.isLoadingRemote) return
+        val gen = loadGeneration
+        scope.launch { loadRemote(gen, cursor, refresh = false) }
     }
 
     fun refresh() {
@@ -220,16 +258,14 @@ class GitBranchesController(
         loadedCursors += cursor
         scope.launch {
             _uiState.update { it.copy(isFetchingNextPage = true) }
-            when (
-                val pageResult = gitHostCalls.listGitBranches(
-                    environmentId = ref.environmentId,
-                    threadId = ref.threadId,
-                    cursor = cursor,
-                    limit = 100,
-                    refKind = GitRefKind.LOCAL,
-                    refresh = false,
-                )
-            ) {
+            val gen = loadGeneration
+            val pageResult = loadPage(GitRefKind.LOCAL, cursor, refresh = false)
+            if (gen != loadGeneration) {
+                // A search started meanwhile; this page belongs to the list before it.
+                _uiState.update { it.copy(isFetchingNextPage = false) }
+                return@launch
+            }
+            when (pageResult) {
                 is CoreValueResult.Success -> {
                     val page = pageResult.value
                     _uiState.update { current ->
@@ -368,6 +404,10 @@ class GitBranchesController(
         incoming.forEach { byName[it.name] = it }
         return byName.values.toList()
     }
+
+    private companion object {
+        const val SEARCH_DEBOUNCE_MS = 250L
+    }
 }
 
 /**
@@ -382,7 +422,7 @@ fun GitBranchesDestination(
     val navigator = LocalGoatNavigator.current
     val scope = rememberCoroutineScope()
     val controller = remember(route.ref, coreClient) {
-        GitBranchesController(route.ref, coreClient, scope)
+        GitBranchesController(route.ref, coreClient, scope, extraCalls = gitExtraCallsFor(coreClient))
     }
     val uiState by controller.uiState.collectAsStateWithLifecycle()
     val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
@@ -494,92 +534,15 @@ fun GitBranchesDestination(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.a8_git_existing_branches),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foregroundMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                )
-                when {
-                    uiState.branchesLoading -> {
-                        Text(
-                            text = stringResource(R.string.a8_git_loading_branches),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foregroundMuted,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                        )
-                    }
-                    uiState.localBranches.isEmpty() -> {
-                        Text(
-                            text = stringResource(R.string.a8_git_no_local_branches),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foregroundMuted,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                        )
-                    }
-                    else -> {
-                        uiState.localBranches.forEach { branch ->
-                            val occupiedElsewhere = uiState.isBranchOccupiedElsewhere(branch)
-                            val rowEnabled = uiState.canManageBranchRefs && !busy && !occupiedElsewhere
-                            val subtitle = uiState.branchSubtitle(branch).resolve()
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (branch.current) colors.navSelectedIndicator else colors.card,
-                                border = BorderStroke(
-                                    GoatTokens.BorderWidth,
-                                    if (branch.current) colors.foregroundMuted else colors.border,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .alpha(if (rowEnabled) 1f else 0.45f)
-                                    .semantics { selected = branch.current },
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable(enabled = rowEnabled, role = Role.Button) {
-                                                controller.checkoutBranch(
-                                                    branch = branch,
-                                                    isStillFocused = ::isStillFocused,
-                                                    onSuccess = { navigator.goBack() },
-                                                )
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = branch.name,
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.foreground,
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.foregroundMuted,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (uiState.nextCursor != null) {
-                    GitSheetActionButton(
-                        label = stringResource(R.string.a8_git_load_more),
-                        icon = Icons.Rounded.ArrowCircleDown,
-                        tone = DomainButtonTone.Secondary,
-                        enabled = !uiState.isFetchingNextPage,
-                        loading = uiState.isFetchingNextPage,
-                        onClick = controller::loadNextPage,
-                    )
-                }
-            }
+            GitBranchList(
+                uiState = uiState,
+                busy = busy,
+                onSearch = controller::updateQuery,
+                onCheckout = { branch ->
+                    controller.checkoutBranch(branch = branch, isStillFocused = ::isStillFocused, onSuccess = { navigator.goBack() })
+                },
+                onLoadMore = controller::loadMore,
+            )
             }
         }
     }

@@ -364,6 +364,7 @@ fun DiffViewerScreen(
                             val gaps = remember(loadedDetail, state.fileLines, state.revealedContext) {
                                 diffContextGaps(loadedDetail?.hunks.orEmpty(), state.fileLines, state.revealedContext)
                             }
+                            val lineStyles = rememberDiffLineStyles(loadedDetail, gaps)
                             val virtualItems = remember(loadedDetail, state.collapsedHunkIds, state.reviewComments, state.wordWrap, gaps) {
                                 if (loadedDetail == null) {
                                     emptyList()
@@ -624,6 +625,8 @@ fun DiffViewerScreen(
                                                         horizontalScrollState = hunkScrollStates[item.hunkId] ?: remember(item.hunkId) { ScrollState(0) },
                                                         isLastInHunk = item.isLastInHunk,
                                                         wordWrap = state.wordWrap,
+                                                        style = lineStyles[item.line],
+                                                        textStart = item.textStart,
                                                         selected = state.rangeSelection?.indices?.let { range ->
                                                             commentLineIndex[DiffCommentLine(item.hunkId, item.line)]?.let { it in range }
                                                         } == true,

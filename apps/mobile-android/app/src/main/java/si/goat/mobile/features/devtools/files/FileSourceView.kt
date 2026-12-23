@@ -18,7 +18,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -30,11 +33,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -68,6 +75,16 @@ internal fun copyableText(preview: FilePreviewResult, file: WorkspaceFileText?):
     return text?.takeIf { it.isNotEmpty() && it.length <= MAX_CLIPBOARD_CHARS }
 }
 
+/** [text] with the characters of the current match inverted, which reads in every palette. */
+private fun markMatch(text: AnnotatedString, range: IntRange, background: Color, foreground: Color): AnnotatedString {
+    val end = (range.last + 1).coerceAtMost(text.length)
+    if (range.first >= end) return text
+    return buildAnnotatedString {
+        append(text)
+        addStyle(SpanStyle(color = foreground, background = background), range.first, end)
+    }
+}
+
 internal const val MAX_RENDERED_CHARS = 512 * 1024
 
 /** A clipboard entry travels in one binder call, which holds about 1 MB of two-byte characters. */
@@ -75,7 +92,14 @@ internal const val MAX_CLIPBOARD_CHARS = 400_000
 
 /** Word wrap and copy for the open file. Wrap is offered where source lines are drawn. */
 @Composable
-internal fun FileSourceMenu(path: String, contents: String?, truncated: Boolean, wordWrap: Boolean, onToggleWordWrap: (() -> Unit)?) {
+internal fun FileSourceMenu(
+    path: String,
+    contents: String?,
+    truncated: Boolean,
+    wordWrap: Boolean,
+    onToggleWordWrap: (() -> Unit)?,
+    tools: FilePreviewTools? = null,
+) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
     var open by remember { mutableStateOf(false) }
@@ -84,6 +108,13 @@ internal fun FileSourceMenu(path: String, contents: String?, truncated: Boolean,
             Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.b22_files_actions), tint = colors.foregroundMuted)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = colors.card) {
+            tools?.onEdit?.let { edit ->
+                MenuItem(stringResource(R.string.b25_files_edit), Icons.Rounded.Edit) { open = false; edit() }
+            }
+            if (tools != null) {
+                MenuItem(stringResource(R.string.b25_files_find), Icons.Rounded.Search) { open = false; tools.onFind() }
+                MenuItem(stringResource(R.string.b25_files_go_to_line), Icons.Rounded.Tag) { open = false; tools.onGoToLine() }
+            }
             if (onToggleWordWrap != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.b22_files_word_wrap), color = colors.foreground) },
@@ -109,18 +140,27 @@ internal fun FileSourceMenu(path: String, contents: String?, truncated: Boolean,
 }
 
 @Composable
-private fun CopyItem(label: String, onClick: () -> Unit) {
+private fun CopyItem(label: String, onClick: () -> Unit) = MenuItem(label, Icons.Rounded.ContentCopy, onClick)
+
+@Composable
+private fun MenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
     val colors = GoatTheme.colors
     DropdownMenuItem(
         text = { Text(label, color = colors.foreground) },
-        leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = colors.foregroundMuted) },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = colors.foregroundMuted) },
         onClick = onClick,
     )
 }
 
 /** One page of source. Its text can be selected; the line numbers stay out of the selection. */
 @Composable
-internal fun FileSourceLines(path: String, lines: List<FileLineItem>, highlightedLine: Int?, wordWrap: Boolean) {
+internal fun FileSourceLines(
+    path: String,
+    lines: List<FileLineItem>,
+    highlightedLine: Int?,
+    wordWrap: Boolean,
+    match: FileFindMatch? = null,
+) {
     val colors = GoatTheme.colors
     val language = remember(path) { resolveHighlightLanguage(path = path) }
     val joined = remember(lines) { lines.joinToString("\n") { it.text } }
@@ -156,8 +196,9 @@ internal fun FileSourceLines(path: String, lines: List<FileLineItem>, highlighte
                             modifier = Modifier.width(38.dp),
                         )
                     }
+                    val source = highlighted.getOrNull(index) ?: AnnotatedString(line.text)
                     Text(
-                        text = highlighted.getOrNull(index) ?: AnnotatedString(line.text),
+                        text = if (match?.line == line.lineNumber) markMatch(source, match.range, colors.foreground, colors.card) else source,
                         style = GoatTokens.MonoStyle,
                         color = colors.foreground,
                         softWrap = wordWrap,

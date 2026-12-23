@@ -5,6 +5,7 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRpc
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
 
@@ -15,7 +16,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
  */
 internal class LiveGitHostCalls(
     private val runtime: LiveGoatCoreClientRuntime,
-) : GitHostCalls {
+) : GitHostCalls, GitExtraHostCalls {
 
     init {
         LiveHostRuntimeRegistry.register(runtime)
@@ -87,6 +88,7 @@ internal class LiveGitHostCalls(
         method: String,
         requireCwd: Boolean = true,
         includeTopLevelCwd: Boolean = true,
+        timeoutMs: Long = LiveGoatCoreClientRpc.DEFAULT_RPC_TIMEOUT_MS,
         buildParams: JSONObject.(rawTid: String, cwd: String?) -> Unit,
         parse: (JSONObject) -> T,
     ): CoreValueResult<T> {
@@ -103,7 +105,7 @@ internal class LiveGitHostCalls(
             buildParams(route.rawThreadId, cwd)
             if (machineRef != null && !has("machine")) put("machine", machineRef)
         }
-        return when (val res = runtime.performCanonicalRpc(transportEnvId, method, params, freshCid())) {
+        return when (val res = runtime.performCanonicalRpc(transportEnvId, method, params, freshCid(), timeoutMs)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(parse(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
         }
@@ -136,10 +138,29 @@ internal class LiveGitHostCalls(
         limit: Int,
         refKind: GitRefKind,
         refresh: Boolean,
+    ): CoreValueResult<GitBranchPage> = listRefs(environmentId, threadId, query = "", cursor, limit, refKind, refresh)
+
+    override suspend fun searchGitBranches(
+        environmentId: String,
+        threadId: String,
+        query: String,
+        cursor: Int?,
+        refKind: GitRefKind,
+    ): CoreValueResult<GitBranchPage> = listRefs(environmentId, threadId, query, cursor, limit = 100, refKind, refresh = false)
+
+    private suspend fun listRefs(
+        environmentId: String,
+        threadId: String,
+        query: String,
+        cursor: Int?,
+        limit: Int,
+        refKind: GitRefKind,
+        refresh: Boolean,
     ): CoreValueResult<GitBranchPage> = runGitRpc(
         environmentId, threadId, METHOD_LIST_REFS,
         buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
+            query.trim().take(MAX_REF_QUERY).takeIf { it.isNotEmpty() }?.let { put("query", it) }
             cursor?.let { put("cursor", it) }
             put("limit", limit.coerceIn(1, 200))
             put("refKind", when (refKind) { GitRefKind.LOCAL -> "local"; GitRefKind.REMOTE -> "remote"; GitRefKind.ALL -> "all" })
@@ -152,28 +173,21 @@ internal class LiveGitHostCalls(
         environmentId: String,
         threadId: String,
         request: GitStackedActionRequest,
-    ): CoreValueResult<GitStackedActionOutcome> = runGitStackedActionWithPrOptions(environmentId, threadId, request)
-
-    internal suspend fun runGitStackedActionWithPrOptions(
-        environmentId: String,
-        threadId: String,
-        request: GitStackedActionRequest,
-        prTitle: String? = null,
-        prBody: String? = null,
-        prBaseBranch: String? = null,
-        prDraft: Boolean? = null,
     ): CoreValueResult<GitStackedActionOutcome> = runGitRpc(
         environmentId, threadId, METHOD_GIT_RUN_ACTION,
+        timeoutMs = GIT_ACTION_TIMEOUT_MS,
         buildParams = { rawTid, _ ->
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             put("action", request.action.wireValue)
             request.commitMessage?.trim()?.takeIf { it.isNotEmpty() }?.let { put("commitMessage", it) }
             if (request.featureBranch) put("featureBranch", true)
             request.filePaths?.takeIf { it.isNotEmpty() }?.let { put("filePaths", JSONArray(it)) }
-            prTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prTitle", it) }
-            prBody?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prBody", it) }
-            prBaseBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prBaseBranch", it) }
-            prDraft?.let { put("prDraft", it) }
+            request.pullRequest?.let { pr ->
+                pr.title.trim().takeIf { it.isNotEmpty() }?.let { put("prTitle", it) }
+                pr.body.trim().takeIf { it.isNotEmpty() }?.let { put("prBody", it) }
+                pr.baseBranch.trim().takeIf { it.isNotEmpty() }?.let { put("prBaseBranch", it) }
+                if (pr.isDraft) put("prDraft", true)
+            }
         },
         parse = { parseStackedActionOutcome(it, request) },
     )
@@ -181,6 +195,7 @@ internal class LiveGitHostCalls(
     override suspend fun pullGitBranch(environmentId: String, threadId: String): CoreValueResult<GitPullOutcome> =
         runGitRpc(
             environmentId, threadId, METHOD_GIT_PULL,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ -> if (rawTid.isNotEmpty()) put("threadId", rawTid) },
             parse = { outer ->
                 val root = outer.optJSONObject("gitPull") ?: outer
@@ -208,6 +223,7 @@ internal class LiveGitHostCalls(
         }
         return runGitRpc(
             environmentId, threadId, METHOD_GIT_CHECKOUT_BRANCH,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ ->
                 if (rawTid.isNotEmpty()) put("threadId", rawTid)
                 put("branch", branchName)
@@ -230,6 +246,7 @@ internal class LiveGitHostCalls(
         }
         return runGitRpc(
             environmentId, threadId, METHOD_GIT_CREATE_BRANCH,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ ->
                 if (rawTid.isNotEmpty()) put("threadId", rawTid)
                 put("branch", branchName)
@@ -253,6 +270,7 @@ internal class LiveGitHostCalls(
         }
         return runGitRpc(
             environmentId, threadId, METHOD_HANDOFF_WORKTREE, requireCwd = false,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ ->
                 put("threadId", rawTid)
                 put("branch", newBranch)
@@ -280,6 +298,7 @@ internal class LiveGitHostCalls(
         }
         return runGitRpc(
             environmentId, threadId, METHOD_GIT_DELETE_BRANCH,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ ->
                 put("branch", branchName)
                 put("force", force)
@@ -308,6 +327,7 @@ internal class LiveGitHostCalls(
         }
         return runGitRpc(
             environmentId, threadId, METHOD_GIT_PREPARE_PULL_REQUEST_THREAD,
+            timeoutMs = GIT_ACTION_TIMEOUT_MS,
             buildParams = { rawTid, _ ->
                 put("reference", cleanRef)
                 put("mode", mode.wireValue)
@@ -329,6 +349,44 @@ internal class LiveGitHostCalls(
             },
         )
     }
+
+    override suspend fun loadPublishAccount(environmentId: String, threadId: String): CoreValueResult<String?> = runGitRpc(
+        environmentId, threadId, METHOD_FORGE_PROVIDERS,
+        buildParams = { rawTid, _ -> if (rawTid.isNotEmpty()) put("threadId", rawTid) },
+        parse = { outer ->
+            val providers = outer.optJSONArray("forgeProviders") ?: JSONArray()
+            val github = (0 until providers.length()).mapNotNull(providers::optJSONObject).firstOrNull { it.optString("kind") == "github" }
+            github?.optJSONObject("publishAuth")?.takeIf { it.optString("status") == "authenticated" }
+                ?.let { if (it.isNull("account")) null else it.optString("account").ifBlank { null } }
+        },
+    )
+
+    override suspend fun publishRepository(
+        environmentId: String,
+        threadId: String,
+        request: GitPublishRequest,
+    ): CoreValueResult<GitPublishOutcome> = runGitRpc(
+        environmentId, threadId, METHOD_PUBLISH_REPOSITORY,
+        timeoutMs = GIT_ACTION_TIMEOUT_MS,
+        buildParams = { rawTid, _ ->
+            put("provider", "github")
+            put("repository", request.repository)
+            put("expectedAccount", request.account)
+            put("visibility", if (request.isPrivate) "private" else "public")
+            put("remoteName", request.remoteName)
+            put("protocol", request.protocol)
+            if (rawTid.isNotEmpty()) put("threadId", rawTid)
+        },
+        parse = { outer ->
+            val root = outer.optJSONObject("publishRepository") ?: outer
+            val repository = root.optJSONObject("repository")
+            GitPublishOutcome(
+                repository = repository?.optString("nameWithOwner").orEmpty().ifBlank { request.repository },
+                url = repository?.optString("url").orEmpty().ifBlank { null },
+                pushed = root.optString("status") != "remote_added",
+            )
+        },
+    )
 
     override suspend fun refreshVcsUpstream(
         environmentId: String,
@@ -492,6 +550,11 @@ internal class LiveGitHostCalls(
     }
 
     companion object {
+        /** Git over a network, with hooks and a pull request to write, takes longer than the 15 s of a read (iOS and RN allow 120 s). */
+        const val GIT_ACTION_TIMEOUT_MS = 120_000L
+        private const val MAX_REF_QUERY = 256
+        const val METHOD_FORGE_PROVIDERS = "forge_providers"
+        const val METHOD_PUBLISH_REPOSITORY = "publish_repository"
         private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
         const val TOPIC_SUBSCRIBE_VCS_STATUS = "subscribe_vcs_status"
         const val METHOD_GIT_STATUS = "git_status"

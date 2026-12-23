@@ -89,6 +89,8 @@ fun MediaPromptCapsule(
     onOpenMaskEditor: (() -> Unit)? = null,
     onClearMask: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** Only new images from text: no reference pictures and no edit or video mode. */
+    imagesOnly: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -194,7 +196,7 @@ fun MediaPromptCapsule(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box {
+                    if (!imagesOnly) Box {
                         val addImageA11y = stringResource(R.string.a8_media_add_image)
                         Box(
                             modifier = Modifier
@@ -300,7 +302,7 @@ fun MediaPromptCapsule(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        CapsuleOptionPill(
+                        if (!imagesOnly) CapsuleOptionPill(
                             label = modeLabel,
                             onClick = { onOpenOption(MediaOptionKind.MODE) },
                         )
