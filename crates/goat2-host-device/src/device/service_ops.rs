@@ -608,6 +608,9 @@ impl DeviceService {
     /// Computer Use Emergency Stop fires: physical iOS and Android, iOS Simulators, Android
     /// Emulators, and devices on another host. Returns the halted threads.
     pub async fn emergency_stop_physical_sessions(&self) -> Vec<String> {
+        // First, so a resume that still waits for a companion phone's answer comes to nothing.
+        #[cfg(feature = "native-rust-ios")]
+        self.raise_all_android_bridge_pauses();
         let (phys, ios_udids, halted_threads) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let had_tokens = !guard.physical_ios_agent_tokens.is_empty();

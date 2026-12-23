@@ -139,6 +139,19 @@ before its fix.
 7. Screens larger than 16,384 px are refused, and the password-field check of a swipe no longer walks along the path.
 8. An observation that names no app returns no content. A `paused` or `revoked` event counts whatever else it says.
 
+The second review found one P1 in the fixes and two P2. Each has a test that failed before its fix.
+
+1. Resume all waited for the companion phones before it cleared the pauses, so a pause made during the wait was undone.
+   It no longer waits. A paused companion phone stays paused until it answers, and is then resumed on its own.
+2. While fixing that: an emergency stop did not stop a resume that was still waiting for a phone's answer, so a late
+   answer undid the stop for that phone. The stop now invalidates every such resume first.
+3. Resume all named companion phones to the sidecar. It no longer does.
+4. A pause sent before the first `health` answer was lost. It is now recorded and applied when the phone connects.
+
+Checked against the Android app's published samples and its request handling: swipes are at most 3,000 ms, keys the app
+does not have are refused here, and a `paused` answer to `open_app` is an unknown outcome, because the app checks once
+more after it opened the other app.
+
 Follow-up: no agent tool or route calls the notification list and reply yet. They are `DeviceService` methods, as this
 lane was asked to deliver them.
 

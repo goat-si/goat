@@ -291,12 +291,14 @@ impl DeviceService {
     /// Resume all paused devices (physical iOS, physical Android, simulators, emulators),
     /// clear attached phone-engine stops, and publish updated state.
     pub async fn resume_all_devices(&self) {
-        #[cfg(feature = "native-rust-ios")]
-        let still_paused = self.resume_android_bridges().await;
-        #[cfg(not(feature = "native-rust-ios"))]
-        let still_paused: Vec<String> = Vec::new();
-        let (phys, ios_udids) = {
+        let (phys, ios_udids, asked) = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            // A paused companion phone has to answer first. Nothing here waits for that: a pause or
+            // an emergency stop that a person makes meanwhile must not be undone.
+            #[cfg(feature = "native-rust-ios")]
+            let asked = self.paused_android_bridges();
+            #[cfg(not(feature = "native-rust-ios"))]
+            let asked: Vec<String> = Vec::new();
             let phys = guard.physical_ios.clone();
             let mut ios_udids = Vec::new();
             let mut seen_ios = std::collections::HashSet::new();
@@ -313,9 +315,10 @@ impl DeviceService {
                     ios_udids.push(d.id.clone());
                 }
             }
-            guard
-                .paused_devices
-                .retain(|(_, id)| still_paused.contains(id));
+            guard.paused_devices = asked
+                .iter()
+                .map(|id| (LOCAL_DEVICE_HOST_ID.to_owned(), id.clone()))
+                .collect();
             guard.physical_ios_wait_auth.clear();
             for d in &mut guard.physical_ios_devices {
                 d.paused = Some(false);
@@ -324,12 +327,12 @@ impl DeviceService {
             for d in &mut guard.state.devices {
                 if d.platform == DevicePlatform::Ios && d.physical {
                     d.paused = Some(false);
-                } else {
+                } else if !asked.contains(&d.id) {
                     d.paused = None;
                 }
                 d.wait_auth = None;
             }
-            (phys, ios_udids)
+            (phys, ios_udids, asked)
         };
         if let Some(phys) = phys {
             for udid in &ios_udids {
@@ -338,11 +341,13 @@ impl DeviceService {
         }
         if let Some(bridge) = self.phone_bridge() {
             bridge.resume_all().await;
-            for id in &still_paused {
+            for id in &asked {
                 bridge.pause_device(id).await;
             }
         }
         self.publish(false, |cur, _| cur.clone());
+        #[cfg(feature = "native-rust-ios")]
+        self.resume_android_bridges_later(asked);
     }
 
     pub async fn state(&self) -> DeviceServiceState {

@@ -305,6 +305,8 @@ impl DeviceService {
         }
         #[cfg(feature = "native-rust-ios")]
         service.follow_phone_guards(service.android_bridges.toggles());
+        #[cfg(feature = "native-rust-ios")]
+        service.android_bridges.set_service(&service);
         service.start_idle_sweeper();
         service.start_presence_watch();
         service

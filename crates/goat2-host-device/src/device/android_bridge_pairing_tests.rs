@@ -51,11 +51,14 @@ fn phone(id: &str, key: &str, paired_at: &str) -> AndroidBridgePeer {
 
 #[test]
 fn proofs_match_the_shared_vector() {
-    let v = &vectors()["upgrade"];
-    let field = |name: &str| v[name].as_str().unwrap();
-    for (side, want) in [("device", "deviceProof"), ("host", "hostProof")] {
-        let made = proof(field("token"), side, field("deviceId"), field("nonce")).unwrap();
-        assert_eq!(made, field(want));
+    let vectors = vectors();
+    // Ours, and the one the Android app publishes.
+    for v in [&vectors["upgrade"], &vectors["appUpgrade"]] {
+        let field = |name: &str| v[name].as_str().unwrap();
+        for (side, want) in [("device", "deviceProof"), ("host", "hostProof")] {
+            let made = proof(field("token"), side, field("deviceId"), field("nonce")).unwrap();
+            assert_eq!(made, field(want));
+        }
     }
 }
 

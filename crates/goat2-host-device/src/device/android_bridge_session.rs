@@ -32,6 +32,9 @@ const CONTROL_DEADLINE: Duration = Duration::from_secs(5);
 /// How far an element may have moved between two observations and still be the same one, in pixels.
 const SAME_PLACE_PX: f64 = 2.0;
 
+/// Longest swipe the phone accepts.
+const MAX_SWIPE_MS: u64 = 3_000;
+
 /// Keys an agent may press. None of them types a character.
 const KEYS: &[(&str, &str)] = &[
     ("home", "home"),
@@ -41,9 +44,6 @@ const KEYS: &[(&str, &str)] = &[
     ("app_switcher", "recents"),
     ("enter", "enter"),
     ("return", "enter"),
-    ("backspace", "backspace"),
-    ("delete", "delete"),
-    ("tab", "tab"),
 ];
 
 /// An element of the observation `snapshot_id`.
@@ -380,7 +380,7 @@ impl AndroidBridgeSession {
                 y1: from.1,
                 x2: to.0,
                 y2: to.1,
-                duration_ms: ms.clamp(50, 5_000),
+                duration_ms: ms.clamp(50, MAX_SWIPE_MS),
             },
             epoch,
         )

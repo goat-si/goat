@@ -316,6 +316,14 @@ impl Goat2PhoneAdapter {
                 .keys()
                 .cloned(),
         );
+        // Companion phones were resumed with the engine above; the sidecar does not know them.
+        sidecar_targets.retain(|id| {
+            let companion = crate::is_companion_id(id);
+            if companion {
+                self.privacy_curtain.set_device_curtain(id, false);
+            }
+            !companion
+        });
         let mut first_err: Option<PhoneError> = None;
         let mut failed_ids: Vec<String> = Vec::new();
         let mut sidecar_global_failed = false;

@@ -204,7 +204,14 @@ struct Outgoing {
 }
 
 type Answer = Result<Value, BridgeError>;
-type Pending = Arc<StdMutex<HashMap<String, oneshot::Sender<Answer>>>>;
+type Pending = Arc<StdMutex<HashMap<String, Waiting>>>;
+
+struct Waiting {
+    tx: oneshot::Sender<Answer>,
+    /// The phone checks for a pause once more after it opened an app, so there a `paused` or
+    /// `revoked` answer does not mean that nothing happened.
+    checked_after: bool,
+}
 
 /// Removes a call that nobody waits for any more; one that was not written yet is never written.
 struct CallGuard {
@@ -343,6 +350,7 @@ impl AndroidBridgeClient {
         deadline: Duration,
     ) -> Answer {
         let control = command.is_control();
+        let checked_after = matches!(command, BridgeCommand::OpenApp { .. });
         self.fence.check(control, epoch)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let operation_id = match &command {
@@ -365,7 +373,7 @@ impl AndroidBridgeClient {
             if pending.len() >= MAX_IN_FLIGHT {
                 return Err(BridgeError::refused("busy").retryable());
             }
-            pending.insert(id.clone(), tx);
+            pending.insert(id.clone(), Waiting { tx, checked_after });
         }
         let _guard = CallGuard {
             pending: self.pending.clone(),
@@ -449,7 +457,7 @@ impl AndroidBridgeClient {
 
 fn fail_pending(pending: &Pending, code: &str) {
     let waiting = std::mem::take(&mut *pending.lock().unwrap_or_else(|p| p.into_inner()));
-    for (_, tx) in waiting {
+    for (_, Waiting { tx, .. }) in waiting {
         // The reader cannot tell which of these were written; the caller's progress flag can, but a
         // lost connection is reported as unknown for all of them, which is the safe reading.
         let _ = tx.send(Err(BridgeError::unknown(code)));
@@ -515,11 +523,13 @@ async fn read_loop(
                     }
                     Err(BridgeError {
                         code: code.to_owned(),
-                        maybe_sent: may_have_acted,
+                        maybe_sent: may_have_acted
+                            || (matches!(code, "paused" | "revoked")
+                                && waiting.as_ref().is_some_and(|w| w.checked_after)),
                         retryable,
                     })
                 };
-                if let Some(tx) = waiting {
+                if let Some(Waiting { tx, .. }) = waiting {
                     let _ = tx.send(answer);
                 }
             }
@@ -549,7 +559,7 @@ async fn write_loop(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&out.id);
-            if let Some(tx) = waiting {
+            if let Some(Waiting { tx, .. }) = waiting {
                 let _ = tx.send(Err(refused));
             }
             continue;

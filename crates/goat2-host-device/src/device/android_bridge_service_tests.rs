@@ -1026,7 +1026,12 @@ async fn resume_all_reaches_the_phone_and_leaves_its_own_pause() {
         .unwrap();
     host.online(id).await;
     host.svc.resume_all_devices().await;
-    assert_ne!(host.row(id).await.unwrap().paused, Some(true));
+    host.until("the phone runs again", |s| {
+        s.devices
+            .iter()
+            .any(|d| d.id == *id && d.paused != Some(true))
+    })
+    .await;
     let epoch = host.claim(id).await;
     host.look(id).await;
     let tapped = host.act(id, epoch, tap("@e1")).await;
@@ -1038,7 +1043,12 @@ async fn resume_all_reaches_the_phone_and_leaves_its_own_pause() {
         s.devices.iter().any(|d| d.paused == Some(true))
     })
     .await;
+    let asked = phone.sent("control_state").len();
     host.svc.resume_all_devices().await;
+    phone.asked("control_state", asked + 1).await;
+    // One more answer from the phone: its refusal was handled before it.
+    let session = host.svc.android_bridges.session(id).unwrap();
+    session.health().await.unwrap();
     assert_eq!(host.row(id).await.unwrap().paused, Some(true));
     assert!(host.engine.claim_control(id, OWNER).await.is_err());
 }
@@ -1056,4 +1066,143 @@ async fn an_unknown_app_or_an_impossible_screen_shows_nothing() {
     paired.phone.script().screen["width"] = json!(4_000_000_000_u32);
     refused(&host.act(id, epoch, tap("@e1")).await);
     assert!(paired.phone.sent("tap").is_empty());
+}
+
+/// A phone whose own pause is over, and whose answer to a resume the test holds back.
+async fn slow_to_resume(host: &Host) -> Paired {
+    let (paired, _) = host.driven().await;
+    paired.phone.event("paused", json!({}));
+    host.until("the pause is shown", |s| {
+        s.devices
+            .iter()
+            .any(|d| d.id == paired.id && d.paused == Some(true))
+    })
+    .await;
+    paired.phone.script().hold.insert("control_state");
+    paired
+}
+
+#[tokio::test]
+async fn a_pause_made_while_resume_all_waits_for_a_phone_stays() {
+    const USB: &str = "R5CT12345AB";
+    let host = host_with(vec![FakeHubDevice::android(USB, "usb").booted().physical()]).await;
+    let paired = slow_to_resume(&host).await;
+    let svc = host.svc.clone();
+    let resuming = tokio::spawn(async move { svc.resume_all_devices().await });
+    paired.phone.asked("control_state", 1).await;
+    host.svc.pause_device(None, USB).await.unwrap();
+    // The phone that did not answer yet is not resumed either.
+    assert_eq!(host.row(&paired.id).await.unwrap().paused, Some(true));
+    paired.phone.release();
+    resuming.await.unwrap();
+    host.until("the phone runs again", |s| {
+        s.devices
+            .iter()
+            .any(|d| d.id == paired.id && d.paused != Some(true))
+    })
+    .await;
+    assert_eq!(host.row(USB).await.unwrap().paused, Some(true));
+    let epoch = host.claim(&paired.id).await;
+    host.look(&paired.id).await;
+    let tapped = host.act(&paired.id, epoch, tap("@e1")).await;
+    assert_eq!(tapped.effect, ActionEffect::Done, "{tapped:?}");
+}
+
+#[tokio::test]
+async fn an_emergency_stop_beats_a_resume_that_waits_for_the_phone() {
+    for all in [true, false] {
+        let host = host_with(Vec::new()).await;
+        let paired = slow_to_resume(&host).await;
+        let (svc, id) = (host.svc.clone(), paired.id.clone());
+        let resuming = tokio::spawn(async move {
+            if all {
+                svc.resume_all_devices().await;
+            } else {
+                let _ = svc.resume_device(None, &id).await;
+            }
+        });
+        paired.phone.asked("control_state", 1).await;
+        host.svc.emergency_stop_physical_sessions().await;
+        host.engine.emergency_stop_all().await;
+        paired.phone.release();
+        resuming.await.unwrap();
+        // One more answer from the phone: the late resume answer was handled before it.
+        let session = host.svc.android_bridges.session(&paired.id).unwrap();
+        session.health().await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(host.row(&paired.id).await.unwrap().paused, Some(true));
+        assert_eq!(session.level(), FenceLevel::Paused);
+        assert!(host.engine.claim_control(&paired.id, OWNER).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn a_pause_before_the_first_answer_is_kept() {
+    let host = host_with(Vec::new()).await;
+    let invite = host.svc.pair_android_bridge(None).unwrap();
+    let mut phone =
+        FakeBridgePhone::connect_with(&invite.uri, "install-a", &fresh_nonce(), |script| {
+            script.hold.insert("health");
+        })
+        .await
+        .unwrap();
+    phone.asked("health", 1).await;
+    phone.event("paused", json!({}));
+    phone.close();
+    phone.ended().await;
+    let key = (LOCAL_DEVICE_HOST_ID.to_owned(), invite.device_id.clone());
+    let recorded = async {
+        while !host.svc.inner.lock().unwrap().paused_devices.contains(&key) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), recorded)
+        .await
+        .expect("the pause was lost");
+    let _phone = FakeBridgePhone::connect(&invite.uri, "install-a")
+        .await
+        .unwrap();
+    host.online(&invite.device_id).await;
+    host.allow(&invite.device_id).await;
+    let row = host.row(&invite.device_id).await.unwrap();
+    assert_eq!(row.paused, Some(true));
+    let claim = host.engine.claim_control(&invite.device_id, OWNER).await;
+    assert!(claim.is_err());
+    host.svc.resume_device(None, &row.id).await.unwrap();
+    host.claim(&row.id).await;
+}
+
+#[tokio::test]
+async fn an_app_opened_right_before_a_pause_is_not_reported_as_not_opened() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    paired.phone.script().refuse.insert("open_app", "paused");
+    let open = PhoneCommand::OpenApp {
+        bundle_id: "com.example.notes".to_owned(),
+    };
+    let opened = host.act(&paired.id, epoch, open).await;
+    assert_eq!(opened.effect, ActionEffect::Unknown, "{opened:?}");
+}
+
+#[tokio::test]
+async fn only_what_the_app_accepts_is_sent() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let session = host.svc.android_bridges.session(&paired.id).unwrap();
+    session
+        .swipe(
+            (500.0, 1_200.0),
+            (500.0, 900.0),
+            Duration::from_secs(9),
+            epoch,
+        )
+        .await
+        .unwrap();
+    assert_eq!(paired.phone.sent("swipe")[0]["durationMs"], 3_000);
+    for key in ["backspace", "delete", "tab"] {
+        let refused = session.press(key, epoch).await.unwrap_err();
+        assert_eq!(refused.code, "unsupported_key");
+    }
+    session.press("back", epoch).await.unwrap();
+    assert_eq!(paired.phone.sent("press").len(), 1);
 }
