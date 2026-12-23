@@ -167,7 +167,17 @@ it by spreading the object. iOS drops it and Android keeps the JSON object; the 
 
 ## Verification Proofs
 
-Filled in while the work runs.
+Full Rust run on `287557006f`, macOS. After it only the pinned rules fingerprint in a test and this file changed.
+
+- `cargo clippy --all-targets -- -D warnings` on the 9 affected crates: pass. `cargo fmt --all --check`: pass.
+- `cargo test --no-fail-fast` on the same crates: 4448 passed, 11 failed.
+  - 7 in `goat2-host-mcp` `stdio_pool`: the mock server uses a `sed` pattern macOS does not support. Crate not touched here.
+  - 1 pinned fingerprint of the bot rules: moved on purpose, 34 instruction tests pass now. Every live bot session restarts once.
+  - 2 Hub tests with real-time waits: 5 of 5 passes on their own.
+  - `force_stop_answers_when_the_engine_never_stops`: unstable, failed 2 of 5 runs on its own. Code not touched here, base not run.
+- `check:ratchets`, `check:parity`, `check:frontend`, `check:i18n`, `check-layers.py --manifests`, `check-discipline.ts`: pass, 0 findings.
+- Web: typecheck, 2230 unit tests, Playwright `proactive-bot.spec.ts` 4 passed. Contracts 1114, client 2881, bridge 140 passed.
+- NOT RUN: live Slack or Discord calls, a real move between two machines, opt-in CI jobs.
 
 ## Open Gaps
 
