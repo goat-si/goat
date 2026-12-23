@@ -264,6 +264,10 @@ remoteProviderSetup?: boolean,
  */
 remoteProviderFlows?: boolean,
 /**
+ * This host takes `open_secret_intake` and `answer_secret_envelope`.
+ */
+secretIntake?: boolean,
+/**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
  * Clients send those frames with `machine` only when this is true: an older host drops

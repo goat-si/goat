@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "suite": "v1",
+  "hostId": "host",
+  "threadId": "thread",
+  "requestId": "request",
+  "kind": "secret",
+  "expiresAt": 1,
+  "intakePub": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}

@@ -111,6 +111,10 @@ pub const MESH_CAP_UI_DELETE_ARCHIVE: &str = "ui_thread_control.delete_archive/1
 /// Peer accepts a person's `answer_secret_request` for its own threads through
 /// [MESH_CAP_UI_THREAD_CONTROL]: the value is handed to the asking thread and never cached or logged.
 pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1";
+/// Peer accepts `open_secret_intake` and `answer_secret_envelope` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL], with the phone they came from in [crate::rpc::EnvelopeDevice]. The
+/// sending host passes the envelope on and cannot read it.
+pub const MESH_CAP_UI_SECRET_ENVELOPES: &str = "ui_thread_control.secret_envelopes/1";
 /// Peer accepts a person's side chat start (`start_thread` with `sideChatOf`, nothing else) and
 /// `fork_thread` (no `parent`) for its own threads through [MESH_CAP_UI_THREAD_CONTROL]: the side
 /// chat or fork is created on this machine, next to the thread.

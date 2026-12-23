@@ -93,6 +93,12 @@ impl ClientFrame {
             | Self::AnswerSecretRequest {
                 client_request_id, ..
             }
+            | Self::OpenSecretIntake {
+                client_request_id, ..
+            }
+            | Self::AnswerSecretEnvelope {
+                client_request_id, ..
+            }
             | Self::ListSecrets {
                 client_request_id, ..
             }

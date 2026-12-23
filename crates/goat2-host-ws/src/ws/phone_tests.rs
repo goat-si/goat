@@ -814,6 +814,7 @@ fn phone_hub_send_keeps_the_owner_fence_across_the_peer_hop() {
         PeerRpcBody::UiThreadControl {
             frame,
             from_phone: false,
+            device: None,
         },
     );
     let wire = serde_json::to_value(&request).unwrap();

@@ -138,6 +138,15 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
     restrict_workspace: bool,
     rest: &mut Option<LockedRest<'a>>,
 ) -> PreLockOutcome {
+    if matches!(
+        frame,
+        Command::OpenSecretIntake { .. } | Command::AnswerSecretEnvelope { .. }
+    ) {
+        return Ok(Box::new(Err(command_error(
+            Reason::NotAvailable,
+            "Secret intake is not available",
+        ))));
+    }
     let command_label = crate::core::command_lock::command_label(&frame);
     if caller_run.is_none()
         && let Err(error) = require_local_thread_for_command(host, &frame)

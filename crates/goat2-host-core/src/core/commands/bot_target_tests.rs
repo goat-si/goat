@@ -379,3 +379,43 @@ async fn stalled_bot_update_does_not_block_another_bot_send() {
     sent.expect("other bot send must not wait for stalled update")
         .expect("send succeeds");
 }
+
+#[tokio::test]
+async fn secret_intake_frames_are_refused_before_cache_or_log() {
+    let (host, _dir) = setup().await;
+    let (_, thread) = member(&host, "intake test");
+    let before_log = host.inner.store.read_after(&thread, 0).unwrap().len();
+    for (name, source) in [
+        (
+            "intake",
+            include_str!(
+                "../../../../goat2-contracts/tests/fixtures/client_frame/open_secret_intake.json"
+            ),
+        ),
+        (
+            "envelope",
+            include_str!(
+                "../../../../goat2-contracts/tests/fixtures/client_frame/answer_secret_envelope.json"
+            ),
+        ),
+    ] {
+        for remote in [false, true] {
+            let mut value: serde_json::Value = serde_json::from_str(source).unwrap();
+            value["threadId"] = serde_json::json!(thread.as_str());
+            let key = format!("{name}-{remote}");
+            value["clientRequestId"] = serde_json::json!(key);
+            if remote {
+                value["machine"] = serde_json::json!({"nodeId": "other", "name": "Other"});
+            }
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            let error = host.command(frame).await.unwrap_err();
+            assert_eq!(error.reason, "not_available");
+            assert!(!host.inner.dedupe.lock().unwrap().contains_key(&key));
+        }
+    }
+    assert_eq!(
+        host.inner.store.read_after(&thread, 0).unwrap().len(),
+        before_log
+    );
+    host.shutdown().await;
+}

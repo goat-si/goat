@@ -136,6 +136,7 @@ pub const REMOTE_SKILLS_MCP_COMMAND_TYPES: &[&str] = &[
 /// `ClientFrame` variants carrying `machine: Option<MachineRef>` that support remote peer routing.
 pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "accept_acp_registry_url_auth",
+    "answer_secret_envelope",
     "answer_secret_request",
     "approve_worktree_script",
     "archive_bot",
@@ -238,6 +239,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "memory_write_file",
     "merge_back",
     "open_project_folder",
+    "open_secret_intake",
     "patch_mcp_server",
     "persistence_control",
     "pin_thread",

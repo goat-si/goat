@@ -27,6 +27,7 @@ pub mod node_identity;
 pub mod pq;
 pub mod renewal;
 pub mod responder;
+pub mod secret_seal;
 pub mod strictjson;
 pub mod tokens;
 pub mod webhook;

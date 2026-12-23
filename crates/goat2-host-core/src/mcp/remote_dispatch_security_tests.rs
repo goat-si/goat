@@ -118,6 +118,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 PeerRpcBody::UiThreadControl {
                     frame: ui_thread_control_frame,
                     from_phone: false,
+                    device: None,
                 },
             ),
         ),
@@ -653,6 +654,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
                     PeerRpcBody::UiThreadControl {
                         frame: frame.clone(),
                         from_phone: false,
+                        device: None,
                     },
                 ),
                 Some(&access),
@@ -679,6 +681,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: take_over_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -714,6 +717,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: stop_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),
@@ -742,6 +746,7 @@ async fn peer_rpc_handoff_take_over_and_remote_cua_enforce_acl_and_execute() {
             PeerRpcBody::UiThreadControl {
                 frame: resume_frame.clone(),
                 from_phone: false,
+                device: None,
             },
         ),
         Some(&access),

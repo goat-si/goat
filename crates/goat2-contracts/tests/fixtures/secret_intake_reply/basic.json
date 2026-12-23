@@ -1,0 +1,6 @@
+{
+  "routeTrust": {
+    "kind": "local",
+    "targetMachine": "host"
+  }
+}

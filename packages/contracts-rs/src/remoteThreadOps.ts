@@ -115,6 +115,8 @@ export const REMOTE_THREAD_OPS = {
   // Sent to the thread's machine only, over the direct peer link and before any cache (goat2-host-core commands.rs
   // remote_secret_answer, ui_thread_control.secret_answers/1).
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
+  open_secret_intake: no("Opening secret intake for"),
+  answer_secret_envelope: no("Answering a secret request of"),
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
   // Rewind, branch switch and the file restore that can go with a rewind run on the machine that owns the thread

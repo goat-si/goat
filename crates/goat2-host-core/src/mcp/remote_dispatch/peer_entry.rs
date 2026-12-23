@@ -349,7 +349,21 @@ pub(super) fn route_peer_rpc_body<'a>(
     access: Option<&'a Arc<PeerAccess>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     match body {
-        PeerRpcBody::UiThreadControl { frame, from_phone } => {
+        PeerRpcBody::UiThreadControl {
+            frame,
+            from_phone,
+            device,
+        } => {
+            if let Err(message) = goat2_host_peer::rpc::envelope_device(&frame, device.as_deref()) {
+                let refused = PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    message,
+                    false,
+                );
+                return Box::pin(std::future::ready(refused));
+            }
             boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone)
         }
         PeerRpcBody::UiThreadPanel {
