@@ -342,6 +342,10 @@ fn p0_26_validates_phone_http_routes_and_pen_http_requests() {
         "method": "POST", "path": "/api/media-gen/generate-image"
     });
     assert!(validate_pen_http_request(&base.to_string()).valid);
+    let mut close_device = base.clone();
+    close_device["path"] = json!("/api/device/close");
+    close_device["bodyText"] = json!("{}");
+    assert!(validate_pen_http_request(&close_device.to_string()).valid);
     let mut bad_svc = base.clone();
     bad_svc["service"] = json!("pen");
     assert_eq!(
@@ -531,4 +535,102 @@ fn golden_contract_fixtures_client_frame_and_host_frame_all_parse_and_classify()
         host_count += 1;
     }
     assert!(host_count >= 100 && board_updates >= 2 && caught_ups >= 1);
+}
+
+/// The device routes of the paired phone, with the methods the host mounts.
+const PHONE_DEVICE_ROUTES: [(&str, &str); 13] = [
+    ("GET", "/api/device/state"),
+    ("POST", "/api/device/list"),
+    ("POST", "/api/device/action"),
+    ("POST", "/api/device/input"),
+    ("POST", "/api/device/close"),
+    ("POST", "/api/device/shutdown"),
+    ("GET", "/ws/device-stream"),
+    ("GET", "/api/device/physical-ios/devices"),
+    ("GET", "/api/device/physical-ios/{udid}/screenshot"),
+    ("POST", "/api/device/physical-ios/{udid}/act"),
+    ("GET", "/api/device-hub/vendor/serve-sim/api/screenshot"),
+    ("GET", "/api/device-hub/vendor/serve-emu/api/screenshot"),
+    ("GET", "/api/device-hub/vendor/serve-emu/ws"),
+];
+
+#[test]
+fn phone_device_routes_match_the_ones_the_host_mounts() {
+    // The router itself is the source, so a route added or removed there fails here.
+    let source = std::fs::read_to_string(
+        workspace_root().join("crates/goat2-host-ws/src/ws/phone_device_preview.rs"),
+    )
+    .expect("the host's phone device router");
+    let router = source
+        .split_once("Router::new()")
+        .and_then(|(_, rest)| rest.split_once(".with_state(state)"))
+        .expect("the route table")
+        .0;
+    let mut mounted: Vec<(String, String)> = router
+        .split(".route(")
+        .skip(1)
+        .map(|route| {
+            let path = route.split('"').nth(1).expect("a path");
+            let handler = route.rsplit_once('"').expect("a handler").1;
+            let method = ["get", "post"]
+                .into_iter()
+                .find(|name| handler.contains(&format!("{name}(")))
+                .expect("a method this test knows");
+            (method.to_uppercase(), path.to_owned())
+        })
+        .collect();
+    mounted.sort();
+    let mut known: Vec<(String, String)> = PHONE_DEVICE_ROUTES
+        .iter()
+        .map(|(method, path)| ((*method).to_owned(), (*path).to_owned()))
+        .collect();
+    known.sort();
+    assert_eq!(mounted, known);
+
+    for (method, path) in PHONE_DEVICE_ROUTES {
+        let path = path.replace("{udid}", "00008130-001A2B3C4D5E6F7A");
+        let checked = validate_phone_http_route(method, &path);
+        assert!(checked.valid, "{method} {path}: {checked:?}");
+        assert_eq!(checked.required_scopes, ["orchestration:operate"], "{path}");
+        let other = if method == "GET" { "POST" } else { "GET" };
+        assert_eq!(
+            validate_phone_http_route(other, &path)
+                .error_code
+                .as_deref(),
+            Some("route_not_mounted"),
+            "{other} {path}"
+        );
+        assert_eq!(
+            validate_phone_http_route(method, &format!("{path}?machine={REAL_UUID_ENV}"))
+                .error_code
+                .as_deref(),
+            Some("route_not_proxyable"),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn desktop_device_routes_stay_closed_to_the_phone() {
+    for (method, path) in [
+        ("POST", "/api/device/configure"),
+        ("POST", "/api/device/open"),
+        ("POST", "/api/device/erase"),
+        ("GET", "/api/device/detail"),
+        ("GET", "/api/device/events"),
+        ("POST", "/api/device/adb/connect"),
+        ("POST", "/api/device/close/now"),
+        ("GET", "/api/device/physical-ios/agent-token"),
+        ("GET", "/api/device/physical-ios/00008130/stream.hevc"),
+        ("POST", "/api/device-hub/ticket"),
+        ("GET", "/api/device-hub/vendor/serve-sim/helper/ws"),
+    ] {
+        assert_eq!(
+            validate_phone_http_route(method, path)
+                .error_code
+                .as_deref(),
+            Some("route_not_mounted"),
+            "{method} {path}"
+        );
+    }
 }
