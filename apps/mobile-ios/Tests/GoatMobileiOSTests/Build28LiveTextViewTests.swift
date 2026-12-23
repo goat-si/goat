@@ -130,6 +130,22 @@ final class Build28LiveTextViewTests: XCTestCase {
         }
     }
 
+    /// An emoji, a flag and a syllable that arrive in parts end up joined.
+    func testACharacterThatArrivesInPartsIsDrawnWhole() throws {
+        let grown = Cell(appends: true), replaced = Cell(appends: false), live = ThreadMarkdownLiveProse()
+        defer { grown.close(); replaced.close() }
+        for (index, entries) in Build28LiveTextTests.splitFlushes(of: Build28LiveTextTests.splitText).enumerated() {
+            let result = Build28LiveTextTests.build(entries, live: live)
+            grown.show(result)
+            replaced.show(result)
+            let one = try grown.view, other = try replaced.view
+            XCTAssertTrue(one.textStorage.isEqual(to: other.textStorage), "\(index)")
+            XCTAssertEqual(one.bounds.height, other.bounds.height, "\(index)")
+            XCTAssertNil(difference(ink(one), ink(other)), "\(index)")
+        }
+        XCTAssertEqual(Array(try grown.view.textStorage.string.unicodeScalars), Array(Build28LiveTextTests.splitText.unicodeScalars))
+    }
+
     /// Every kind of block in one long reply, and the text above the screen that scrolled away.
     func testALongMixedReplyHasNoBlankPart() throws {
         let text = Build28LiveTextTests.samples.map(\.text).joined(separator: "\n\n")

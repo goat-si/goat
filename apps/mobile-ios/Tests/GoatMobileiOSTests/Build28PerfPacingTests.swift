@@ -224,6 +224,7 @@ private final class SkippingClock: Clock, @unchecked Sendable {
     var isOver: Bool { lock.withLock { over } }
     var pauses: [Duration] { lock.withLock { storedPauses } }
 
+    // discipline-allow: test-fixed-sleep the clock's own function, which lets no time pass
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {
         let passes = lock.withLock { () -> Bool in
             storedPauses.append(deadline.offset - offset)
@@ -231,7 +232,9 @@ private final class SkippingClock: Clock, @unchecked Sendable {
             offset = deadline.offset
             return true
         }
-        if passes { await Task.yield() } else { try await Task.sleep(for: .seconds(600)) }  // discipline-allow: test-fixed-sleep ends with the cancellation
+        guard !passes else { return await Task.yield() }
+        // discipline-allow: test-fixed-sleep ends with the cancellation
+        try await Task.sleep(for: .seconds(600))
     }
 }
 

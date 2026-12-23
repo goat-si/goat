@@ -51,6 +51,18 @@ final class Build28LiveTextTests: XCTestCase {
         return result
     }
 
+    /// The same with pieces that end inside a character, as a stream can deliver an emoji or a syllable.
+    static func splitFlushes(of text: String) -> [[ThreadMarkdownProseEntry]] {
+        let tail = ThreadStreamingTailStore(useRustStreamingBridge: false)
+        tail.reset(messageID: "m", initialText: "")
+        return text.unicodeScalars.map { scalar in
+            tail.appendChunk(String(scalar))
+            return entries(tail.renderedBlocks)
+        }
+    }
+
+    static let splitText = "Family 👩\u{200D}👩\u{200D}👧 and 👍🏽 with 🇰🇷 and \u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF} e\u{301}"
+
     /// Two builds make their own link icons, so those are compared by what they draw.
     static func assertSame(_ one: NSAttributedString, _ other: NSAttributedString, _ what: String, line: UInt = #line) {
         func drawn(_ text: NSAttributedString) -> NSAttributedString {
@@ -162,7 +174,7 @@ final class Build28LiveTextTests: XCTestCase {
         for sample in Self.samples {
             let live = ThreadMarkdownLiveProse(), page = Page()
             var shown = NSAttributedString(), appends = 0
-            for (index, entries) in Self.flushes(of: sample.text).enumerated() {
+            for (index, entries) in (Self.flushes(of: sample.text) + Self.splitFlushes(of: sample.text + "\n\n" + Self.splitText)).enumerated() {
                 let next = Self.build(entries, live: live).attributedString
                 if let addition = ThreadMarkdownLiveText.addition(from: shown, to: next) {
                     ThreadMarkdownLiveText.append(addition, to: page.storage, content: page.content)
