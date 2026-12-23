@@ -17,6 +17,7 @@
   "settings.machines.details": "Подробности",
   "settings.machines.detailsCopied": "Скопировано",
   "settings.machines.detailsCopy": "Копировать",
+  "settings.machines.detailsCopyFailed": "Не удалось скопировать. Выделите текст и скопируйте его вручную.",
   "settings.machines.detailsEndpoint": "Адрес хоста",
   "settings.machines.detailsLastSeen": "Последняя активность",
   "settings.machines.detailsMcpUrl": "URL MCP",

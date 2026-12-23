@@ -22395,6 +22395,17 @@
         "urgency": {
           "$ref": "#/$defs/ProactiveUrgencyTier"
         },
+        "watch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveItemWatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The watch rule that found it, when only a rule did."
+        },
         "whySurfaced": {
           "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
           "type": "string"
@@ -22602,6 +22613,22 @@
       ],
       "type": "string"
     },
+    "ProactiveItemWatch": {
+      "description": "The rule that found an item. A web item has the source kind `threads`, which every older reader knows, so\nthat a phone or a second machine without this field still reads the whole message.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProactiveWatchKind"
+        },
+        "ruleId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ruleId",
+        "kind"
+      ],
+      "type": "object"
+    },
     "ProactiveLevel": {
       "description": "Overall proactivity dial controlling briefings and contextual nudges.",
       "oneOf": [
@@ -22753,6 +22780,14 @@
           "default": true,
           "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
           "type": "boolean"
+        },
+        "watches": {
+          "description": "What to look out for in the listed channels and on the web.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchRule"
+          },
+          "maxItems": 20,
+          "type": "array"
         }
       },
       "type": "object"
@@ -22870,6 +22905,71 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchKind": {
+      "description": "What kind of rule found an item.",
+      "enum": [
+        "keyword",
+        "web"
+      ],
+      "type": "string"
+    },
+    "ProactiveWatchRule": {
+      "description": "One rule. With `url` it reads that page or feed, without it the watched Slack and Discord channels.\nRules change only through their own actions; saving settings never touches them.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "channels": {
+          "description": "Only these watched channels (`slack:<id>`, `discord:<id>`). Empty means all of them.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "expiresAtMs": {
+          "description": "From this time on the rule finds nothing. It stays listed until someone removes it.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
+        },
+        "terms": {
+          "default": [],
+          "description": "Any of these words is a match. Empty only for a web rule: then everything new counts.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "url": {
+          "description": "The https address of a page or feed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "ProactiveWatchedChannel": {
       "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
@@ -29424,6 +29524,13 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "expiresAt": {
+          "description": "When the routine ends (RFC 3339); absent without an end. It then turns itself off.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "freshSession": {
           "type": "boolean"

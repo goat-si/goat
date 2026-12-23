@@ -1283,6 +1283,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         None
     }
+    /// Sees what a read tool is about to hand its caller, so a thread that is shown another
+    /// thread's private connector content counts as holding it.
+    fn note_read_result(&self, _caller: &Caller, _value: &serde_json::Value) {}
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false
@@ -2078,7 +2081,8 @@ pub trait McpHost: Send + Sync + 'static {
     /// `schedule.update`, `schedule.delete`, `schedule.run`): enforces run fence, hard-blocks
     /// recursive `schedule.create` from scheduled task runs, enforces privilege ceilings, and
     /// opens an inline dock approval request for `ApprovalRequired` callers without burning
-    /// `clientRequestId`.
+    /// `clientRequestId`. `event_driven`: the call asks for a webhook or app event trigger, which
+    /// only the person may set up.
     #[allow(clippy::result_large_err)]
     async fn authorize_schedule_write(
         &self,
@@ -2086,8 +2090,15 @@ pub trait McpHost: Send + Sync + 'static {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
-        let _ = (caller, path, target_task_id, mutates_execution);
+        let _ = (
+            caller,
+            path,
+            target_task_id,
+            mutates_execution,
+            event_driven,
+        );
         Ok(())
     }
     /// `environment.settings_read`: read host settings (redacted; person-only values omitted).

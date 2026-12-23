@@ -90,7 +90,7 @@ internal object GoatBotPeerMessages {
 internal val LocalOpenPeerBot = compositionLocalOf<((bot: CrossThreadBot) -> Unit)?> { null }
 
 @Composable
-internal fun GoatBotPeerMessageRow(entry: GoatBotEntry.PeerMessage) {
+internal fun GoatBotPeerMessageRow(entry: GoatBotEntry.PeerMessage, isFound: Boolean = false) {
     val clipboard = LocalClipboardManager.current
     val open = LocalOpenPeerBot.current
     val files = entry.updates.sumOf { it.attachments.size }
@@ -104,6 +104,7 @@ internal fun GoatBotPeerMessageRow(entry: GoatBotEntry.PeerMessage) {
             else -> null
         },
         onOpen = open?.let { { it(entry.bot) } },
+        isFound = isFound,
     ) {
         for (update in entry.updates) {
             if (update.text.isNotBlank()) {

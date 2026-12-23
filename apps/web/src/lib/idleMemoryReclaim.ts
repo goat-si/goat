@@ -8,6 +8,9 @@
 // browser); window-hidden and window-blur from the document. The pass runs in the next idle callback, which waits at
 // most IDLE_RECLAIM_PASS_TIMEOUT_MS (a hidden page may give no idle period until it is shown again), or at once where
 // the browser has none; candidates before it share it.
+//
+// The desktop app also asks for a pass right before it collects this page's garbage (goat2Desktop.onMemoryFlushRequest)
+// and waits a moment for the answer: what an owner still references then survives the GC.
 
 /** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there) plus low-memory watchdog signals. */
 export type IdleReclaimCandidate =
@@ -30,12 +33,18 @@ export type IdleReclaimer = (pass: IdleReclaimPass) => void;
 
 /** The longest a pass waits for an idle period after its candidate event. */
 const IDLE_RECLAIM_PASS_TIMEOUT_MS = 10_000;
+/**
+ * Message tasks between a flush pass and its answer. React renders what the pass changed in the first ones and runs the
+ * effect cleanups that free it (a suspended terminal's surface) after that. Timers would take a second in a hidden page.
+ */
+const FLUSH_SETTLE_TASKS = 4;
 
 const reclaimers = new Set<IdleReclaimer>();
 let busy = false;
 let queued: IdleReclaimCandidate | null = null;
 let listening = false;
 let rpcListening = false;
+let flushListening = false;
 
 function runPass(): void {
   const reason = queued;
@@ -55,6 +64,23 @@ function runPass(): void {
   }
 }
 
+const nextMessageTask = (): Promise<void> =>
+  new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+
+/** Main is about to collect: run the pass now, and answer when what it let go of is unmounted. */
+async function flushCaches(): Promise<void> {
+  queued = "memory-watchdog";
+  runPass();
+  for (let task = 0; task < FLUSH_SETTLE_TASKS; task++) await nextMessageTask();
+}
+
 function listen(): void {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   if (!listening) {
@@ -68,13 +94,18 @@ function listen(): void {
     rpcListening = true;
     // H-23: subscribe to desktop low-memory watchdog pushes over the unified MessagePort RPC bridge.
     window.goat2Desktop.rpc.subscribe("memory:watchdog", (payload) => {
-      if ((payload as { readonly severity?: unknown } | null)?.severity === "critical") {
+      const severity = (payload as { readonly severity?: unknown } | null)?.severity;
+      if (severity === "critical") {
         queued = "memory-watchdog";
         runPass();
-      } else {
+      } else if (severity === "warning") {
         noteIdleReclaimCandidate("memory-watchdog");
       }
     });
+  }
+  if (!flushListening && typeof window.goat2Desktop?.onMemoryFlushRequest === "function") {
+    flushListening = true;
+    window.goat2Desktop.onMemoryFlushRequest(flushCaches);
   }
 }
 

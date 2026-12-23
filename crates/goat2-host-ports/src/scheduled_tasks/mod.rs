@@ -12,6 +12,7 @@ pub mod app_events;
 mod contract_views;
 mod convert;
 pub mod edit;
+pub mod expiry;
 pub mod gateway_sync;
 #[cfg(test)]
 mod gateway_sync_tests;
@@ -22,6 +23,7 @@ pub mod quiet_endings;
 pub mod run_log;
 pub mod semantic_filter;
 pub mod service;
+mod service_delete;
 pub mod store;
 mod thread_event;
 pub mod time;
@@ -29,6 +31,7 @@ pub mod timing;
 pub mod webhook_dry_run;
 mod webhook_model;
 pub mod webhook_routing;
+pub mod webhook_scrub;
 pub mod webhook_template;
 pub mod webhook_transfer;
 pub mod ws_app_events;
@@ -475,6 +478,8 @@ pub struct TaskRecord {
     pub gate_timeout_ms: Option<u64>,
     /// Stagger opt-out and `activeHours` window for automatic firings.
     pub timing: StoredTiming,
+    /// From this time on the routine does not start again ([expiry]).
+    pub expires_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -492,6 +497,7 @@ impl std::fmt::Debug for TaskRecord {
             .field("notification_policy", &self.notification_policy)
             .field("next_run_at_ms", &self.next_run_at_ms)
             .field("timing", &self.timing)
+            .field("expires_at_ms", &self.expires_at_ms)
             .field("last_run_status", &self.last_run_status)
             .field("run_count", &self.run_count)
             .field(
@@ -568,6 +574,7 @@ impl TaskRecord {
             gate_script: self.gate_script.clone(),
             gate_timeout_ms: self.gate_timeout_ms,
             timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
+            expires_at: self.expires_at_ms.map(format_rfc3339_ms),
             webhook_routing: None,
             webhook_public_address: None,
         }
@@ -623,6 +630,9 @@ pub struct TaskView {
     /// Stagger opt-out and `activeHours`, present only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<StoredTiming>,
+    /// When the routine ends, present only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// Webhook routing (semantic filter, delivery mode), present only when set (B-06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_routing: Option<StoredWebhookRouting>,
@@ -696,6 +706,8 @@ pub struct CreateTaskRequest {
     pub gate_timeout_ms: Option<u64>,
     /// Webhook routing (semantic filter, delivery mode); only for webhook schedules (B-06).
     pub webhook_routing: Option<StoredWebhookRouting>,
+    /// When the routine ends; none runs until it is turned off or deleted.
+    pub expires_at_ms: Option<i64>,
 }
 
 impl Default for CreateTaskRequest {
@@ -719,6 +731,7 @@ impl Default for CreateTaskRequest {
             gate_script: None,
             gate_timeout_ms: None,
             webhook_routing: None,
+            expires_at_ms: None,
         }
     }
 }
@@ -783,6 +796,8 @@ pub struct UpdateTaskRequest {
     pub webhook_routing: Option<Option<StoredWebhookRouting>>,
     /// Field-level routing change applied to the stored routing under the store lock (MCP updates).
     pub webhook_routing_patch: Option<WebhookRoutingPatch>,
+    /// When the routine ends (`None` = keep, `Some(None)` = no end).
+    pub expires_at_ms: Option<Option<i64>>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {

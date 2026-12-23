@@ -150,6 +150,7 @@ fn account(value: &Value) -> Option<ConnectAppAccount> {
     let id = string(object, "id")?;
     Some(ConnectAppAccount {
         label: string(object, "label").filter(|label| *label != id),
+        display_email: string(object, "displayEmail").or_else(|| string(object, "email")),
         is_default: is_true(object, "isDefault"),
         needs_sign_in: is_true(object, "needsSignIn"),
         id,

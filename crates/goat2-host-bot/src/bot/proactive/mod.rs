@@ -25,6 +25,10 @@ mod tests;
 mod unanswered;
 #[cfg(test)]
 mod unanswered_tests;
+mod watch_args;
+mod watches;
+mod web_text;
+mod web_watch;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +56,8 @@ pub struct ProactiveState {
     /// The channels the activity log last described.
     logged: Mutex<Option<channels::Logged>>,
     pub(crate) platforms: channels::PlatformsSlot,
+    /// Set only by tests, which read from a server on this machine.
+    web_guard: std::sync::OnceLock<goat2_host_gateway::gateway::outbound_webhooks::NetGuard>,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -70,6 +76,12 @@ impl ProactiveState {
         let store = store::ProactiveStore::open(&host.options().data_dir)?;
         *held = Some(store.clone());
         Ok(store)
+    }
+
+    /// Which addresses a watched page may be read from: public https ones.
+    fn web_guard(&self) -> goat2_host_gateway::gateway::outbound_webhooks::NetGuard {
+        use goat2_host_gateway::gateway::outbound_webhooks::NetGuard;
+        *self.web_guard.get_or_init(NetGuard::strict)
     }
 
     pub(crate) fn opened(&self) -> Option<store::ProactiveStore> {

@@ -83,6 +83,8 @@ impl Runner {
             )
         };
         let task = task_read?;
+        // Before the first reader: filters, the classifier, email, prompts, posts and the stored request.
+        let delivery = &self.scrub_delivery(task.as_ref(), delivery);
         // An endpoint that is not a webhook routine may feed email or GitHub app event routines
         // (their connectionId is this endpoint id).
         if !task.as_ref().is_some_and(|t| t.schedule.is_webhook())
@@ -135,7 +137,7 @@ impl Runner {
         if state != "pending" {
             return Ok(());
         }
-        if !task.enabled || !task.schedule.is_webhook() {
+        if !task.live_at(self.now_ms()) || !task.schedule.is_webhook() {
             self.finish_webhook_delivery(
                 &delivery.delivery_id,
                 false,
@@ -415,7 +417,7 @@ impl Runner {
         routing: &goat2_host_ports::scheduled_tasks::StoredWebhookRouting,
     ) -> Result<Option<&'static str>, ScheduleError> {
         let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-        Self::snapshot_drift(&store, task, routing)
+        Self::snapshot_drift(&store, task, routing, self.now_ms())
     }
 
     /// Why the task as stored no longer matches the snapshot this delivery was decided with:
@@ -426,6 +428,7 @@ impl Runner {
         store: &goat2_host_ports::scheduled_tasks::ScheduleStore,
         task: &TaskRecord,
         routing: &goat2_host_ports::scheduled_tasks::StoredWebhookRouting,
+        now_ms: i64,
     ) -> Result<Option<&'static str>, ScheduleError> {
         let Some(current) = store.get_task(&task.id)? else {
             return Ok(Some(
@@ -434,7 +437,7 @@ impl Runner {
         };
         // App event batches carry the same snapshot; the schedule comparison below still refuses
         // a routine that switched between the two trigger kinds.
-        if !current.enabled || !current.schedule.is_event_driven() {
+        if !current.live_at(now_ms) || !current.schedule.is_event_driven() {
             return Ok(Some("scheduled webhook task disabled or invalid"));
         }
         // An unreadable routing never stands in for the default: refuse.
@@ -534,9 +537,9 @@ impl Runner {
         // lands meanwhile is seen before anything is posted.
         let refused = {
             let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
-            match Self::snapshot_drift(&store, task, routing)? {
+            match Self::snapshot_drift(&store, task, routing, self.now_ms())? {
                 Some(reason) => Some(reason),
-                None if !store.begin_webhook_post(delivery_id, &task.id)? => {
+                None if !store.begin_webhook_post(delivery_id, &task.id, self.now_ms())? => {
                     Some("scheduled webhook task disabled or deleted")
                 }
                 None => None,

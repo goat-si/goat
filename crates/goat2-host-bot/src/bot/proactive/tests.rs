@@ -512,6 +512,7 @@ async fn draft_send_negative_invariants_revoked_muted_wrong_nonce_hash_mismatch_
             project_id: None,
             draft_id: Some("drf_neg_1".into()),
             why_surfaced: "Action request".into(),
+            watch: None,
         }],
         provenance: ProactiveProvenance {
             trigger_kind: ProactiveTriggerKind::Manual,
@@ -793,6 +794,7 @@ async fn adversarial_prompt_injection_never_enters_project_memory_or_fts5_search
         project_id: None,
         draft_id: None,
         why_surfaced: "High-signal blocker".into(),
+        watch: None,
     };
     let channel_briefing = ProactiveBriefing {
         id: "brf_inj_channel".into(),
@@ -1007,6 +1009,7 @@ async fn deferred_channel_item_preserves_its_draft_until_morning_briefing_surfac
         project_id: None,
         draft_id: Some(draft_id.clone()),
         why_surfaced: "High-signal blocker".into(),
+        watch: None,
     };
     let draft = ProactiveDraft {
         id: draft_id.clone(),

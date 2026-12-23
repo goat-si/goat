@@ -15,13 +15,16 @@ let close: ReturnType<typeof vi.fn<() => void>>;
 const originalObserver = globalThis.ResizeObserver;
 
 beforeEach(() => {
-  localStorage.clear(); width = 1440; close = vi.fn();
+  localStorage.clear(); width = 1440; close = vi.fn(); onSwitch.mockReset(); onOpenFull.mockReset();
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ width } as DOMRect));
   globalThis.ResizeObserver = class { constructor(callback: ResizeObserverCallback) { notifyResize = () => callback([{ target: observed, contentRect: { width, height: 1 } } as ResizeObserverEntry], this as unknown as ResizeObserver); } observe(element: Element) { observed = element; } disconnect() {} unobserve() {} } as unknown as typeof ResizeObserver;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); globalThis.ResizeObserver = originalObserver; vi.restoreAllMocks(); });
-function render() { act(() => root.render(<SplitThreadLayout split onClose={close} chat={<input aria-label="draft" defaultValue="kept" />} panel={<section role="complementary"><button>Close</button><div role="dialog"><button>Inner</button></div></section>} />)); }
+function render() { act(() => root.render(<SplitThreadLayout split title="Docs pass" onSwitch={onSwitch} onOpenFull={onOpenFull} onClose={close} chat={<input aria-label="draft" defaultValue="kept" />} panel={<div><input aria-label="reply" /><div role="dialog"><button>Inner</button></div></div>} />)); }
+const onSwitch = vi.fn(), onOpenFull = vi.fn();
+const action = (name: string) => host.querySelector<HTMLButtonElement>('[data-split-action="' + name + '"]')!;
+const now = () => host.querySelector('[role="separator"]')?.getAttribute("aria-valuenow");
 function key(node: Element, key: string, extra: KeyboardEventInit = {}) { act(() => node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }))); }
 
 describe("split thread layout", () => {
@@ -35,9 +38,9 @@ describe("split thread layout", () => {
     key(divider, "End"); expect(divider.getAttribute("aria-valuenow")).toBe("960");
     width = 1000; act(() => notifyResize()); expect(divider.getAttribute("aria-valuenow")).toBe("520");
     key(divider, "Home"); expect(divider.getAttribute("aria-valuenow")).toBe("400");
-    key(divider, "Enter"); expect(divider.getAttribute("aria-valuenow")).toBe("520");
+    key(divider, "Enter"); expect(divider.getAttribute("aria-valuenow")).toBe("500");
     act(() => root.unmount()); root = createRoot(host); render();
-    expect(host.querySelector('[role="separator"]')?.getAttribute("aria-valuenow")).toBe("520");
+    expect(host.querySelector('[role="separator"]')?.getAttribute("aria-valuenow")).toBe("500");
   });
   it("takes over below 880 without unmounting the main draft and returns on Back", () => {
     render(); const input = host.querySelector<HTMLInputElement>('input')!;
@@ -56,13 +59,13 @@ describe("split thread layout", () => {
     key(divider, "Escape"); expect(close).toHaveBeenCalledOnce();
   });
   it("supports the width menu with keyboard focus and restores the trigger", () => {
-    render(); const trigger = Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Pane width")!;
+    render(); const trigger = action("width");
     act(() => trigger.click());
-    expect(document.activeElement?.textContent).toBe("Narrow");
-    key(document.activeElement!, "ArrowDown"); expect(document.activeElement?.textContent).toBe("Default");
+    expect(document.activeElement?.getAttribute("data-split-width")).toBe("half");
+    key(document.activeElement!, "ArrowDown"); expect(document.activeElement?.getAttribute("data-split-width")).toBe("400");
     key(document.activeElement!, "Escape"); expect(document.activeElement).toBe(trigger); expect(close).not.toHaveBeenCalled();
     act(() => trigger.click());
-    act(() => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Wide")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-split-width="720"]')!.click());
     expect(host.querySelector('[role="separator"]')?.getAttribute("aria-valuenow")).toBe("720");
     expect(document.activeElement).toBe(trigger);
   });
@@ -81,5 +84,51 @@ describe("split thread layout", () => {
     key(host.querySelector('[role="complementary"]')!, "Escape"); expect(close).toHaveBeenCalledTimes(1);
     act(() => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Back")!.click());
     expect(close).toHaveBeenCalledTimes(2);
+  });
+  it("draws one header for the pane, inside the split marker, with an SVG close", () => {
+    render();
+    expect(host.querySelectorAll("header")).toHaveLength(1);
+    const pane = host.querySelector("[data-split-thread-pane]")!;
+    expect(pane.id).toBe("bot-home-split-thread-pane");
+    expect(pane.querySelector("header")?.textContent).toBe("Docs pass");
+    expect(action("close").querySelector("svg")).not.toBeNull();
+    expect(host.textContent).not.toContain("\u00d7");
+    act(() => action("switch").click());
+    act(() => action("full").click());
+    expect(onSwitch).toHaveBeenCalledOnce();
+    expect(onOpenFull).toHaveBeenCalledOnce();
+  });
+  it("drops the second click of a double-click on Close", () => {
+    render();
+    for (const detail of [1, 2]) act(() => { action("close").dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
+    expect(close).toHaveBeenCalledOnce();
+  });
+  it("marks the side in use by pointer and by focus, and dims the other side's actions", () => {
+    render();
+    const main = host.querySelector("[data-split-main]")!, panel = host.querySelector("[data-split-panel]")!;
+    const marks = () => [main.getAttribute("data-pane-focused"), panel.getAttribute("data-pane-focused"), host.querySelector(".goat2-pane-dot")?.getAttribute("data-on"), host.querySelector(".goat2-pane-actions")?.getAttribute("data-quiet")];
+    expect(marks()).toEqual(["false", "true", "true", null]);
+    act(() => { main.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+    expect(marks()).toEqual(["true", "false", "false", "true"]);
+    act(() => host.querySelector<HTMLInputElement>('[aria-label="reply"]')!.focus());
+    expect(marks()).toEqual(["false", "true", "true", null]);
+  });
+  it("evens the split to half of the window, which then follows the window", () => {
+    render();
+    act(() => { host.querySelector('[role="separator"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    expect(now()).toBe("720");
+    expect(localStorage.getItem("goat2.botHome.splitThreadPane.width")).toBe("half");
+    width = 1200; act(() => notifyResize());
+    expect(now()).toBe("600");
+  });
+  it("moves the keyboard between the two sides and evens them with the pane chords", () => {
+    render();
+    const mod = navigator.platform.startsWith("Mac") ? { metaKey: true } : { ctrlKey: true };
+    key(document.body, "ArrowLeft", { ...mod, altKey: true, code: "ArrowLeft" });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("draft");
+    key(document.body, "ArrowRight", { ...mod, altKey: true, code: "ArrowRight" });
+    expect(host.querySelector("[data-split-thread-pane]")!.contains(document.activeElement)).toBe(true);
+    key(document.body, "+", { ...mod, shiftKey: true, code: "Equal" });
+    expect(now()).toBe("720");
   });
 });

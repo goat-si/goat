@@ -10,6 +10,10 @@ use serde_json::Value;
 mod events;
 pub use events::{EventKindInput, McpEventFilterInput, thread_event_filter};
 use events::{reject_mcp_event_fields, validate_mcp_event_trigger, validate_thread_event_trigger};
+#[path = "schedule_app_event.rs"]
+mod app_event;
+pub use app_event::app_event_schedule;
+use app_event::{reject_app_event_fields, validate_app_event_trigger, validate_expires_at};
 #[path = "schedule_test_filter.rs"]
 mod test_filter;
 pub use test_filter::{
@@ -92,6 +96,8 @@ pub enum ScheduleTriggerKind {
     McpEvent,
     /// Fires on a lifecycle event of a thread in the routine's own project (opt-in).
     ThreadEvent,
+    /// Fires on an event of a connected app: a chat message, an email, a repository change.
+    AppEvent,
 }
 
 /// HMAC signature verification configuration for webhook triggers (GOAT 1 parity).
@@ -288,6 +294,22 @@ pub struct ScheduleTriggerInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub delivery_mode: Option<Option<WebhookDeliveryModeInput>>,
+    /// The connected app. Required when `type` is `app_event`, like `connectionId` and `eventType`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<goat2_contracts::AppEventProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    /// What narrows the events of an `app_event` trigger, such as channels and words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<goat2_contracts::AppEventSourceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce_window_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_conversation: Option<bool>,
 }
 
 impl ScheduleTriggerInput {
@@ -356,6 +378,9 @@ pub struct ScheduleCreateArgs {
     /// Optional timeout (ms) for `gate_script` (`100..=120_000`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_timeout_ms: Option<u64>,
+    /// When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -436,6 +461,13 @@ pub struct ScheduleUpdateArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub gate_timeout_ms: Option<Option<u64>>,
+    /// When the routine ends (`null` removes the end).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expires_at: Option<Option<String>>,
     /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -453,6 +485,7 @@ impl ScheduleUpdateArgs {
             || self.enabled == Some(true)
             || self.gate_script.is_some()
             || self.gate_timeout_ms.is_some()
+            || self.expires_at.is_some()
     }
 
     /// Returns an error message if setting/modifying a non-null `gate_script` outside `FullAccess`.
@@ -654,6 +687,7 @@ pub fn validate_webhook_filter(index: usize, filter: &WebhookFilterInput) -> Res
 
 /// Validate a `ScheduleTriggerInput` across `interval`, `fixed_time`, `webhook`, and `mcp_event`.
 pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
+    reject_app_event_fields(trigger)?;
     match trigger.kind {
         ScheduleTriggerKind::Interval => {
             let Some(every_ms) = trigger.every_ms else {
@@ -819,6 +853,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
         }
         ScheduleTriggerKind::McpEvent => validate_mcp_event_trigger(trigger),
         ScheduleTriggerKind::ThreadEvent => validate_thread_event_trigger(trigger),
+        ScheduleTriggerKind::AppEvent => validate_app_event_trigger(trigger),
     }
 }
 
@@ -829,6 +864,7 @@ pub fn validate_create(args: &ScheduleCreateArgs) -> Result<(), String> {
     }
     validate_prompt(&args.prompt)?;
     validate_trigger(&args.schedule)?;
+    validate_expires_at(args.expires_at.as_deref())?;
     if let Some(title) = args.title.as_deref() {
         validate_title(title)?;
     }
@@ -874,6 +910,7 @@ pub fn validate_update(args: &ScheduleUpdateArgs) -> Result<(), String> {
     if let Some(schedule) = args.schedule.as_ref() {
         validate_trigger(schedule)?;
     }
+    validate_expires_at(args.expires_at.as_ref().and_then(|end| end.as_deref()))?;
     if let Some(client_request_id) = args.client_request_id.as_deref() {
         validate_client_request_id(client_request_id)?;
     }

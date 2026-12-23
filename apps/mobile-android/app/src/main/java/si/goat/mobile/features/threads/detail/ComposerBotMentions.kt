@@ -1,7 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
 import java.util.Locale
-import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.chat.KoreanAddressParticles
@@ -47,5 +46,5 @@ internal fun botMentionSection(query: MentionQuery, bots: List<ComposerBotMentio
             ),
         )
     }
-    return if (rows.isEmpty()) null else ComposerPopoverSection(MentionKind.BOT.sectionLabel, rows, titleRes = R.string.b27_bots)
+    return if (rows.isEmpty()) null else ComposerPopoverSection(MentionKind.BOT.sectionLabel, rows)
 }

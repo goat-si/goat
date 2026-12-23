@@ -13,6 +13,7 @@ export function muxShortcutApplies(shortcut: MuxShortcut, target: Element | null
   if (shortcut === "closePane") return target?.closest("[data-mux-pane-id]") != null;
   if (shortcut === "splitTerminal" || shortcut === "splitTerminalDown") return target?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") === "terminal" && target.closest("[data-mux-pane-id]") != null;
   if (shortcut === "sendToChat") return target?.closest("[data-terminal-owner]") != null;
+  if (/^(?:focus|swap)\./.test(shortcut)) return target?.closest('[role="dialog"], [role="alertdialog"]') == null;
   return true;
 }
 

@@ -570,7 +570,11 @@ async fn post_mode_restart_and_missing_target_do_not_post() {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         store.intake_webhook(&record).unwrap();
-        assert!(store.begin_webhook_post("whdel-restart", &restart).unwrap());
+        assert!(
+            store
+                .begin_webhook_post("whdel-restart", &restart, 1)
+                .unwrap()
+        );
     }
     host.scheduled_tasks()
         .accept_webhook(
