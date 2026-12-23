@@ -36,7 +36,7 @@ function SidebarTrigger({ isOpen, onToggle, className, onClick, disabled, ...pro
   return (
     <Button
       className={cn(
-        "size-[var(--workspace-titlebar-control-size)]! [-webkit-app-region:no-drag]",
+        "size-[var(--workspace-titlebar-control-size)]! rounded-[var(--chrome-radius-btn)] focus-visible:ring-[var(--goat2-focus-ring)] [-webkit-app-region:no-drag]",
         className,
       )}
       data-sidebar="trigger"
@@ -96,9 +96,9 @@ export function ThreadTitlebarControls(props: {
       <div className="flex h-[var(--workspace-topbar-height)] min-w-0 items-center gap-1">
         <span className="size-[var(--workspace-titlebar-control-size)] shrink-0" />
         {hasNavigationApi() ? (
-          <div className="flex items-center">
-            <span className="size-8 shrink-0 sm:size-7" />
-            <span className="size-8 shrink-0 sm:size-7" />
+          <div className="flex items-center gap-[var(--chrome-gap-topbar)]">
+            <span className="size-7 shrink-0" />
+            <span className="size-7 shrink-0" />
           </div>
         ) : null}
         <span className={cn("inline-flex h-7 w-fit min-w-0 max-w-full shrink-0 items-center overflow-hidden rounded-md px-1.5", alignLogoEnd && "ml-auto")}>

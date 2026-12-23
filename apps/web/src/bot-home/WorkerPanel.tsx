@@ -315,58 +315,32 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
 
   const header = (
     <div className="bh-worker-header">
-      <HintTooltip label={copy.peekBack}>
-        <button
-          type="button"
-          aria-label={copy.peekBack}
-          onClick={onBack}
-          className="bh-worker-icon-btn"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <path d="m12 19-7-7 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M19 12H5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <HintTooltip label={copy.peekBack} side="bottom">
+        <button type="button" aria-label={copy.peekBack} onClick={onBack} className="goat2-pane-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <path d="m12 19-7-7 7-7" />
+            <path d="M19 12H5" />
           </svg>
         </button>
       </HintTooltip>
-      <div className="bh-worker-header-actions">
-        {card ? (
-          <button
-            type="button"
-            data-worker-open-in-threads=""
-            data-variant="outline"
-            onClick={onOpen}
-            className="bh-button"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-              <path d="M15 3h6v6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m21 3-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m3 21 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M9 21H3v-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            {general ? generalWorkCopy(locale).details : copy.peekOpenInThreads}
-          </button>
-        ) : null}
-        <HintTooltip label={copy.peekCloseThread}>
-          <button
-            type="button"
-            aria-label={copy.peekCloseThread}
-            onClick={onBack}
-            className="bh-worker-icon-btn"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-              <path d="M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="m6 6 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </HintTooltip>
-      </div>
+      {card ? (
+        <button type="button" data-worker-open-in-threads="" onClick={onOpen} className="bh-worker-open">
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M15 3h6v6" />
+            <path d="m21 3-7 7" />
+            <path d="m3 21 7-7" />
+            <path d="M9 21H3v-6" />
+          </svg>
+          {general ? generalWorkCopy(locale).details : copy.peekOpenInThreads}
+        </button>
+      ) : null}
     </div>
   );
 
   const frame = (children: ReactNode) => (
     <div className="bh-worker-frame" data-worker-frame="" data-goat-view-enter="">
       {header}
-      {children}
+      <div className="bh-worker-content">{children}</div>
     </div>
   );
 
