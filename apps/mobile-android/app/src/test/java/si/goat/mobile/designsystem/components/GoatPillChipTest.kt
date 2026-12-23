@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.features.artifacts.ArtifactKindChip
 import si.goat.mobile.Beta22TestScreen
 import si.goat.mobile.designsystem.components.fleet.MachinePill
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -29,6 +30,7 @@ class GoatPillChipTest {
                     GoatInboxPill("Unread", active = selected, count = 3, onClick = {})
                     GoatCountFilterChip("Running", 2, selected, onClick = {}, showAttentionDot = true)
                     PullRequestFilterChip("Open", accessibilityLabel = "Open", selected = selected, onClick = {})
+                    ArtifactKindChip("Markdown", selected, onClick = {})
                     GoatLibraryChip("Project", onClick = {})
                 }
             }
@@ -48,8 +50,8 @@ class GoatPillChipTest {
             chips(selected) { found = it.sizesOf(GOAT_PILL_TAG) }
             found
         }
-        assertEquals(6, sizes[0].size)
-        assertEquals(List(6) { 34f }, sizes[0].map { it.second })
+        assertEquals(7, sizes[0].size)
+        assertEquals(List(7) { 34f }, sizes[0].map { it.second })
         assertEquals(sizes[0], sizes[1])
     }
 

@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">このスレッドにはまだコンピューター操作の記録がありません。</string>
     <string name="b26_device_input_needs_stream">現在、タッチとボタン操作はこのデバイスに届きません。</string>
     <string name="b26_device_no_picture">デバイスの画面をまだ受信していません。</string>
+    <string name="b26_device_unsupported">このコンピューターの GOAT は、スマートフォンからのこの操作にまだ対応していません。更新するか、そのコンピューターでデバイスを使ってください。</string>
+    <string name="b26_device_list_failed">デバイスを読み込めませんでした。</string>
 </resources>

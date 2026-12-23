@@ -33,4 +33,6 @@
     <string name="b26_live_no_history">No computer use in this thread yet.</string>
     <string name="b26_device_input_needs_stream">Touches and buttons do not reach this device right now.</string>
     <string name="b26_device_no_picture">No picture from the device yet.</string>
+    <string name="b26_device_unsupported">This computer’s GOAT cannot do that for a phone yet. Update it, or use the device there.</string>
+    <string name="b26_device_list_failed">The devices could not be loaded.</string>
 </resources>

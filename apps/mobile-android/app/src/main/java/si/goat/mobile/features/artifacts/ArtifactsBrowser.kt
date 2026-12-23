@@ -347,7 +347,7 @@ private fun ArtifactStatusCard(text: String) {
 }
 
 @Composable
-private fun ArtifactKindChip(
+internal fun ArtifactKindChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,

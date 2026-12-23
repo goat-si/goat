@@ -453,8 +453,8 @@ interface RemoteBrowserClient {
     suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String)
 }
 
-/** The computer did not answer. [message] is for logs, the screen says it in the person's language. */
-class LiveViewUnreachableException(message: String) : IllegalStateException(message)
+/** A failure the app words itself, as [text] in the person's language. [message] is for logs. */
+class LiveViewProblemException(val text: Wave11FText, message: String) : IllegalStateException(message)
 
 /**
  * Structured transport session closure error (RN liveViewControlQueue.ts:68-84).

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.R
 import si.goat.mobile.features.liveview.RustLiveViewAccessMode
 import si.goat.mobile.features.liveview.RustLiveViewFrameTelemetryInput
@@ -35,7 +36,7 @@ class DevicePreviewUiState(
     val consecutiveErrors: Int = 0,
     val errorMessage: Wave11FText? = null,
     val errorIsActionNotice: Boolean = false,
-    val loadError: String? = null,
+    val loadError: Wave11FText? = null,
     val shuttingDown: Boolean = false,
     /** False once the computer said that a phone cannot take a device out of a thread. */
     val canRemoveFromThread: Boolean = true,
@@ -99,7 +100,7 @@ class DevicePreviewUiState(
         consecutiveErrors: Int = this.consecutiveErrors,
         errorMessage: Wave11FText? = this.errorMessage,
         errorIsActionNotice: Boolean = this.errorIsActionNotice,
-        loadError: String? = this.loadError,
+        loadError: Wave11FText? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
         canRemoveFromThread: Boolean = this.canRemoveFromThread,
         removing: Boolean = this.removing,
@@ -235,9 +236,7 @@ class DevicePreviewViewModel(
         }
     }
 
-    fun setLoadError(message: String?) {
-        _uiState.update { it.copy(loadError = message?.trim()?.ifEmpty { null }) }
-    }
+    fun setLoadError(message: Wave11FText?) = _uiState.update { it.copy(loadError = message) }
 
     fun setHostState(hostState: DevicePreviewHostState) {
         _uiState.update { it.copy(hostState = hostState) }
@@ -557,16 +556,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = actionErrorText(error)) }
             }
         }
     }
@@ -580,16 +570,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val detail = error.message?.trim()?.ifEmpty { null }
-                _uiState.update {
-                    it.copy(
-                        errorMessage = if (detail != null) {
-                            Wave11FText.Raw(detail)
-                        } else {
-                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                        },
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = actionErrorText(error)) }
             }
         }
     }
@@ -603,19 +584,12 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(showToolVersionsDialog = false) }
     }
 
-    private fun reportActionError(error: Exception) {
-        val detail = error.message?.trim()?.ifEmpty { null }
-        _uiState.update {
-            it.copy(
-                errorMessage = if (detail != null) {
-                    Wave11FText.Raw(detail)
-                } else {
-                    Wave11FText.Res(R.string.w11f_device_could_not_send_action)
-                },
-                errorIsActionNotice = true,
-            )
-        }
-    }
+    private fun actionErrorText(error: Exception): Wave11FText = (error as? LiveViewProblemException)?.text
+        ?: error.message?.trim()?.ifEmpty { null }?.let(Wave11FText::Raw)
+        ?: Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+
+    private fun reportActionError(error: Exception) =
+        _uiState.update { it.copy(errorMessage = actionErrorText(error), errorIsActionNotice = true) }
 
     private fun dispatch(key: DevicePreviewKey, input: DeviceInput) {
         viewModelScope.launch {

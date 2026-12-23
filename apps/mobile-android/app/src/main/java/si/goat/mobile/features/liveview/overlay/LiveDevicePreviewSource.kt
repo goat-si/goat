@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import androidx.annotation.StringRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.*
 import si.goat.mobile.core.models.GoatCoreClient
@@ -44,6 +46,17 @@ internal const val DEVICE_LIST_INTERVAL_MS = 5_000L
 /** For a computer whose version has no device previews. */
 private const val DEVICE_LIST_RETRY_MS = 30_000L
 private const val DEVICE_LIST_MIN_GAP_MS = 1_000L
+
+/** Device answers carry a status and no words of the computer, so the app says what is wrong. [otherwise] covers the rest. */
+private fun CoreValueResult.Failure.deviceText(@StringRes otherwise: Int): Wave11FText = Wave11FText.Res(
+    when {
+        errorCode == DEVICE_ROUTE_MISSING -> R.string.b26_device_unsupported
+        isUnavailable -> R.string.b26_live_unreachable
+        else -> otherwise
+    },
+)
+
+private fun CoreValueResult.Failure.asDeviceError() = LiveViewProblemException(deviceText(R.string.w11f_device_could_not_send_action), message)
 
 private fun toDeviceOrientation(wire: String): DeviceOrientation = when (wire) {
     "landscape_left" -> DeviceOrientation.LANDSCAPE_LEFT
@@ -112,7 +125,7 @@ internal class LiveDevicePreviewSource(
     private class MachineDevices {
         // AND-P0-4: Start as null (unloaded) so DevicePreviewDestination never auto-closes on Frame 1.
         val devices = MutableStateFlow<List<DevicePreview>?>(null)
-        val loadError = MutableStateFlow<String?>(null)
+        val loadError = MutableStateFlow<Wave11FText?>(null)
         val hostState = MutableStateFlow(DevicePreviewHostState())
         @Volatile var watchers = 0
         @Volatile var watchJob: Job? = null
@@ -124,7 +137,7 @@ internal class LiveDevicePreviewSource(
 
     /** The computer whose devices were asked for last. */
     private val _devices = MutableStateFlow<List<DevicePreview>?>(null)
-    private val _loadError = MutableStateFlow<String?>(null)
+    private val _loadError = MutableStateFlow<Wave11FText?>(null)
     private val _hostState = MutableStateFlow(DevicePreviewHostState())
     private val connectionLock = Any()
     private val streamLock = Any()
@@ -140,7 +153,7 @@ internal class LiveDevicePreviewSource(
     @Volatile private var lastConnectedThreadId: String? = null
 
     override val devices: StateFlow<List<DevicePreview>?> = _devices.asStateFlow()
-    override val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    override val loadError: StateFlow<Wave11FText?> = _loadError.asStateFlow()
     override val hostState: StateFlow<DevicePreviewHostState> = _hostState.asStateFlow()
     override fun devicesOf(threadId: String) = environmentOf(threadId)?.let { machine(it).devices.asStateFlow() } ?: devices
     override fun loadErrorOf(threadId: String) = environmentOf(threadId)?.let { machine(it).loadError.asStateFlow() } ?: loadError
@@ -168,7 +181,7 @@ internal class LiveDevicePreviewSource(
         val path = "/api/device/physical-ios/${urlEncodeSegment(key.deviceId)}/act"
         val res = liveRpc?.performDeviceHttpPost(envId, path, JSONObject().put("command", cmd).toString())
             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-        if (res is CoreValueResult.Failure) error(res.message)
+        if (res is CoreValueResult.Failure) throw res.asDeviceError()
         triggerFrameRefresh(key)
     }
 
@@ -176,7 +189,7 @@ internal class LiveDevicePreviewSource(
         val res = liveRpc?.performDeviceHttpPost(envId, "/api/device/list", body.toString())
             ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         when (res) {
-            is CoreValueResult.Failure -> error(res.message)
+            is CoreValueResult.Failure -> throw res.asDeviceError()
             is CoreValueResult.Success -> applyStateResponse(res.value, activeThreadFallback(envId), envId)
         }
     }
@@ -389,7 +402,7 @@ internal class LiveDevicePreviewSource(
                 val body = JSONObject().put("type", "setOrientation").put("hostId", key.hostId).put("deviceId", key.deviceId).put("value", next).toString()
                 val res = liveRpc?.performDeviceHttpPost(env(key), "/api/device/action", body)
                     ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-                if (res is CoreValueResult.Failure) { orientationByDeviceKey.replace(key, next, prev); error(res.message) }
+                if (res is CoreValueResult.Failure) { orientationByDeviceKey.replace(key, next, prev); throw res.asDeviceError() }
                 matchingVms(key).forEach { it.onOrientation(toDeviceOrientation(next)) }
                 triggerFrameRefresh(key)
                 return
@@ -439,7 +452,7 @@ internal class LiveDevicePreviewSource(
             }.toString()
             val res = liveRpc?.performDeviceHttpPost(env(key), "/api/device/shutdown", body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-            if (res is CoreValueResult.Failure) error(res.message)
+            if (res is CoreValueResult.Failure) throw res.asDeviceError()
             refreshQuietly(env(key))
         }
 
@@ -451,7 +464,7 @@ internal class LiveDevicePreviewSource(
             if (res is CoreValueResult.Failure) {
                 // Computers without this route keep Power off for virtual devices (phone_device_preview.rs).
                 if (res.errorCode == DEVICE_ROUTE_MISSING) return false
-                error(res.message)
+                throw res.asDeviceError()
             }
             closeBinaryStream(key, "removed_from_thread")
             val machine = machine(envId)
@@ -508,7 +521,7 @@ internal class LiveDevicePreviewSource(
                     } else httpRes
                     val delayMs = when (resolved) {
                         is CoreValueResult.Failure -> {
-                            conn.viewModel.onStreamError(selected.key, gen, resolved.message)
+                            conn.viewModel.onStreamError(selected.key, gen, resolved.deviceText(R.string.b26_device_no_picture))
                             // The device may be gone. The list knows, the picture does not.
                             machine(conn.environmentId).refreshNow.trySend(Unit)
                             physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
@@ -640,15 +653,16 @@ internal class LiveDevicePreviewSource(
         return when (res) {
             is CoreValueResult.Failure -> {
                 val machine = machine(envId)
+                val problem = res.deviceText(R.string.b26_device_list_failed)
                 if (res.isUnavailable) {
                     val empty = DevicePreviewHostState()
-                    machine.devices.value = null; machine.hostState.value = empty; machine.loadError.value = res.message
-                    _devices.value = null; _hostState.value = empty; _loadError.value = res.message
-                    viewModelsOf(envId).forEach { it.setHostState(empty); it.setLoadError(res.message) }
+                    machine.devices.value = null; machine.hostState.value = empty; machine.loadError.value = problem
+                    _devices.value = null; _hostState.value = empty; _loadError.value = problem
+                    viewModelsOf(envId).forEach { it.setHostState(empty); it.setLoadError(problem) }
                     false
                 } else {
-                    machine.loadError.value = res.message
-                    _loadError.value = res.message; viewModelsOf(envId).forEach { it.setLoadError(res.message) }; true
+                    machine.loadError.value = problem
+                    _loadError.value = problem; viewModelsOf(envId).forEach { it.setLoadError(problem) }; true
                 }
             }
             is CoreValueResult.Success -> { applyStateResponse(res.value, fallbackThreadId, envId); true }

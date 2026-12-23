@@ -722,7 +722,8 @@ class RemoteBrowserViewModel(
     }
 
     private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
-        if (error is LiveViewUnreachableException || error is RemoteBrowserSessionClosedException) return Wave11FText.Res(R.string.b26_live_unreachable)
+        if (error is LiveViewProblemException) return error.text
+        if (error is RemoteBrowserSessionClosedException) return Wave11FText.Res(R.string.b26_live_unreachable)
         val message = error.message?.trim().orEmpty()
         return if (message.isNotEmpty()) Wave11FText.Raw(message) else Wave11FText.Res(fallback)
     }

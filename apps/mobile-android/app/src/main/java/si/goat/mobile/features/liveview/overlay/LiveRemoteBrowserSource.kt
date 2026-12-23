@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -20,7 +21,7 @@ import si.goat.mobile.features.liveview.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.liveview.devicepreview.DeviceInput
 import si.goat.mobile.features.liveview.devicepreview.DeviceTouchPhase
 import kotlin.math.roundToInt
-import si.goat.mobile.features.liveview.remotebrowser.LiveViewUnreachableException
+import si.goat.mobile.features.liveview.remotebrowser.LiveViewProblemException
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
@@ -39,7 +40,7 @@ import si.goat.mobile.features.liveview.remotebrowser.normalizeRemoteBrowserCont
 
 /** No answer came, so there is nothing of the computer to quote. A refusal keeps the computer's own words. */
 private fun CoreValueResult.Failure.asLiveViewError(): Exception =
-    if (isUnavailable && errorCode == null) LiveViewUnreachableException(message) else IllegalStateException(message)
+    if (isUnavailable && errorCode == null) LiveViewProblemException(Wave11FText.Res(R.string.b26_live_unreachable), message) else IllegalStateException(message)
 
 internal fun sanitizeControlReason(raw: String): String? =
     raw.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }
