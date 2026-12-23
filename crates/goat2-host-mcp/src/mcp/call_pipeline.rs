@@ -329,6 +329,7 @@ impl Service {
                 | "provider.set_enabled"
                 | "provider.update"
                 | "provider.set_default"
+                | "provider.use"
                 | "provider.check"
                 | "machine.connect"
                 | "machine.trust"

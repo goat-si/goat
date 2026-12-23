@@ -27,6 +27,7 @@ import si.goat.mobile.features.threads.detail.SCHEDULED_TASK_REVISION_PREFIX
 import si.goat.mobile.features.threads.detail.StandingInstructionsParser
 import si.goat.mobile.features.threads.detail.ThreadGateScriptMatcher
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
+import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
 import si.goat.mobile.features.threads.detail.ThreadRequestWireParser
 import si.goat.mobile.features.threads.detail.parseCompactionTurnItem
@@ -42,7 +43,7 @@ import si.goat.mobile.features.threads.responseCapability
 internal object LiveGoatCoreClientItemParser {
 
     /** Evaluates Bot Chat D3 clean-view suppression for a parsed [ThreadFeedItem] via Rust R-19C. */
-    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean): RustBotChatCleanViewDecision {
+    fun evaluateBotChatCleanView(item: ThreadFeedItem, isBotChat: Boolean, senderBot: CrossThreadBot? = null): RustBotChatCleanViewDecision {
         val kind = when (item.kind) {
             ThreadMessageKind.USER -> RustBotChatItemKind.USER_MESSAGE
             ThreadMessageKind.ASSISTANT -> RustBotChatItemKind.ASSISTANT_MESSAGE
@@ -71,6 +72,8 @@ internal object LiveGoatCoreClientItemParser {
                 createdBy = createdBy,
                 senderThreadId = item.deliverySenderThreadId,
                 scheduledTaskId = scheduledTaskId,
+                senderBotId = senderBot?.botId,
+                senderBotName = senderBot?.name,
             ),
         )
     }
@@ -280,6 +283,7 @@ internal object LiveGoatCoreClientItemParser {
                         ?: senderThr.takeIf(String::isNotEmpty)?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                         ?: attribution.agentSenderLabel,
                     deliverySenderThreadId = rustClassified?.senderThreadId ?: senderThr.takeIf(String::isNotEmpty),
+                    recordedSenderThreadId = senderThr.takeIf(String::isNotEmpty),
                 )
             }
             text.isBlank() && files.isEmpty() -> null
@@ -544,6 +548,7 @@ internal object LiveGoatCoreClientItemParser {
             deliverySenderLabel = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() }?.let(ThreadRemoteReportsParser::shortThreadIdLabel)
                 ?: if (nonHumanInput) flatAttribution?.agentSenderLabel else null,
             deliverySenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
+            recordedSenderThreadId = flatSenderThr.takeIf { nonHumanInput && it.isNotEmpty() },
         )
     }
 

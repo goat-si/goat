@@ -82,6 +82,7 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.use"
             | "provider.check"
             | "provider.add"
             | "provider.remove"

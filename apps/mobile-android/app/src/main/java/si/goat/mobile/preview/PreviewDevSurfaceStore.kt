@@ -25,6 +25,7 @@ import si.goat.mobile.features.devtools.TerminalOutputLine
 import si.goat.mobile.features.devtools.TerminalSessionItem
 import si.goat.mobile.features.devtools.TerminalSnapshot
 import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.features.threads.PREVIEW_LISTED_SAMPLE_ID
 
 /**
  * In-memory backing store for M4-A Developer Surfaces owned by [PreviewGoatCoreClient],
@@ -274,6 +275,17 @@ class PreviewDevSurfaceStore(
         terminalSessions[idx] = updated
         terminalRevision += 1L
         CoreValueResult.Success(updated)
+    }
+
+    /** Set once the sample terminal of the terminal list, which has no session behind it, is closed. */
+    @Volatile
+    var listedSampleClosed: Boolean = false
+        private set
+
+    fun closeListedTerminal(terminalId: String): CoreValueResult<TerminalSnapshot> {
+        if (terminalId != PREVIEW_LISTED_SAMPLE_ID) return closeTerminalSession(terminalId)
+        listedSampleClosed = true
+        return loadTerminalSnapshot()
     }
 
     fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> = synchronized(lock) {

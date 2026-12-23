@@ -466,7 +466,21 @@ impl DeviceService {
         }
         overlay_android_control(&mut next, &guard.android_control_grants);
         next.revision = prev.revision + 1;
-        let next = with_boot_records(&prev, next, devices_updated);
+        let replaced = service_emulator_identity::end_replaced_emulator_sessions(
+            &mut guard.emulator_session_avds,
+            &mut next,
+            devices_updated,
+        );
+        let mut next = with_boot_records(&prev, next, devices_updated);
+        if devices_updated {
+            service_emulator_identity::forget_replaced_emulator_boots(&mut next);
+        }
+        guard.android_avd_aliases.retain(|(h, _), serial| {
+            !replaced
+                .iter()
+                .any(|s| s.host_id == *h && s.device_id == *serial)
+        });
+        guard.replaced_emulator_sessions.extend(replaced);
         self.agent_releaser.track(&prev.sessions, &next.sessions);
         if devices_updated && !guard.android_avd_aliases.is_empty() {
             guard.android_avd_aliases.retain(|(h, _), serial| {

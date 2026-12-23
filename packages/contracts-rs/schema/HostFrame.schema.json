@@ -8332,6 +8332,10 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "providerAccounts": {
+          "$ref": "#/$defs/ProviderAccounts",
+          "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
+        },
         "publishRepository": {
           "$ref": "#/$defs/PublishRepositoryResult",
           "description": "Result of `publish_repository`. Absent-only; null is invalid."
@@ -8532,6 +8536,28 @@
         "secret": {
           "$ref": "#/$defs/ManagedSecretEntry",
           "description": "Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value)."
+        },
+        "secretIntake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `open_secret_intake`."
+        },
+        "secretReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `answer_secret_envelope`."
         },
         "secrets": {
           "description": "Result of `list_secrets`: metadata-only secret entries (never raw values).",
@@ -14757,7 +14783,7 @@
           "type": "boolean"
         },
         "automaticAccountSwitching": {
-          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
+          "description": "Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first\nof them and is refused until the limit ends; signed-out and paused accounts are passed over either way.\nDefault true (owner 2026-12-23).",
           "type": "boolean"
         },
         "automaticGitFetchInterval": {
@@ -23930,6 +23956,50 @@
       ],
       "type": "object"
     },
+    "ProviderAccounts": {
+      "description": "The account settings of one driver right after a patch_provider_accounts edit.",
+      "properties": {
+        "defaultInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account new work uses when it names none: the person's choice, else the driver's first account.\nAbsent when there is neither."
+        },
+        "displayName": {
+          "description": "The new name after set_display_name. Absent when it was cleared and for the other edits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": "string"
+        },
+        "order": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "items": {
+            "$ref": "#/$defs/ProviderInstanceId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "driver",
+        "order",
+        "paused"
+      ],
+      "type": "object"
+    },
     "ProviderAuth": {
       "properties": {
         "account": {
@@ -23967,6 +24037,43 @@
         "detail"
       ],
       "type": "object"
+    },
+    "ProviderAuthFailure": {
+      "description": "A refused sign-in and the entry it conflicts with. Names no email or token.",
+      "properties": {
+        "alias": {
+          "description": "The name a person gave that entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "The entry that already uses the account."
+        },
+        "reason": {
+          "$ref": "#/$defs/ProviderAuthFailureReason"
+        }
+      },
+      "required": [
+        "reason",
+        "instanceId"
+      ],
+      "type": "object"
+    },
+    "ProviderAuthFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "duplicate_account"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",
@@ -24195,6 +24302,17 @@
             "string",
             "null"
           ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderAuthFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why a finished sign-in was refused, for a reason a client can act on. Absent for every other state;\nmessage says the same in words."
         },
         "flowId": {
           "type": [
@@ -32414,6 +32532,150 @@
         }
       ]
     },
+    "SecretEnvelopeMeta": {
+      "description": "The request an offer or envelope is for. Both signatures and the encryption cover every field.",
+      "properties": {
+        "canonicalOrigin": {
+          "description": "The site the answer is for. A client locks its form when this differs from the request's siteOrigin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "hostId": {
+          "description": "Node id of the machine that asks, derived from its signing key.",
+          "type": "string"
+        },
+        "intakePub": {
+          "description": "The machine's X25519 key for this request and device.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "version": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "suite",
+        "hostId",
+        "threadId",
+        "requestId",
+        "kind",
+        "expiresAt",
+        "intakePub"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeOffer": {
+      "properties": {
+        "hostSig": {
+          "type": "string"
+        },
+        "hostSignPub": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/SecretEnvelopeMeta"
+        }
+      },
+      "required": [
+        "meta",
+        "hostSignPub",
+        "hostSig"
+      ],
+      "type": "object"
+    },
+    "SecretIntakeReply": {
+      "description": "Result of open_secret_intake, worked out for the device that asked.",
+      "properties": {
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretIntakeOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when this device cannot send a sealed answer."
+        },
+        "phoneVaultCreate": {
+          "description": "Whether this device may save a new Vault item on that machine.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "routeTrust": {
+          "$ref": "#/$defs/SecretRouteTrust"
+        }
+      },
+      "required": [
+        "routeTrust"
+      ],
+      "type": "object"
+    },
+    "SecretReceipt": {
+      "description": "The answer to a sealed secret. It never holds the value.",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/SecretReceiptOutcome"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "SecretReceiptOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SecretRequestKind": {
       "anyOf": [
         {
@@ -32422,6 +32684,76 @@
             "code",
             "secret",
             "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRouteTrust": {
+      "properties": {
+        "fileTtlSeconds": {
+          "description": "How long a delivered file is kept. Absent when no limit is enforced.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubName": {
+          "description": "The machine that passes the answer on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRouteTrustKind"
+        },
+        "penLockEnabled": {
+          "description": "Without pen lock, a client must not claim that only the target machine can decrypt.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "penLockRequired": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pqNegotiated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "targetMachine": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "targetMachine"
+      ],
+      "type": "object"
+    },
+    "SecretRouteTrustKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "direct_encrypted",
+            "direct_unpinned_sas",
+            "pen_relay_sealed",
+            "hub_forwarded_sealed",
+            "hub_web_relayed",
+            "unverified"
           ],
           "type": "string"
         },
@@ -42354,6 +42686,10 @@
           "description": "This host lets a paired owner phone create, edit and delete scheduled tasks and\nrotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`\nbeyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`\nwith `orchestration:operate` and `settings:write`). Phones offer those controls only\nwhen this is true. Omitted when false, which is also what a host before it sends.",
           "type": "boolean"
         },
+        "multiAccountSettings": {
+          "description": "True when this host answers patch_provider_accounts, for its own accounts and for those of another\nmachine. Omitted when false, as a host before this field sends.",
+          "type": "boolean"
+        },
         "multiFolderThreads": {
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
@@ -42564,6 +42900,10 @@
         },
         "screenRelayReady": {
           "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
+          "type": "boolean"
+        },
+        "secretIntake": {
+          "description": "This host takes `open_secret_intake` and `answer_secret_envelope`.",
           "type": "boolean"
         },
         "secrets": {

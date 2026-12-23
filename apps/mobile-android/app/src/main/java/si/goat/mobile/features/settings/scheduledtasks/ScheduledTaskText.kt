@@ -3,6 +3,8 @@ package si.goat.mobile.features.settings.scheduledtasks
 import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.features.settings.localizedSettingsText
 
 /** [repeatLabel] in the app's language. A hand-picked set of days is translated one day at a time. */
@@ -30,4 +32,15 @@ internal fun localizedScheduleDescription(schedule: ScheduledTaskSchedule): Stri
     } else {
         "${localizedRepeatLabel(weekdays)} · $time"
     }
+}
+
+/** What starts the task, for a trigger that is set up on the computer. */
+@Composable
+internal fun ScheduledTaskReadOnlyTrigger.localizedLabel(): String = when (this) {
+    is ScheduledTaskReadOnlyTrigger.AppEvent -> {
+        val event = stringResource(R.string.b26_task_app_event)
+        val app = provider.replace('_', ' ').trim().replaceFirstChar(Char::titlecase)
+        if (app.isEmpty()) event else "$event · $app"
+    }
+    ScheduledTaskReadOnlyTrigger.Unknown -> stringResource(R.string.b26_task_unknown_trigger)
 }

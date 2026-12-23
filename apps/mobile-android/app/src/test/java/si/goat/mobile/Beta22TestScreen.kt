@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
@@ -80,6 +81,8 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
             if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
         }
         walk(activity.window.decorView)
+        // A menu or a dialog has a window of its own.
+        WindowInspector.getGlobalWindowViews().filter { it !== activity.window.decorView }.forEach(::walk)
         return owners.flatMap { owner ->
             owner.measureAndLayoutForTest()
             owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
@@ -93,6 +96,11 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
     private fun find(label: String) = nodes().firstOrNull { it.shows(label) }
 
     fun has(label: String) = find(label) != null
+
+    /** In pixels of the window. */
+    fun boundsOf(label: String) = find(label)!!.boundsInRoot
+
+    val windowHeight: Float get() = activity.window.decorView.height.toFloat()
 
     fun count(label: String) = nodes().count { it.shows(label) }
 
@@ -160,6 +168,34 @@ internal class Beta22TestScreen(content: @Composable () -> Unit) {
         val area = generateSequence(node) { it.parent }.first { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }
         return (area.root as ViewRootForTest).view to area
     }
+
+    private fun tagged(tag: String) = nodes().filter { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+    fun hasTag(tag: String) = tagged(tag).isNotEmpty()
+
+    /** Width and height in dp of every node with [tag]. */
+    fun sizesOf(tag: String): List<Pair<Float, Float>> = tagged(tag).map { it.boundsInRoot }.map { box ->
+        activity.resources.displayMetrics.density.let { box.width / it to box.height / it }
+    }
+
+    /** What a finger can hit around [tag], in dp. */
+    fun touchSizeAround(tag: String): Pair<Float, Float> {
+        val target = generateSequence(tagged(tag).first()) { it.parent }.first { it.config.getOrNull(SemanticsActions.OnClick) != null }
+        return target.boundsInRoot.let { box -> activity.resources.displayMetrics.density.let { box.width / it to box.height / it } }
+    }
+
+    fun clickTag(tag: String) {
+        checkNotNull(tagged(tag).first().config[SemanticsActions.OnClick].action).invoke()
+        settle()
+    }
+
+    fun longClickTag(tag: String) {
+        checkNotNull(tagged(tag).first().config[SemanticsActions.OnLongClick].action).invoke()
+        settle()
+    }
+
+    fun isSelected(label: String): Boolean =
+        generateSequence(find(label)) { it.parent }.firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.Selected) } == true
 
     fun click(label: String) {
         val node = find(label)

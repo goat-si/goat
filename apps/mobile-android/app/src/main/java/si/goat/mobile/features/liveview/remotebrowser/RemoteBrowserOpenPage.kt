@@ -42,7 +42,7 @@ internal fun RemoteBrowserOpenPageForm(state: RemoteBrowserUiState, viewModel: R
     ) {
         Icon(Icons.Rounded.Language, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(26.dp))
         Text(
-            stringResource(R.string.b25_a4_open_page), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+            stringResource(R.string.b26_live_no_tabs), fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
             color = colors.foreground, modifier = Modifier.semantics { heading() },
         )
         Text(

@@ -223,6 +223,7 @@ internal class ThreadComposerTriggerCoordinator(
                 threadRecordsBySuggestionId = liveTriggerData.threadRecordsBySuggestionId,
                 computerUseUnavailableReason = liveTriggerData.computerUseUnavailableReason,
                 isLoading = isLoadingTrigger,
+                bots = if (isRelayedThread()) emptyList() else mentionableBots(coreClient.workspace.value, envId, rawTid),
             )
         } else {
             null
@@ -306,7 +307,7 @@ internal class ThreadComposerTriggerCoordinator(
                 appFetchJob?.cancel(); appFetchJob = null
                 refreshThreads(needle)
             }
-            MentionKind.CAPABILITY, MentionKind.MODEL -> {
+            MentionKind.BOT, MentionKind.CAPABILITY, MentionKind.MODEL -> {
                 fileSearchJob?.cancel(); fileSearchJob = null
                 appFetchJob?.cancel(); appFetchJob = null
                 threadSearchJob?.cancel(); threadSearchJob = null

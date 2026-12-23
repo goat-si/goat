@@ -23,6 +23,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestAction
+import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestActionInput
 import si.goat.mobile.features.prs.data.PullRequestMergeMethod
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
@@ -195,7 +196,7 @@ class PullRequestDetailViewModel(
             PullRequestAction.MERGE,
             PullRequestAction.ENABLE_AUTO_MERGE,
             PullRequestAction.DISABLE_AUTO_MERGE,
-            -> performMergeAction(pending.action, pending.mergeMethod)
+            -> performMergeAction(pending.action, pending.mergeMethod, pending.seen ?: return)
             else -> performAction(pending.action)
         }
     }
@@ -231,14 +232,16 @@ class PullRequestDetailViewModel(
         }
     }
 
-    private fun performMergeAction(action: PullRequestAction, method: PullRequestMergeMethod?) {
-        val current = _state.value
-        val pr = current.detail ?: return
-        if (current.mergeBusy) return
+    /** [pr] is what the person saw when they asked for it, which the page may no longer show. */
+    private fun performMergeAction(action: PullRequestAction, method: PullRequestMergeMethod?, pr: PullRequestDetail) {
+        if (_state.value.mergeBusy) return
         _state.update { it.copy(mergeBusy = true) }
         scope.launch(dispatcher) {
             try {
                 val curTarget = activeTarget
+                newCommitProblem(coreClient, curTarget, pr, action, method)?.let { problem ->
+                    return@launch fetchAll(isRefresh = true).also { _state.update { it.copy(alert = problem) } }
+                }
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
                         ref = curTarget.ref,

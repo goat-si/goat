@@ -137,7 +137,10 @@ fn exchange(addr: SocketAddr, request: &[u8]) -> String {
         .unwrap();
     stream.write_all(request).unwrap();
     stream.flush().unwrap();
-    read_response(&mut stream)
+    let answer = read_response(&mut stream);
+    // The URL can hold the secret, so no answer may be kept, refusals included.
+    assert_eq!(header_of(&answer, "cache-control"), Some("no-store"));
+    answer
 }
 
 fn status_of(raw: &str) -> u16 {

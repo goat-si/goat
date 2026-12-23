@@ -1,9 +1,9 @@
 // Code signing and Info.plist checks for the macOS release verification (verify-release-artifacts.ts).
 import { lstat, readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, ReleaseChannel } from "./release-types.ts";
-import { isPlainObject } from "./verify-binary-format.ts";
+import { checkNestedEntitlementsProblems, isPlainObject } from "./verify-binary-format.ts";
 
 export interface SignedCtx {
   readonly channel: ReleaseChannel;
@@ -40,6 +40,31 @@ export async function runSignedCheck(ctx: SignedCtx, program: string, args: read
   if (ctx.requireSigning) ctx.problems.push(`${label}: ${reason}`);
   else ctx.checks.push(`unsigned/unverified: ${label}`);
   return false;
+}
+
+/** Reads the entitlements of every Mach-O file inside the app but its main executable: none may claim the camera. */
+export async function verifyNestedEntitlements(ctx: SignedCtx, appPath: string, info: Record<string, unknown> | null, label: string): Promise<void> {
+  const { listNestedMachOFiles } = await import("../verify-electron-fuses.ts");
+  const mainExecutable = info?.["CFBundleExecutable"];
+  const files = listNestedMachOFiles(appPath, typeof mainExecutable === "string" ? mainExecutable : undefined);
+  const before = ctx.problems.length;
+  for (const file of files) {
+    const name = `${label}: ${relative(appPath, file)}: entitlements`;
+    const res = await ctx.runner("codesign", ["-d", "--entitlements", "-", "--xml", file]);
+    if (res.exitCode !== 0) {
+      if (ctx.requireSigning) ctx.problems.push(`${name} error: ${(res.stderr || res.stdout).trim() || `exit ${res.exitCode}`}`);
+      continue;
+    }
+    if (res.stdout.trim() === "") continue; // Signed without any entitlement.
+    try {
+      const parsed = rt.parseXmlPlist(res.stdout);
+      if (!isPlainObject(parsed)) throw new Error("plist root is not a dict");
+      for (const issue of checkNestedEntitlementsProblems(parsed)) ctx.problems.push(`${name}: ${issue}`);
+    } catch (error) {
+      ctx.problems.push(`${name} error: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (ctx.problems.length === before) ctx.checks.push(`${label}: no camera entitlement outside the main executable (${files.length} files)`);
 }
 
 export async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, deep: boolean, label: string): Promise<void> {

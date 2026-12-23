@@ -107,6 +107,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
 pub fn thread_start_target() -> ThreadStartMcpTarget {
     ThreadStartMcpTarget {
         provider_instance_id: None,
+        driver: None,
         model: None,
         options: None,
     }
@@ -270,12 +271,12 @@ pub struct ThreadLaunchArgs {
     pub scratch: Option<bool>,
     #[serde(default)]
     pub generate_title: Option<bool>,
-    /// v1 ModelSelection; providerInstanceId is read as an alias of instanceId.
+    /// providerInstanceId is read as an alias of instanceId.
     #[serde(
         default,
         deserialize_with = "super::mcp_model_target::read_launch_model_selection"
     )]
-    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub model_selection: Option<super::mcp_model_target::LaunchModelSelection>,
     #[serde(default)]
     pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
     #[serde(
@@ -1282,6 +1283,25 @@ pub struct ProviderUpdateArgs {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    /// The account's name. Empty clears it.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    /// The order the accounts of the instance's driver are tried in, whole. Empty clears it.
+    #[serde(default)]
+    pub account_order: Option<Vec<String>>,
+    pub client_request_id: String,
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// provider.use (goat_provider_use) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUseArgs {
+    pub driver: String,
+    pub instance_id: String,
     pub client_request_id: String,
     #[serde(default)]
     pub host: Option<String>,

@@ -23,8 +23,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -42,6 +44,7 @@ internal fun visiblePreviewChips(surfaces: Wave11FThreadSurfaces): List<Wave11FP
     val navigator = LocalGoatNavigator.current
     val devices by surfaces.devicePreviewDevices.collectAsStateWithLifecycle()
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
+    WatchThreadDevices(surfaces)
     return wave11fPreviewChips(
         environmentId = surfaces.environmentId,
         threadId = surfaces.threadId,
@@ -50,7 +53,17 @@ internal fun visiblePreviewChips(surfaces: Wave11FThreadSurfaces): List<Wave11FP
         canOpenDevicePreview = navigator.canOpen(GoatRouteName.ThreadDevicePreview),
         canOpenBrowserPreview = navigator.canOpen(GoatRouteName.ThreadBrowserPreview),
     ).filter { navigator.canDraw(it.route) }
+}
 
+/** Keeps the thread's devices current while the thread is on top and the app is open. */
+@Composable
+private fun WatchThreadDevices(surfaces: Wave11FThreadSurfaces) {
+    val source = surfaces.services.devicePreviewSource ?: return
+    val focused = wave11fNavigationFocused(LocalGoatNavigator.current.stack, LocalGoatEntryKey.current)
+    if (focused) LifecycleStartEffect(source, surfaces.scopedThreadKey) {
+        val watch = source.watchDevices(surfaces.scopedThreadKey)
+        onStopOrDispose { watch.close() }
+    }
 }
 
 @Composable

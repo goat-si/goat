@@ -69,6 +69,8 @@ export interface RemoteCommandGateFlags {
   readonly remoteFleetRouting: boolean;
   readonly remoteBots: boolean;
   readonly remoteSkillsMcp: boolean;
+  /** patch_provider_accounts (host_status.multiAccountSettings). */
+  readonly multiAccountSettingsSupported: boolean | null;
 }
 
 /** The caller's refusal texts (translated or naming the product surface). */
@@ -112,6 +114,7 @@ export function remoteSettingsCapabilityBlock(body: GatedBody, flags: RemoteComm
   if (body.type === "run_storage_cleanup" || body.type === "subscribe_storage_cleanup") {
     return target && flags.remoteStorageSupported !== true ? errors.storageOutdated(target) : null;
   }
+  if (body.type === "patch_provider_accounts") return gate(flags.multiAccountSettingsSupported === true);
   if (REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) return gate(flags.remoteProviderSetup);
   if (body.type === "upsert_mcp_server") return gate(flags.remoteMcpEdit);
   if (body.type === "forge_github_app" || (body.type === "forge_providers" && !threadOf(body))) return gate(flags.remoteSourceControl);

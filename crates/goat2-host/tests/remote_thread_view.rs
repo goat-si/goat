@@ -39,6 +39,8 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 mod branching;
 #[path = "remote_thread_view/phone_answers.rs"]
 mod phone_answers;
+#[path = "remote_thread_view/sealed_answers.rs"]
+mod sealed_answers;
 
 // Only the Pen binding lookup is supplied by this wrapper. All storage and live state belong
 // to the real host; PeerAccess and the actual peer endpoint still perform authorization.

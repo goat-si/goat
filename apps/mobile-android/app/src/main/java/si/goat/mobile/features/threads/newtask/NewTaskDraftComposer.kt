@@ -410,8 +410,9 @@ internal fun NewTaskDraftComposerBar(
                                 transcriber = voiceTranscriber,
                                 draftText = text,
                                 disabled = submitting,
-                                onDraftChange = { updated ->
-                                    caret = updated.length
+                                caret = cursor,
+                                onDraftChange = { updated, next ->
+                                    caret = next
                                     fieldText = updated
                                     externalRevision += 1L
                                     onTextChange(updated)

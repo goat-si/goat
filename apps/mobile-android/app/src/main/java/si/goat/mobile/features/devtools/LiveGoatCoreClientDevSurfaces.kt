@@ -461,6 +461,7 @@ internal class LiveGoatCoreClientDevSurfaces(
     suspend fun clearTerminalScrollback(sessionId: String) = terminal.clearTerminalScrollback(sessionId)
     suspend fun reconnectTerminalSession(sessionId: String) = terminal.reconnectTerminalSession(sessionId)
     suspend fun closeTerminalSession(sessionId: String) = terminal.closeTerminalSession(sessionId)
+    suspend fun closeTerminal(environmentId: String, threadId: String, terminalId: String) = terminal.closeTerminal(environmentId, threadId, terminalId)
 
     companion object {
         private const val DEFAULT_WORKSPACE_CWD: String = "."

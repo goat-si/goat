@@ -669,7 +669,9 @@ pub struct HostSettings {
     )]
     #[ts(as = "Option<BTreeMap<String, Vec<String>>>", optional)]
     pub paused_accounts: BTreeMap<String, Vec<String>>,
-    /// Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).
+    /// Let new work that names no account pass over accounts whose limits are used up. Off, it stops at the first
+    /// of them and is refused until the limit ends; signed-out and paused accounts are passed over either way.
+    /// Default true (owner 2026-12-23).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     #[ts(as = "Option<bool>", optional)]
     pub automatic_account_switching: bool,

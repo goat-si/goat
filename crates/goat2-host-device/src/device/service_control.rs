@@ -457,6 +457,7 @@ impl DeviceService {
     /// One settle runs at a time; a revoke in flight (the generation moved) stops new grants until the next pass.
     pub(super) async fn settle_android_grants(&self) {
         let _settle = self.android_settle_lock.lock().await;
+        self.release_replaced_emulator_sessions().await;
         // Delivered before they leave the queue, so a cancelled settle never loses one.
         let dropped = self
             .inner

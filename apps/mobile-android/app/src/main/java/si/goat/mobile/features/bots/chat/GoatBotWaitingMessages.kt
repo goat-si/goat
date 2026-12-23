@@ -63,6 +63,7 @@ internal class GoatBotWaitingMessages(
             update {
                 it.copy(
                     composerText = ComposerContextDisplay.forDraft(target.text),
+                    composerTarget = null,
                     editingQueuedId = target.id,
                     editingQueuedThreadId = now.snapshot?.activeThreadId,
                     actionErrorMessage = null,
@@ -72,7 +73,8 @@ internal class GoatBotWaitingMessages(
         }
         withdraw(target) {
             discardedEntryIds.add(entryId)
-            update { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), actionErrorMessage = null) }
+            // The words go back with the bot they were written to, never to this chat's bot instead.
+            update { it.copy(composerText = ComposerContextDisplay.forDraft(target.text), composerTarget = target.routedTo, actionErrorMessage = null) }
         }
     }
 

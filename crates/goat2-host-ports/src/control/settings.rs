@@ -744,9 +744,15 @@ pub fn person_only_reason(key: &str) -> &'static str {
             "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
-        "driverDefaultAccounts" => "A person chooses which account a provider uses.",
-        "providerAccountOrder" => "A person chooses the order of their accounts.",
-        "pausedAccounts" => "A person decides which of their accounts are paused.",
+        "driverDefaultAccounts" => {
+            "A person chooses which account a provider uses. An agent changes one with provider.use, which has its own approval."
+        }
+        "providerAccountOrder" => {
+            "A person chooses the order of their accounts. An agent changes it with provider.update, which has its own approval."
+        }
+        "pausedAccounts" => {
+            "A person decides which of their accounts are paused. An agent pauses one with provider.update, which has its own approval."
+        }
         "automaticAccountSwitching" => {
             "A person decides whether work may move between their accounts."
         }

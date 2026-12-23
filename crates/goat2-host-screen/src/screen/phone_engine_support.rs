@@ -235,6 +235,8 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "screenshot_consent"
         | "surface_metadata_invalid"
         | "coord_space_uncalibrated"
+        | "wait_auth_required"
+        | "scroll_ref_unsupported"
         | "scroll_not_found"
         | "scroll_max_swipes_reached"
         | "scroll_at_edge"

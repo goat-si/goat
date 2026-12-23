@@ -6,6 +6,7 @@ pub mod agent;
 pub mod android_adb;
 mod android_keep_awake;
 mod android_routes;
+pub mod android_tools;
 pub mod emulator_disk_cleaner;
 pub mod host;
 pub mod local_host;
@@ -21,7 +22,10 @@ mod emulator_idle;
 mod emulator_port;
 mod hub_human_input;
 mod hub_proxy;
+mod hub_routes;
 mod local_host_proc;
+#[cfg(test)]
+pub(crate) mod log_capture;
 mod media_tickets;
 mod mjpeg;
 mod phone_relay;
@@ -31,6 +35,8 @@ mod physical_ios_wiring_tests;
 mod proxy_tests;
 mod remote_phone;
 #[cfg(test)]
+mod resilience_tests;
+#[cfg(test)]
 mod seam_tests;
 mod serve_emu_idle;
 mod settings_remote;
@@ -39,12 +45,15 @@ mod test_exec;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod types;
+pub(crate) mod warn_limit;
 
 // `DeviceService` methods, one `impl` block per theme; each part reaches the fields, imports and
 // helpers of this module through `use super::*`.
 mod service_absence;
 mod service_build;
 mod service_control;
+mod service_emulator_identity;
+mod service_hub_restart;
 mod service_ops;
 mod service_phone_guards;
 mod service_physical_ios;
@@ -220,6 +229,11 @@ struct DeviceServiceInner {
     /// off and shutdown revoke too. Each adb transport (USB, Wi-Fi) is its own row and needs its own
     /// grant; revoking one revokes every grant not proven to be a different phone.
     android_control_grants: HashMap<(String, String), Option<String>>,
+    /// The AVD each open emulator session was opened on (see [service_emulator_identity]).
+    emulator_session_avds: HashMap<service_emulator_identity::EmulatorSessionKey, String>,
+    /// Sessions a listing removed because another AVD took over their serial; the next
+    /// [DeviceService::settle_android_grants] ends their control.
+    replaced_emulator_sessions: Vec<DeviceSession>,
     /// Bumped by every Android control revoke (operator, adb disconnect, device support off,
     /// shutdown). A grant that read the phone's identity before a revoke landed is refused, so an
     /// in-flight grant can never undo a revoke that already returned.
@@ -299,6 +313,9 @@ pub struct DeviceService {
     ui_token: String,
     host: Arc<dyn DeviceHost>,
     lifecycle_lock: AsyncMutex<()>,
+    hub_restart: service_hub_restart::HubRestartCooldown,
+    /// Rate limit of the hub proxy's failure warnings.
+    hub_warnings: warn_limit::WarnLimiter,
     close_lock: AsyncMutex<()>,
     /// Devices a `device.close({ shutdown: true })` is shutting down, keyed by
     /// `(host_id, device_id)`. Session admission checks it under this lock, so no thread can

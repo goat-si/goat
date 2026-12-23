@@ -39,10 +39,11 @@ fun InboxRequestBody(
     onOpenSideChat: ((threadId: String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    InboxRequestEffect(item, actions)
     val busy = item.responding || item.id in state.busy
     val enabled = item.canOperate && !item.paused && !busy && item.requestRef() != null
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        when (item.kind) {
+        if (item.requestState != InboxRequestState.READY) InboxRequestPlaceholder(item, actions) else when (item.kind) {
             InboxQueueKind.APPROVAL -> {
                 if (focus) {
                     val (badge, title) = inboxFocusApprovalHeading(item)
@@ -59,8 +60,7 @@ fun InboxRequestBody(
                 }
                 val capability = InboxFleetFanInDedup.isApprovalResumable(item, grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
-                if (!capability) Text(stringResource(R.string.inbox_queue_not_resumable),
-                    style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                InboxNotResumable(item)
                 if (focus) options.firstNotNullOfOrNull { it.warning }?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 }
@@ -78,9 +78,7 @@ fun InboxRequestBody(
             InboxQueueKind.QUESTION -> {
                 if (focus) Text(stringResource(if (decisionsRoute) R.string.decisions_route_fill else R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 val canAnswer = enabled && InboxFleetFanInDedup.isQuestionResumable(item)
-                if (!InboxFleetFanInDedup.isQuestionResumable(item)) Text(
-                    stringResource(R.string.inbox_queue_not_resumable), style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted)
+                InboxNotResumable(item)
                 item.questions.forEach { question ->
                     val draft = actions.draft(item, question)
                     RoutedMarkdown(question.text, item.environmentId, threadId = item.threadId)
@@ -108,11 +106,7 @@ fun InboxRequestBody(
                 item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
                 val resumable = InboxFleetFanInDedup.isDecisionResumable(item)
                 val canAnswerDecision = enabled && resumable
-                if (!resumable) Text(
-                    stringResource(R.string.inbox_queue_not_resumable),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                )
+                InboxNotResumable(item)
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_decision_unavailable),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 val choice = actions.decisionChoice(item)
@@ -128,16 +122,22 @@ fun InboxRequestBody(
                     choice?.let { actions.answerDecision(item, it) }
                 }
             }
-            InboxQueueKind.HANDOFF -> InboxHandoffBody(
-                item = item,
-                enabled = enabled,
-                busy = busy,
-                openedHuman = item.handoffHuman ?: state.openedHandoffs[item.id],
-                actions = actions,
-            )
-            InboxQueueKind.SECRET -> InboxSecretRequest(
-                item, enabled && item.secretCanAnswer, stringResource(R.string.inbox_queue_decline),
-            ) { actions.secret(item, InboxSecretReply.Decline()) }
+            InboxQueueKind.HANDOFF -> {
+                InboxNotResumable(item)
+                InboxHandoffBody(
+                    item = item,
+                    enabled = enabled && item.isRequestLive(),
+                    busy = busy,
+                    openedHuman = item.handoffHuman ?: state.openedHandoff(item),
+                    actions = actions,
+                )
+            }
+            InboxQueueKind.SECRET -> {
+                InboxNotResumable(item)
+                InboxSecretRequest(
+                    item, enabled && item.secretCanAnswer && item.isRequestLive(), stringResource(R.string.inbox_queue_decline),
+                ) { actions.secret(item, InboxSecretReply.Decline()) }
+            }
         }
         state.errors[item.id]?.let { GoatInboxError(it) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)

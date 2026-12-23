@@ -11,6 +11,22 @@ fn eval_seccomp_bpf_args(
     arg1_low: u32,
     arg1_high: u32,
 ) -> u32 {
+    let wide = |low: u32, high: u32| u64::from(high) << 32 | u64::from(low);
+    eval_seccomp_data(
+        program,
+        audit_arch,
+        nr,
+        [wide(arg0_low, arg0_high), wide(arg1_low, arg1_high), 0, 0],
+    )
+}
+
+/// The same with the first four syscall arguments.
+pub(super) fn eval_seccomp_data(
+    program: &[BpfInstruction],
+    audit_arch: u32,
+    nr: u32,
+    args: [u64; 4],
+) -> u32 {
     let mut acc: u32 = 0;
     let mut pc: usize = 0;
     let mut steps: usize = 0;
@@ -23,10 +39,10 @@ fn eval_seccomp_bpf_args(
                 acc = match ins.k {
                     0 => nr,
                     4 => audit_arch,
-                    16 => arg0_low,
-                    20 => arg0_high,
-                    24 => arg1_low,
-                    28 => arg1_high,
+                    offset @ 16..=44 if offset % 4 == 0 => {
+                        let arg = args[(offset as usize - 16) / 8];
+                        (if offset % 8 == 0 { arg } else { arg >> 32 }) as u32
+                    }
                     other => panic!("unexpected seccomp_data offset {other}"),
                 };
                 pc += 1;

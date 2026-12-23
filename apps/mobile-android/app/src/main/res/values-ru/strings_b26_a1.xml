@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b26_terminal_close_row_a11y">Закрыть терминал %1$s</string>
+    <string name="b26_terminal_close_title">Закрыть терминал «%1$s»?</string>
+    <string name="b26_terminal_close_body">Запущенный процесс остановится, а его история будет удалена.</string>
+    <string name="b26_terminal_close_exited">Закрыть все завершённые терминалы (%1$d)</string>
+    <string name="b26_terminal_close_exited_title">Закрыть все завершённые терминалы (%1$d)?</string>
+    <string name="b26_terminal_close_exited_body">Их история будет удалена.</string>
+    <string name="b26_terminal_close_exited_body_machines">Их история на %1$s будет удалена.</string>
+    <string name="b26_terminal_close_not_allowed">Этот телефон может только смотреть терминалы на %1$s. Разрешите там управление терминалами, чтобы закрывать их.</string>
+    <string name="b26_terminal_close_not_allowed_here">Этот телефон может только смотреть терминалы на этом компьютере. Разрешите там управление терминалами, чтобы закрывать их.</string>
+    <string name="b26_terminal_close_failed">Не удалось закрыть %1$s. %2$s</string>
+    <string name="b26_terminal_close_some_failed">Терминалы, которые не удалось закрыть: %1$d</string>
+    <string name="b26_terminal_link_refused">GOAT не открывает ссылки на сопряжение или подтверждение из терминала.</string>
+    <string name="b26_that_computer">терминала</string>
+    <string name="b26_live_no_tabs">Нет открытых вкладок</string>
+    <string name="b26_live_no_window">Нет открытого окна</string>
+    <string name="b26_live_no_window_detail">Когда агент откроет окно, оно появится здесь.</string>
+    <string name="b26_live_finished">Агент закончил работу.</string>
+    <string name="b26_live_controls_browser">Управляет браузером</string>
+    <string name="b26_live_controls_desktop">Управляет экраном</string>
+    <string name="b26_live_controls_phone">Управляет устройством</string>
+    <string name="b26_live_unreachable">Сейчас компьютер недоступен.</string>
+    <string name="b26_device_remove_from_thread">Убрать из ветки</string>
+    <string name="b26_device_remove_unsupported">GOAT на этом компьютере пока не умеет убирать устройство из ветки. Обновите его или уберите устройство там.</string>
+    <string name="b26_device_remove_failed">Не удалось убрать устройство из этой ветки.</string>
+    <string name="b26_task_app_event">Событие приложения</string>
+    <string name="b26_task_unknown_trigger">Триггер, который это приложение не знает</string>
+    <string name="b26_task_read_only">Настраивается на компьютере. Здесь её можно только приостановить и возобновить.</string>
+    <string name="b26_task_bot">Бот</string>
+    <string name="b26_task_no_bot">Без бота</string>
+    <string name="b26_task_bot_footer">Поручите задачу боту, и он ответит в своём чате.</string>
+    <string name="b26_live_no_history">В этой ветке компьютер ещё не использовался.</string>
+    <string name="b26_device_input_needs_stream">Касания и кнопки сейчас не доходят до этого устройства.</string>
+    <string name="b26_device_no_picture">Изображения с устройства пока нет.</string>
+    <string name="b26_device_unsupported">GOAT на этом компьютере пока не поддерживает это с телефона. Обновите его или используйте устройство там.</string>
+    <string name="b26_device_list_failed">Не удалось загрузить устройства.</string>
+</resources>

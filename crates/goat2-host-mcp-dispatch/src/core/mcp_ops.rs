@@ -55,6 +55,7 @@ mod mailbox;
 mod organize;
 mod peer_search;
 mod projects;
+mod provider_list;
 mod providers_worktrees;
 mod repo_map;
 mod schedules;
@@ -2097,6 +2098,14 @@ impl McpHost for McpSurface {
         args: crate::api::ProviderSetDefaultArgs,
     ) -> SurfaceResult {
         crate::control::provider::set_default(self, caller, args).await
+    }
+
+    async fn provider_use(
+        &self,
+        caller: &Caller,
+        args: crate::api::ProviderUseArgs,
+    ) -> SurfaceResult {
+        crate::control::accounts::use_account(self, caller, args).await
     }
 
     async fn provider_diagnose(

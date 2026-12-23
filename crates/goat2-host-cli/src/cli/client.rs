@@ -24,11 +24,17 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 use super::CliOutcome;
 use super::args::CliCommand;
 
+mod accounts;
 mod providers;
 mod settings;
+mod targets;
 
+pub(crate) use accounts::*;
+pub(crate) use providers::summarize_provider;
 use providers::*;
+pub(crate) use settings::policy_frame;
 use settings::*;
+pub(crate) use targets::*;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -363,70 +369,14 @@ impl HostClient {
         }
     }
 
-    /// Subscribes to settings, reads the initial snapshot, and unsubscribes.
+    /// This machine's settings.
     pub async fn get_settings(&mut self) -> Result<HostSettings, CliOutcome> {
-        let sub_id = self.next_id("settings");
-        self.send_frame(&ClientFrame::SubscribeSettings {
-            sub_id: sub_id.clone(),
-            machine: None,
-        })
-        .await?;
-
-        let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
-        loop {
-            match self.next_host_frame(deadline).await? {
-                HostFrame::Settings {
-                    sub_id: sid,
-                    settings,
-                    ..
-                } if sid == sub_id => {
-                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
-                    return Ok(settings);
-                }
-                HostFrame::Error {
-                    sub_id: Some(sid),
-                    code,
-                    message,
-                    ..
-                } if sid == sub_id => {
-                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
-                }
-                _ => {}
-            }
-        }
+        self.settings_of(None).await
     }
 
-    /// Subscribes to providers, reads the initial snapshot, and unsubscribes.
+    /// This machine's provider accounts.
     pub async fn get_providers(&mut self) -> Result<Vec<ServerProviderEntry>, CliOutcome> {
-        let sub_id = self.next_id("providers");
-        self.send_frame(&ClientFrame::SubscribeProviders {
-            sub_id: sub_id.clone(),
-            machine: None,
-        })
-        .await?;
-
-        let deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
-        loop {
-            match self.next_host_frame(deadline).await? {
-                HostFrame::Providers {
-                    sub_id: sid,
-                    providers,
-                    ..
-                } if sid == sub_id => {
-                    let _ = self.send_frame(&ClientFrame::Unsubscribe { sub_id }).await;
-                    return Ok(providers);
-                }
-                HostFrame::Error {
-                    sub_id: Some(sid),
-                    code,
-                    message,
-                    ..
-                } if sid == sub_id => {
-                    return Err(CliOutcome::error(code, scrub_text(&message, &self.secrets)));
-                }
-                _ => {}
-            }
-        }
+        self.providers_of(None).await
     }
 
     /// Subscribes to the live fleet snapshot, reads the initial snapshot, and unsubscribes.
@@ -815,7 +765,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Help | CliCommand::Version => CliOutcome::Applied(json!({})),
         CliCommand::SettingsGet { key } => execute_settings_get(data_dir, key.as_deref()).await,
         CliCommand::SettingsSet { key, value } => execute_settings_set(data_dir, key, value).await,
-        CliCommand::ProviderList => execute_provider_list(data_dir).await,
+        CliCommand::Provider(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "account commands must be executed via cli::domains::provider_cmd::execute",
+        ),
         CliCommand::ProviderEnable { instance_id } => {
             execute_provider_toggle(data_dir, instance_id, true).await
         }

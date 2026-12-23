@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -163,6 +164,119 @@ class Beta25FilesGitPrsMediaTest {
         answerPullRequest(headMethods = listOf("rebase"))
         onPullRequest { confirmMerge("Squash and merge") }
         assertFalse("${merges()}", merges().single().has("headSha"))
+    }
+
+    /** Somebody pushes while the page is open. The computer answers from its cache until it is asked to refresh. */
+    private fun pushCommit() {
+        val before = requireNotNull(answers["pull_request_get"])
+        var isRefreshed = false
+        answers["pull_request_get"] = { params ->
+            if (params.optBoolean("refresh")) isRefreshed = true
+            if (isRefreshed) before(params).replace(HEAD, "ffff99") else before(params)
+        }
+    }
+
+    @Test
+    fun p3i2_mergeStopsAtANewCommitWhereTheHostCannotCheckTheHead() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            pushCommit()
+            confirmMerge("Squash and merge")
+            assertEquals("Nobody has seen the new commit", emptyList<JSONObject>(), merges())
+            assertNotNull("${texts()}", find("New commits arrived"))
+        }
+    }
+
+    @Test
+    fun p3i2_theNextTryMergesWhatIsOnScreenNow() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            pushCommit()
+            confirmMerge("Squash and merge")
+            click("OK")
+            confirmMerge("Squash and merge")
+            assertEquals(1, merges().size)
+        }
+    }
+
+    /** The computer tells the open page about a push, and answers with the new commit from then on. */
+    private fun pushLive() {
+        val before = requireNotNull(answers["pull_request_get"])
+        answers["pull_request_get"] = { params -> before(params).replace(HEAD, "ffff99") }
+        val change = JSONObject(
+            """{"type":"pull_request_changed","subId":"live","detail":{"summary":{"host":"github.com","repository":"goat-si/goat","number":700,"title":"배선",
+                "state":"open","baseBranch":"goat2","headBranch":"feat"},"headSha":"ffff99"}}""",
+        )
+        assertTrue(PullRequestLiveSubscriptionStore.acceptFrame(ENV, change))
+    }
+
+    @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenIsNotMerged() {
+        try {
+            answerPullRequest(headMethods = listOf("squash"))
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushLive(); settle() }
+                assertEquals("The commit the person saw, which the computer refuses now", HEAD, merges().single().getString("headSha"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
+        }
+    }
+
+    @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenStopsAMergeWithoutAHead() {
+        try {
+            answerPullRequest(headMethods = listOf("rebase"))
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushLive(); settle() }
+                assertEquals(emptyList<JSONObject>(), merges())
+                assertNotNull("${texts()}", find("New commits arrived"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
+        }
+    }
+
+    @Test
+    fun p3i2_aPushWhileTheQuestionIsOpenDoesNotGoIntoAMergeQueue() {
+        try {
+            answerPullRequest(headMethods = listOf("squash"), queue = """{"enabled":true,"entry":null}""")
+            onPullRequest {
+                confirmMerge("Squash and merge") { pushLive(); settle() }
+                assertEquals(emptyList<JSONObject>(), merges())
+                assertNotNull("${texts()}", find("New commits arrived"))
+            }
+        } finally {
+            PullRequestLiveSubscriptionStore.resetForTesting()
+        }
+    }
+
+    @Test
+    fun p3i2_aMergeThatCannotBeCheckedIsNotSent() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            answers["pull_request_get"] = { "not json" }
+            confirmMerge("Squash and merge")
+            assertEquals(emptyList<JSONObject>(), merges())
+        }
+    }
+
+    @Test
+    fun p3i2_anOldAnswerDoesNotCountAsACheck() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            val answer = requireNotNull(bridge.rpcResponder)
+            bridge.rpcResponder = { rpc ->
+                if (rpc.method == "pull_request_get" && JSONObject(rpc.paramsJson).optBoolean("refresh")) {
+                    refusals[rpc.method] = "forge_unavailable" to "GitHub did not answer"
+                } else {
+                    refusals.remove("pull_request_get")
+                }
+                answer(rpc)
+            }
+            confirmMerge("Squash and merge")
+            assertEquals("The computer could not look, so nobody knows about new commits", emptyList<JSONObject>(), merges())
+        }
     }
 
     @Test
@@ -818,8 +932,9 @@ class Beta25FilesGitPrsMediaTest {
         }
 
         /** The merge button, then the same words in the question it asks. */
-        fun confirmMerge(label: String) {
+        fun confirmMerge(label: String, whileAsked: () -> Unit = {}) {
             click(label)
+            whileAsked()
             val front = roots(windows().last()).toSet()
             press(label, nodes().last { label in labels(it) && it.root in front })
         }

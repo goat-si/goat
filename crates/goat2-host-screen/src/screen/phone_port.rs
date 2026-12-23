@@ -629,3 +629,7 @@ mod surface_security_tests;
 #[cfg(all(test, unix))]
 #[path = "phone_batch_regression_tests.rs"]
 mod batch_regression_tests;
+
+#[cfg(all(test, unix))]
+#[path = "phone_contract_tests.rs"]
+mod contract_tests;

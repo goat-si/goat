@@ -1,339 +1,530 @@
-// The same activity puts the GOAT bot and a member bot in the same state with the same eye keyframes (owner FACE FINAL:
-// one face engine; only the head path and colour differ).
-import { createRoot } from "react-dom/client";
+// Bot faces in a real browser: which face moves, what touch does, and when everything stops. The moving face is the one
+// whose box carries data-face-live, with the canvas of the 3D engine over its still SVG.
+import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../app.css";
 import "../index.css";
-import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
-import { goatBotFaceMotion } from "@goat2/client/bot-face-motion";
 import { demoWorld } from "../host/demoWorld.ts";
-import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { setReducedMotion } from "../hooks/useAppearancePrefs.ts";
+import { createMotionController } from "../motion/motionClock.ts";
+import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { BotFaceDrawing, V1BotFaceForCards } from "./BotFaceV1.tsx";
+import { playFace, signalFace } from "./faceStage.ts";
 
-const base = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goat2SidebarCard;
+type Drawing = Parameters<typeof BotFaceDrawing>[0];
+const HERO: Drawing = { shape: "goat", color: "zinc", main: true, size: 140, place: "header", state: "idle", seed: "hero" };
+const ROW: Drawing = { shape: "cat", color: "ember", main: false, size: 40, place: "list", state: "idle", seed: "row" };
 
-// The face claims the page's one motion once its IntersectionObserver has seen it on screen, a few tasks after the
-// render. A fixed 150 ms sleep raced that beside the browser project's parallel files (no animation read yet), so a
-// moving state waits for its eye animation; a still state has none to wait for.
-async function settledEyes(host: HTMLElement): Promise<HTMLElement> {
-  const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
-  if (goatBotFaceMotion(face.dataset.botFace as GoatBotFaceState) !== null) {
-    await vi.waitFor(() => expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations().length).toBeGreaterThan(0), { timeout: 5000 });
-  }
-  return host.querySelector<HTMLElement>("[data-face-eyes]")!;
+let host: HTMLElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  host.style.cssText = "display:flex;flex-wrap:wrap;gap:24px;padding:24px";
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  root.unmount();
+  host.remove();
+  setReducedMotion(false);
+  document.documentElement.removeAttribute("data-motion-rest");
+  vi.restoreAllMocks();
+});
+/** The page rests or wakes, as the document's motion clock says it (motion/motionClock.ts). */
+async function pageRests(on: boolean): Promise<void> {
+  document.documentElement.toggleAttribute("data-motion-rest", false);
+  if (on) document.documentElement.setAttribute("data-motion-rest", "true");
+  await frames(2);
+}
+async function windowFocus(focus: { readonly mockReturnValue: (on: boolean) => unknown }, on: boolean): Promise<void> {
+  focus.mockReturnValue(on);
+  window.dispatchEvent(new Event(on ? "focus" : "blur"));
+  await frames(2);
 }
 
-async function drawn(main: boolean, card: Goat2SidebarCard | null, waitingCount: number, reading: boolean) {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  flushSync(() =>
-    root.render(
-      <V1BotFaceForCards
-        face={main ? { shape: "goat", color: "zinc" } : { shape: "cloud", color: "moss" }}
-        main={main}
-        seed="same-bot"
-        size={40}
-        place="header"
-        card={card}
-        workers={[]}
-        waitingCount={waitingCount}
-        reading={reading}
-      />,
-    ),
-  );
-  const eyes = await settledEyes(host);
-  const leftEye = host.querySelector<HTMLElement>('[data-face-eye="left"]')!;
-  const rightEye = host.querySelector<HTMLElement>('[data-face-eye="right"]')!;
-  const face = host.querySelector<HTMLElement>("[data-bot-face]")!;
-  const frames = eyes.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
-  const leftFrames = leftEye.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
-  const rightFrames = rightEye.getAnimations().map((a) => (a.effect as KeyframeEffect).getKeyframes().map((k) => ({ offset: k.offset, transform: k.transform })));
-  const timing = eyes.getAnimations().map((a) => a.effect?.getTiming().duration);
-  const out = { state: face.dataset.botFace, frames, leftFrames, rightFrames, timing, memberBody: host.innerHTML.includes("data-part=\"body\"") };
-  root.unmount();
-  host.remove();
-  return out;
+const draw = (...faces: readonly Drawing[]) =>
+  flushSync(() => root.render(<>{faces.map((face, i) => <span key={face.seed ?? i} data-bot={face.seed}><BotFaceDrawing {...face} /></span>)}</>));
+const moving = () => [...host.querySelectorAll("[data-face-live]")].map((face) => face.closest("[data-bot]")?.getAttribute("data-bot"));
+const faceOf = (bot: string) => host.querySelector<HTMLElement>(`[data-bot="${bot}"] [data-bot-face]`)!;
+/** Waits for frames of the page. A change of the moving face is over after one: the slot is settled in the same turn. */
+async function frames(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
 }
-
-it("moves the GOAT bot and a member bot alike with independent spherical eye layers for the same activity", async () => {
-  const at = new Date().toISOString();
-  const running = { ...base(), status: "running", updatedAt: at } as Goat2SidebarCard;
-  const cases: Array<[string, Goat2SidebarCard | null, number, boolean]> = [
-    ["working", running, 0, false],
-    ["reading", null, 0, true],
-    // The person's message waits in the queue: v1 shows the bot reading it (goatBotRowFaceSignals).
-    ["reading", { ...base(), status: "queued", updatedAt: at } as Goat2SidebarCard, 0, false],
-    ["waiting", running, 1, false],
-    ["idle", { ...base(), status: "idle", latestAnswerExcerpt: "", updatedAt: at } as Goat2SidebarCard, 0, false],
-  ];
-  for (const [expected, card, waiting, reading] of cases) {
-    const goat = await drawn(true, card, waiting, reading);
-    const member = await drawn(false, card, waiting, reading);
-    expect(goat.state, expected).toBe(expected);
-    expect(member.state, expected).toBe(expected);
-    expect(member.timing, expected).toEqual(goat.timing);
-    // Both GOAT and member bots run independent left & right spherical eye compositor layers.
-    expect(goat.leftFrames[0]!.length, expected).toBeGreaterThan(1);
-    expect(goat.rightFrames[0]!.length, expected).toBeGreaterThan(1);
-    expect(member.leftFrames[0]!.length, expected).toBe(goat.leftFrames[0]!.length);
-    expect(member.rightFrames[0]!.length, expected).toBe(goat.rightFrames[0]!.length);
-    if (expected === "reading") {
-      // Near eye grows (~1.11x) while far eye foreshortens (~0.72x) on spherical horizontal scan.
-      const leftScales = goat.leftFrames[0]!.map((k) => Number(String(k.transform).match(/scaleX\(([^)]+)\)/)?.[1] ?? 1));
-      const rightScales = goat.rightFrames[0]!.map((k) => Number(String(k.transform).match(/scaleX\(([^)]+)\)/)?.[1] ?? 1));
-      expect(Math.max(...leftScales)).toBeGreaterThan(1.08);
-      expect(Math.min(...rightScales)).toBeLessThan(0.75);
-    }
-    expect(goat.memberBody).toBe(false);
-    expect(member.memberBody).toBe(true);
-  }
-});
-
-it("keeps the moving face's eye animation running across re-renders with the same activity", async () => {
-  const running = { ...base(), status: "running", updatedAt: new Date().toISOString() } as Goat2SidebarCard;
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  // A card frame re-renders the face with new objects carrying the same activity.
-  const draw = (main: boolean) =>
-    flushSync(() =>
-      root.render(
-        <V1BotFaceForCards
-          face={main ? { shape: "goat", color: "zinc" } : { shape: "cloud", color: "moss" }}
-          main={main}
-          size={40}
-          place="header"
-          card={{ ...running }}
-          workers={[]}
-          waitingCount={0}
-        />,
-      ),
-    );
-  for (const main of [true, false]) {
-    draw(main);
-    await settledEyes(host);
-    const eyes = () => host.querySelector<HTMLElement>("[data-face-eyes]")!;
-    const [first] = eyes().getAnimations();
-    expect(first, String(main)).toBeDefined();
-    for (let i = 0; i < 3; i++) draw(main);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(eyes().getAnimations(), String(main)).toHaveLength(1);
-    expect(eyes().getAnimations()[0], String(main)).toBe(first);
-    expect(first!.playState, String(main)).toBe("running");
-  }
-  root.unmount();
-  host.remove();
-});
-
-it("keeps the page's one moving face on the same bot while running cards log new lines", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const card = (id: string, at: number) => ({ ...base(), id, status: "running", updatedAt: new Date(at).toISOString() }) as Goat2SidebarCard;
-  const t0 = Date.now() - 10_000;
-  const draw = (a: number, b: number) => flushSync(() => root.render(<>
-    <span data-bot="a"><V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={false} size={40} place="list" card={card("a", a)} workers={[]} waitingCount={0} /></span>
-    <span data-bot="b"><V1BotFaceForCards face={{ shape: "bean", color: "clay" }} main={false} size={40} place="list" card={card("b", b)} workers={[]} waitingCount={0} /></span>
-  </>));
-  const moving = () => ["a", "b"].filter((id) => host.querySelector<HTMLElement>(`[data-bot=${id}] [data-face-eyes]`)!.getAnimations().length > 0);
-  // b's run started last, so b moves (v1 FaceMotionArbiter: the newest start wins).
-  draw(t0, t0 + 1_000);
-  // Both faces claim motion once their IntersectionObservers report them on screen (see settledEyes).
-  await vi.waitFor(() => expect(moving()).toEqual(["b"]), { timeout: 5000 });
-  // a logs new lines: its card time moves past b's, but its run did not start again.
-  for (let i = 1; i <= 3; i++) {
-    draw(t0 + 2_000 * i, t0 + 1_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(moving(), String(i)).toEqual(["b"]);
-  }
-  root.unmount();
-  host.remove();
-});
-
-
-
-// PRD part6 appearance: Settings > Appearance "Reduce motion" also stills bot faces, not only the OS setting.
-it("stills an idle face at rest, and a working one only once the window is unfocused too", async () => {
-  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  const root = document.documentElement;
-  const at = new Date().toISOString();
-  const moving = async (status: string, until: (animations: () => number) => Promise<void>) => {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const view = createRoot(host);
-    flushSync(() => view.render(<V1BotFaceForCards face={{ shape: "goat", color: "zinc" }} main seed="rest-bot" size={40} place="rail"
-      card={{ ...base(), status, latestAnswerExcerpt: "", updatedAt: at } as Goat2SidebarCard} workers={[]} waitingCount={0} reading={false} />));
-    await settledEyes(host);
-    try { await until(() => host.getAnimations({ subtree: true }).length); }
-    finally { view.unmount(); host.remove(); root.removeAttribute("data-motion-rest"); }
+const moves = (...bots: string[]) => vi.waitFor(() => expect(moving()).toEqual(bots), { timeout: 5000 });
+const pointer = (target: EventTarget, type: string, at: { x: number; y: number }, extra: PointerEventInit = {}) =>
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: at.x, clientY: at.y, ...extra }));
+const middle = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+};
+/** What the page tells the face worker. faceMotor.browser.test.ts counts the frames themselves. */
+function toWorker(): { readonly types: () => string[]; readonly forget: () => void } {
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  return {
+    types: () => sent.mock.calls.map(([message]: readonly unknown[]) => {
+      const { type, paused } = message as { type: string; paused?: boolean };
+      return paused === undefined ? type : type + " " + String(paused);
+    }),
+    forget: () => sent.mockClear(),
   };
-  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-  try {
-    await moving("idle", async (animations) => {
-      root.setAttribute("data-motion-rest", "true");
-      await vi.waitFor(() => expect(animations()).toBe(0));
-      root.removeAttribute("data-motion-rest");
-      await vi.waitFor(() => expect(animations()).toBeGreaterThan(0));
-    });
-    await moving("running", async (animations) => {
-      root.setAttribute("data-motion-rest", "true");
-      await frame();
-      await frame();
-      expect(animations()).toBeGreaterThan(0);
-      focus.mockReturnValue(false);
-      window.dispatchEvent(new Event("blur"));
-      await vi.waitFor(() => expect(animations()).toBe(0));
-      focus.mockReturnValue(true);
-      window.dispatchEvent(new Event("focus"));
-      await vi.waitFor(() => expect(animations()).toBeGreaterThan(0));
-    });
-  } finally {
-    focus.mockRestore();
-  }
-});
-
-it("stops the moving face when Reduce motion is on in Settings", async () => {
-  const at = new Date().toISOString();
-  const running = { ...base(), status: "running", updatedAt: at } as Goat2SidebarCard;
-  const moving = await drawn(true, running, 0, false);
-  expect(moving.state).toBe("working");
-  expect(moving.frames.length).toBeGreaterThan(0);
-
-  setReducedMotion(true);
-  try {
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "goat", color: "zinc" }} main size={40} place="header" card={running} workers={[]} waitingCount={0} reading={false} />));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(host.querySelector<HTMLElement>("[data-bot-face]")!.dataset.botFace).toBe("working");
-    expect(host.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations()).toHaveLength(0);
-    expect(host.querySelector<HTMLElement>('[data-face-eye="left"]')!.getAnimations()).toHaveLength(0);
-    expect(host.querySelector<HTMLElement>('[data-face-eye="right"]')!.getAnimations()).toHaveLength(0);
-    expect(host.querySelector<HTMLElement>("[data-face-body]")!.getAnimations()).toHaveLength(0);
-    root.unmount();
-    host.remove();
-  } finally {
-    setReducedMotion(false);
-  }
-});
-
-it("renders unified 3D obsidian/porcelain tiers (<=20 solid, >=28 velvet, >=56 hero ground), connecting half-lid, and one-shot finished settle", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  try {
-    flushSync(() => root.render(
-      <>
-        <span data-case="solid"><BotFaceDrawing shape="goat" color="zinc" main size={20} place="rail" state="idle" /></span>
-        <span data-case="velvet"><BotFaceDrawing shape="goat" color="zinc" main size={36} place="list" state="connecting" /></span>
-        <span data-case="hero"><BotFaceDrawing shape="goat" color="zinc" main size={64} place="header" state="finished" /></span>
-      </>,
-    ));
-    const solid = host.querySelector<HTMLElement>('[data-case="solid"] [data-face]')!;
-    expect(solid.dataset.faceTier).toBe("solid");
-    expect(solid.querySelector("radialGradient")).toBeNull();
-    expect(solid.querySelector('[data-face-contour="unified"]')).not.toBeNull();
-
-    const velvet = host.querySelector<HTMLElement>('[data-case="velvet"] [data-face]')!;
-    expect(velvet.dataset.faceTier).toBe("velvet");
-    expect(velvet.querySelectorAll("radialGradient").length).toBeGreaterThanOrEqual(2);
-    expect(velvet.querySelector<HTMLElement>("[data-face-eyes]")!.style.opacity).toBe("0.72");
-    expect(velvet.querySelector<HTMLElement>('[data-face-eye="left"]')!.getAnimations()).toHaveLength(0);
-
-    const hero = host.querySelector<HTMLElement>('[data-case="hero"] [data-face]')!;
-    expect(hero.dataset.faceTier).toBe("hero");
-    expect(hero.querySelector("[data-face-ground]")).not.toBeNull();
-    await vi.waitFor(() => expect(hero.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations().length).toBeGreaterThan(0), { timeout: 5000 });
-    const anim = hero.querySelector<HTMLElement>("[data-face-eyes]")!.getAnimations()[0]!;
-    expect(anim.effect?.getTiming().iterations).toBe(1);
-    expect(anim.effect?.getTiming().delay).toBe(0);
-  } finally {
-    root.unmount();
-    host.remove();
-  }
-});
-
-for (const theme of ["light", "dark"] as const) {
-  it(theme + ": renders 3D obsidian/porcelain GOAT Bot states, size tiers, and velvet-dome member bots", async () => {
-    await page.viewport(960, 440);
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    document.documentElement.style.colorScheme = theme;
-    const host = document.createElement("div");
-    host.style.cssText = "padding:24px;background:var(--surface-well);color:var(--fg-primary);font:12px var(--font-sans)";
-    document.body.append(host);
-    const root = createRoot(host);
-    const allStates: readonly GoatBotFaceState[] = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished", "sleeping"];
-    const members = [
-      { shape: "squircle", color: "goat", label: "squircle" },
-      { shape: "shield", color: "moss", label: "shield" },
-      { shape: "diamond", color: "dusk", label: "diamond" },
-      { shape: "cat", color: "ember", label: "cat" },
-      { shape: "star", color: "glacier", label: "star" },
-    ] as const;
-    try {
-      flushSync(() => root.render(
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(8, 1fr)", gap: 12 }}>
-            {allStates.map((st) => (
-              <div key={st} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-                <BotFaceDrawing shape="goat" color="zinc" main size={56} place="list" state={st} />
-                <span style={{ color: "var(--fg-muted)" }}>{st}</span>
-              </div>
-            ))}
-          </div>
-          <div style={{ display: "flex", alignItems: "flex-end", gap: 28 }}>
-            {[18, 28, 40, 64].map((sz) => (
-              <div key={sz} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-                <BotFaceDrawing shape="goat" color="zinc" main size={sz} place="rail" state="idle" />
-                <span style={{ color: "var(--fg-muted)" }}>{sz}px</span>
-              </div>
-            ))}
-            <div style={{ width: 20 }} />
-            {members.map((m) => (
-              <div key={m.shape} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-                <BotFaceDrawing shape={m.shape} color={m.color} main={false} size={48} place="rail" state="idle" />
-                <span style={{ color: "var(--fg-muted)" }}>{m.label}</span>
-              </div>
-            ))}
-          </div>
-        </div>,
-      ));
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      await page.screenshot({ path: "../../../../.vitest/bot-face-shots/bot-states-" + theme + ".png" });
-      expect(host.querySelectorAll('[data-face-contour="unified"]').length).toBe(12);
-    } finally {
-      root.unmount();
-      host.remove();
-      document.documentElement.classList.remove("dark");
-      document.documentElement.style.colorScheme = "";
-    }
-  });
 }
 
-it("renders host-stored hex colors on member bot faces without falling back to zinc", () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
+it("moves one face of a hundred, with one canvas", async () => {
+  draw(...Array.from({ length: 100 }, (_, i): Drawing => ({ ...ROW, size: 24, seed: "bot-" + i, state: "working", since: i })));
+  await moves("bot-99");
+  expect(host.querySelectorAll("canvas")).toHaveLength(1);
+  // Every other face is a plain SVG that asks for nothing.
+  expect(host.querySelectorAll("[data-face] > svg")).toHaveLength(100);
+});
+
+it("makes one engine when a whole list comes on screen", async () => {
+  draw(HERO);
+  await moves("hero");
+  const sent = toWorker();
+  draw(...Array.from({ length: 40 }, (_, i): Drawing => ({ ...ROW, seed: "bot-" + i, state: "working", since: i })));
+  await moves("bot-39");
+  expect(sent.types().filter((type) => type === "start")).toHaveLength(1);
+});
+
+it("prefers work in a list to an idle header, and hands over when the work ends", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  draw(HERO, ROW);
+  await moves("hero");
+});
+
+it("keeps the guide of a dialog moving while bots behind it work or wait", async () => {
+  const behind: Drawing[] = [{ ...HERO, seed: "behind", state: "waiting", since: Date.now() }, { ...ROW, state: "working", since: Date.now() }];
+  draw({ ...HERO, place: "guide" }, ...behind);
+  await moves("hero");
+  draw({ ...HERO, place: "guide", state: "connecting" }, ...behind);
+  await frames(3);
+  expect(moving()).toEqual(["hero"]);
+});
+
+it("keeps the same canvas and bot while a running card logs new lines", async () => {
+  const card = (id: string, at: number) =>
+    ({ ...Object.values(demoWorld().threads)[0]!.card, id, status: "running", updatedAt: new Date(at).toISOString() }) as unknown as Goat2SidebarCard;
+  const t0 = Date.now() - 10_000;
+  const cards = (a: number, b: number) =>
+    flushSync(() => root.render(<>
+      <span data-bot="a"><V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={false} size={40} place="list" card={card("a", a)} workers={[]} waitingCount={0} /></span>
+      <span data-bot="b"><V1BotFaceForCards face={{ shape: "bean", color: "clay" }} main={false} size={40} place="list" card={card("b", b)} workers={[]} waitingCount={0} /></span>
+    </>));
+  cards(t0, t0 + 1_000);
+  await moves("b");
+  const canvas = host.querySelector("[data-face-live] canvas");
+  for (let i = 1; i <= 3; i++) {
+    cards(t0 + 2_000 * i, t0 + 1_000);
+    await frames(3);
+    expect(moving()).toEqual(["b"]);
+  }
+  expect(host.querySelector("[data-face-live] canvas")).toBe(canvas);
+});
+
+it("lets a face that fails shake its head once, then gives the slot to an idle face", async () => {
+  draw(ROW, { ...ROW, seed: "other" });
+  await vi.waitFor(() => expect(moving()).toHaveLength(1), { timeout: 5000 });
+  draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other" });
+  await moves("row");
+  await moves("other");
+});
+
+it("gives the slot back after the shake of a bot that failed while it was moving", async () => {
+  draw({ ...ROW, state: "working" }, { ...ROW, seed: "other" });
+  await moves("row");
+  const failed = performance.now();
+  draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other" });
+  await moves("other");
+  expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
+});
+
+it("lets a waiting bot in a list go before a header that failed a while ago", async () => {
+  draw({ ...HERO, state: "working" }, ROW);
+  await moves("hero");
+  const failed = performance.now();
+  draw({ ...HERO, state: "failed" }, { ...ROW, state: "waiting" });
+  await moves("row");
+  expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
+});
+
+it("does not replay failures that were there before the list appeared", async () => {
+  // With the engine loaded, a face that wants to move starts in the frame that first sees it.
+  draw(HERO);
+  await moves("hero");
+  const sent = toWorker();
+  draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other", state: "failed" });
+  await frames(10);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(moving()).toEqual([]);
+});
+
+it("gives the slot to a hero face under the pointer until 3 s after the last input", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const touched = performance.now();
+  pointer(document, "pointermove", middle(faceOf("hero")));
+  await moves("hero");
+  await moves("row");
+  expect(performance.now() - touched).toBeGreaterThan(2900);
+});
+
+it("leaves the slot alone when something lies over the hero face", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const cover = document.createElement("div");
+  cover.style.cssText = "position:fixed;inset:0";
+  document.body.append(cover);
   try {
-    for (const [input, expected] of [
-      ["#D6A23F", "#D6A23F"],
-      ["#e9782f", "#E9782F"],
-      ["#12ab34", "#12AB34"],
-      ["wheat", "#D6A23F"],
-      ["invalid", "#18181B"],
-    ] as const) {
-      flushSync(() => root.render(<BotFaceDrawing shape="cloud" color={input} main={false} size={40} place="list" state="idle" />));
-      const body = host.querySelector<SVGPathElement>('[data-part="body"]')!;
-      expect(body.getAttribute("fill"), input).toBe(expected);
-    }
+    pointer(cover, "pointermove", middle(faceOf("hero")));
+    await frames(3);
+    expect(moving()).toEqual(["row"]);
   } finally {
-    root.unmount();
-    host.remove();
+    cover.remove();
   }
 });
 
+it("lets go of the head when the release never arrives", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  await moves("hero");
+  pointer(document, "pointermove", { x: at.x + 400, y: at.y });
+  await moves("row");
+});
+
+it("keeps the slot while the head is held and turns it with a drag", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const capture = vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  const holds = vi.spyOn(window, "setTimeout");
+  pointer(hero, "pointerdown", at);
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  expect(capture).toHaveBeenCalledOnce();
+  // The 3 s run out once and start again, because the hand is still there.
+  await vi.waitFor(() => expect(holds.mock.calls.filter(([, ms]) => ms === 3000)).toHaveLength(2), { timeout: 5000 });
+  await frames(3);
+  expect(moving()).toEqual(["hero"]);
+  pointer(document, "pointerup", { x: at.x + 30, y: at.y });
+  await moves("row");
+});
+
+it("gives the slot back when a held hero face shrinks to a size without touch", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  await moves("hero");
+  draw({ ...HERO, size: 40 }, { ...ROW, state: "working" });
+  await moves("row");
+});
+
+it("goes on with a drag when the part under the finger loses the pointer to the face", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const part = hero.querySelector("path")!;
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => void pointer(part, "lostpointercapture", at));
+  const at = middle(hero);
+  const touch = { pointerType: "touch", buttons: 1 };
+  pointer(part, "pointerdown", at, touch);
+  pointer(document, "pointermove", { x: at.x + 20, y: at.y }, touch);
+  await moves("hero");
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  for (const x of [30, 40, 50]) pointer(document, "pointermove", { x: at.x + x, y: at.y }, touch);
+  const turns = sent.mock.calls.filter(([message]: readonly unknown[]) => (message as { input?: readonly unknown[] }).input?.[0] === "dragBy");
+  expect(turns).toHaveLength(3);
+});
+
+it("leaves an upward swipe on a touch screen to the page", async () => {
+  draw(HERO);
+  await moves("hero");
+  const hero = faceOf("hero");
+  const capture = vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  const touch = { pointerType: "touch", buttons: 1 };
+  pointer(hero, "pointerdown", at, touch);
+  pointer(document, "pointermove", { x: at.x + 4, y: at.y - 40 }, touch);
+  pointer(document, "pointercancel", { x: at.x, y: at.y - 40 }, touch);
+  expect(capture).not.toHaveBeenCalled();
+  expect(getComputedStyle(hero).touchAction).toBe("pan-y");
+  pointer(hero, "pointerdown", at, touch);
+  pointer(document, "pointermove", { x: at.x + 40, y: at.y + 4 }, touch);
+  expect(capture).toHaveBeenCalledOnce();
+});
+
+it("leaves the click to a button around the face", async () => {
+  const click = vi.fn();
+  flushSync(() => root.render(<button type="button" data-bot="hero" onClick={click}><BotFaceDrawing {...HERO} /></button>));
+  await moves("hero");
+  faceOf("hero").parentElement!.click();
+  expect(click).toHaveBeenCalledOnce();
+  expect(host.querySelector("[data-face-touch]")).toBeNull();
+});
+
+it("answers typing and sending with the hero face, and with none when only small faces are there", async () => {
+  const field = document.createElement("textarea");
+  host.after(field);
+  try {
+    draw(HERO, { ...ROW, state: "working" });
+    await moves("row");
+    signalFace("typing");
+    expect(moving(), "nothing is focused").toEqual(["row"]);
+    field.focus();
+    signalFace("typing");
+    await moves("hero");
+    draw({ ...ROW, state: "working" });
+    await moves("row");
+    signalFace("send");
+    expect(moving()).toEqual(["row"]);
+  } finally {
+    field.remove();
+  }
+});
+
+it("pauses in a hidden tab, and stops off screen and with reduced motion", async () => {
+  draw({ ...HERO, state: "working" });
+  await moves("hero");
+  const sent = toWorker();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await frames(1);
+  expect(sent.types()).toEqual(["pause true"]);
+  visibility.mockRestore();
+  document.dispatchEvent(new Event("visibilitychange"));
+  await frames(1);
+  expect(sent.types()).toEqual(["pause true", "pause false"]);
+
+  sent.forget();
+  setReducedMotion(true);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(host.querySelector("canvas")).toBeNull();
+  setReducedMotion(false);
+  await moves("hero");
+
+  sent.forget();
+  host.style.position = "absolute";
+  host.style.top = "-2000px";
+  await moves();
+  expect(sent.types()).toEqual(["stop"]);
+});
+
+const stillOf = (bot: string) => getComputedStyle(faceOf(bot).querySelector("[data-face]")!).visibility;
+/** Pixels of the eyes that the moving face shows. */
+function eyesShown(): number {
+  const canvas = host.querySelector("canvas")!;
+  const copy = document.createElement("canvas");
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext("2d", { willReadFrequently: true })!;
+  context.drawImage(canvas, 0, 0);
+  const { data } = context.getImageData(0, 0, copy.width, copy.height);
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i]! > 200 && data[i + 3]! > 200) count++;
+  return count;
+}
+
+it.each(["idle", "sleeping"] as const)("goes back to its still picture while the page rests, and starts again after it: %s", async (state) => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...HERO, state });
+  await moves("hero");
+  const sent = toWorker();
+  await pageRests(true);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(moving()).toEqual([]);
+  expect(stillOf("hero")).toBe("visible");
+  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+  await pageRests(false);
+  await moves("hero");
+  expect(sent.types()).toEqual(["stop", "start"]);
+});
+
+it("shows its face, not its back, when the page begins to rest in the middle of a spin", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  expect(eyesShown()).toBeGreaterThan(50);
+  playFace(host, "spin");
+  for (let i = 0; i < 300 && eyesShown() > 0; i++) await frames(1);
+  expect(eyesShown(), "the back of the head").toBe(0);
+  const sent = toWorker();
+  const timers = vi.spyOn(window, "setTimeout");
+  await pageRests(true);
+  expect(moving()).toEqual([]);
+  expect(stillOf("hero")).toBe("visible");
+  await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
+  await frames(10);
+  // The touch that asked for the spin ends its drag and hold too, and nothing is planned for later.
+  expect(sent.types()).toEqual(["stop"]);
+  expect(timers.mock.calls.filter(([, ms]) => (ms ?? 0) >= 1000)).toEqual([]);
+  await pageRests(false);
+  await moves("hero");
+  expect(eyesShown()).toBeGreaterThan(50);
+});
+
+it("keeps a working face moving on a resting page until another window has the focus", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  const sent = toWorker();
+  await pageRests(true);
+  expect(sent.types()).toEqual([]);
+  await windowFocus(focus, false);
+  expect(sent.types()).toEqual(["stop"]);
+  expect(stillOf("row")).toBe("visible");
+  await windowFocus(focus, true);
+  await moves("row");
+  expect(sent.types()).toEqual(["stop", "start"]);
+  // Without the rest, the focus alone stops nothing.
+  await pageRests(false);
+  await windowFocus(focus, false);
+  expect(sent.types()).toEqual(["stop", "start"]);
+});
+
+it("starts no engine on a resting page before it wakes", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  // The engine is loaded, so only the rest holds the next face back.
+  draw({ ...HERO, seed: "first" });
+  await moves("first");
+  await pageRests(true);
+  const sent = toWorker();
+  draw(HERO);
+  await frames(5);
+  expect(sent.types()).toEqual([]);
+  await pageRests(false);
+  await moves("hero");
+});
+
+it("shows the new state when it changes on a page that rests", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  await pageRests(true);
+  draw({ ...ROW, state: "waiting" });
+  expect(moving()).toEqual([]);
+  const still = host.querySelector<HTMLElement>("[data-face]")!;
+  expect(still.dataset.face).toBe("waiting");
+  expect(getComputedStyle(still).visibility).toBe("visible");
+  await pageRests(false);
+  await moves("row");
+});
+
+it("rests when its work ends on a page that rests", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw({ ...ROW, state: "working" });
+  await moves("row");
+  await pageRests(true);
+  expect(moving()).toEqual(["row"]);
+  draw({ ...ROW, state: "idle" });
+  await frames(2);
+  expect(moving()).toEqual([]);
+  expect(stillOf("row")).toBe("visible");
+});
+
+it("does not give the slot to a resting hero face under the pointer", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  await pageRests(true);
+  pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
+  await frames(3);
+  expect(moving()).toEqual(["row"]);
+  await pageRests(false);
+  pointer(faceOf("hero"), "pointermove", middle(faceOf("hero")));
+  await moves("hero");
+});
+
+it("wakes for a press on a resting face, and the press counts", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  const said = () => sent.mock.calls.map(([message]: readonly unknown[]) => {
+    const { type, paused, input } = message as { type: string; paused?: boolean; input?: readonly unknown[] };
+    return String(input?.[0] ?? (paused === undefined ? type : type + " " + String(paused)));
+  });
+  const clock = createMotionController({ doc: document, win: window, idleFreezeMs: 200 });
+  try {
+    await vi.waitFor(() => expect(said()).toEqual(["stop"]), { timeout: 5000 });
+    pointer(hero, "pointerdown", middle(hero), { buttons: 1 });
+    pointer(hero, "pointerup", middle(hero));
+    await frames(2);
+    expect(said().slice(0, 3)).toEqual(["stop", "start", "tap"]);
+  } finally {
+    clock.dispose();
+  }
+});
+
+it("lets go of a held head when the page begins to rest", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  draw(HERO);
+  await moves("hero");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  await pageRests(true);
+  expect(sent.mock.calls.map(([message]: readonly unknown[]) => (message as { input?: readonly unknown[] }).input?.[0])).toContain("dragEnd");
+});
+
+it("hides the still face only once the canvas has its first picture", async () => {
+  draw(HERO);
+  await vi.waitFor(() => expect(host.querySelector("canvas")).not.toBeNull(), { timeout: 5000 });
+  const still = () => getComputedStyle(host.querySelector("[data-face]")!).visibility;
+  expect(still()).toBe(moving().length === 0 ? "visible" : "hidden");
+  await moves("hero");
+  expect(still()).toBe("hidden");
+});
+
+it("shows the still face while the browser has taken the canvas away", async () => {
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  draw({ ...HERO, state: "sleeping" });
+  await moves("hero");
+  const worker = sent.mock.contexts[0] as Worker;
+  const { id } = sent.mock.calls[0]![0] as { id: number };
+  const still = () => getComputedStyle(host.querySelector("[data-face]")!).visibility;
+  worker.dispatchEvent(new MessageEvent("message", { data: { id, type: "lost" } }));
+  expect(still()).toBe("visible");
+  worker.dispatchEvent(new MessageEvent("message", { data: { id, type: "shown" } }));
+  expect(still()).toBe("hidden");
+});
+
+it("shows a sleeping face without z marks, and no circle, spinner or filter", async () => {
+  draw({ ...HERO, state: "sleeping" }, { ...ROW, state: "sleeping" }, { ...ROW, seed: "tiny", size: 18, state: "sleeping" });
+  await moves("hero");
+  for (const face of host.querySelectorAll("[data-bot-face]")) {
+    expect(face.querySelectorAll("circle, .animate-spin, [role=status]")).toHaveLength(0);
+    // Two lids, and nothing else that is only a line.
+    expect(face.querySelectorAll("svg [stroke] path, svg path[stroke]")).toHaveLength(2);
+    for (const part of face.querySelectorAll("*")) expect(getComputedStyle(part).filter).toBe("none");
+  }
+});
+
+it("draws a member in its stored colour", () => {
+  for (const [color, expected] of [["#e9782f", "#E9782F"], ["wheat", "#D6A23F"], ["invalid", "#18181B"]] as const) {
+    draw({ ...ROW, color });
+    expect(host.querySelector('[data-part="body"]')!.getAttribute("fill"), color).toBe(expected);
+  }
+});

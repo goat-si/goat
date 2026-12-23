@@ -13,7 +13,25 @@ import {
 import { doubleTapHome } from "@goat2/client/device-home-button";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
+import { createDeviceSnapshotPoller } from "./deviceSnapshotPoller.ts";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
+import type { DeviceCurtain } from "./physicalStreamErrors.ts";
+import { snapshotInLiveSpace } from "./snapshotOrientation.ts";
+import {
+  createMjpegPainter,
+  MJPEG_FIRST_FRAME_TIMEOUT_MS,
+  openMjpegFeed,
+  type MjpegFeedEnd,
+} from "./streamMjpeg.ts";
+import {
+  INPUT_RETRY_DELAYS_MS,
+  LIVE_RETRY_DELAYS_MS,
+  mayRefreshTicket,
+  MJPEG_RETRY_DELAYS_MS,
+  noteTicketRefresh,
+  retryDelay,
+  STABLE_CONNECTION_MS,
+} from "./streamRecovery.ts";
 import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import type { DeviceScreenSize, DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
 
@@ -94,7 +112,7 @@ export interface DeviceStreamEvents {
   /**
    * H.264 cannot be decoded here (no WebCodecs, or the simulator's profile is
    * unsupported); the owner should show an `<img>` instead of the canvas
-   * and attach it with `setMjpegImage` so the client can observe real frames.
+   * and attach it with `setMjpegImage` so the client can put the frames in it.
    */
   readonly onMjpegFallback: (url: string) => void;
   /**
@@ -102,6 +120,12 @@ export interface DeviceStreamEvents {
    * device serves WebRTC only; the owner should show the canvas again.
    */
   readonly onCanvasVideo?: () => void;
+  /** True while the canvas shows snapshots because live video is out; live video keeps retrying. */
+  readonly onSnapshotFallback?: (active: boolean) => void;
+  /** The device's screen is locked or protected, so its picture was removed; null once that no longer holds. */
+  readonly onCurtain?: (curtain: DeviceCurtain | null) => void;
+  /** The canvas was emptied: its picture is protected, or too old to stand for the device. */
+  readonly onPictureCleared?: () => void;
   readonly onInputConnected: (connected: boolean, detail?: string) => void;
 }
 
@@ -153,7 +177,13 @@ const ICE_GATHERING_TIMEOUT_MS = 2_000;
 // whole sequence stays inside the first-frame deadline, which retries do
 // not extend.
 const ICE_GATHERING_MAX_TIMEOUT_MS = 4_000;
-const MJPEG_FRAME_CHECK_MS = 250;
+// Stalled iOS subscriptions in a row before MJPEG takes over; a decoded frame starts the count again.
+const IOS_MAX_STALLS = 3;
+// An HTTP answer this recent, other than 401 or 403, shows that the hub proxy still takes the ticket.
+const TICKET_PROOF_MS = 10_000;
+// One failed snapshot can be a blip; after this many the picture on screen no longer counts as current.
+const SNAPSHOT_MAX_FAILURES = 2;
+const NO_VIDEO_DETAIL = "No video received from the device. Reconnect to try again.";
 const FRAME_DURATION_US = 16_667;
 const SEMU_MAGIC = 0x53454d55;
 const SEMU_HEADER_BYTES = 16;
@@ -536,8 +566,30 @@ export function createDeviceStreamClient(
   let keyframeWaitTimer: ReturnType<typeof setTimeout> | null = null;
   let decoderStallTimer: ReturnType<typeof setTimeout> | null = null;
   let awaitingKeyframeSince: number | null = null;
-  let mjpegImage: HTMLImageElement | null = null;
-  let releaseImage: (() => void) | null = null;
+  let closeMjpegFeed: (() => void) | null = null;
+  // The owner shows the `<img>`. During an outage it stays on the snapshots until MJPEG has a picture.
+  let mjpegShown = false;
+  // The canvas still holds the picture from before an MJPEG stream that `stop` ended.
+  let canvasOutdated = false;
+  let mjpegFailures = 0;
+  let mjpegSince: number | null = null;
+  let iosStalls = 0;
+  // The hub said this device streams WebRTC only, so MJPEG would be refused.
+  let webRtcOnly = false;
+  // Snapshots cover for live video. `liveRetryTimer` waits for the next live attempt; `liveRetryDue` holds one that
+  // came up while the tab was hidden.
+  let recovering = false;
+  let liveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveRetryDue = false;
+  let liveRetries = 0;
+  let snapshotState: "none" | "shown" | "withheld" = "none";
+  let curtain: DeviceCurtain | null = null;
+  let snapshotFailures = 0;
+  let snapshotsReported = false;
+  // Bumped whenever a live attempt ends, so its pending probes cannot start a transport later.
+  let liveAttempt = 0;
+  let inputFailures = 0;
+  let ticketProvenAt = Number.NEGATIVE_INFINITY;
   let videoGeneration = 0;
   let panelClients: DeviceStreamClient[] = [];
   let panelSinks: DuoPanelSinks | null = null;
@@ -591,6 +643,8 @@ export function createDeviceStreamClient(
   const videoPath = `/helper/${device}${target.panelId ? `/panel/${target.panelId}` : ""}/stream.avcc`;
 
   const mjpegUrl = () => httpUrl(`/helper/${device}/stream.mjpeg`);
+  const credentials: RequestCredentials = access.credentials ? "include" : "same-origin";
+  const ticketKey = JSON.stringify([access.httpBase, access.query.hostId ?? "", platform, deviceId]);
 
   const setStatus = (status: DeviceStreamStatus, detail?: string) => {
     if (!stopped) events.onStatus(status, detail);
@@ -608,91 +662,291 @@ export function createDeviceStreamClient(
     events.onStatus("error", detail);
   };
 
+  /** The hub proxy checks the ticket before anything else, so every other answer means the ticket is good. */
+  const noteAnswer = (status: number) => {
+    if (status !== 401 && status !== 403) ticketProvenAt = Date.now();
+  };
+
+  const handleUnauthorized = () => {
+    noteTicketRefresh(ticketKey);
+    stop();
+    events.onInputConnected(false);
+    events.onUnauthorized();
+  };
+
+  /** False while this device's last refresh is too recent: the caller retries as after any other failure. */
+  const refreshTicket = (): boolean => {
+    if (stopped) return true;
+    if (!mayRefreshTicket(ticketKey)) return false;
+    handleUnauthorized();
+    return true;
+  };
+
+  /** Whether a closed socket ended this session. A refused upgrade is 1006, for an expired ticket and a dead hub alike. */
+  const socketUnauthorized = (code: number, opened: boolean): boolean => {
+    if (code === 1008 || code === 4401) {
+      handleUnauthorized();
+      return true;
+    }
+    if (code !== 1006 || opened || !access.query.wsTicket) return false;
+    if (Date.now() - ticketProvenAt < TICKET_PROOF_MS) return false;
+    return refreshTicket();
+  };
+
+  const cancelRetry = (channel: "video" | "input") => {
+    clearTimeout(retryTimers.get(channel));
+    retryTimers.delete(channel);
+  };
+
   const connecting = (detail?: string) => {
     firstFrame = false;
     if (frameTimer === null && !isDocumentHidden()) {
       frameTimer = setTimeout(
-        () =>
-          mjpegIfWebRtcStalls
-            ? webRtcToMjpeg()
-            : fail("No video received from the device. Reconnect to try again."),
-        mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
+        () => {
+          frameTimer = null;
+          if (mjpegIfWebRtcStalls) webRtcToMjpeg();
+          else noLiveVideo();
+        },
+        mjpegIfWebRtcStalls
+          ? IOS_WEBRTC_TRIAL_TIMEOUT_MS
+          : mjpeg
+            ? MJPEG_FIRST_FRAME_TIMEOUT_MS
+            : FIRST_FRAME_TIMEOUT_MS,
       );
     }
-    setStatus("connecting", detail);
+    // The snapshots report their own status.
+    if (!recovering) setStatus("connecting", detail);
   };
 
   const frameReceived = () => {
     if (firstFrame) return;
+    endRecovery();
     firstFrame = true;
     hadFirstFrame = true;
     clearFrameTimer();
     setStatus("streaming");
   };
 
-  const observeMjpegImage = () => {
-    releaseImage?.();
-    releaseImage = null;
-    const image = mjpegImage;
-    if (!image || stopped || !mjpeg) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let released = false;
-    const check = () => {
-      if (released || stopped) return;
-      if (timer !== null) clearTimeout(timer);
-      timer = null;
-      if (image.naturalWidth > 0 && image.naturalHeight > 0) frameReceived();
-      else {
-        // Multipart images may not emit load until the response ends.
-        timer = setTimeout(check, MJPEG_FRAME_CHECK_MS);
-      }
-    };
-    const error = () => {
-      if (released) return;
-      const failure = "Could not receive the device stream. Reconnect to try again.";
-      // An <img> cannot read the 409 that a WebRTC-only serve-sim answers with.
-      if (typeof RTCPeerConnection === "undefined") fail(failure);
-      else void switchToWebRtc(failure, false);
-    };
-    image.addEventListener("load", check);
-    image.addEventListener("error", error);
-    releaseImage = () => {
-      released = true;
-      if (timer !== null) clearTimeout(timer);
-      image.removeEventListener("load", check);
-      image.removeEventListener("error", error);
-      image.removeAttribute("src");
-    };
-    image.src = mjpegUrl();
-    check();
+  /** Retries a refused or ended feed. While snapshots cover, one failure ends the attempt and the longer waits apply. */
+  const retryVideo = (detail: string | undefined, run: () => void) => {
+    if (recovering) return noLiveVideo();
+    connecting(detail);
+    scheduleRetry("video", run);
   };
 
-  const setMjpegImage = (image: HTMLImageElement | null) => {
-    if (mjpegImage === image) return;
-    releaseImage?.();
-    releaseImage = null;
-    mjpegImage = image;
-    observeMjpegImage();
+  /** This transport gave no picture: MJPEG is next on iOS, then snapshots. */
+  const noLiveVideo = () => {
+    if (stopped) return;
+    if (platform === "ios" && !mjpeg && !webRtcOnly && !target.videoOnly) fallBackToMjpeg();
+    else showSnapshots();
+  };
+
+  const clearPicture = () => {
+    clearPendingFrame();
+    sink.reclaim?.();
+    if (!("present" in output)) output.width = output.height = 0;
+    canvasOutdated = false;
+    events.onPictureCleared?.();
+  };
+
+  /** Ends the current live attempt. An Android socket stays: it carries input, and late video may still use it. */
+  const abandonLive = () => {
+    liveAttempt++;
+    cancelRetry("video");
+    clearFrameTimer();
+    probeController?.abort();
+    closePeer();
+    mjpegIfWebRtcStalls = false;
+    if (platform !== "ios") return;
+    clearGopBuffer();
+    videoGeneration++;
+    controller?.abort();
+    controller = null;
+    closeDecoder();
+    closeMjpegFeed?.();
+    closeMjpegFeed = null;
+    mjpegPainter.reset();
+    mjpeg = false;
+    if (mjpegShown) {
+      mjpegShown = false;
+      // While snapshots cover, the canvas holds the newer picture.
+      if (!recovering || snapshotState !== "shown") clearPicture();
+      events.onCanvasVideo?.();
+    }
+  };
+
+  const startLive = () => {
+    webRtcOnly = false;
+    iosStalls = 0;
+    transientIosErrors = 0;
+    if (platform === "android") void startAndroid();
+    else if (useWebCodecs) void readIosVideo();
+    else void startIosWithoutWebCodecs();
+  };
+
+  const retryLive = () => {
+    liveRetryDue = isDocumentHidden();
+    if (liveRetryDue) return;
+    abandonLive();
+    connecting();
+    startLive();
+  };
+
+  const reportSnapshots = (active: boolean) => {
+    snapshotsReported = active;
+    events.onSnapshotFallback?.(active);
+  };
+
+  const setCurtain = (next: DeviceCurtain | null) => {
+    if (curtain === next) return;
+    curtain = next;
+    events.onCurtain?.(next);
+  };
+
+  const showSnapshots = () => {
+    // A fixed Duo panel has no picture of its own to fall back on: the panel returns to the main feed.
+    if (target.videoOnly) return fail(NO_VIDEO_DETAIL);
+    abandonLive();
+    firstFrame = false;
+    if (!recovering) {
+      recovering = true;
+      liveRetries = 0;
+      mjpegFailures = 0;
+      snapshotState = "none";
+      snapshotFailures = 0;
+      reportSnapshots(true);
+      setStatus("connecting", "Live video is unavailable. Loading a snapshot…");
+      if (!isDocumentHidden()) snapshots.start();
+      if (platform === "android" && socket === null) {
+        cancelRetry("input");
+        scheduleRetry("input", () => connectAndroid(true), retryDelay(INPUT_RETRY_DELAYS_MS, inputFailures));
+      }
+    }
+    if (liveRetryTimer !== null || liveRetryDue) return;
+    liveRetryTimer = setTimeout(() => {
+      liveRetryTimer = null;
+      retryLive();
+    }, retryDelay(LIVE_RETRY_DELAYS_MS, liveRetries++));
+  };
+
+  const endRecovery = () => {
+    if (!recovering) return;
+    recovering = false;
+    liveRetryDue = false;
+    if (liveRetryTimer !== null) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    snapshots.stop();
+    reportSnapshots(false);
+    setCurtain(null);
+  };
+
+  const snapshots = createDeviceSnapshotPoller({
+    url: httpUrl(`/api/screenshot?device=${device}`),
+    credentials,
+    present: (picture) => {
+      // Live frames decide an iOS screen's orientation; a snapshot only stands in while there is none.
+      if (platform === "android" || screen === null) reportScreenSize(picture.width, picture.height);
+      const source = platform === "ios" ? snapshotInLiveSpace(picture, screen) : picture;
+      return sink.present(source, source.width, source.height);
+    },
+    onAnswer: noteAnswer,
+    onShown: () => {
+      snapshotFailures = 0;
+      if (snapshotState === "shown") return;
+      snapshotState = "shown";
+      setCurtain(null);
+      setStatus("streaming");
+    },
+    onWithheld: (reason) => {
+      clearPicture();
+      snapshotFailures = 0;
+      if (snapshotState !== "withheld") setStatus("connecting");
+      snapshotState = "withheld";
+      setCurtain(reason);
+    },
+    onFailed: () => snapshotFailed(),
+    onUnauthorized: () => {
+      if (!refreshTicket()) snapshotFailed();
+    },
+  });
+
+  const snapshotFailed = () => {
+    if (++snapshotFailures !== SNAPSHOT_MAX_FAILURES) return;
+    snapshotState = "none";
+    setCurtain(null);
+    clearPicture();
+    setStatus("connecting", "The device does not answer. Reconnecting…");
+  };
+
+  const mjpegPainter = createMjpegPainter({
+    onShown: () => frameReceived(),
+    onBroken: () => mjpegStopped(),
+  });
+
+  const showMjpegImage = () => {
+    if (mjpegShown) return;
+    mjpegShown = true;
+    events.onMjpegFallback(mjpegUrl());
+  };
+
+  const readMjpeg = () => {
+    closeMjpegFeed?.();
+    closeMjpegFeed = openMjpegFeed({
+      url: mjpegUrl(),
+      credentials,
+      isHidden: isDocumentHidden,
+      onAnswer: noteAnswer,
+      onFrame: (picture) => {
+        mjpegSince ??= Date.now();
+        mjpegPainter.push(picture);
+        showMjpegImage();
+      },
+      onEnd: mjpegEnded,
+    });
+  };
+
+  const mjpegEnded = (end: MjpegFeedEnd) => {
+    if (end.reason === "quiet") return readMjpeg();
+    if (end.reason === "refused") {
+      if ((end.status === 401 || end.status === 403) && refreshTicket()) return;
+      if (end.status === 409)
+        return void switchToWebRtc(Option.isSome(decodeTransportLocked(end.body)));
+    }
+    mjpegStopped();
+  };
+
+  /** The MJPEG feed ended, failed or sent something unreadable. */
+  const mjpegStopped = () => {
+    if (stopped || !mjpeg) return;
+    closeMjpegFeed?.();
+    closeMjpegFeed = null;
+    if (mjpegSince !== null && Date.now() - mjpegSince >= STABLE_CONNECTION_MS) mjpegFailures = 0;
+    mjpegSince = null;
+    if (recovering || mjpegFailures >= MJPEG_RETRY_DELAYS_MS.length) return showSnapshots();
+    connecting("Device stream stopped. Reconnecting…");
+    scheduleRetry("video", readMjpeg, retryDelay(MJPEG_RETRY_DELAYS_MS, mjpegFailures++));
   };
 
   const fallBackToMjpeg = () => {
     if (stopped || mjpeg) return;
-    clearGopBuffer();
+    abandonLive();
     mjpeg = true;
-    controller?.abort();
-    controller = null;
-    closeDecoder();
+    mjpegSince = null;
     connecting();
-    events.onMjpegFallback(mjpegUrl());
-    if (!releaseImage) observeMjpegImage();
+    if (!recovering) showMjpegImage();
+    readMjpeg();
+  };
+
+  const reportScreenSize = (width: number, height: number) => {
+    if (screen?.width === width && screen.height === height) return;
+    screen = { width, height, orientation: width > height ? "landscape_left" : "portrait" };
+    events.onScreen(screen);
   };
 
   const paint = (source: CanvasImageSource, width: number, height: number) => {
     if (stopped) return;
-    if (platform === "android" && (screen?.width !== width || screen.height !== height)) {
-      screen = { width, height, orientation: width > height ? "landscape_left" : "portrait" };
-      events.onScreen(screen);
-    } else if (platform === "ios" && width > 0 && height > 0) {
+    if (platform === "android") reportScreenSize(width, height);
+    else if (platform === "ios" && width > 0 && height > 0) {
       const frameLandscape = width > height;
       const frameFlipped = lastFrameLandscape !== null && lastFrameLandscape !== frameLandscape;
       if (
@@ -745,12 +999,18 @@ export function createDeviceStreamClient(
     awaitingKeyframeSince = null;
   };
 
-  const abortIosForFreshKeyframe = () => {
-    clearDecodeWatchdogs();
-    if (stopped || platform !== "ios" || mjpeg || isDocumentHidden()) return;
+  /** This subscription gives no picture; a new one starts with a keyframe. */
+  const resubscribeIos = () => {
+    if (++iosStalls > IOS_MAX_STALLS) return fallBackToMjpeg();
     fastIosRetry = true;
     controller?.abort();
     closeDecoder();
+  };
+
+  const abortIosForFreshKeyframe = () => {
+    clearDecodeWatchdogs();
+    if (stopped || platform !== "ios" || mjpeg || isDocumentHidden()) return;
+    resubscribeIos();
   };
 
   const armKeyframeWaitWatchdog = () => {
@@ -841,6 +1101,7 @@ export function createDeviceStreamClient(
         decodedVideoGeneration = feedGeneration;
         gopDecodedId = gopId;
         transientIosErrors = 0;
+        iosStalls = 0;
         clearDecodeWatchdogs();
         if (isDocumentHidden()) { frame.close(); return; }
         if (typeof requestAnimationFrame !== "function") {
@@ -935,6 +1196,12 @@ export function createDeviceStreamClient(
     return true;
   };
 
+  /** This browser cannot decode the hub's video: snapshots show the screen, and the socket carries only input. */
+  const dropAndroidVideo = () => {
+    showSnapshots();
+    connectAndroid(true);
+  };
+
   const configureDecoder = async (
     config: VideoDecoderConfig,
     isCurrent = () => !stopped,
@@ -949,15 +1216,15 @@ export function createDeviceStreamClient(
     }
     if (!isCurrent() || epoch !== decoderEpoch) return false;
     if (!support.supported) {
-      if (platform === "android" && !replay) fail(`This browser cannot decode ${config.codec}.`);
+      if (platform === "android" && !replay) dropAndroidVideo();
       return false;
     }
     try {
       if (!videoDecoder || videoDecoder.state === "closed") videoDecoder = makeDecoder();
       videoDecoder.configure(full);
       return true;
-    } catch (cause) {
-      if (platform === "android" && !replay) fail(`Video decoder: ${(cause as Error).message}`);
+    } catch {
+      if (platform === "android" && !replay) dropAndroidVideo();
       return false;
     }
   };
@@ -1023,10 +1290,7 @@ export function createDeviceStreamClient(
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
       // minutes to produce one. A new AVCC subscription forces a fresh IDR.
-      fastIosRetry = true;
-      controller?.abort();
-      closeDecoder();
-      return;
+      return resubscribeIos();
     }
     try {
       // Arm before decode() so a synchronous output() callback clears the watchdog immediately.
@@ -1066,12 +1330,6 @@ export function createDeviceStreamClient(
     );
   };
 
-  const handleUnauthorized = () => {
-    stop();
-    events.onInputConnected(false);
-    events.onUnauthorized();
-  };
-
   const readIosVideo = async () => {
     const lifecycle = generation;
     clearGopBuffer();
@@ -1089,19 +1347,20 @@ export function createDeviceStreamClient(
     try {
       const response = await fetch(httpUrl(videoPath), {
         signal: videoController.signal,
-        credentials: access.credentials ? "include" : "same-origin",
+        credentials,
       });
       if (!isCurrent()) {
         await response.body?.cancel();
         return;
       }
-      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      noteAnswer(response.status);
+      if ((response.status === 401 || response.status === 403) && refreshTicket()) return;
       if (response.status === 409 && !target.panelId) {
         const locked = decodeTransportLocked(await response.json().catch(() => null));
         if (Option.isSome(locked)) {
           if (!isCurrent()) return;
           controller = null;
-          void switchToWebRtc("This browser cannot play this device's WebRTC stream.", true);
+          void switchToWebRtc(true);
           return;
         }
       }
@@ -1223,8 +1482,10 @@ export function createDeviceStreamClient(
       videoController.abort();
       closeDecoder();
       if (fastIosRetry && hadFirstFrame) clearFrameTimer();
-      connecting(retryDetail);
-      scheduleRetry("video", () => void readIosVideo(), fastIosRetry ? FAST_RETRY_DELAY_MS : RETRY_DELAY_MS);
+      if (fastIosRetry) {
+        connecting(retryDetail);
+        scheduleRetry("video", () => void readIosVideo(), FAST_RETRY_DELAY_MS);
+      } else retryVideo(retryDetail, () => void readIosVideo());
     }
   };
 
@@ -1242,10 +1503,11 @@ export function createDeviceStreamClient(
     try {
       const response = await fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
         signal: controller.signal,
-        credentials: access.credentials ? "include" : "same-origin",
+        credentials,
       });
       if (stopped || generation !== session) return;
-      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      noteAnswer(response.status);
+      if ((response.status === 401 || response.status === 403) && refreshTicket()) return;
       reader = response.body?.getReader() ?? null;
       await reader?.read();
     } catch {
@@ -1268,8 +1530,11 @@ export function createDeviceStreamClient(
     try {
       const response = await fetch(httpUrl(`/api?device=${device}`), {
         signal: probe.signal,
-        credentials: access.credentials ? "include" : "same-origin",
+        credentials,
       });
+      if (stopped || probeController !== probe) return null;
+      noteAnswer(response.status);
+      if (response.status === 401 || response.status === 403) refreshTicket();
       if (!response.ok) return null;
       const api = decodeServeSimApi(await response.json());
       if (Option.isNone(api)) return null;
@@ -1318,7 +1583,7 @@ export function createDeviceStreamClient(
       keepalive: true,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId: current.sessionId }),
-      credentials: access.credentials ? "include" : "same-origin",
+      credentials,
     }).catch(() => {});
   };
 
@@ -1381,8 +1646,7 @@ export function createDeviceStreamClient(
       clearWatchdog();
       if (!isCurrent()) return;
       closePeer();
-      connecting(detail);
-      scheduleRetry("video", () => void readWebRtc(settings));
+      retryVideo(detail, () => void readWebRtc(settings));
     };
     const presentFrame = () => {
       videoFrameCallbackId = null;
@@ -1464,13 +1728,14 @@ export function createDeviceStreamClient(
           sessionId: current.sessionId,
           codec: "h264",
         }),
-        credentials: access.credentials ? "include" : "same-origin",
+        credentials,
       });
       if (!isCurrent()) {
         await response.body?.cancel();
         return;
       }
-      if (response.status === 401 || response.status === 403) return handleUnauthorized();
+      noteAnswer(response.status);
+      if ((response.status === 401 || response.status === 403) && refreshTicket()) return;
       // 409: another viewer is still negotiating with this simulator.
       if (!response.ok) {
         // Any other refusal means this serve-sim will not stream WebRTC.
@@ -1489,36 +1754,25 @@ export function createDeviceStreamClient(
 
   const webRtcToMjpeg = () => {
     mjpegIfWebRtcStalls = false;
-    clearGopBuffer();
-    videoGeneration++;
-    closePeer();
-    clearTimeout(retryTimers.get("video"));
-    retryTimers.delete("video");
-    clearFrameTimer();
     fallBackToMjpeg();
   };
 
   const startIosWithoutWebCodecs = async () => {
-    const session = generation;
-    const feedGeneration = videoGeneration;
+    const attempt = liveAttempt;
     if (typeof RTCPeerConnection === "undefined" || target.preferMjpeg || target.panelId)
       return fallBackToMjpeg();
     // serve-sim answers WebRTC offers whatever transport /api reports; a
     // hub started without `--transport` reports "http" and may still carry
     // ICE servers.
     const settings = (await probeStreamSettings()) ?? {};
-    if (stopped || generation !== session || videoGeneration !== feedGeneration) return;
+    if (stopped || liveAttempt !== attempt) return;
     // A host that reports "webrtc" refuses MJPEG, so only the others get the fallback.
-    mjpegIfWebRtcStalls = settings.transport !== "webrtc";
+    webRtcOnly = settings.transport === "webrtc";
+    mjpegIfWebRtcStalls = !webRtcOnly;
     // The probe used part of the first-frame window; the WebRTC attempt gets its own.
     clearFrameTimer();
     connecting();
     // A restart can follow an MJPEG fallback that left the canvas hidden.
-    if (mjpeg) {
-      mjpeg = false;
-      releaseImage?.();
-      releaseImage = null;
-    }
     events.onCanvasVideo?.();
     void readWebRtc(settings);
   };
@@ -1527,18 +1781,14 @@ export function createDeviceStreamClient(
    * Called once AVCC or MJPEG was refused. `locked` means serve-sim already
    * said it streams WebRTC only, so a missing /api answer still switches.
    */
-  const switchToWebRtc = async (failure: string, locked: boolean) => {
-    const session = generation;
-    if (typeof RTCPeerConnection === "undefined") return fail(failure);
+  const switchToWebRtc = async (locked: boolean) => {
+    const attempt = liveAttempt;
     const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);
-    if (stopped || generation !== session) return;
-    if (!settings) return fail(failure);
-    if (mjpeg) {
-      mjpeg = false;
-      releaseImage?.();
-      releaseImage = null;
-      events.onCanvasVideo?.();
-    }
+    if (stopped || liveAttempt !== attempt) return;
+    if (!settings) return mjpegStopped();
+    webRtcOnly = true;
+    if (typeof RTCPeerConnection === "undefined") return showSnapshots();
+    abandonLive();
     // MJPEG may have shown frames already: say the stream is connecting again
     // rather than leave a blank canvas until the first WebRTC frame.
     connecting("Switching to WebRTC.");
@@ -1582,6 +1832,12 @@ export function createDeviceStreamClient(
     for (const panel of panelClients) panel.start();
   };
 
+  /** Counts a closed input socket; one that held for a while starts the waits again. */
+  const inputRetryDelay = (openedAt: number | null): number => {
+    if (openedAt !== null && Date.now() - openedAt >= STABLE_CONNECTION_MS) inputFailures = 0;
+    return retryDelay(INPUT_RETRY_DELAYS_MS, inputFailures++);
+  };
+
   const connectIosInput = async () => {
     if (stopped) return;
     const session = generation;
@@ -1592,6 +1848,10 @@ export function createDeviceStreamClient(
     socket = ws;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    let openedAt: number | null = null;
+    ws.onopen = () => {
+      openedAt = Date.now();
+    };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
       if (!(event.data instanceof ArrayBuffer)) return;
@@ -1656,28 +1916,40 @@ export function createDeviceStreamClient(
         false,
         event.reason || (event.code === 1006 ? "input socket refused" : `closed ${event.code}`),
       );
-      // A rejected HTTP upgrade surfaces as 1006, including an expired stream ticket.
-      if (
-        event.code === 1008 ||
-        event.code === 4401 ||
-        (event.code === 1006 && access.query.wsTicket)
-      )
-        return handleUnauthorized();
-      scheduleRetry("input", () => void connectIosInput());
+      if (socketUnauthorized(event.code, openedAt !== null)) return;
+      scheduleRetry("input", () => void connectIosInput(), inputRetryDelay(openedAt));
     };
     ws.onerror = () => ws.close();
+  };
+
+  const resetAndroidVideo = () => {
+    lastAndroidCodecConfig = null;
+    configuring = false;
+    clearAndroidKeyframeRetry();
+    clearGopBuffer();
+    closeDecoder();
   };
 
   /** `inputOnly` keeps a socket for input beside a WebRTC feed, so its reconnects leave video alone. */
   const connectAndroid = (inputOnly = false) => {
     if (stopped) return;
+    cancelRetry("input");
+    // A live retry replaces the socket that carried input beside the snapshots.
+    const previous = socket;
+    socket = null;
+    if (previous !== null) {
+      previous.close();
+      resetAndroidVideo();
+    }
     const ws = new WebSocket(
       wsUrl(`/ws?device=${device}&${inputOnly ? "video=0" : "frame-meta=1"}`),
     );
     ws.binaryType = "arraybuffer";
     socket = ws;
+    let openedAt: number | null = null;
     ws.onopen = () => {
       if (stopped || socket !== ws) return;
+      openedAt = Date.now();
       clearAndroidKeyframeRetry();
       if (!inputOnly) connecting();
       events.onInputConnected(true);
@@ -1781,41 +2053,37 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
-      clearAndroidKeyframeRetry();
-      if (!inputOnly) {
-        lastAndroidCodecConfig = null;
-        clearGopBuffer();
-      }
-      closeDecoder();
+      if (inputOnly) closeDecoder();
+      else resetAndroidVideo();
       if (stopped) return;
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
-      if (
-        event.code === 1008 ||
-        event.code === 4401 ||
-        (event.code === 1006 && access.query.wsTicket)
-      )
-        return handleUnauthorized();
-      if (!inputOnly) {
-        configuring = false;
-        connecting(event.reason || undefined);
+      if (socketUnauthorized(event.code, openedAt !== null)) return;
+      const delay = inputRetryDelay(openedAt);
+      if (recovering) {
+        // Input comes back on its own; live video waits for its next attempt.
+        scheduleRetry("input", () => connectAndroid(true), delay);
+        if (!inputOnly) showSnapshots();
+        return;
       }
+      if (!inputOnly) connecting(event.reason || undefined);
       // A full socket re-probes, so one failed /api read does not pin SEMU on a WebRTC host.
-      scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()));
+      scheduleRetry("input", () => (inputOnly ? connectAndroid(true) : void startAndroid()), delay);
     };
     ws.onerror = () => ws.close();
   };
 
   const startAndroid = async () => {
-    const session = generation;
+    const attempt = liveAttempt;
     const settings = await probeWebRtc();
-    if (stopped || generation !== session) return;
-    if (settings) {
-      if (typeof RTCPeerConnection === "undefined")
-        return fail("This browser cannot receive the device's WebRTC stream.");
-      if (!target.videoOnly) connectAndroid(true);
-      void readWebRtc(settings);
-    } else if (useWebCodecs) connectAndroid();
-    else fail("This browser cannot decode the Android stream (WebCodecs unavailable).");
+    if (stopped || liveAttempt !== attempt) return;
+    if (settings ? typeof RTCPeerConnection !== "undefined" : useWebCodecs) {
+      if (!settings) return connectAndroid();
+      // During an outage the input socket is already there.
+      if (!target.videoOnly && socket === null) connectAndroid(true);
+      return void readWebRtc(settings);
+    }
+    // This browser cannot play what the hub streams now; a later attempt asks the hub again.
+    showSnapshots();
   };
 
   const start = () => {
@@ -1827,19 +2095,22 @@ export function createDeviceStreamClient(
     lastAndroidCodecConfig = null;
     hadFirstFrame = false;
     clearAndroidKeyframeRetry();
-    transientIosErrors = 0;
     fastIosRetry = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
     lastFrameLandscape = null;
+    mjpegFailures = 0;
+    inputFailures = 0;
+    ticketProvenAt = Number.NEGATIVE_INFINITY;
+    if (snapshotsReported) reportSnapshots(false);
+    setCurtain(null);
+    if (canvasOutdated) clearPicture();
     connecting();
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
-      if (useWebCodecs) {
-        events.onCanvasVideo?.();
-        void readIosVideo();
-      } else void startIosWithoutWebCodecs();
-    } else void startAndroid();
+      if (useWebCodecs) events.onCanvasVideo?.();
+    }
+    startLive();
   };
 
   const stop = () => {
@@ -1857,13 +2128,24 @@ export function createDeviceStreamClient(
     primeTimer = null;
     generation++;
     videoGeneration++;
+    liveAttempt++;
     duoControl.clear();
     rotationCursor = null;
     lastFrameLandscape = null;
     for (const panel of panelClients) panel.stop();
     panelClients = [];
     panelSinks = null;
+    snapshots.stop();
+    recovering = false;
+    liveRetryDue = false;
+    if (liveRetryTimer !== null) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    closeMjpegFeed?.();
+    closeMjpegFeed = null;
+    mjpegPainter.reset();
     mjpeg = false;
+    if (mjpegShown) canvasOutdated = true;
+    mjpegShown = false;
     mjpegIfWebRtcStalls = false;
     transientIosErrors = 0;
     fastIosRetry = false;
@@ -1872,9 +2154,6 @@ export function createDeviceStreamClient(
     rearmVideoReadTimer = null;
     if (videoReadTimer !== null) clearTimeout(videoReadTimer);
     videoReadTimer = null;
-    releaseImage?.();
-    releaseImage = null;
-    mjpegImage = null;
     for (const timer of retryTimers.values()) clearTimeout(timer);
     retryTimers.clear();
     primeController?.abort();
@@ -1900,10 +2179,17 @@ export function createDeviceStreamClient(
         clearTimeout(videoReadTimer);
         videoReadTimer = null;
       }
+      snapshots.stop();
       return;
     }
-    if (stopped || mjpeg) return;
-    if (!firstFrame && frameTimer === null) connecting();
+    if (stopped) return;
+    if (recovering) {
+      snapshots.start();
+      if (liveRetryDue) retryLive();
+    }
+    const waitingToRetry = recovering && liveRetryTimer !== null;
+    if (!firstFrame && frameTimer === null && !waitingToRetry) connecting();
+    if (mjpeg) return;
     rearmVideoReadTimer?.();
     if (platform === "ios" && awaitingKeyframe && controller !== null) {
       armKeyframeWaitWatchdog();
@@ -1919,8 +2205,10 @@ export function createDeviceStreamClient(
       !stopped &&
       (platform !== "ios" || (iosInputAdmitted && !iosInputUnavailable)) &&
       socket?.readyState === WebSocket.OPEN
-    )
+    ) {
       socket.send(payload);
+      snapshots.refreshSoon();
+    }
   };
 
   const rawPoint = (x: number, y: number) => {
@@ -1960,7 +2248,7 @@ export function createDeviceStreamClient(
   return {
     start,
     stop,
-    setMjpegImage,
+    setMjpegImage: mjpegPainter.attach,
     controlDuo: duoControl.enqueue,
     sendRawTouch: (phase, x, y) => {
       if (platform === "ios") send(taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
@@ -1968,25 +2256,15 @@ export function createDeviceStreamClient(
     setDuoPanels(panels) {
       if (platform !== "ios" || target.videoOnly || stopped || panelSinks === panels) return;
       if (panels && !screen?.supportsHingeAngle) return;
-      clearGopBuffer();
       panelSinks = panels;
-      videoGeneration++;
-      controller?.abort();
-      controller = null;
-      closePeer();
       // The main feed it replaces must not time out, or fall back, under the new owner.
-      mjpegIfWebRtcStalls = false;
-      clearFrameTimer();
-      closeDecoder();
-      const retry = retryTimers.get("video");
-      if (retry) clearTimeout(retry);
-      retryTimers.delete("video");
+      endRecovery();
+      abandonLive();
       for (const panel of panelClients) panel.stop();
       panelClients = [];
       if (!panels) {
         connecting();
-        if (useWebCodecs) void readIosVideo();
-        else void startIosWithoutWebCodecs();
+        startLive();
         return;
       }
       startDuoVideo(panels);

@@ -500,9 +500,9 @@ async fn webrtc_offers_refused_at_the_peer_cap_leave_no_lock_behind() {
     svc.shutdown_all().await;
 }
 
-struct FixedOriginHost {
-    origin: String,
-    inner: Arc<FakeDeviceHost>,
+pub(super) struct FixedOriginHost {
+    pub(super) origin: String,
+    pub(super) inner: Arc<FakeDeviceHost>,
 }
 
 #[async_trait::async_trait]

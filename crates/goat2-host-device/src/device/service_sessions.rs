@@ -8,7 +8,15 @@ impl DeviceService {
         host_id: Option<&str>,
     ) -> Result<LocalHostReady, DeviceError> {
         let _lifecycle = self.lifecycle_lock.lock().await;
-        let host = Self::ensure_local_host_id(host_id)?;
+        self.readiness_locked(Self::ensure_local_host_id(host_id)?)
+            .await
+    }
+
+    /// [Self::readiness] for a caller that already holds the lifecycle lock.
+    pub(super) async fn readiness_locked(
+        &self,
+        host: &'static str,
+    ) -> Result<LocalHostReady, DeviceError> {
         if !self.is_enabled() {
             return Err(DeviceError::host_unavailable(
                 host,
@@ -95,6 +103,7 @@ impl DeviceService {
             ios_avail,
             android_avail,
             avds_avail,
+            self.host.android_tools(),
         )
         .await?;
         let refreshed_summary = self.host.summary().await;
@@ -131,13 +140,19 @@ impl DeviceService {
                 })
                 .cloned()
                 .collect();
-            merged.extend(
-                listed
-                    .devices
-                    .iter()
-                    .filter(|d| !listed.incomplete_platforms.contains(&d.platform))
-                    .cloned(),
-            );
+            // Next to rows kept from the last complete listing, only devices those do not name yet.
+            let kept = merged.len();
+            for device in &listed.devices {
+                let known = listed.incomplete_platforms.contains(&device.platform)
+                    && merged[..kept].iter().any(|d| {
+                        d.host_id == device.host_id
+                            && d.platform == device.platform
+                            && (d.id == device.id || d.name == device.name)
+                    });
+                if !known {
+                    merged.push(device.clone());
+                }
+            }
             let mut seen = std::collections::HashSet::new();
             merged.retain(|d| seen.insert((d.host_id.clone(), d.id.clone())));
             let mut next = state.clone();
@@ -454,6 +469,12 @@ impl DeviceService {
                 ) {
                     self.update_physical_ios_policy(&device.id, None, Some(false));
                 }
+                // The cached row outlived the phone: drop it, so the panel stops offering it.
+                if matches!(err, crate::physical_ios::PhysicalIosError::NotFound)
+                    && let Ok(devices) = phys.list_devices().await
+                {
+                    self.record_physical_ios_devices(&phys, &devices);
+                }
                 return Err(Self::map_physical_ios_error("open", host, &device.id, err));
             }
             let session = DeviceSession {
@@ -744,11 +765,16 @@ impl DeviceService {
                 bridge.clear_ephemeral_pause(&device_id).await;
             }
         }
+        self.flush_agent_sessions(&input.thread_id).await
+    }
+
+    /// Finishes the release of every session that thread no longer has open.
+    pub(super) async fn flush_agent_sessions(&self, thread_id: &str) -> Result<(), DeviceError> {
         // Release any scoped physical-iOS credential files; simulators/emulators require no
         // external CLI close subprocess.
         self.agent_releaser
             .flush(
-                &input.thread_id,
+                thread_id,
                 || async { self.state().await.sessions },
                 |target| {
                     let issued_config = self.agent_releaser.target_config(&target);
@@ -858,6 +884,13 @@ impl DeviceService {
             result = self
                 .shutdown_device_with_policy(Some(&session.host_id), &session.device_id, *policy)
                 .await;
+            // The session's own emulator is already gone; the one on its port now is left alone.
+            if result
+                .as_ref()
+                .is_err_and(|e| e.reason == service_emulator_identity::EMULATOR_REPLACED)
+            {
+                result = Ok(());
+            }
             if result.is_err() {
                 break;
             }

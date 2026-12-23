@@ -247,7 +247,7 @@ internal suspend fun LiveSettingsSuiteService.loadScheduledTaskEditorDataImpl():
                 if (root == null) errors[env.environmentId] = TASKS_NOT_LOADED
                 root?.optNullableString("timeZone")?.let { zones[env.environmentId] = it }
                 (root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")).mapObjects { obj ->
-                    if (!LiveSettingsSuiteParsers.isAppEventSchedule(obj)) tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
+                    tasks.add(LiveSettingsSuiteParsers.parseScheduledTaskRecord(env.environmentId, obj))
                 }
             }
         }
