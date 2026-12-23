@@ -60,13 +60,22 @@ Build 25 parity audit. Only `apps/mobile-ios/Sources/Features/Voice`, the iOS te
   for a thread, a bot, and a bot that answers with a notice. It failed for the bot before the fix.
 - **Cost.** A call with a bot over local speech reads the chat twice for each change.
 
+## Confirmation (`c789b02925`, PASS)
+
+The reviewer repeated the round 2 failure in eight sequences and found no P0 or P1. Open, for a later change:
+
+- **P2.** A bot of a Pool Hub that is missing from the fleet list: the thread read is empty, so words of another turn can be spoken.
+- **P2.** "Steer now" on the waiting voice message: its answer is neither spoken nor shown.
+- **P3.** Two reads more than a page apart, without a running state for the chat: words from the middle of the turn can be spoken.
+- **P3.** A call with a bot marks its chat as the thread on screen while no thread screen is open, and does not undo that.
+
 ## Checks
 
 - `swift build --build-tests`: 0 warnings.
-- Full `swift test`: 5,381 XCTest (86 skipped) and 871 Swift Testing tests, 0 failures. The build machine was under heavy load, and four
-  other full runs each failed in one or two tests that need fast timing. In three the tests belong to other features and were different
-  each time. The fourth included the page test of this lane, whose two sides now exchange addresses as they appear. It passed in the
-  two full runs after that change.
+- Full `swift test` at `c789b02925`: 5,381 XCTest (86 skipped) and 871 Swift Testing tests, 0 failures. The build machine was under heavy
+  load, and three other full runs of that commit each failed in one or two tests of other features, mostly different ones each time. Six
+  such tests, run by themselves, passed 10 of 10. This branch changes no source outside the Voice folder.
+- The page test failed once in a full run. Its two sides now exchange addresses as they appear, and it has passed in every full run since.
 - `GOAT2Native` Debug for the simulator: succeeded without the Rust core, whose iOS targets are not installed on the build machine.
 - `ios-swift-file-lines-over-800`: 0 / 0. `check-discipline` from `17c6ac7a24`: 0 findings.
 
