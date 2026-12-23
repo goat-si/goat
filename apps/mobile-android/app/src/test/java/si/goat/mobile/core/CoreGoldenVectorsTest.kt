@@ -122,6 +122,8 @@ class CoreGoldenVectorsTest {
     fun aFailedChatAsksForNothingAndAChatWithoutAWorkspaceDoesNoWork() {
         val failed = card("s-ada") { copy(isRunning = true, threadStatus = ThreadListStatus.FAILED, face = ThreadFaceFacts(ThreadFaceFacts.FAILED)) }
         assertEquals(false to false, rows(failed).single { it.botId == "ada" }.let { it.waiting to it.working })
+        val runs = failed.copy(activeRunStartedAtMs = 5L)
+        assertTrue("A run that goes on is work, whatever failed before it", rows(runs).single { it.botId == "ada" }.working)
         val queued = card("s-ada") { copy(isRunning = true, face = ThreadFaceFacts(ThreadFaceFacts.QUEUED)) }
         assertTrue(rows(queued).single { it.botId == "ada" }.working)
     }

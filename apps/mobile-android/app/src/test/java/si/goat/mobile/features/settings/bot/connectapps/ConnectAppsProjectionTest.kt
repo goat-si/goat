@@ -67,6 +67,13 @@ class ConnectAppsProjectionTest {
     }
 
     @Test
+    fun aFailedCheckAfterTheFirstSignInIsAFailure() {
+        val app = checkNotNull(view(Wire.snapshot(Wire.connector("notion", "needs_auth", "degraded") { put("accounts", accounts(false)).put("healthDetail", "No tools") })).app("notion"))
+        assertEquals(ConnectAppState.FAILED to ConnectAppAction.RETRY, app.state to app.action)
+        assertEquals("No tools", app.failureDetail)
+    }
+
+    @Test
     fun aGoogleAppThatIsShutKeepsWorkingAndOffersNoSignInForItsOtherAccount() {
         val gmail = Wire.connector("gmail", "connected") { put("accounts", accounts(false, true)) }
         val shipped = ConnectAppsProjection.project(LiveSettingsSuiteParsers.parseConnectorsSnapshot(Wire.snapshot(gmail) { googleOpen() }, null).apps, ConnectAppsLocal())

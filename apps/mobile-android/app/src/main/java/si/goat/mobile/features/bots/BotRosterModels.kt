@@ -105,7 +105,14 @@ data class RosterSections(
     val canPinMore: Boolean,
     val collapsible: Boolean,
     val hidden: List<BotRosterEntry> = emptyList(),
-)
+) {
+    /** The same places with what [entries] say now. */
+    fun showing(entries: List<BotRosterEntry>): RosterSections {
+        val byId = entries.associateBy { it.id }
+        fun List<BotRosterEntry>.now() = mapNotNull { byId[it.id] }
+        return copy(pinned = pinned.now(), unpinned = unpinned.now(), visibleUnpinned = visibleUnpinned.now(), hidden = hidden.now())
+    }
+}
 
 data class BotStatusLine(val needsYou: Boolean, val working: Boolean, val subtitle: String)
 

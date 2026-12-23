@@ -66,6 +66,8 @@ internal class ConnectAppsController(
     private var local = ConnectAppsLocal()
     /** Apps that were connected when their new sign-in started: only its end says that it is over. */
     private var wasConnected = emptySet<String>()
+    /** The signed-out account the sign-in at hand is for. Another one of the same app can stay signed out. */
+    private var signingIn: String? = null
     /** Apps the person agreed to for the sign-in at hand, each for one [AiRecipient.fingerprint]. Connecting again asks again. */
     private var agreed = emptyMap<String, String>()
     private var loadJob: Job? = null
@@ -138,7 +140,9 @@ internal class ConnectAppsController(
                 // The computer finished a sign-in whose return never reached the app.
                 val host = hostView()
                 val done = local.connecting.filter { id ->
-                    id !in wasConnected && host.app(id).let { it?.needsReauth == false && it.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) }
+                    val app = host.app(id)
+                    id !in wasConnected && app?.state in setOf(ConnectAppState.CONNECTED, ConnectAppState.NEEDS_RECONSENT) &&
+                        app?.accounts.orEmpty().none { it.id == signingIn && it.needsSignIn }
                 }.toSet()
                 agreed = agreed - done
                 local = local.copy(connecting = local.connecting - done, failed = local.failed - done, cancelled = local.cancelled - done)
@@ -388,6 +392,7 @@ internal class ConnectAppsController(
             turnAway(app)
             return ConnectAppsResult.NeedsConsent
         }
+        signingIn = app.accounts.firstOrNull { it.needsSignIn }?.id
         wasConnected = if (app.state == ConnectAppState.CONNECTED && !app.needsReauth) wasConnected + app.id else wasConnected - app.id
         // One browser, one sign-in: a new one takes the place of another that was left open.
         agreed = agreed - (local.connecting - app.id)

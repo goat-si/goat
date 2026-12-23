@@ -113,7 +113,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             isTurnedOff(app) -> ConnectAppState.NOT_CONNECTED
             app.signedOut -> ConnectAppState.SIGN_IN_AGAIN
             app.setupState == "needs_reconsent" || app.health == "needs_reconsent" -> ConnectAppState.NEEDS_RECONSENT
-            app.setupState == "failed" -> ConnectAppState.FAILED
+            app.failed || app.setupState == "failed" -> ConnectAppState.FAILED
             app.setupState in setOf("installing", "auth_in_progress", "verifying") -> ConnectAppState.CONNECTING
             setUp && app.health == "needs_auth" -> ConnectAppState.SIGN_IN_AGAIN
             setUp && app.health in setOf("degraded", "refused", "unreachable", "stopped") -> ConnectAppState.FAILED
