@@ -513,21 +513,19 @@ async fn run_supervisor_loop(
                             } else {
                                 ext_probe_failures = ext_probe_failures.saturating_add(1);
                                 if ext_probe_failures >= unhealthy_threshold {
-                                    // External daemon disappeared: by default fall through to spawn managed child; with
-                                    // Rust, the switch's rules decide again (rows 5 and 6 come before a spawn).
-                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust {
-                                        if let Some(f) = rust.lost(&config, attached_at.elapsed()) { publish(stopped_snap(restart_count, 0, last_exit)); return fallback::fall_back(&config, f); }
-                                        continue 'run;
+                                    // External daemon disappeared: the switch's rules decide again (a service that has to be
+                                    // moved comes before a spawn).
+                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust
+                                        && let Some(f) = rust.lost(&config, attached_at.elapsed())
+                                    {
+                                        publish(stopped_snap(restart_count, 0, last_exit));
+                                        return fallback::fall_back(&config, f);
                                     }
-                                    break;
+                                    continue 'run;
                                 }
                             }
                         }
                     }
-                }
-                if *shutdown_rx.borrow() {
-                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
-                    return;
                 }
             }
         }
@@ -830,7 +828,7 @@ async fn run_supervisor_loop(
                                 break;
                             }
                         }
-                        if saw_marker && !marker_now && !external_service_installed(&config) {
+                        if saw_marker && !marker_now && !service_owns(own_child) {
                             break;
                         }
                     }

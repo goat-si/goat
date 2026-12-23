@@ -298,7 +298,7 @@ mod tests {
             lan_connections: Some(false),
             public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
-            // Left out of the JSON while go (its default).
+            // Left out of the JSON while rust (its default).
             pen_impl: goat2_contracts::PenImplChoice::Go,
             memory_dream_authorized_providers: vec!["codex".to_owned()],
             // Left out of the JSON while true (its default).

@@ -810,6 +810,28 @@ pub async fn reconcile_service(
     }
 }
 
+/// Stops the node's service without changing its definition: it starts again at the next login, or when a host points it
+/// somewhere. One the host was only told about is left alone.
+pub(super) async fn stop_service(
+    service: &InstalledService,
+    commands: &dyn ServiceCommands,
+) -> Result<(), String> {
+    let (program, args) = match service.kind() {
+        Some(ServiceKind::File(file, _)) => match file.manager {
+            Manager::Launchd => {
+                let job = format!("gui/{}/{}", uid(), file.name);
+                ("launchctl", os(&["bootout", &job], None))
+            }
+            Manager::Systemd => ("systemctl", os(&["--user", "stop", file.name], None)),
+        },
+        Some(ServiceKind::WindowsTask(task)) => {
+            ("schtasks", os(&["/End", "/TN", &task.name], None))
+        }
+        Some(ServiceKind::External) | None => return Ok(()),
+    };
+    commands.run(program, args).await.map(|_| ())
+}
+
 /// Points a `goat2-pen-rust` service (launchd, systemd, or Windows logon task) back at the bundled `goat2-pen` and
 /// restarts it. Tried at most once per service definition and process; errors go to diagnostics.
 pub async fn back_to_go(

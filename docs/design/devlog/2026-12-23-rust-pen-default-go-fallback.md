@@ -57,7 +57,7 @@ The comparison was made by reading code. The tests under Verification cover the 
    user's diagnostics. The note is now reported only when the versions differ.
 5. **A failed swap could leave a machine without Pen.** The independent review found three cases, and the fallback would have made
    them automatic. (a) After a rollback to Go that failed, a Rust service that came up late was told to stop and nothing took its
-   place. The host now runs Go as its own child then. (b) On Windows the failed Rust task kept running, so the restored Go task
+   place. The host now stops that service and runs Go as its own child. (b) On Windows the failed Rust task kept running, so the restored Go task
    could not start. The host now ends it and waits for it to go first. (c) If the Go service could not be loaded again, the host
    waited for it forever. After a fallback it now waits 6 probes and then runs Go as its own child.
 6. **The mobile test host relied on an unset variable meaning Go.** `scripts/mobile-paired-e2e.ts` now passes its choice both ways.
@@ -112,10 +112,12 @@ VERIFICATION_PLACEHOLDER
 2. A service with extra arguments, or a GOAT that runs from an AppImage or a mounted disk image, is not rewritten. It stays on Go with
    `swapFailed`.
 3. If the swap of a service fails at every start, Pen is interrupted for up to about 20 s at each host start before Go is back.
-4. When the host had to run Go as its own child although a service is installed, Pen stops when GOAT quits. The service definition
-   is tried again at the next host start.
-5. If a person points the service back at Go with `goat2-pen up` while the host runs, the host follows Go until its next start.
-6. `install-goat2-server.{sh,ps1}` do not create `goat2-pen-rust` in `~/.local/bin`. The server updater does at the first update, and
+4. When the host had to run Go as its own child although a service is installed, Pen stops when GOAT quits. The stopped Rust service
+   starts again at the next login. A GOAT started before that waits about 30 s and falls back again.
+5. If the Go service could not be loaded again and the person then switches to Go in Settings, the host waits for that service as
+   it always did, probably until the next login.
+6. If a person points the service back at Go with `goat2-pen up` while the host runs, the host follows Go until its next start.
+7. `install-goat2-server.{sh,ps1}` do not create `goat2-pen-rust` in `~/.local/bin`. The server updater does at the first update, and
    its cleanup keeps every version a service names.
 
 ## Phase 4c checklist

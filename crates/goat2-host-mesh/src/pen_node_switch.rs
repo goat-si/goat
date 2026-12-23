@@ -381,13 +381,24 @@ pub struct SwitchContext<'a> {
 }
 
 impl SwitchContext<'_> {
-    /// The goat2-pen-rust service could not be pointed back at Go and nothing usable runs (the reason is reported already).
-    fn go_without_service(&self) -> SwitchStep {
-        if self.may_run_own {
-            SwitchStep::SpawnOwn
-        } else {
-            SwitchStep::Standby
+    /// The goat2-pen-rust `service` could not be pointed back at Go (the reason is reported already): Go runs as the host's
+    /// child. The service is stopped first, its definition untouched: a daemon of it that hangs holds daemon.lock, and one
+    /// that loses the lock would be started again and again behind Go.
+    async fn go_without_service(
+        &self,
+        probe: &dyn SwitchProbe,
+        service: &InstalledService,
+    ) -> SwitchStep {
+        if !self.may_run_own {
+            return SwitchStep::Standby;
         }
+        if let Err(e) = stop_service(service, self.commands).await {
+            tracing::warn!(target: "goat2_host::pen_supervisor", error = %e, "stopping the goat2-pen-rust service failed");
+        }
+        ImplProbeReady::new(probe, self.probe_timeout, PenImpl::Rust, None)
+            .wait_gone()
+            .await;
+        SwitchStep::SpawnOwn
     }
 
     /// Rust cannot take this node and trying again will not help: give way to Go when allowed, else stay in standby
@@ -728,11 +739,13 @@ pub async fn switch_step(
             let step = gone(SwitchStep::Spawn);
             // A node the operator stopped (down) or that left keeps its service as it is.
             if !stop_marker {
-                let service = installed.await;
-                if service.is_rust() {
-                    return match back_to_go(cx, probe, service).await {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    return match back_to_go(cx, probe, installed.clone()).await {
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
-                        ReconcileOutcome::Failed(_) => cx.go_without_service(),
+                        ReconcileOutcome::Failed(_) => {
+                            cx.go_without_service(probe, &installed).await
+                        }
                         ReconcileOutcome::NotNeeded => step,
                     };
                 }
@@ -744,14 +757,14 @@ pub async fn switch_step(
         // makes room for Go by itself, so it is pointed back first (once, as any rollback).
         NodeAnswer::Unverified(_) => {
             if !stop_marker {
-                let service = installed.await;
-                if service.is_rust() {
-                    match back_to_go(cx, probe, service).await {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    match back_to_go(cx, probe, installed.clone()).await {
                         ReconcileOutcome::Switched(status) => {
                             return gone(SwitchStep::Attach(status));
                         }
                         ReconcileOutcome::Failed(_) if cx.may_run_own => {
-                            return SwitchStep::SpawnOwn;
+                            return cx.go_without_service(probe, &installed).await;
                         }
                         ReconcileOutcome::Failed(_) | ReconcileOutcome::NotNeeded => {}
                     }
@@ -771,13 +784,13 @@ pub async fn switch_step(
         Ok(step) => {
             let step = gone(step);
             if !stop_marker {
-                let service = installed.await;
-                if service.is_rust() {
-                    return match back_to_go(cx, probe, service).await {
+                let installed = installed.await;
+                if installed.is_rust() {
+                    return match back_to_go(cx, probe, installed.clone()).await {
                         ReconcileOutcome::Switched(status) => SwitchStep::Attach(status),
                         ReconcileOutcome::Failed(_) => match step {
                             SwitchStep::Attach(status) => SwitchStep::Attach(status),
-                            _ => cx.go_without_service(),
+                            _ => cx.go_without_service(probe, &installed).await,
                         },
                         ReconcileOutcome::NotNeeded => step,
                     };

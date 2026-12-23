@@ -1201,7 +1201,12 @@ async fn a_used_up_rollback_runs_go_as_the_hosts_child() {
     let absent = || NodeAnswer::Absent("slow login".into());
     let step = switch_step(&cx, &silent, absent(), false, async { installed() }).await;
     assert_eq!(step, SwitchStep::SpawnOwn, "the rollback failed");
-    let calls = cmds.calls().len();
+    let bootouts = || {
+        let calls = cmds.calls();
+        let job = calls.iter().filter(|c| c.starts_with("launchctl bootout"));
+        (job.count(), calls.len())
+    };
+    let (stopped, calls) = bootouts();
 
     let late = ScriptedProbe::always(NodeAnswer::Rust(rust_status(820)))
         .on_yield(NodeAnswer::Absent("yielded".into()));
@@ -1216,9 +1221,23 @@ async fn a_used_up_rollback_runs_go_as_the_hosts_child() {
     assert_eq!(step, SwitchStep::SpawnOwn);
     assert_eq!(late.yields.load(Ordering::SeqCst), 1);
     assert_eq!(
-        cmds.calls().len(),
-        calls,
-        "no second rollback of the service"
+        bootouts(),
+        (stopped + 1, calls + 1),
+        "the service is stopped, and not rolled back a second time"
+    );
+
+    // review round 2: a daemon that hangs holds daemon.lock, so its service is stopped, and gone, before Go starts
+    let hung = ScriptedProbe::with_sequence(
+        [NodeAnswer::Unverified("still hangs".into())],
+        NodeAnswer::Absent("stopped".into()),
+    );
+    let answer = NodeAnswer::Unverified("hangs".into());
+    let step = switch_step(&cx, &hung, answer, false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::SpawnOwn);
+    assert_eq!(bootouts(), (stopped + 2, calls + 2));
+    assert!(
+        hung.answers.lock().unwrap().is_empty(),
+        "it waited for the hung daemon to go"
     );
     // a node the person stopped still starts nothing of its own
     let step = switch_step(&cx, &silent, absent(), true, async { installed() }).await;
