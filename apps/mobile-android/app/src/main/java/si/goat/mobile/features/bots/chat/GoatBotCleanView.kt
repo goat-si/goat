@@ -36,7 +36,7 @@ internal object GoatBotCleanView {
 
     fun filterEntries(entries: List<GoatBotEntry>, showsTaskSteps: Boolean): List<GoatBotEntry> {
         if (entries.isEmpty()) return emptyList()
-        if (showsTaskSteps) return entries
+        if (showsTaskSteps) return joinGoatBotWorkResults(entries)
         val out = ArrayList<GoatBotEntry>(entries.size)
         for (entry in entries) {
             when (entry) {
@@ -65,6 +65,7 @@ internal object GoatBotCleanView {
                     val cleaned = cleanEventEntry(entry) ?: continue
                     out.add(cleaned)
                 }
+                is GoatBotEntry.WorkResult,
                 is GoatBotEntry.Approval,
                 is GoatBotEntry.Proposal,
                 is GoatBotEntry.Artifact,
@@ -72,7 +73,7 @@ internal object GoatBotCleanView {
                 -> out.add(entry)
             }
         }
-        return out
+        return joinGoatBotWorkResults(out)
     }
 
     internal fun isRemoteReportsEnvelope(text: String): Boolean {
@@ -114,7 +115,7 @@ internal object GoatBotCleanView {
     }
 
     private fun cleanEventEntry(entry: GoatBotEntry.Event): GoatBotEntry.Event? {
-        if (GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
+        if (entry.isNotice || GoatBotSessionCleared.isSessionClearedEntryId(entry.id)) return entry
         if (isMemoryRecallNotice(entry.id, entry.text)) return null
         if (isRemoteReportsEnvelope(entry.text)) return null
         val trimmed = entry.text.trim()

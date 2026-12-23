@@ -46,6 +46,7 @@ import si.goat.mobile.features.threads.InlineDecisionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.core.rpc.PoolOwnerRecord
+import si.goat.mobile.core.rpc.ThreadLogNotes
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
@@ -231,6 +232,9 @@ internal object LiveGoatBotFullSupport {
         val projected = ArrayList<GoatBotEntry>(hostItems.size + proposals.size + 4)
         val seenApprovalIds = HashSet<String>()
         val seenArtifactIds = HashSet<String>()
+        val workResults = LiveGoatBotWorkResults(rawTid?.let(ThreadLogNotes::childReports).orEmpty()) { childId ->
+            runtime.workspaceFlow.value.threads.firstOrNull { HostScopedThreadId.parse(it.id).threadId == childId }?.title
+        }
         var lastTs = 0L
         for (item in hostItems) {
             val ts = item.createdAtEpochMs ?: (lastTs + 1L)
@@ -254,10 +258,13 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.ASSISTANT -> {
-                    if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
+                    val result = workResults.of(item, ts)
+                    if (result != null) {
+                        projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
+                    } else if (!GoatBotReplySanitizer.isSuppressedBotReply(item.body)) {
                         val sanitized = GoatBotReplySanitizer.sanitizeBotAssistantText(item.body, streaming = false)
                         if (sanitized.isNotBlank()) {
-                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY))
+                            projected.add(GoatBotEntry.Bot(item.id, sanitized, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive"))
                         }
                     }
                     for (art in item.artifacts) {
@@ -311,7 +318,10 @@ internal object LiveGoatBotFullSupport {
                     }
                 }
                 ThreadMessageKind.SYSTEM -> {
-                    if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
+                    if (item.source == "fixed" && item.stallNotice == null && item.body.isNotBlank()) {
+                        // A webhook post or another line the computer wrote for the person. It exists nowhere else.
+                        projected.add(GoatBotEntry.Event(item.id, item.body, ts, isNotice = true))
+                    } else if (GoatBotSessionCleared.isSessionClearedEntryId(item.id)) {
                         projected.add(
                             GoatBotEntry.Event(
                                 id = item.id,
@@ -339,10 +349,7 @@ internal object LiveGoatBotFullSupport {
                     val tool = item.toolCall
                     if (tool != null) {
                         if (tool.isSevereError) {
-                            val errText = tool.outputPreview.ifBlank { tool.summary }
-                            if (errText.isNotBlank()) {
-                                projected.add(GoatBotEntry.Bot(item.id, errText, ts, tone = GoatBotBotTone.FAILURE))
-                            }
+                            projected.add(LiveGoatBotFailures.entry(item, tool, ts))
                         } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank() ||
                             // Whatever runs is work, also without a path. Reasoning is not a tool (mobileBotLiveStatus.ts NON_TOOL_ITEM_TYPES).
                             (tool.status == ToolCallStatus.RUNNING && !item.isReasoning)
