@@ -97,7 +97,7 @@ class BotsContactSheetTest {
             shot("populated")
             ui.click("Open Android Release Bot, needs you")
             val route = ViewModelProvider(activity)[GoatShellViewModel::class.java].navigation.stack.single().route
-            assertEquals(GoatRoute.GoatBot("bot-android", null), route)
+            assertEquals(GoatRoute.GoatBot("bot-android", "host-mac-lan"), route)
             assertTrue(route !is GoatRoute.Thread)
             ui.assertShows("New chat")
             shot("open-goatbot")
@@ -111,7 +111,7 @@ class BotsContactSheetTest {
             val bounds = AdaptiveTestSupport(ui)
             val pin = bounds.boundsDp("Pin Bot 8")
             val row = bounds.boundsDp("Open Bot 8. Member bot")
-            val floatingControl = bounds.boundsDp("New thread")
+            val floatingControl = bounds.boundsDp("Message GOAT")
             assertTrue("Last row bottom ${row.bottom}, pin bottom ${pin.bottom}; floating control top ${floatingControl.top}",
                 maxOf(row.bottom, pin.bottom) <= floatingControl.top)
             scroll(ui, -100_000f)
@@ -150,6 +150,7 @@ class BotsContactSheetTest {
             shot("new-sheet-upload")
             ui.click("Face")
             scroll(ui, 100_000f)
+            ui.click("More")
             ui.assertShows("Model")
             shot("new-sheet-model")
             ui.click("Cancel")
