@@ -296,6 +296,15 @@ val botFaceRequiredUniFfiExports = listOf(
     "func_bot_face_rest",
     "func_bot_face_size_rule",
 )
+// Bot colors, the Bots tab and Connect apps (#7168, #7170).
+val botRosterRequiredUniFfiExports = listOf(
+    "func_bot_color_palette",
+    "func_resolve_bot_color",
+    "func_project_connect_apps_json",
+    "method_botsessionstorehandle_change_roster_pin",
+    "method_botsessionstorehandle_list_bot_rooms",
+    "method_botsessionstorehandle_project_roster_view",
+)
 // Messages between threads and typed bot addresses (#7173, cross_thread_ffi).
 val crossThreadRequiredUniFfiExports = listOf(
     "constructor_feedthreadtitleindexhandle_new",
@@ -328,7 +337,7 @@ val inboxRequiredUniFfiExports = listOf(
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
-    inboxRequiredUniFfiExports
+    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 fun missingWave20UniFfiExports(file: File?): List<String> {
     if (file == null || !file.isFile) return requiredUniFfiExports
