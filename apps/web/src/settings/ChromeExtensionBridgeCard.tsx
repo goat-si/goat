@@ -1,7 +1,7 @@
 // Settings -> Browser -> Chrome Extension Bridge card.
 // Replaces the legacy static "Built-in" stub with real 3-OS Chromium browser discovery,
 // live connected Chrome MV3 profiles, 1-click install/repair, explicit takeover confirmation,
-// safe uninstall, and localized diagnostics over both local and Pen 2 remote machines.
+// two-step uninstall, and localized diagnostics over both local and Pen 2 remote machines.
 // Zero useEffect hooks and zero manual memoization hooks.
 import { useState, type FormEvent } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -46,6 +46,11 @@ const DOCTOR_CHECK_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   linux_snap_sandbox: "settings.browser.bridge.check.snap",
   extension_tombstone_policy: "settings.browser.bridge.check.tombstonePolicy",
 };
+
+/** Moves keyboard focus to another control of the card before the question holding it is taken down. */
+function focusInCard(from: HTMLElement, control: string): void {
+  from.closest("[data-chrome-extension-card]")?.querySelector<HTMLElement>(control)?.focus();
+}
 
 function shortExtensionId(id: string): string {
   return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-6)}` : id;
@@ -157,19 +162,25 @@ export function ChromeExtensionBridgeCard({
   const [extEditorOpen, setExtEditorOpen] = useState(false);
   const [extensionIdDraft, setExtensionIdDraft] = useState("");
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
+  /** The scope the uninstall question was asked for: another machine's card never shows or answers it. */
+  const [confirmUninstallScope, setConfirmUninstallScope] = useState<string | null>(null);
 
   const data = state.data;
   const busy = state.busyAction !== null;
   const summary = resolveCardSummaryStatus(hostAvailable, state.status, data, t);
 
-  const ownedInstalledCount =
-    data?.browsers.filter((b) => b.installed && !b.ownedByOtherInstall).length ?? 0;
+  const ownedInstalled = data?.browsers.filter((b) => b.installed && !b.ownedByOtherInstall) ?? [];
+  const ownedInstalledCount = ownedInstalled.length;
+  const confirmingUninstall = confirmUninstallScope === scopeKey && ownedInstalledCount > 0;
+  // Nothing left to uninstall here, or another scope: drop the question so a later install does not bring it back.
+  if (confirmUninstallScope !== null && !confirmingUninstall) setConfirmUninstallScope(null);
   const hasNeedsRepair = data?.browsers.some((b) => b.needsRepair) ?? false;
   const detectedOrInstalled =
     data?.browsers.filter((b) => b.detected || b.installed) ?? [];
 
   const handleInstallOrRepair = async (takeOver = false) => {
     setLocalValidationError(null);
+    setConfirmUninstallScope(null);
     const trimmed = extensionIdDraft.trim();
     if (trimmed.length > 0 && !isValidChromeExtensionId(trimmed)) {
       setLocalValidationError(t("settings.browser.bridge.errorInvalidExtensionId"));
@@ -197,6 +208,7 @@ export function ChromeExtensionBridgeCard({
   const handleUninstall = () => {
     if (busy || !hostAvailable) return;
     setLocalValidationError(null);
+    setConfirmUninstallScope(null);
     void uninstallChromeBridge(scopeKey, effectiveRemoteId);
   };
 
@@ -257,7 +269,10 @@ export function ChromeExtensionBridgeCard({
               type="button"
               data-chrome-bridge-uninstall=""
               disabled={!hostAvailable || busy}
-              onClick={handleUninstall}
+              onClick={() => {
+                clearChromeBridgeConflict(scopeKey);
+                setConfirmUninstallScope(scopeKey);
+              }}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(!hostAvailable || busy) }}
             >
               {state.busyAction === "uninstall"
@@ -329,6 +344,48 @@ export function ChromeExtensionBridgeCard({
               disabled={busy}
               onClick={() => clearChromeBridgeConflict(scopeKey)}
               style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+            >
+              {t("settings.browser.bridge.actionCancel")}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {confirmingUninstall ? (
+        <div
+          role="alert"
+          data-chrome-bridge-uninstall-alert=""
+          style={{
+            ...SUBTLE_BOX_STYLE,
+            border: "1px solid var(--goat2-status-warn, var(--border-subtle))",
+          }}
+        >
+          <p style={{ ...text(12, INK, 500), margin: 0 }}>
+            {t("browser.bridge.uninstallConfirm", {
+              browsers: ownedInstalled.map((b) => b.displayName).join(", "),
+            })}
+          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-chrome-bridge-uninstall-confirm=""
+              disabled={!hostAvailable || busy}
+              onClick={(event) => {
+                focusInCard(event.currentTarget, "[data-settings-disclosure]");
+                handleUninstall();
+              }}
+              style={{ ...PRIMARY_BUTTON, ...disabledStyle(!hostAvailable || busy) }}
+            >
+              {t("settings.browser.bridge.actionUninstall")}
+            </button>
+            <button
+              type="button"
+              data-chrome-bridge-uninstall-cancel=""
+              onClick={(event) => {
+                focusInCard(event.currentTarget, "[data-chrome-bridge-uninstall]");
+                setConfirmUninstallScope(null);
+              }}
+              style={SECONDARY_BUTTON}
             >
               {t("settings.browser.bridge.actionCancel")}
             </button>

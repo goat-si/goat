@@ -4,6 +4,7 @@
   "browser.annotationOther": "注釈 {count} 件",
   "browser.annotationsToSend": "送信するプレビュー注釈",
   "browser.ask": "質問",
+  "browser.bridge.uninstallConfirm": "ブリッジをアンインストールしますか？GOAT がブラウザのタブを使うには、この登録が必要です。{browsers} の登録が削除されます。他の GOAT インストールの登録は残ります。",
   "browser.captureFailed": "スクリーンショットを撮影できません",
   "browser.clipboardUnavailable": "クリップボード API を利用できません。",
   "browser.copied": "コピーしました",

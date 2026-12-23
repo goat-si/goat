@@ -4,6 +4,7 @@
   "browser.annotationOther": "주석 {count}개",
   "browser.annotationsToSend": "보낼 미리보기 주석",
   "browser.ask": "질문",
+  "browser.bridge.uninstallConfirm": "브리지를 제거할까요? GOAT가 브라우저 탭을 쓰려면 이 등록이 필요해요. {browsers} 등록이 삭제돼요. 다른 GOAT 설치본의 등록은 그대로 남아요.",
   "browser.captureFailed": "스크린샷을 캡처하지 못했어요",
   "browser.clipboardUnavailable": "클립보드 API를 사용할 수 없어요.",
   "browser.copied": "복사했어요!",
