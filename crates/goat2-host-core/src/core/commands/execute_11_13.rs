@@ -212,7 +212,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         } => {
             validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
             let wakes = svc
-                .delete_task_with_wakes(&scheduled_task_id, None)
+                .delete_task_with_wakes(&scheduled_task_id, None, |_| Ok(()))
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             let Some(wakes) = wakes else {
                 return Err(command_error(

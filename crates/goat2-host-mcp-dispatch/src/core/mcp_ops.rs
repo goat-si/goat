@@ -48,6 +48,7 @@ mod child_wait;
 mod connectors;
 mod decisions_tasks;
 mod environment;
+pub(crate) mod event_routines;
 mod handoffs;
 mod inbox_watch;
 mod long_output;
@@ -1131,6 +1132,7 @@ impl McpHost for McpSurface {
         path: &str,
         target_task_id: Option<&str>,
         mutates_execution: bool,
+        event_driven: bool,
     ) -> Result<(), SurfaceResult> {
         crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
@@ -1138,6 +1140,7 @@ impl McpHost for McpSurface {
             path,
             target_task_id,
             mutates_execution,
+            event_driven,
         )
         .await
         .map(|_fenced| ())
@@ -1177,7 +1180,13 @@ impl McpHost for McpSurface {
             .scheduled_tasks()
             .list_tasks(Some(filter_project.as_str()))
         {
-            Ok(tasks) => SurfaceResult::ok(json!({ "tasks": tasks })),
+            Ok(tasks) => {
+                let mut value = json!({ "tasks": tasks });
+                if caller.kind == ThreadKind::Bot {
+                    value["appEventConnections"] = event_routines::connections(self);
+                }
+                SurfaceResult::ok(value)
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -1226,7 +1235,10 @@ impl McpHost for McpSurface {
             .scheduled_tasks()
             .list_deliveries(&args.scheduled_task_id, Some(&caller_project_id))
         {
-            Ok(deliveries) => SurfaceResult::ok(json!({ "deliveries": deliveries })),
+            Ok(deliveries) => {
+                let seen: Vec<_> = deliveries.into_iter().map(|d| d.for_agent()).collect();
+                SurfaceResult::ok(json!({ "deliveries": seen }))
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }

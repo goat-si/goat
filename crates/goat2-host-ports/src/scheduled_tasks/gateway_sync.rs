@@ -108,7 +108,7 @@ impl WebhookEndpointSync for GatewayRoutineSync {
                 .map(drop)
                 .map_err(|e| e.to_string());
         };
-        let (spec, secret) = routine_endpoint(task, new_secret)?;
+        let (spec, secret) = routine_endpoint(task, new_secret, (self.clock)())?;
         self.webhooks
             .sync_endpoint(spec, secret)
             .map_err(|e| e.to_string())
@@ -147,6 +147,7 @@ impl WebhookEndpointSync for GatewayRoutineSync {
 fn routine_endpoint(
     task: &TaskRecord,
     new_secret: Option<&str>,
+    now_ms: u64,
 ) -> Result<
     (
         webhooks::WebhookEndpointSpec,
@@ -206,7 +207,7 @@ fn routine_endpoint(
         }
     };
     let mut config = endpoint.config;
-    config.held = !task.enabled;
+    config.held = !task.live_at(i64::try_from(now_ms).unwrap_or(i64::MAX));
     Ok((
         webhooks::WebhookEndpointSpec {
             config,

@@ -644,6 +644,7 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
+        expires_at_ms: None,
     };
     store.insert_task(&task).unwrap();
 
@@ -827,6 +828,7 @@ fn reopen_settles_stale_running_tasks_to_failed() {
             timing: Default::default(),
             created_at_ms: t0,
             updated_at_ms: t0,
+            expires_at_ms: None,
         };
         store.insert_task(&task).unwrap();
         let rec = LastRunRecord {
@@ -917,6 +919,7 @@ fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
             timing: Default::default(),
             created_at_ms: t0,
             updated_at_ms: t0,
+            expires_at_ms: None,
         };
         store.insert_task(&task).unwrap();
     }
@@ -1058,6 +1061,7 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
+        expires_at_ms: None,
     };
 
     // Task A: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.

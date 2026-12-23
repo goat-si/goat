@@ -55,12 +55,14 @@ fn main_bot(host: &Host) -> Option<BotProfile> {
         .filter(|bot| bot.archived_at.is_none())
 }
 
+fn is_main_bot(host: &Host, caller: &Caller) -> bool {
+    caller.kind == ThreadKind::Bot
+        && main_bot(host).is_some_and(|bot| bot.session_thread_id == caller.thread_id)
+}
+
 /// The person's words, or why this caller may not see or change the settings.
 fn allowed(host: &Host, caller: &Caller) -> Result<Words, Box<SurfaceResult>> {
-    let main = main_bot(host);
-    if caller.kind != ThreadKind::Bot
-        || main.is_none_or(|bot| bot.session_thread_id != caller.thread_id)
-    {
+    if !is_main_bot(host, caller) {
         return Err(Box::new(refused(
             "not_main_bot",
             "only the main bot, in its own chat with the person, can change proactive messages",
@@ -80,6 +82,16 @@ fn allowed(host: &Host, caller: &Caller) -> Result<Words, Box<SurfaceResult>> {
                 "this run holds more than the person's own unchanged messages; ask them to say it again in this chat",
             ))
         })
+}
+
+/// Whether this run is the person's own request in the main bot's chat, or the reason it is not. The
+/// same rule guards routines that a webhook or an app event starts.
+pub fn persons_request(host: &Host, caller: &Caller) -> Result<(), &'static str> {
+    match allowed(host, caller) {
+        Ok(_) => Ok(()),
+        Err(_) if !is_main_bot(host, caller) => Err("not_main_bot"),
+        Err(_) => Err("not_a_persons_request"),
+    }
 }
 
 fn repo_slug(raw: &str) -> Option<String> {

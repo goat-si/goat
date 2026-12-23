@@ -27,6 +27,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use goat2_contracts::{
     WebhookIngressConfig, WebhookIngressDecision, WebhookIngressVerdict, WebhookSignatureEncoding,
 };
+use goat2_secret_redaction::live::{LiveSecretGroup, register_live_secret_variants};
 use goat2_secret_redaction::redact_text;
 use hmac::Mac;
 use sha2::{Digest, Sha256};
@@ -82,13 +83,21 @@ fn system_clock_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Redacted wrapper around a raw webhook HMAC signing secret.
+/// Shorter secrets are not registered for redaction: every text of the process passes it, and a short word
+/// would be cut out of unrelated text.
+const MIN_REGISTERED_SECRET_BYTES: usize = 16;
+
+/// Redacted wrapper around a raw webhook HMAC signing secret. While a copy is in memory, every redaction call in
+/// the process removes the value, raw, JSON-escaped, URL-encoded or as base64 (the form of a `whsec_` secret).
 #[derive(Clone)]
-pub struct WebhookSecret(Vec<u8>);
+pub struct WebhookSecret {
+    bytes: Vec<u8>,
+    _live: Arc<Vec<LiveSecretGroup>>,
+}
 
 impl Drop for WebhookSecret {
     fn drop(&mut self) {
-        for byte in &mut self.0 {
+        for byte in &mut self.bytes {
             // Volatile writes keep the wipe observable to the compiler.
             unsafe { std::ptr::write_volatile(byte, 0) };
         }
@@ -96,19 +105,37 @@ impl Drop for WebhookSecret {
     }
 }
 
+fn register_for_redaction(bytes: &[u8]) -> Vec<LiveSecretGroup> {
+    if bytes.len() < MIN_REGISTERED_SECRET_BYTES {
+        return Vec::new();
+    }
+    let mut encoded = BASE64_STANDARD.encode(bytes);
+    let mut live: Vec<LiveSecretGroup> = register_live_secret_variants(&encoded)
+        .into_iter()
+        .collect();
+    live.extend(
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(register_live_secret_variants),
+    );
+    zeroize::Zeroize::zeroize(&mut encoded);
+    live
+}
+
 impl WebhookSecret {
     /// Construct a signing secret, rejecting empty byte slices fail-closed.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self, WebhookGatewayError> {
-        let secret = Self(bytes.into());
-        if secret.0.is_empty() {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
             return Err(WebhookGatewayError::EmptySecret);
         }
-        Ok(secret)
+        let _live = Arc::new(register_for_redaction(&bytes));
+        Ok(Self { bytes, _live })
     }
 
     /// Borrow the raw signing secret bytes.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
