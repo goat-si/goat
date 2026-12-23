@@ -33,11 +33,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import si.goat.mobile.features.bots.BotAvatarChoice
+import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.botAvatarChoice
 import si.goat.mobile.features.bots.botAvatarColor
-import si.goat.mobile.features.bots.readableBotAccent
 import si.goat.mobile.features.media.studio.CachedDecodedMedia
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.media.studio.botAvatarBitmapCacheKey
