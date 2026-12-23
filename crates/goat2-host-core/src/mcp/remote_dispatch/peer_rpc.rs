@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::core::workspace_relay::WITHHELD;
 
 /// One request and its answer on an open `PeerRpcClient` by `deadline` (the stream stays open, so
 /// a caller can send several in a row). Post-send failures return `host_unavailable` (uncertain
@@ -19,11 +20,21 @@ pub async fn rpc_round_trip(
 /// written or could not be: never held while the peer answers (Spot-Check P1 #15).
 pub async fn rpc_round_trip_with_id(
     client: &mut PeerRpcClient,
-    body: PeerRpcBody,
+    mut body: PeerRpcBody,
     deadline: tokio::time::Instant,
     req_id: String,
     fence: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
+    // The other machine cannot say which model reads the text or remember what it holds.
+    let holds_data = |thread: &ThreadId| client.workspace_data.as_ref().is_none_or(|f| f(thread));
+    if body.sends_text_of().is_some_and(holds_data) && !body.withhold_report_text(WITHHELD) {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data, which stays on this machine, so nothing was sent.",
+            false,
+        ));
+    }
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
     let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame, .. } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
     // An agent write carries the stamp its dispatch path took after the caller's write fence.

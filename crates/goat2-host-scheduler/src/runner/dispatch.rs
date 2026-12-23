@@ -719,6 +719,16 @@ impl Runner {
                 .webhook_target(delivery_id, target_tid.as_str())?;
         }
 
+        // The prompt carries what the server sent.
+        if let StoredSchedule::McpEvent { server, .. } = &task.schedule
+            && let Err(refusal) = host.admit_server_data(&target_tid, server)
+        {
+            let err_msg = refusal.message();
+            let failed_run = mk_failed(Some(target_tid.as_str().to_owned()), &err_msg);
+            self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+            return Err(ScheduleError::PermissionDenied(err_msg));
+        }
+
         // Track this firing before sending `Msg::Input` so any immediate tool call on a fresh
         // scheduled thread is immediately recognized as a scheduled task run.
         let active_run_guard = ActiveRunGuard::register(

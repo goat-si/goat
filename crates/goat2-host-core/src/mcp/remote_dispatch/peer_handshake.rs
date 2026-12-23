@@ -147,6 +147,7 @@ pub(super) async fn open_scoped_peer_rpc(
     let supports_ui_secret_answers = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
 
     Ok(PeerRpcClient {
+        workspace_data: svc.workspace_data.get().cloned(),
         socket,
         peer_node_id,
         peer_device_id: hello.machine.node_id.clone(),

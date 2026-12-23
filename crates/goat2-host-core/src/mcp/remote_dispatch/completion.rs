@@ -659,13 +659,14 @@ pub(super) async fn deliver_local_wake(
     {
         return true;
     }
+    let summary = host.relayed_text(launcher_thread_id, thread_id, summary.to_owned());
     let framed = frame_remote_report_block(
         &local_label,
         correlation_id,
         thread_id.as_str(),
         None,
         status,
-        summary,
+        &summary,
         OriginReportSource::Runtime,
     );
     let wake = NewInput {

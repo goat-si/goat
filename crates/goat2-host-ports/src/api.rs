@@ -1405,6 +1405,18 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = caller;
         Ok(None)
     }
+    /// The result of `path` as the calling thread's model may see it: text of threads holding Google
+    /// Workspace data is left out when the model may not receive it.
+    async fn screen_tool_result(
+        &self,
+        grant: &McpGrant,
+        path: &str,
+        args: &serde_json::Value,
+        value: serde_json::Value,
+    ) -> serde_json::Value {
+        let _ = (grant, path, args);
+        value
+    }
     /// Admit one screen request from the active caller.
     async fn screen_run(
         &self,

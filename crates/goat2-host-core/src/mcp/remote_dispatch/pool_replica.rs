@@ -5,6 +5,29 @@ use super::*;
 use crate::bot::pool_sync::PushError;
 use goat2_contracts::pool_replica::{PoolReplica, PoolReplicaAck};
 
+/// The copy for another machine. That machine does not know the conversation holds Google Workspace
+/// data, so it gets neither the conversation nor the notes, and keeps the notes it has.
+fn without_workspace_text<'a>(
+    host: &Host,
+    replica: &'a PoolReplica,
+) -> std::borrow::Cow<'a, PoolReplica> {
+    let holds = WsHost::bots(host).iter().any(|bot| {
+        bot.bot_id.as_str() == replica.bot_id
+            && host.may_hold_workspace_data(&bot.session_thread_id)
+    });
+    if !holds {
+        return std::borrow::Cow::Borrowed(replica);
+    }
+    let mut copy = replica.clone();
+    copy.omitted_messages = (copy.omitted_messages)
+        .saturating_add(u32::try_from(copy.conversation.len()).unwrap_or(u32::MAX));
+    copy.conversation.clear();
+    copy.memory = None;
+    copy.memory_rev = None;
+    copy.memory_omitted = true;
+    std::borrow::Cow::Owned(copy)
+}
+
 /// Pushes `replica` to one Pen member (by its device id), within `wait` from dial to answer.
 pub(crate) async fn pool_replica_push_rpc(
     host: &Host,
@@ -31,7 +54,8 @@ pub(crate) async fn pool_replica_push_rpc(
                 "the machine's identity changed".to_owned(),
             ));
         }
-        let body = PeerRpcBody::pool_replica_push(replica, &client.capabilities)
+        let replica = without_workspace_text(host, replica);
+        let body = PeerRpcBody::pool_replica_push(&replica, &client.capabilities)
             .ok_or(PushError::TooOld)?;
         client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
         match send_peer_rpc(client, body).await {

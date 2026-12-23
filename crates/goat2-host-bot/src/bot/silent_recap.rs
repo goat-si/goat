@@ -238,11 +238,13 @@ pub fn build_silent_recap(host: &Host, worker_thread_id: &ThreadId) -> Option<Si
         )
         .ok()?;
     let values = host.approval_values();
-    Some(build_silent_recap_from_lines(
-        worker_thread_id,
-        &lines,
-        |s| values.redact(s),
-    ))
+    let mut recap = build_silent_recap_from_lines(worker_thread_id, &lines, |s| values.redact(s));
+    if host.may_hold_workspace_data(worker_thread_id) {
+        // The bot may run on an AI account that may not receive the worker's words.
+        recap.last_assistant_snippet = None;
+        recap.stop_reason = None;
+    }
+    Some(recap)
 }
 
 /// Enriches a watchdog wake notice (`SilentDeath`) with a factual redacted silent worker recap.

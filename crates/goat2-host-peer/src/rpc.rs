@@ -168,6 +168,81 @@ impl PeerRpcBody {
         Some(Self::PoolReplicaPush { replica })
     }
 
+    /// The thread of the sending machine whose words this request carries. Requests that only name
+    /// things, and a person's own, carry none.
+    pub fn sends_text_of(&self) -> Option<&ThreadId> {
+        match self {
+            Self::DeliverOriginReport {
+                remote_thread_id, ..
+            } => Some(remote_thread_id),
+            Self::LaunchThread {
+                caller_thread_id, ..
+            }
+            | Self::SendThread {
+                caller_thread_id, ..
+            }
+            | Self::AgentAttachmentPrepare {
+                caller_thread_id, ..
+            }
+            | Self::ArtifactPutBegin {
+                caller_thread_id, ..
+            }
+            | Self::QueueWrite {
+                caller_thread_id, ..
+            }
+            | Self::SurfaceWrite {
+                caller_thread_id, ..
+            }
+            | Self::OrganizeThread {
+                caller_thread_id, ..
+            }
+            | Self::DecisionAnswer {
+                caller_thread_id, ..
+            } => Some(caller_thread_id),
+            Self::BoardCall {
+                caller_thread_id,
+                call: BoardPeerCall::Post(_) | BoardPeerCall::PlanUpdate(_),
+            } => Some(caller_thread_id),
+            _ => None,
+        }
+    }
+
+    /// Puts `notice` in place of a report's text and files. False for any other request.
+    pub fn withhold_report_text(&mut self, notice: &str) -> bool {
+        let Self::DeliverOriginReport {
+            summary,
+            grant,
+            attachments,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        *summary = notice.to_owned();
+        *grant = None;
+        attachments.clear();
+        true
+    }
+
+    /// An agent's request that is answered with what threads of the receiving machine said.
+    pub fn reads_thread_text(&self) -> bool {
+        matches!(
+            self,
+            Self::ReadThread { .. }
+                | Self::ReadThreadOptions { .. }
+                | Self::ListThreads { .. }
+                | Self::StatusThread { .. }
+                | Self::WaitThread { .. }
+                | Self::QueueRead { .. }
+                | Self::SurfaceRead { .. }
+                | Self::DecisionList { .. }
+                | Self::DecisionRead { .. }
+                | Self::PackHandoff { .. }
+                | Self::ArtifactOpen { .. }
+                | Self::BoardCall { .. }
+        )
+    }
+
     /// An agent-origin operation that changes something on the receiving machine (starts, sends
     /// to, stops or interrupts a thread, answers a decision, delivers a report). From the Pool's
     /// main bot such a request carries [PeerRpcRequest::brain_fence] and the receiver checks it

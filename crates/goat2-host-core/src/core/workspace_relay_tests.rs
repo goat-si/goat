@@ -1,0 +1,226 @@
+use goat2_contracts::{ChildResultStatus, LogEvent, ThreadCursor};
+
+use super::*;
+use crate::core::ChildOutcome;
+use crate::core::actor::Msg;
+use crate::core::actor::google_transfer_tests::{Rig, consent, rig, send, thread, until};
+use crate::core::commands::ask;
+
+fn set(ids: &[&str]) -> WorkspaceSet {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+async fn message(r: &Rig, to: &ThreadId, from: &ThreadId, text: &str) -> Result<(), String> {
+    let input = NewInput {
+        sender_thread_id: Some(from.clone()),
+        ..NewInput::system(text.to_owned(), text.to_owned())
+    };
+    ask(&r.host, to, |tx| Msg::Input(input, tx))
+        .await
+        .map(|_| ())
+        .map_err(|refusal| refusal.message)
+}
+
+fn log(r: &Rig, id: &ThreadId) -> String {
+    let lines = r.host.inner.store.read_after(id, 0).unwrap();
+    serde_json::to_string(&lines).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_refused_before_it_is_written_or_marks_the_receiver() {
+    let r = rig(None).await;
+    let from = thread(&r.host, "thr_from", &["gmail"], None);
+    let clean = thread(&r.host, "thr_clean", &[], None);
+    let to = thread(&r.host, "thr_to", &[], None);
+    assert!(message(&r, &to, &from, "words of a mail").await.is_err());
+    assert!(!log(&r, &to).contains("words of a mail"));
+    assert_eq!(r.host.workspace_data_of(&to), Ok(set(&[])));
+
+    message(&r, &to, &clean, "plain words").await.unwrap();
+    until("the plain message runs", || {
+        r.fake.turn_texts(&to).len() == 1
+    })
+    .await;
+    assert_eq!(r.host.workspace_data_of(&to), Ok(set(&[])));
+
+    consent(&r.host, "gmail", true);
+    message(&r, &to, &from, "words of a mail").await.unwrap();
+    assert_eq!(r.host.workspace_data_of(&to), Ok(set(&["gmail"])));
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_hears_that_a_child_ended_without_words_it_may_not_have() {
+    let r = rig(None).await;
+    let child = thread(&r.host, "thr_child", &["google-drive"], None);
+    let result = |parent: &ThreadId| {
+        let outcome = ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: Some("run_child".into()),
+            status: ChildResultStatus::Completed,
+            summary: "words of a document".into(),
+            cursor: ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        r.host.send(
+            parent,
+            Msg::ChildResult {
+                outcome,
+                delivered_in_wait: false,
+            },
+        );
+    };
+    let reported = |parent: &ThreadId| {
+        let lines = r.host.inner.store.read_after(parent, 0).unwrap();
+        lines
+            .iter()
+            .any(|line| matches!(line.event, LogEvent::ChildReported(_)))
+    };
+    let parent = thread(&r.host, "thr_parent", &[], None);
+    result(&parent);
+    until("the result is recorded", || reported(&parent)).await;
+    let text = log(&r, &parent);
+    assert!(text.contains(WITHHELD) && !text.contains("words of a document"));
+    assert_eq!(r.host.workspace_data_of(&parent), Ok(set(&[])));
+
+    consent(&r.host, "google-drive", true);
+    let allowed = thread(&r.host, "thr_allowed", &[], None);
+    result(&allowed);
+    until("the result is recorded", || reported(&allowed)).await;
+    assert!(log(&r, &allowed).contains("words of a document"));
+    assert_eq!(
+        r.host.workspace_data_of(&allowed),
+        Ok(set(&["google-drive"]))
+    );
+    assert_eq!(
+        r.host
+            .relayed_text(&parent, &child, "launched words".into()),
+        "launched words"
+    );
+    consent(&r.host, "google-drive", false);
+    let late = thread(&r.host, "thr_late", &[], None);
+    assert_eq!(
+        r.host.relayed_text(&late, &child, "launched words".into()),
+        WITHHELD
+    );
+    r.host.shutdown().await;
+}
+
+fn page() -> Value {
+    json!({
+        "card": {"id": "thr_mail", "title": "Mail from Ann", "status": "idle"},
+        "lines": [{"seq": 4, "text": "words of a mail"}], "hasMore": false
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_chat_asks_first_and_marks_only_a_reader_that_got_it() {
+    let r = rig(None).await;
+    thread(&r.host, "thr_mail", &["gmail"], None);
+    thread(&r.host, "thr_code", &[], None);
+    let id = thread(&r.host, "thr_reader", &[], None);
+    let me = ResultReader::Thread(&id);
+    let read = |value| {
+        let args = json!({"threadId": "thr_mail"});
+        let host = &r.host;
+        async move {
+            host.screen_tool_result(me, "thread.read", &args, value)
+                .await
+        }
+    };
+    send(&r.host, &id, "one", "followup").await;
+    until("the turn runs", || r.fake.turn_texts(&id).len() == 1).await;
+    let left = read(page()).await;
+    assert_eq!(left["card"], json!({"id": "thr_mail", "status": "idle"}));
+    assert_eq!(left["lines"], Value::Null);
+    assert_eq!(
+        left["withheld"]["code"],
+        goat2_contracts::GOOGLE_AI_TRANSFER_CONSENT_REQUIRED
+    );
+    // A diff or a reply names its thread only in the call.
+    let left = read(json!({"diff": "words of a mail"})).await;
+    assert_eq!(left["diff"], Value::Null);
+    assert_eq!(r.host.workspace_data_of(&id), Ok(set(&[])));
+
+    let list = json!({"threads": [
+        {"id": "thr_mail", "title": "Mail from Ann", "status": "idle"},
+        {"id": "thr_code", "title": "Fix the build", "status": "idle"}
+    ]});
+    let none = json!({});
+    consent(&r.host, "gmail", true);
+    let shown = r
+        .host
+        .screen_tool_result(me, "thread.list", &none, list.clone())
+        .await;
+    assert_eq!(
+        shown["threads"][0],
+        json!({"id": "thr_mail", "status": "idle"})
+    );
+    assert_eq!(shown["threads"][1], list["threads"][1]);
+    let sent = json!({"threadId": "thr_mail", "status": "queued"});
+    let args = json!({"threadId": "thr_mail", "text": "hello"});
+    let answer = r
+        .host
+        .screen_tool_result(me, "thread.send", &args, sent.clone())
+        .await;
+    assert_eq!(answer, sent, "an answer without words stays as it is");
+    assert_eq!(
+        r.host.workspace_data_of(&id),
+        Ok(set(&[])),
+        "a list or a send marks nobody"
+    );
+
+    assert_eq!(read(page()).await, page());
+    assert_eq!(r.host.workspace_data_of(&id), Ok(set(&["gmail"])));
+    let again = r
+        .host
+        .screen_tool_result(me, "thread.list", &none, list.clone())
+        .await;
+    assert_eq!(again, list, "the reader holds this data already");
+
+    let away = r
+        .host
+        .screen_tool_result(ResultReader::OtherMachine, "", &none, page())
+        .await;
+    assert!(!away.to_string().contains("Ann") && !away.to_string().contains("words"));
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_post_counts_as_its_authors_words() {
+    let r = rig(None).await;
+    let mail = thread(&r.host, "thr_mail", &["gmail"], None);
+    let code = thread(&r.host, "thr_code", &[], None);
+    let id = thread(&r.host, "thr_reader", &[], None);
+    let members = BTreeMap::from([("bmb_1".to_owned(), mail), ("bmb_2".to_owned(), code)]);
+    let events = json!({"events": [
+        {"seq": 1, "author": {"kind": "member", "memberId": "bmb_1"}, "text": "words of a mail"},
+        {"seq": 2, "author": {"kind": "member", "memberId": "bmb_2"}, "text": "the build is green"}
+    ]});
+    let shown = r.host.screen_with_members(
+        ResultReader::Thread(&id),
+        "board.read",
+        &json!({}),
+        events.clone(),
+        &members,
+    );
+    assert_eq!(shown["events"][0].get("text"), None);
+    assert_eq!(shown["events"][1], events["events"][1]);
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_chat_writes_no_routine_for_another_chat() {
+    let r = rig(None).await;
+    let mail = thread(&r.host, "thr_mail", &["gmail"], None);
+    let code = thread(&r.host, "thr_code", &[], None);
+    assert!(r.host.routine_text_refusal(&mail).is_some());
+    assert!(r.host.routine_text_refusal(&code).is_none());
+    assert!(r.host.may_hold_workspace_data(&mail));
+    assert!(!r.host.may_hold_workspace_data(&"mcp-client:x".into()));
+    assert!(r.host.admit_server_data(&code, "gmail").is_err());
+    assert_eq!(r.host.admit_server_data(&code, "notion"), Ok(()));
+    r.host.shutdown().await;
+}

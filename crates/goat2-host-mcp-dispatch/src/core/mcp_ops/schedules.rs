@@ -316,6 +316,11 @@ impl McpSurface {
         } else {
             None
         };
+        if bound_thread_id.is_none()
+            && let Some(refused) = self.routine_text_refusal(&caller.thread_id)
+        {
+            return refused;
+        }
 
         let creator = match card.as_ref() {
             Some(c) => (

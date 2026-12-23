@@ -12,10 +12,10 @@ use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
-struct Rig {
+pub(in crate::core) struct Rig {
     _dir: tempfile::TempDir,
-    host: Host,
-    fake: FakeEngine,
+    pub(in crate::core) host: Host,
+    pub(in crate::core) fake: FakeEngine,
 }
 
 fn probe(kind: &str) -> goat2_contracts::ProviderProbeResult {
@@ -27,7 +27,7 @@ fn probe(kind: &str) -> goat2_contracts::ProviderProbeResult {
     .unwrap()
 }
 
-async fn rig(hook: Option<StartDispatchHook>) -> Rig {
+pub(in crate::core) async fn rig(hook: Option<StartDispatchHook>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     // Turns stay open until the test ends them.
@@ -57,7 +57,12 @@ fn sign_in(host: &Host, kind: &str) {
     state.probes.insert("codex".into(), probe(kind));
 }
 
-fn thread(host: &Host, id: &str, connectors: &[&str], side_chat_of: Option<&ThreadId>) -> ThreadId {
+pub(in crate::core) fn thread(
+    host: &Host,
+    id: &str,
+    connectors: &[&str],
+    side_chat_of: Option<&ThreadId>,
+) -> ThreadId {
     let id = ThreadId::new(id);
     let mut record = crate::test_store::created();
     record.engine.provider_instance_id = "codex".into();
@@ -69,7 +74,7 @@ fn thread(host: &Host, id: &str, connectors: &[&str], side_chat_of: Option<&Thre
     id
 }
 
-async fn send(host: &Host, id: &ThreadId, key: &str, mode: &str) {
+pub(in crate::core) async fn send(host: &Host, id: &ThreadId, key: &str, mode: &str) {
     let frame = serde_json::json!({
         "type": "send_input", "reqId": key, "clientRequestId": key, "threadId": id,
         "text": format!("text {key}"), "mode": mode
@@ -79,7 +84,7 @@ async fn send(host: &Host, id: &ThreadId, key: &str, mode: &str) {
         .unwrap();
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(in crate::core) async fn until(what: &str, done: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -104,7 +109,7 @@ fn session_starts(fake: &FakeEngine, id: &ThreadId) -> usize {
     fake.calls().iter().filter(|call| start(call)).count()
 }
 
-fn consent(host: &Host, connector: &str, on: bool) {
+pub(in crate::core) fn consent(host: &Host, connector: &str, on: bool) {
     let print = host.transfer_fingerprint("codex").expect("fingerprint");
     host.google_ai_transfer_consent(connector, &print, on)
         .unwrap();

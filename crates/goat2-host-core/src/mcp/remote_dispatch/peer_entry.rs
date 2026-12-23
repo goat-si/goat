@@ -425,6 +425,20 @@ pub(super) fn route_peer_rpc_body<'a>(
                 ),
             }
         }),
+        body if body.reads_thread_text() => Box::pin(async move {
+            use crate::core::workspace_relay::ResultReader::OtherMachine;
+            let path = match &body {
+                PeerRpcBody::BoardCall { call, .. } => call.path(),
+                _ => "",
+            };
+            let args = serde_json::to_value(&body).unwrap_or_default();
+            let mut resp = handle_peer_rpc_body(host, peer, req_id, body, access).await;
+            if let Some(value) = resp.value.take() {
+                let screened = host.screen_tool_result(OtherMachine, path, &args, value);
+                resp.value = Some(screened.await);
+            }
+            resp
+        }),
         body => Box::pin(handle_peer_rpc_body(host, peer, req_id, body, access)),
     }
 }

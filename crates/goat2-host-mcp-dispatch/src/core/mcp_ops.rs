@@ -155,6 +155,17 @@ fn isolated_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult>
     })
 }
 
+/// Memory reaches every later chat, on any provider, and does not say where a line came from.
+fn workspace_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
+    host.may_hold_workspace_data(&caller.thread_id).then(|| {
+        err(
+            ErrorCode::PermissionDenied,
+            goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
+            "This chat holds Google Workspace data, so it cannot write to memory that other chats read.",
+        )
+    })
+}
+
 fn history_denial(host: &Host, caller: &Caller, target: &ThreadId) -> Option<SurfaceError> {
     (outside_client_for_caller(caller).is_none()
         && &caller.thread_id != target
@@ -248,6 +259,16 @@ impl McpHost for McpSurface {
     }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
+    }
+    async fn screen_tool_result(
+        &self,
+        grant: &McpGrant,
+        path: &str,
+        args: &Value,
+        value: Value,
+    ) -> Value {
+        let reader = crate::core::workspace_relay::ResultReader::Thread(&grant.thread_id);
+        Host::screen_tool_result(self, reader, path, args, value).await
     }
     async fn screen_tools_enabled(&self) -> bool {
         let settings = self.settings_store().get();
@@ -1033,7 +1054,9 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::MemoryEditArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = isolated_memory_denial(self, caller) {
+        if let Some(denied) =
+            isolated_memory_denial(self, caller).or_else(|| workspace_memory_denial(self, caller))
+        {
             return denied;
         }
         let bot_scope = caller_bot_memory_scope(self, caller);
@@ -1051,7 +1074,9 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: crate::api::MemoryRememberArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = isolated_memory_denial(self, caller) {
+        if let Some(denied) =
+            isolated_memory_denial(self, caller).or_else(|| workspace_memory_denial(self, caller))
+        {
             return denied;
         }
         let card = self.store().card(&caller.thread_id);

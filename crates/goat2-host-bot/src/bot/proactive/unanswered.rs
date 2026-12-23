@@ -220,6 +220,7 @@ fn scan(
     if !eligible(&card)
         || s.muted_projects.iter().any(|m| m == source)
         || watchdog::worker_bot(host, &card).is_some()
+        || host.may_hold_workspace_data(id)
     {
         return Ok(items);
     }

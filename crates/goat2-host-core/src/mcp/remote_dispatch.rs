@@ -149,7 +149,12 @@ pub struct RemoteDispatchService {
     /// Tests only: named points where a test holds an unwatch or a wake ([Self::pause_at]).
     #[cfg(any(test, feature = "test-support"))]
     pauses: Mutex<PausePoints>,
+    /// Whether a thread here may hold Google Workspace data, asked before its text goes to another
+    /// machine. Unset only until the host has opened.
+    workspace_data: std::sync::OnceLock<HoldsWorkspaceData>,
 }
+
+pub type HoldsWorkspaceData = Arc<dyn Fn(&ThreadId) -> bool + Send + Sync>;
 
 #[cfg(any(test, feature = "test-support"))]
 pub type PausePoints = HashMap<String, (oneshot::Sender<()>, oneshot::Receiver<()>)>;
@@ -160,6 +165,7 @@ mod service;
 
 /// An authenticated, handshaked `/mesh/rpc` client socket bound to a single overall deadline.
 pub struct PeerRpcClient {
+    pub(crate) workspace_data: Option<HoldsWorkspaceData>,
     pub socket: WebSocketStream<PeerIo>,
     pub peer_node_id: String,
     pub peer_device_id: String,
