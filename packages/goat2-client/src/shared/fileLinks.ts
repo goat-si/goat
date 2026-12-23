@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-markdown/src/links.rs
 import {
   fileBasename,
   isAbsolutePath,

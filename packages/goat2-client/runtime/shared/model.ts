@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/model_switch.rs
 import {
   type CustomModelSetting,
   MODEL_SLUG_ALIASES_BY_PROVIDER,

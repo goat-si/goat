@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/decisionProjection.ts
 //! Request (`request.opened`, `request.resolved`) and Inbox item projection.
 //!
 //! Fixes `P1-06`, `P1-07`, and `P1-11`:

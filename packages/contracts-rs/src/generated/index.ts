@@ -931,6 +931,7 @@ export type * from "./ParentWakePolicy.ts";
 export type * from "./PeerFrame.ts";
 export type * from "./PenImplBlocked.ts";
 export type * from "./PenImplChoice.ts";
+export type * from "./PenImplFallbackReason.ts";
 export type * from "./PenImplSource.ts";
 export type * from "./PenImplStatus.ts";
 export type * from "./PendingBranchCarryover.ts";

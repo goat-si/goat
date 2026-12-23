@@ -11,7 +11,7 @@ export const GOAT2_PEN_BINARY = "goat2-pen";
 /**
  * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
  * scripts/release/build-pen-rust.sh with the release version stamped and shipped beside goat2-pen in every bundle.
- * goat2-host runs it only when GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go goat2-pen stays the default.
+ * goat2-host runs it by default (Phase 4b); Go goat2-pen is the opt-out and the automatic fallback.
  */
 export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
 /** Both Pen 2 nodes a release bundle ships beside goat2-host, Go first. */

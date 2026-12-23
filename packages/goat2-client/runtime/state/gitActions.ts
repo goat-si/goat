@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/prs/gates.rs
 import type { GitRunStackedActionInput, GitStackedAction } from "@goat2/contracts";
 import { type ChangeRequestTerminology } from "../sourceControlClients.ts";
 

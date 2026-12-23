@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/bot_session/projections.rs
 import { scheduleTimeZoneLabel } from "@goat2/client/scheduled-task-time-zone";
 import type { ScheduledTaskSchedule } from "@goat2/contracts";
 

@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/conversation_find/wire.rs
 // W4-1 history search on the phone: the find bar's Search history asks the host's chat history index
 // (search_threads with a scope, crates/goat2-host-ws/src/search) for This thread, its subtree or everything.
 // The request mirrors the web dialog (apps/web/src/historySearch/historySearch.ts). The session's

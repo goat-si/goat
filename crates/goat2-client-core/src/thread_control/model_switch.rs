@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/runtime/shared/model.ts
 //! R-20A: Canonical `optionDescriptors` sanitizer, cross-provider option mapper, and
 //! `providerInstanceId` preservation (never downgrading to `"default"`).
 
