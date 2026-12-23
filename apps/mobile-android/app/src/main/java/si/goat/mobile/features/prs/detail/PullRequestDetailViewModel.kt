@@ -239,6 +239,9 @@ class PullRequestDetailViewModel(
         scope.launch(dispatcher) {
             try {
                 val curTarget = activeTarget
+                newCommitProblem(coreClient, curTarget, pr, action, method)?.let { problem ->
+                    return@launch fetchAll(isRefresh = true).also { _state.update { it.copy(alert = problem) } }
+                }
                 val result = coreClient.runPullRequestAction(
                     PullRequestActionInput(
                         ref = curTarget.ref,

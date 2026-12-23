@@ -222,23 +222,6 @@ internal class FileEditor(
     }
 }
 
-/** Unsaved text of edited files while the app runs, newest last. */
-internal object FileEditDrafts {
-    private const val MAX = 20
-    private val drafts = LinkedHashMap<String, FileEditState>()
-
-    @Synchronized
-    fun of(key: String): FileEditState? = drafts[key]?.copy(isSaving = false, error = null, conflict = null, confirmsDiscard = false)
-
-    @Synchronized
-    fun put(key: String, editing: FileEditState?) {
-        drafts.remove(key)
-        if (editing == null) return
-        drafts[key] = editing
-        if (drafts.size > MAX) drafts.remove(drafts.keys.first())
-    }
-}
-
 /** The folder, thread and machine every workspace call names. */
 internal fun LiveFilesTarget.params(): JSONObject = JSONObject().put("cwd", cwd).also { params ->
     rawThreadId?.let { params.put("threadId", it) }

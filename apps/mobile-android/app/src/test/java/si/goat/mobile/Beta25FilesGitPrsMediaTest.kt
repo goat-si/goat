@@ -165,6 +165,67 @@ class Beta25FilesGitPrsMediaTest {
         assertFalse("${merges()}", merges().single().has("headSha"))
     }
 
+    /** Somebody pushes while the page is open. The computer answers from its cache until it is asked to refresh. */
+    private fun pushCommit() {
+        val before = requireNotNull(answers["pull_request_get"])
+        var isRefreshed = false
+        answers["pull_request_get"] = { params ->
+            if (params.optBoolean("refresh")) isRefreshed = true
+            if (isRefreshed) before(params).replace(HEAD, "ffff99") else before(params)
+        }
+    }
+
+    @Test
+    fun p3i2_mergeStopsAtANewCommitWhereTheHostCannotCheckTheHead() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            pushCommit()
+            confirmMerge("Squash and merge")
+            assertEquals("Nobody has seen the new commit", emptyList<JSONObject>(), merges())
+            assertNotNull("${texts()}", find("New commits arrived"))
+        }
+    }
+
+    @Test
+    fun p3i2_theNextTryMergesWhatIsOnScreenNow() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            pushCommit()
+            confirmMerge("Squash and merge")
+            click("OK")
+            confirmMerge("Squash and merge")
+            assertEquals(1, merges().size)
+        }
+    }
+
+    @Test
+    fun p3i2_aMergeThatCannotBeCheckedIsNotSent() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            answers["pull_request_get"] = { "not json" }
+            confirmMerge("Squash and merge")
+            assertEquals(emptyList<JSONObject>(), merges())
+        }
+    }
+
+    @Test
+    fun p3i2_anOldAnswerDoesNotCountAsACheck() {
+        answerPullRequest(headMethods = listOf("rebase"))
+        onPullRequest {
+            val answer = requireNotNull(bridge.rpcResponder)
+            bridge.rpcResponder = { rpc ->
+                if (rpc.method == "pull_request_get" && JSONObject(rpc.paramsJson).optBoolean("refresh")) {
+                    refusals[rpc.method] = "forge_unavailable" to "GitHub did not answer"
+                } else {
+                    refusals.remove("pull_request_get")
+                }
+                answer(rpc)
+            }
+            confirmMerge("Squash and merge")
+            assertEquals("The computer could not look, so nobody knows about new commits", emptyList<JSONObject>(), merges())
+        }
+    }
+
     @Test
     fun d4new02_aMergeIntoAMergeQueueGoesWithoutTheHead() {
         answerPullRequest(headMethods = listOf("squash"), queue = """{"enabled":true,"entry":null}""")

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.files
 
 import si.goat.mobile.core.models.HostScopedThreadId
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
@@ -212,6 +213,8 @@ fun FilesBrowserScreen(
         null
     }
 
+    val filesContext = LocalContext.current
+    remember(filesContext) { FileEditDrafts.attach(filesContext) }
     val editing by viewModel.editor.state.collectAsStateWithLifecycle()
     LaunchedEffect(state.fileRevision) { viewModel.editor.resume(state.fileRevision) }
     editing?.let {
