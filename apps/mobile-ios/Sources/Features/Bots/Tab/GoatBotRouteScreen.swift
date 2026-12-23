@@ -11,9 +11,12 @@ final class GoatBotRouteState {
     enum PendingDismissAction: Equatable {
         case pushOverChat(GoatRoute)
         case openThread(String)
+        case issue(GoatBotIssueDestination)
     }
 
     var isHomePresented = false
+    /// The issue a link in the chat opened.
+    var issue: GoatBotIssueDestination?
     /// Action requested from inside the Bot Home sheet, executed ONLY after the sheet cleanly finishes
     /// dismissing so SwiftUI/UIKit never hits a sheet-dismissal-vs-NavigationStack-push touch freeze.
     var pendingActionOnDismiss: PendingDismissAction?
@@ -41,6 +44,13 @@ final class GoatBotRouteState {
         isHomePresented = false
     }
 
+    /// An issue covers the chat, so Home goes first.
+    func open(_ issue: GoatBotIssueDestination) {
+        guard isHomePresented else { return self.issue = issue }
+        pendingActionOnDismiss = .issue(issue)
+        isHomePresented = false
+    }
+
     /// RN sheetGone: executes any queued Home sheet action once the sheet has cleanly dismissed.
     func homeDismissed(navigator: GoatNavigator?, workspace: WorkspaceViewModel? = nil) {
         guard let action = pendingActionOnDismiss else { return }
@@ -50,6 +60,8 @@ final class GoatBotRouteState {
             navigator?.navigate(page)
         case .openThread(let threadID):
             workspace?.openThread(id: threadID)
+        case .issue(let destination):
+            issue = destination
         }
     }
 }
@@ -213,11 +225,14 @@ public struct GoatBotRouteScreen: View {
                 )))
             },
             openThread: { [weak workspace, weak state] threadID in
+                let machineID = GoatBotThreadLinks.machineID(
+                    for: threadID, botMachineID: botMachineID?(), threads: workspace?.snapshot?.threads ?? []
+                )
                 if let state, state.isHomePresented {
-                    state.openThreadAfterDismiss(threadID)
+                    state.openThreadAfterDismiss(machineID.map { HostScopedThreadID.format(environmentID: $0, threadID: threadID) } ?? threadID)
                 } else {
                     dismissKeyboard()
-                    workspace?.openThread(id: threadID)
+                    workspace?.openThread(id: threadID, machineID: machineID)
                 }
             },
             openURL: openURL,
@@ -293,6 +308,38 @@ public struct GoatBotRouteScreen: View {
             },
             pairMachineAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsEnvironmentNew) ?? false }
         )
+        navigation.openForgeLink = { [weak workspace, weak state] url in
+            guard let workspace, let state else { return false }
+            let machine = botMachineID?().flatMap { $0.isEmpty ? nil : $0 }
+            @MainActor func openShared() -> Bool {
+                workspace.openLink(url, context: machine.map { InAppWebLinkContext(environmentID: $0) }, openExternal: openURL)
+            }
+            @MainActor func show(_ route: GoatRoute) {
+                dismissKeyboard()
+                if state.isHomePresented { state.openSettingsOverChat(route) } else { workspace.navigator.navigate(route) }
+            }
+            guard SettingsPreferences.app.document.resolvedPullRequestLinksOpenInApp,
+                  let issues = workspace.client as? any ForgeIssuesClientProtocol,
+                  let destination = GoatBotForgeDestination.resolve(url, projects: issues.availableIssueProjects(), preferring: machine)
+            else { return openShared() }
+            switch destination {
+            case .issue(let issue):
+                let project = issue.project
+                if let route = workspace.navigator.issueRoute(
+                    issue.issue, environmentID: project.environmentId, projectID: project.projectId, workspaceRoot: project.workspaceRoot,
+                    url: url, projects: [project]
+                ) {
+                    show(route)
+                } else {
+                    dismissKeyboard()
+                    state.open(issue)
+                }
+            case .route(let route):
+                guard ThreadGitPullRequestRouting.canOpen(route: route, navigator: workspace.navigator) else { return openShared() }
+                show(route)
+            }
+            return true
+        }
         navigation.fileOpener = { [weak workspace] ref in
             guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }
             return { [weak navigator] path, line in
@@ -366,6 +413,7 @@ public struct GoatBotRouteScreen: View {
             }) {
                 NavigationStack {
                     GoatBotRoutinesAndApprovalsView(viewModel: viewModel)
+                        .goatBotChatLinks(viewModel)
                         .navigationTitle(viewModel.bot?.name ?? "")
                         #if os(iOS)
                         .navigationBarTitleDisplayMode(.inline)
@@ -375,6 +423,11 @@ public struct GoatBotRouteScreen: View {
                 .environment(\.botFacesComeFromComputers, !(workspace.client is PreviewGoatCoreClient))
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $state.issue) { destination in
+                if let issues = workspace.client as? any ForgeIssuesClientProtocol {
+                    GoatBotIssueSheet(destination: destination, client: issues) { state.issue = nil }
+                }
             }
     }
 }

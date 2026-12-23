@@ -259,7 +259,8 @@ extension LiveGoatCoreClient: GoatThreadQueueBackfillClientProtocol {
         let nextBeforeSeq = LiveGoatCoreClientProjections.uint64Value(root["nextBeforeSeq"])
         if !lines.isEmpty {
             let pageJSON = LiveGoatCoreClientProjections.encodeJSON([
-                "type": "page", "threadId": target.wireThreadID, "lines": lines, "hasMore": hasMore,
+                // hasMore speaks of the asked range only. Lines before that range are still there.
+                "type": "page", "threadId": target.wireThreadID, "lines": lines, "hasMore": hasMore || fromSeq > 1,
             ])
             _ = historyPages.prependOlderPageParsed(
                 scopedThreadID: target.cacheScopedID, requestedBeforeSeq: beforeSeq,

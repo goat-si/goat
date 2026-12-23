@@ -82,7 +82,7 @@ public enum ArtifactSource: Sendable, Equatable {
 }
 
 public enum ArtifactViewerMode: Sendable, Equatable {
-    case sandboxedHTML, chart, markdown, source
+    case sandboxedHTML, chart, markdown, mermaid, source
 }
 
 public struct ArtifactPinToggle: Sendable, Equatable {
@@ -151,6 +151,8 @@ public enum ArtifactsModel {
     }
 
     public static func viewerMode(for kind: String) -> ArtifactViewerMode {
+        // The shared core still answers "source" for a diagram. The app draws it as the chat does.
+        if kind == "mermaid" { return .mermaid }
         #if canImport(GoatClientCore)
         switch GoatClientCore.artifactResolveExportSpec(title: "artifact", kind: kind).viewerMode {
         case "sandboxed_html": return .sandboxedHTML
@@ -166,11 +168,6 @@ public enum ArtifactsModel {
         default: return .source
         }
         #endif
-    }
-
-    public static func sandboxDocument(kind: String, text: String) -> String {
-        guard kind == "svg" else { return text }
-        return "<!doctype html><html><body style=\"margin:0;display:flex;justify-content:center\">" + text + "</body></html>"
     }
 
     public static func symbol(for kind: String) -> String {

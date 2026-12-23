@@ -339,9 +339,12 @@ final class LiveVoiceV2ParityTests: XCTestCase {
         XCTAssertTrue(controller.isMuted)
         XCTAssertGreaterThanOrEqual(audio.pauseCount, 1)
 
-        // Background transition guarantees full terminal audio teardown and exits active capture.
+        // The background closes the microphone and keeps the call. Ending it tears the audio down.
         let teardownsBeforeBg = audio.teardownCount
         await controller.handleBackgroundTransition()
+        XCTAssertTrue(controller.phase.isActiveSession)
+        XCTAssertEqual(audio.teardownCount, teardownsBeforeBg)
+        await controller.endSession(reason: "background")
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertGreaterThan(audio.teardownCount, teardownsBeforeBg)
         XCTAssertEqual(audio.lastTeardownReason, .enteredBackground)

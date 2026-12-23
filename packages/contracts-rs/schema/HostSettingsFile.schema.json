@@ -140,6 +140,10 @@
           "description": "Resume a thread that hit a provider usage limit once the limit resets (C5-32; v1\n`autoResumeLimitedThreads`, settings.ts:1266). Default false.",
           "type": "boolean"
         },
+        "automaticAccountSwitching": {
+          "description": "Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).",
+          "type": "boolean"
+        },
         "automaticGitFetchInterval": {
           "default": 30000,
           "description": "Interval in milliseconds for automatic background Git upstream fetch (v1\n`automaticGitFetchInterval`, `packages/contracts/src/settings.ts:1280-1284` @ `9a305e95e5b`).\nDefault 30_000 ms (30 s); 0 disables background upstream fetch; capped at 86_400_000 ms.",
@@ -166,6 +170,10 @@
           },
           "type": "array"
         },
+        "claudeOAuthUsageChecks": {
+          "description": "Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.",
+          "type": "boolean"
+        },
         "cliProxyEnabled": {
           "default": false,
           "description": "Whether the optional secondary CLI proxy is enabled on this host. Strictly isolated from\nOpenCodex, which remains primary and never receives CLI proxy env vars. Default false.",
@@ -177,6 +185,10 @@
             "string",
             "null"
           ]
+        },
+        "codexAllowExtraCredits": {
+          "description": "Let Codex go on with paid credits after the plan's own limits are used up. Default false.",
+          "type": "boolean"
         },
         "computerUseEnabled": {
           "default": true,
@@ -225,6 +237,13 @@
           },
           "type": "array"
         },
+        "driverDefaultAccounts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The account (provider instance id) each driver uses when a new session names none. A person's setting.\nThis and the account settings below are left out of the JSON at their defaults.",
+          "type": "object"
+        },
         "enableAgentBrowserAccess": {
           "default": true,
           "description": "Whether agents may use browser tabs on this host (default true; persisted in settings.json;\nv1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A\nperson's setting: when false, every agent tab call is refused `browser_disabled` before\nanything reaches a browser. It governs agent use only; a person's own tabs and live view are\nunaffected.",
@@ -237,6 +256,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
+          "type": "boolean"
+        },
+        "excludeApiKeysFromAutoSwitch": {
+          "description": "Never choose an account that signs in with an API key in place of a closed one, since it bills per\nuse. Default true.",
           "type": "boolean"
         },
         "finalConfirm": {
@@ -380,6 +403,16 @@
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
+        "pausedAccounts": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
+          "type": "object"
+        },
         "penImpl": {
           "$ref": "#/$defs/PenImplChoice",
           "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
@@ -420,6 +453,16 @@
           "default": true,
           "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",
           "type": "boolean"
+        },
+        "providerAccountOrder": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Per driver, the order its other accounts are tried in when the default cannot take work.",
+          "type": "object"
         },
         "providerOrder": {
           "default": [],
@@ -462,6 +505,17 @@
             "devices": "control"
           },
           "description": "How far people on other machines and paired phones reach this machine's live surfaces\n(devices, desktop, browser: `off`, `view` or `control`; default `control` each, owner\n2026-12-09 opt-out). A person's setting: agents never change it ([crate::live_access])."
+        },
+        "runningSessionSwitchPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningSessionSwitchPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
         },
         "showAgentCursor": {
           "default": true,
@@ -1236,6 +1290,26 @@
         }
       },
       "type": "object"
+    },
+    "RunningSessionSwitchPolicy": {
+      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Ask each time.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "Restart running sessions on the new account.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Keep running sessions on the account they started with.",
+          "type": "string"
+        }
+      ]
     },
     "SnoozePreset": {
       "description": "One snooze menu entry (v1 `SnoozePresetSetting`, snoozePresets.ts:19-30): `after` wakes a fixed\ntime from now (1..=[MAX_SNOOZE_PRESET_MINUTES] minutes); `at` wakes at a local `HH:MM` time on a\nday. Checked on read and on write.",

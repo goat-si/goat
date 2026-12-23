@@ -114,6 +114,14 @@ final class GoatBotGenUiTests: XCTestCase {
         XCTAssertEqual(workspace.navigator.path.count, 1)
     }
 
+    func testAKeyInACardIsNotSent() async {
+        let model = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined(), before = model.rows.count
+        _ = model.genUiActions.perform(.submitForm(title: nil, payload: [:], summaryText: "Key: \(key)"))
+        XCTAssertEqual(model.rows.count, before)
+        XCTAssertEqual(model.banner, SecretVaultL10n.cardHoldsKey())
+    }
+
     func testOfflineBotHasOnlyLocalCardActions() async {
         let bot = GoatBotFullBot(id: "offline", name: "Offline", machineName: "studio", isConnected: false,
                                  chats: [.init(id: "conversation", title: "Offline")])

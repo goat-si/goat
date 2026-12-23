@@ -270,6 +270,8 @@ struct Shared {
     /// While set, auth_start counts the call and then waits for its [ProbeHold]
     /// ([FakeEngine::hold_auth_start]).
     auth_start_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// auth_logout answers that the account is signed out ([FakeEngine::set_logout_succeeds]).
+    logout_succeeds: bool,
     /// How many auth_logout calls arrived.
     logouts: usize,
     /// How many probes ran.

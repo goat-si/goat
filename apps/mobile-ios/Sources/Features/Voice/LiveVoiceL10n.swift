@@ -14,6 +14,7 @@ struct LiveVoiceL10n {
     func callAsFunction(_ english: String) -> String {
         if english == LiveVoiceErrorCause.connectionUnsupported.userMessage { return BotL10n.callNeedsOtherProvider(locale) }
         if english == Self.cannotCallYet { return BotL10n.cannotCallYet(locale) }
+        if Self.catalogWords.contains(english) { return GoatL10n.string(forKey: "source:" + english, defaultValue: english, locale: locale) }
         return isKorean ? Self.words[english] ?? english : english
     }
 
@@ -23,6 +24,9 @@ struct LiveVoiceL10n {
     func callEnded(after elapsed: String) -> String { isKorean ? "통화 종료 · \(elapsed)" : "Call ended · \(elapsed)" }
     func replyAbout(_ subject: String) -> String { isKorean ? "‘\(subject)’에 답장 입력" : "Type a reply about \(subject)" }
     func orb(_ state: String) -> String { isKorean ? "라이브 음성, \(self(state))" : "Live Voice \(state.lowercased())" }
+
+    /// Words that the string catalog has in every language.
+    private static let catalogWords: Set<String> = ["Silence replies", "Speak replies", "Replies silenced"]
 
     private static let words: [String: String] = [
         // States

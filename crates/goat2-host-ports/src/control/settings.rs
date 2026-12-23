@@ -155,7 +155,15 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 41] = [
+pub const PERSON_ONLY_KEYS: [&str; 49] = [
+    "driverDefaultAccounts",
+    "providerAccountOrder",
+    "pausedAccounts",
+    "automaticAccountSwitching",
+    "excludeApiKeysFromAutoSwitch",
+    "codexAllowExtraCredits",
+    "runningSessionSwitchPolicy",
+    "claudeOAuthUsageChecks",
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -199,7 +207,15 @@ pub const PERSON_ONLY_KEYS: [&str; 41] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 62] = [
+pub const ALL_KNOWN_KEYS: [&str; 70] = [
+    "driverDefaultAccounts",
+    "providerAccountOrder",
+    "pausedAccounts",
+    "automaticAccountSwitching",
+    "excludeApiKeysFromAutoSwitch",
+    "codexAllowExtraCredits",
+    "runningSessionSwitchPolicy",
+    "claudeOAuthUsageChecks",
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -274,7 +290,55 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 62] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 70] = [
+    SettingDescriptor {
+        key: "driverDefaultAccounts",
+        value_type: "object",
+        agent_writable: false,
+        description: "The account each provider uses when a new session names none ({driver: instance id}).",
+    },
+    SettingDescriptor {
+        key: "providerAccountOrder",
+        value_type: "object",
+        agent_writable: false,
+        description: "Per provider, the order its other accounts are tried in when the default cannot take work ({driver: [instance id]}).",
+    },
+    SettingDescriptor {
+        key: "pausedAccounts",
+        value_type: "object",
+        agent_writable: false,
+        description: "Per provider, accounts that are never chosen for a session that names no account ({driver: [instance id]}).",
+    },
+    SettingDescriptor {
+        key: "automaticAccountSwitching",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let GOAT move work off an account that cannot take it (on by default).",
+    },
+    SettingDescriptor {
+        key: "excludeApiKeysFromAutoSwitch",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Never choose an API key account in place of a closed one, since it bills per use (on by default).",
+    },
+    SettingDescriptor {
+        key: "codexAllowExtraCredits",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let Codex go on with paid credits after the plan limits are used up (off by default).",
+    },
+    SettingDescriptor {
+        key: "runningSessionSwitchPolicy",
+        value_type: "string",
+        agent_writable: false,
+        description: "What running sessions do when their provider account is switched (ask, restart or keep).",
+    },
+    SettingDescriptor {
+        key: "claudeOAuthUsageChecks",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let GOAT read Claude usage with the account's own sign-in when a person asks for it (off by default).",
+    },
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -680,6 +744,18 @@ pub fn person_only_reason(key: &str) -> &'static str {
             "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only. The main bot changes them only in its own chat with the person, with bot.proactive_update, where it also picks the channels it reads. Reading never lets it post."
         }
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
+        "driverDefaultAccounts" => "A person chooses which account a provider uses.",
+        "providerAccountOrder" => "A person chooses the order of their accounts.",
+        "pausedAccounts" => "A person decides which of their accounts are paused.",
+        "automaticAccountSwitching" => {
+            "A person decides whether work may move between their accounts."
+        }
+        "excludeApiKeysFromAutoSwitch" => {
+            "It decides whether work may bill an API key. A person chooses it."
+        }
+        "codexAllowExtraCredits" => "It spends paid credits. A person chooses it.",
+        "runningSessionSwitchPolicy" => "A person decides what happens to running sessions.",
+        "claudeOAuthUsageChecks" => "It uses the person's Claude sign-in. A person allows it.",
         "keepAwakeWhileAgentsWork" | "keepAwakeDisplay" => "Machine sleep policy is person-only.",
         "hubStandbyReplication" | "hubStandbyMachines" => {
             "A person decides whether bot data leaves its home machine."
@@ -796,6 +872,29 @@ fn parse_standby_machines(key: &str, value: &Value) -> Result<Vec<String>, Box<S
         .ok()
         .flatten()
         .ok_or_else(|| invalid_value_error(key))
+}
+
+fn parse_account_defaults(
+    key: &str,
+    value: &Value,
+) -> Result<BTreeMap<String, String>, Box<SurfaceError>> {
+    let raw = serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+    goat2_contracts::account_settings::clean_defaults(raw).map_err(|_| invalid_value_error(key))
+}
+
+fn parse_account_lists(
+    key: &str,
+    value: &Value,
+) -> Result<BTreeMap<String, Vec<String>>, Box<SurfaceError>> {
+    let raw = serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+    goat2_contracts::account_settings::clean_lists(raw).map_err(|_| invalid_value_error(key))
+}
+
+fn parse_switch_policy(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::RunningSessionSwitchPolicy, Box<SurfaceError>> {
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
 }
 
 pub fn parse_title_instructions(key: &str, value: &Value) -> Result<String, Box<SurfaceError>> {
@@ -1410,6 +1509,14 @@ pub fn build_update_frame(
         notifications: None,
         proactive_bot: None,
         allowed_model_providers: None,
+        driver_default_accounts: None,
+        provider_account_order: None,
+        paused_accounts: None,
+        automatic_account_switching: None,
+        exclude_api_keys_from_auto_switch: None,
+        codex_allow_extra_credits: None,
+        running_session_switch_policy: None,
+        claude_oauth_usage_checks: None,
         machine: None,
     })
 }
@@ -1481,6 +1588,14 @@ pub fn text_generation_update_frame(
         notifications: None,
         proactive_bot: None,
         allowed_model_providers: None,
+        driver_default_accounts: None,
+        provider_account_order: None,
+        paused_accounts: None,
+        automatic_account_switching: None,
+        exclude_api_keys_from_auto_switch: None,
+        codex_allow_extra_credits: None,
+        running_session_switch_policy: None,
+        claude_oauth_usage_checks: None,
         machine: None,
     }
 }
@@ -1596,6 +1711,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         "keepAwakeWhileAgentsWork"
         | "keepAwakeDisplay"
         | "hubStandbyReplication"
+        | "automaticAccountSwitching"
+        | "excludeApiKeysFromAutoSwitch"
+        | "codexAllowExtraCredits"
+        | "claudeOAuthUsageChecks"
         | "lanConnections"
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
@@ -1670,6 +1789,9 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "hubStandbyMachines" => parse_standby_machines(key, value).map(drop),
+        "driverDefaultAccounts" => parse_account_defaults(key, value).map(drop),
+        "providerAccountOrder" | "pausedAccounts" => parse_account_lists(key, value).map(drop),
+        "runningSessionSwitchPolicy" => parse_switch_policy(key, value).map(drop),
         "allowedModelProviders" => {
             let raw: Vec<String> =
                 serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
@@ -1787,6 +1909,14 @@ pub fn build_human_update_frame(
     let mut keep_awake_display = None;
     let mut hub_standby_replication = None;
     let mut hub_standby_machines = None;
+    let mut driver_default_accounts = None;
+    let mut provider_account_order = None;
+    let mut paused_accounts = None;
+    let mut automatic_account_switching = None;
+    let mut exclude_api_keys_from_auto_switch = None;
+    let mut codex_allow_extra_credits = None;
+    let mut running_session_switch_policy = None;
+    let mut claude_oauth_usage_checks = None;
     let mut lan_connections = None;
     let mut public_webhook_base_url = None;
     let mut automatic_runtime_updates = None;
@@ -1870,6 +2000,30 @@ pub fn build_human_update_frame(
             }
             "hubStandbyMachines" => {
                 hub_standby_machines = Some(parse_standby_machines(key, value)?);
+            }
+            "driverDefaultAccounts" => {
+                driver_default_accounts = Some(Box::new(parse_account_defaults(key, value)?));
+            }
+            "providerAccountOrder" => {
+                provider_account_order = Some(Box::new(parse_account_lists(key, value)?));
+            }
+            "pausedAccounts" => {
+                paused_accounts = Some(Box::new(parse_account_lists(key, value)?));
+            }
+            "runningSessionSwitchPolicy" => {
+                running_session_switch_policy = Some(parse_switch_policy(key, value)?);
+            }
+            "automaticAccountSwitching" => {
+                automatic_account_switching = Some(parse_bool_value(key, value)?);
+            }
+            "excludeApiKeysFromAutoSwitch" => {
+                exclude_api_keys_from_auto_switch = Some(parse_bool_value(key, value)?);
+            }
+            "codexAllowExtraCredits" => {
+                codex_allow_extra_credits = Some(parse_bool_value(key, value)?);
+            }
+            "claudeOAuthUsageChecks" => {
+                claude_oauth_usage_checks = Some(parse_bool_value(key, value)?);
             }
             "publicWebhookBaseUrl" => {
                 public_webhook_base_url = Some(parse_public_webhook_base_url(key, value)?);
@@ -2111,6 +2265,14 @@ pub fn build_human_update_frame(
         notifications,
         proactive_bot,
         allowed_model_providers,
+        driver_default_accounts,
+        provider_account_order,
+        paused_accounts,
+        automatic_account_switching,
+        exclude_api_keys_from_auto_switch,
+        codex_allow_extra_credits,
+        running_session_switch_policy,
+        claude_oauth_usage_checks,
         machine: None,
     })
 }
@@ -2262,6 +2424,10 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "keepAwakeWhileAgentsWork"
             | "keepAwakeDisplay"
             | "hubStandbyReplication"
+            | "automaticAccountSwitching"
+            | "excludeApiKeysFromAutoSwitch"
+            | "codexAllowExtraCredits"
+            | "claudeOAuthUsageChecks"
             | "lanConnections"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
@@ -2301,6 +2467,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "cursorNameLabel"
             | "directMode"
             | "penImpl"
+            | "runningSessionSwitchPolicy"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "githubAccountChoices"
@@ -2321,6 +2488,9 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "notifications"
             | "proactiveBot"
             | "hubStandbyMachines"
+            | "driverDefaultAccounts"
+            | "providerAccountOrder"
+            | "pausedAccounts"
             | "allowedModelProviders" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }

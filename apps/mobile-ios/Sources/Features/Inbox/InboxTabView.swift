@@ -8,6 +8,7 @@ public struct InboxTabView: View {
     @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
+    @State private var firstAnswer = InboxFirstAnswerModel()
     private let routes: InboxRoutes
 
     public init(workspace: WorkspaceViewModel) {
@@ -33,7 +34,7 @@ public struct InboxTabView: View {
         let machines = active ? workspace.machines : []
         let items = active ? inboxOrderedQueue(inboxLiveItems(workspace.inboxItems, machines: machines)) : []
         let liveNeedsYouCount = inboxNeedsYouCount(items: workspace.inboxItems, machines: workspace.machines)
-        let loading = active ? (workspace.loadPhase == .loading) : false
+        let loading = active ? (workspace.loadPhase == .loading || firstAnswer.isWaiting) : false
         let machineFilter = active ? inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID) : nil
         let machineScopedItems = active ? inboxMachineScopedQueue(
             items: items,
@@ -191,6 +192,7 @@ public struct InboxTabView: View {
                 #endif
             }
         }
+        .modifier(InboxFirstAnswerObserver(model: firstAnswer, workspace: workspace))
         .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         // RN renders the inbox body only while it is visible (`inboxVisible = focused && tabActive`,
         // InboxTabScreen.tsx:337,392-404), so a tab switch or a screen pushed on top unmounts it and flushes

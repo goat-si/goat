@@ -212,13 +212,19 @@ extension WorkspaceViewModel {
         }
 
         // 2. Explicit `goat2-remote:<node>:<raw>`
-        for candidate in candidates where parseRemoteThreadComponents(candidate) != nil {
+        for candidate in candidates {
+            guard let remote = parseRemoteThreadComponents(candidate) else { continue }
             if let own = threads.first(where: { resolveMachineID($0.machineID) == currentEnvironmentID && HostScopedThreadID.rawThreadID(from: $0.id) == candidate }) {
                 return .resolved(GoatThreadRef(environmentId: resolveMachineID(own.machineID), threadId: own.id))
             }
             let exact = threads.filter { HostScopedThreadID.rawThreadID(from: $0.id) == candidate }
             if exact.count == 1 {
                 return .resolved(GoatThreadRef(environmentId: resolveMachineID(exact[0].machineID), threadId: exact[0].id))
+            }
+            // This phone can be paired with that computer itself.
+            let machine = resolveMachineID(remote.nodeID)
+            if let direct = threads.first(where: { resolveMachineID($0.machineID) == machine && HostScopedThreadID.rawThreadID(from: $0.id) == remote.rawThreadID }) {
+                return .resolved(GoatThreadRef(environmentId: machine, threadId: direct.id))
             }
             return .resolved(GoatThreadRef(environmentId: currentEnvironmentID, threadId: candidate))
         }

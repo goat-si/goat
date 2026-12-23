@@ -10,10 +10,17 @@ extension LiveGoatCoreClient {
         action: PullRequestMutationAction
     ) async throws -> PullRequestDetailRecord {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
-        let input: [String: Any]
+        var input: [String: Any]
         switch action {
-        case .merge(let method):
+        case .merge(let method, let headSha):
             input = ["action": "merge", "mergeMethod": Self.wireMergeMethod(method)]
+            if let head = headSha?.trimmingCharacters(in: .whitespacesAndNewlines), !head.isEmpty {
+                if await hostChecksHead(of: target, method: method) {
+                    input["headSha"] = head
+                } else if try await loadPullRequestDetailV2(target: target, refresh: true).entry.headSha != head {
+                    throw GoatCoreError.rpcFailure(message: ForgeText.headChanged.string())
+                }
+            }
         case .mergeStack:
             throw GoatCoreError.rpcFailure(message: "Stack merge is not supported over mobile WebSocket.")
         case .enableAutoMerge(let method):
@@ -44,6 +51,20 @@ extension LiveGoatCoreClient {
             threadID: rawThreadID
         )
         return try await loadPullRequestDetailV2(target: target, refresh: true)
+    }
+
+    /// Whether the host compares the commit itself. It refuses a merge that names a commit where its forge cannot
+    /// (pr_writes_authorization.rs). Without an answer the commit is sent, so nothing unseen gets merged.
+    private func hostChecksHead(of target: GoatPullRequestTarget, method: PrMergeMethod) async -> Bool {
+        guard let (panel, cwd, rawThreadID) = try? prTargetContext(target),
+              let raw = try? await performPullRequestRPC(
+                  panel: panel, method: "pull_request_capabilities",
+                  payload: ["cwd": cwd, "pullRequest": pullRequestWireTarget(target)], threadID: rawThreadID
+              ),
+              let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let capabilities = (root["pullRequestCapabilities"] as? [String: Any] ?? root)["capabilities"] as? [String: Any]
+        else { return true }
+        return (capabilities["expectedHeadMergeMethods"] as? [String])?.contains(Self.wireMergeMethod(method)) ?? false
     }
 
     public func updatePullRequest(

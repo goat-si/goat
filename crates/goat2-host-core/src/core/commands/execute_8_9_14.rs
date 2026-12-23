@@ -345,8 +345,19 @@ pub(super) async fn execute_9(
             notifications,
             proactive_bot,
             allowed_model_providers,
+            driver_default_accounts,
+            provider_account_order,
+            paused_accounts,
+            automatic_account_switching,
+            exclude_api_keys_from_auto_switch,
+            codex_allow_extra_credits,
+            running_session_switch_policy,
+            claude_oauth_usage_checks,
             ..
         } => {
+            let accounts_changed = driver_default_accounts.is_some()
+                || paused_accounts.is_some()
+                || codex_allow_extra_credits.is_some();
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
             // goat-si/goat#6330: refuse a star past the cap before anything in the frame is saved.
             if let Some(changes) = set_model_favorites.as_deref() {
@@ -529,6 +540,10 @@ pub(super) async fn execute_9(
                         memory_dream_require_l1_approval,
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
+                        automatic_account_switching,
+                        exclude_api_keys_from_auto_switch,
+                        codex_allow_extra_credits,
+                        claude_oauth_usage_checks,
                     );
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
@@ -546,6 +561,18 @@ pub(super) async fn execute_9(
                     if let Some(next_allowed) = allowed_model_providers {
                         s.allowed_model_providers = *next_allowed;
                     }
+                    if let Some(defaults) = driver_default_accounts {
+                        s.driver_default_accounts = *defaults;
+                    }
+                    if let Some(order) = provider_account_order {
+                        s.provider_account_order = *order;
+                    }
+                    if let Some(paused) = paused_accounts {
+                        s.paused_accounts = *paused;
+                    }
+                    if let Some(policy) = running_session_switch_policy {
+                        s.running_session_switch_policy = Some(policy);
+                    }
                     next_memory_settings = Some((
                         s.memory_enabled,
                         s.memory_sync_enabled,
@@ -556,6 +583,10 @@ pub(super) async fn execute_9(
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if accounts_changed {
+                // The providers list shows paused and credit-protected accounts.
+                host.inner.providers.publish(host);
+            }
             if cleanup_settings_changed
                 && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()
             {

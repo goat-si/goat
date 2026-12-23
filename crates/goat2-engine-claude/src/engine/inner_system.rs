@@ -74,6 +74,8 @@ impl Inner {
                 let (mut failure, retry) = api_retry(message);
                 let is_usage_limit =
                     failure.class == goat2_contracts::ProviderFailureClass::UsageLimit;
+                let stated_reset = failure.reset_at.clone().flatten();
+                let already_reported = state.turn.as_ref().is_some_and(|t| t.usage_limit_emitted);
                 let reset_at = if is_usage_limit {
                     let resolved = failure
                         .reset_at
@@ -106,6 +108,16 @@ impl Inner {
                     failure,
                     retry,
                 });
+                if is_usage_limit && !already_reported {
+                    // Claude is still trying: a short pause unless a limit of the account is used up.
+                    let signal = goat2_engine_api::AccountSignal::of(
+                        goat2_engine_api::AccountErrorCode::RateLimit,
+                    )
+                    .with_reset_at(stated_reset.as_deref());
+                    self.emit(EngineEvent::AccountSignal {
+                        signal: self.with_account_window(signal),
+                    });
+                }
                 if let Some(message) = usage_msg {
                     self.emit(EngineEvent::UsageLimited {
                         turn_id: Some(turn_id),

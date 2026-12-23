@@ -41,7 +41,7 @@ extension ThreadReviewViewModel {
     public var isSelectedSectionLoading: Bool {
         guard let section = selectedSection, section.diff == nil, section.unavailableReason == nil,
               sectionErrors[section.id] == nil else { return false }
-        return section.runID != nil || loadingSectionIDs.contains(section.id)
+        return section.runID != nil || section.isCommit || loadingSectionIDs.contains(section.id)
     }
 
     /// Why the open section shows no diff, when nothing is being read.
@@ -59,6 +59,7 @@ extension ThreadReviewViewModel {
         if let unavailable = unavailableTurn(in: next) { next.append(unavailable) }
         if let branch, !next.contains(where: { $0.kind == .branchRange }) { next.append(branch) }
         if let staged { next.append(staged) }
+        if let commit = openCommitSection { next.append(commit) }
         return next
     }
 
@@ -118,13 +119,7 @@ extension ThreadReviewViewModel {
         defer { loadingSectionIDs.remove(id) }
         do {
             let loaded = try await diffClient.loadTurnReviewSection(thread: thread, runID: runID, turn: turn)
-            guard let index = sections.firstIndex(where: { $0.id == id && $0.runID == runID }) else { return }
-            let next = keepingWhatWasRead(loaded)
-            guard next != sections[index] else { return }
-            sections[index] = next
-            contentChanged(id)
-            contextModel.reset()
-            syncDiff(next)
+            replaceSection(with: loaded)
         } catch is CancellationError {
             return
         } catch {
@@ -135,6 +130,16 @@ extension ThreadReviewViewModel {
     }
 
     // MARK: - Files past the first page
+
+    func replaceSection(with loaded: ThreadReviewSectionPayload) {
+        guard let index = sections.firstIndex(where: { $0.id == loaded.id && $0.runID == loaded.runID }) else { return }
+        let next = keepingWhatWasRead(loaded)
+        guard next != sections[index] else { return }
+        sections[index] = next
+        contentChanged(next.id)
+        contextModel.reset()
+        syncDiff(next)
+    }
 
     func isLoadingPatch(of file: ReviewRenderableFile) -> Bool {
         selectedSectionID.flatMap { loadingFilePaths[$0]?.contains(file.path) } ?? false

@@ -3,6 +3,7 @@ import SwiftUI
 // RN: SettingsConnectorsRouteScreen.tsx:94-448, 498-690.
 struct SettingsConnectorDetails: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotConnectorsModel
     let connectors: [SettingsBotConnector]
     let bots: [SettingsConnectorBot]
@@ -11,8 +12,9 @@ struct SettingsConnectorDetails: View {
     let builtIns: [SettingsConnectorBuiltIn]
     @State private var selectedBotID: String?
     @State private var showCallback = false
-    @State private var callbackState = ""
-    @State private var callbackCode = ""
+    @State private var callbackURL = ""
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private var selectedBot: SettingsConnectorBot? {
         bots.first { $0.id == selectedBotID } ?? bots.first
@@ -78,6 +80,7 @@ struct SettingsConnectorDetails: View {
                         )
                 } else {
                     VStack(spacing: 10) {
+                        SettingsConnectorDefaultWriteTier(model: model, tier: connectors.first?.defaultWriteTier)
                         ForEach(connectors) { connector in
                             SettingsConnectorItem(model: model, connector: connector, bot: selectedBot)
                         }
@@ -129,50 +132,48 @@ struct SettingsConnectorDetails: View {
                 }
             }
 
-            // Bottom standalone "Manual OAuth callback fallback" card (SettingsConnectors--default.png)
+            // Bottom standalone callback paste fallback.
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("Manual OAuth callback fallback")
+                    Text(SettingsConnectorL10n.callbackTitle(effectiveLocale))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                     Spacer(minLength: 8)
                     Button {
                         showCallback.toggle()
                     } label: {
-                        SettingsOutlinedPillLabel(title: showCallback ? "Hide" : "Open")
+                        SettingsOutlinedPillLabel(title: showCallback ? SettingsConnectorL10n.hide(effectiveLocale) : SettingsConnectorL10n.details(effectiveLocale))
                     }
                     .buttonStyle(.plain)
                 }
 
                 if showCallback {
-                    TextField("OAuth state", text: $callbackState)
+                    Text(SettingsConnectorL10n.callbackExplanation(effectiveLocale))
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField(SettingsConnectorL10n.callbackPlaceholder(effectiveLocale), text: $callbackURL)
                         .settingsBorderedInput()
-                    TextField("Authorization code", text: $callbackCode)
-                        .settingsBorderedInput()
-                    let canSubmit = !model.busy
-                        && !callbackState.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        && !callbackCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button {
                         Task {
-                            let saved = await model.perform(.completeOAuth(
-                                state: callbackState.trimmingCharacters(in: .whitespacesAndNewlines),
-                                code: callbackCode.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ))
+                            let saved = await model.submitCallbackURL(callbackURL)
                             if saved {
-                                callbackState = ""
-                                callbackCode = ""
+                                callbackURL = ""
                                 showCallback = false
                             }
                         }
                     } label: {
-                        SettingsPrimaryPillLabel(title: "Complete sign-in")
+                        SettingsPrimaryPillLabel(title: SettingsConnectorL10n.complete(effectiveLocale))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canSubmit)
-                    .opacity(canSubmit ? 1 : 0.5)
+                    .disabled(model.busy || callbackURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(model.busy || callbackURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
                 }
             }
             .settingsPanelCard(palette)
+            .onChange(of: showCallback) { _, visible in
+                if !visible { callbackURL = "" }
+            }
         }
     }
 
@@ -311,6 +312,7 @@ enum SettingsConnectorStatus: Equatable {
 
 struct SettingsConnectorItem: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable var model: SettingsBotConnectorsModel
     let connector: SettingsBotConnector
     let bot: SettingsConnectorBot?
@@ -318,6 +320,7 @@ struct SettingsConnectorItem: View {
     @State private var slotName = "oauth_client_id"
     @State private var secret = ""
     @State private var saved = false
+    @State private var showDetails = false
 
     private var pending: Bool { connector.onboardingState == "pending_approval" }
 
@@ -387,6 +390,15 @@ struct SettingsConnectorItem: View {
                     SettingsOutlinedPillLabel(title: showSecret ? "Hide secret" : "Set secret", compact: true)
                 }
                 .disabled(model.busy)
+
+                Button {
+                    showDetails.toggle()
+                } label: {
+                    let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                    SettingsOutlinedPillLabel(
+                        title: showDetails ? SettingsConnectorL10n.hideDetails(locale) : SettingsConnectorL10n.showDetails(locale), compact: true
+                    )
+                }
             }
 
             if connector.oauthSupported && !model.canStartOAuth {
@@ -409,6 +421,8 @@ struct SettingsConnectorItem: View {
                     }
                 }
             }
+
+            if showDetails { SettingsConnectorDetailControls(model: model, connector: connector) }
 
             if showSecret {
                 VStack(alignment: .leading, spacing: 10) {

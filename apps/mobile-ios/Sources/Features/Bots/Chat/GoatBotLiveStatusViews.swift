@@ -65,6 +65,8 @@ struct GoatBotActiveWorkPill: View {
     var isCovered = false
     let onTapSingle: (GoatBotActiveWorkItem) -> Void
     let onTapMultiple: () -> Void
+    /// Told when the dot starts and stops. A window without a display draws no frames to see it by.
+    var onPulseChange: ((Bool) -> Void)?
     @State private var pulseDimmed = false
     @State private var isOnScreen = false
 
@@ -81,6 +83,7 @@ struct GoatBotActiveWorkPill: View {
     }
 
     private func setPulse(_ on: Bool) {
+        onPulseChange?(on)
         if on {
             withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) { pulseDimmed = true }
         } else {

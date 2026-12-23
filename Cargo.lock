@@ -1676,12 +1676,14 @@ dependencies = [
 name = "goat2-client-core"
 version = "0.0.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "goat2-client-markdown",
  "goat2-contracts",
- "ring",
+ "hmac 0.12.1",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "url",
  "zeroize",

@@ -455,6 +455,7 @@ extension GoatBotFullViewModel {
     public var showsLiveStatusFooter: Bool {
         approvals.isEmpty
             && questions.isEmpty
+            && personRequests.isEmpty
             && bot?.isConnected == true
             && (liveStatus != nil || !activeWork.isEmpty)
     }

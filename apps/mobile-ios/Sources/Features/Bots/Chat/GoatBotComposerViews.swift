@@ -70,7 +70,7 @@ struct GoatBotComposerBar: View {
 
     private var layoutMode: GoatBotComposerLayoutMode {
         GoatBotComposerLayoutMode.resolve(
-            text: viewModel.composerText,
+            text: viewModel.shownComposerText,
             hasAttachments: !viewModel.attachments.isEmpty,
             hasWrappedCompactLine: wrappedCompactLatchLength != nil
         )
@@ -95,6 +95,7 @@ struct GoatBotComposerBar: View {
                     onClear: { viewModel.clearAddressedBotTarget() }
                 )
                 .padding(.horizontal, 12)
+                GoatBotQueuedEditStrip(viewModel: viewModel)
                 ComposerDictationStatusRow(voice: voice)
                     .padding(.horizontal, 12)
                 if let chatApproval { GoatBotChatApprovalRow(approval: chatApproval, viewModel: viewModel) }
@@ -103,7 +104,7 @@ struct GoatBotComposerBar: View {
                 // The box keeps its height; the menu above it gives way (P11O-06).
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .onChange(of: viewModel.composerText) { _, nextText in
+        .onChange(of: viewModel.shownComposerText) { _, nextText in
             updateWrapLatch(draftLength: nextText.count, editorHeight: measuredFieldHeight)
         }
         .onChange(of: viewModel.composerFocusRequestRevision) { _, _ in
@@ -136,7 +137,7 @@ struct GoatBotComposerBar: View {
     private func submit() { submit(followUp: nil) }
 
     private func submit(followUp: ComposerFollowUpBehavior?) {
-        if let chatApproval, followUp == nil { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers(followUp: followUp) }
+        if let chatApproval, followUp == nil, viewModel.queuedEdit == nil { chatApproval.submit(viewModel) } else { viewModel.sendWithComposerTriggers(followUp: followUp) }
     }
 
     /// Dictation owns the draft while it listens or writes it.
@@ -260,7 +261,7 @@ struct GoatBotComposerBar: View {
     @ViewBuilder
     private var field: some View {
         if staticLayout {
-            Text(viewModel.composerText.isEmpty ? GoatBotChatCopy.placeholder(title, locale: copyLocale) : viewModel.composerText)
+            Text(viewModel.composerText.isEmpty ? GoatBotChatCopy.placeholder(title, locale: copyLocale) : viewModel.shownComposerText)
                 .font(.body)
                 .foregroundStyle(viewModel.composerText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
                 .padding(.vertical, 8)
@@ -275,12 +276,12 @@ struct GoatBotComposerBar: View {
                 takesPaste: !dictationOwnsDraft,
                 onHeightChange: { newHeight in
                     measuredFieldHeight = newHeight
-                    updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
+                    updateWrapLatch(draftLength: viewModel.shownComposerText.count, editorHeight: newHeight)
                 },
                 onSubmit: submit
             )
             #else
-            TextField(GoatBotChatCopy.placeholder(title, locale: copyLocale), text: $viewModel.composerText, axis: .vertical)
+            TextField(GoatBotChatCopy.placeholder(title, locale: copyLocale), text: $viewModel.shownComposerText, axis: .vertical)
                 .font(.body)
                 .lineLimit(1...6)
                 .foregroundStyle(palette.foreground.color)
@@ -290,7 +291,7 @@ struct GoatBotComposerBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
                     measuredFieldHeight = newHeight
-                    updateWrapLatch(draftLength: viewModel.composerText.count, editorHeight: newHeight)
+                    updateWrapLatch(draftLength: viewModel.shownComposerText.count, editorHeight: newHeight)
                 }
             #endif
         }

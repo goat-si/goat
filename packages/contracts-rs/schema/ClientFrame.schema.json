@@ -7700,6 +7700,26 @@
       "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
+    "RunningSessionSwitchPolicy": {
+      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "Ask each time.",
+          "type": "string"
+        },
+        {
+          "const": "restart",
+          "description": "Restart running sessions on the new account.",
+          "type": "string"
+        },
+        {
+          "const": "keep",
+          "description": "Keep running sessions on the account they started with.",
+          "type": "string"
+        }
+      ]
+    },
     "RuntimeMode": {
       "anyOf": [
         {
@@ -12037,6 +12057,10 @@
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "automaticAccountSwitching": {
+          "description": "Sets [crate::HostSettings::automatic_account_switching]; false turns it off, absent leaves it.",
+          "type": "boolean"
+        },
         "automaticGitFetchInterval": {
           "description": "Sets [crate::HostSettings::automatic_git_fetch_interval] (milliseconds; 0 = off).\nAbsent leaves it; null is invalid.",
           "format": "uint32",
@@ -12059,10 +12083,18 @@
           },
           "type": "array"
         },
+        "claudeOAuthUsageChecks": {
+          "description": "Sets [crate::HostSettings::claude_oauth_usage_checks].",
+          "type": "boolean"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "codexAllowExtraCredits": {
+          "description": "Sets [crate::HostSettings::codex_allow_extra_credits].",
+          "type": "boolean"
         },
         "computerUseEnabled": {
           "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
@@ -12104,6 +12136,13 @@
           },
           "type": "array"
         },
+        "driverDefaultAccounts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces [crate::HostSettings::driver_default_accounts]; an empty map clears it. Absent leaves it; null is invalid. A person's setting, as are the account settings below.",
+          "type": "object"
+        },
         "enableAgentBrowserAccess": {
           "description": "Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is\ninvalid. A person's setting: when false, agents cannot use browser tabs.",
           "type": "boolean"
@@ -12114,6 +12153,10 @@
         },
         "enableComputerScreenCapture": {
           "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
+        "excludeApiKeysFromAutoSwitch": {
+          "description": "Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].",
           "type": "boolean"
         },
         "finalConfirm": {
@@ -12237,6 +12280,16 @@
           "$ref": "#/$defs/HostNotificationSettings",
           "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
         },
+        "pausedAccounts": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.",
+          "type": "object"
+        },
         "penImpl": {
           "$ref": "#/$defs/PenImplChoice",
           "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
@@ -12248,6 +12301,16 @@
         "promptSuggestions": {
           "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
           "type": "boolean"
+        },
+        "providerAccountOrder": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Replaces [crate::HostSettings::provider_account_order]; an empty map clears it.",
+          "type": "object"
         },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
@@ -12274,6 +12337,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "runningSessionSwitchPolicy": {
+          "$ref": "#/$defs/RunningSessionSwitchPolicy",
+          "description": "Sets [crate::HostSettings::running_session_switch_policy]."
         },
         "setModelFavorites": {
           "description": "Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;\nv1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,\neach naming a valid provider instance id and model id. Absent leaves the list; null is\ninvalid. A person's setting; a paired phone may send it alone with `settings:write`.",
