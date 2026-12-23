@@ -1,0 +1,43 @@
+# Phone Use app names, asserts and longer batches
+
+## Goal
+Agents list the apps on a phone, open one by its Korean or English name, learn when an iPhone's Developer Disk Image is missing, check a screen with one call, and finish a batch with one observation. The built-in phone skill teaches all of it.
+
+## Baseline & Audit Evidence
+Baseline `goat2` at `3c7479401e`.
+
+- Observed on the pinned sidecar with a simulator: `list_apps` and `resolve_app` exist. `resolve_app` matches only the start of a name and does not find `설정`. `annotate` and `ifChangedSince` are ignored, and no reply carries `ddi_not_mounted`, `dhash64` or `screenHealth`.
+- Read in source: a missing developer image and a locked phone both ended as `surface_metadata_invalid`.
+- Observed in the host logs of two machines, on iOS simulators and an Android emulator: `taint_clear_requires_clean_observation` after clean observations. Reported for the Android case: a page with a masked password field kept every tap refused as `tainted_session` until the page changed.
+
+## Wiring
+| Surface | Core | Host and wire | Agent |
+|---|---|---|---|
+| Refusals | `surface_leak.rs`, `ios_diagnostics.rs`, `cold_start.rs` | `phone_engine_refusals.rs` | `references/errors.md` |
+| App names | `app_catalog.rs`, `sidecar/apps.rs` | `phone_engine_apps.rs` | `phone.listApps`, `phone.openApp` |
+| Asserts | `assertion.rs` | `phone_engine_assert.rs` | `phone.assert` |
+| Observe | `observe_options.rs` | `phone_engine_handlers.rs` | `annotate`, `ifChangedSince` |
+| Batch | none | `phone_engine_batch.rs`, `remote_phone.rs` | `sleep`, `assert`, `finalObserve` |
+| Taint | `observe_options.rs`, `state.rs` | `phone_engine_budget.rs` | `sessionTainted`, `taintReason` |
+
+## Decisions
+- A missing image or a lock replaces only `surface_metadata_invalid`. A real leak keeps its own code. A cold device gets at most three more reads, and an unattested frame is still never accepted.
+- A name opens an app when it is an exact name, a known alias or the start of just one installed name. A partial or misspelled name returns candidates and sends nothing.
+- An `unchanged` reply is not an observation. It clears no taint, renews no refs and is accepted only when it proves the screen unlocked, uncurtained and free of password fields.
+- `phone.assert` never answers about text on a password screen, and its failure never contains what the screen shows.
+- A batch checks every step and resolves every name before step 0. A failed `finalObserve` is reported beside the steps, so input that landed is never hidden.
+- `phone_list_apps` and `phone_assert` work at view access from another machine, by the rule that remote use is allowed by default. The list of installed apps becomes readable at that level.
+- The sidecar will not clear a taint on a screen with a password field. On exactly that refusal the host reads once more in the background and ends its own taint only if the screen explicitly reports unlocked, not secure, not curtained and attested. If the sidecar holds a taint itself it still refuses input, and observations then say `sessionTainted` with the reason.
+- The always-loaded phone text is unchanged. The full skill grew by 126 characters: detail moved to `references/phone.md` so that three built-in skills still fit in one turn.
+
+## Verification Proofs
+Fresh runs on the branch:
+- `cargo test` for `goat2-phone`, `goat2-host-screen`, `goat2-screen-cell`, `goat2-host-skills`, `goat2-contracts` and `goat2-host-mcp-catalog` -> 2683 passed, 1 failed, 1 ignored. The failure is `resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling`. It fails on the baseline too and passes with a `TMPDIR` that contains no link.
+- `cargo test -p goat2-host --test remote_phone` -> 8 passed. `cargo check -p goat2-host --all-targets` -> exit 0.
+- Clippy for the six crates with warnings denied and `cargo fmt --check` -> exit 0.
+- Both taint tests failed before their fix with the reported symptom.
+- `pnpm check:ratchets` -> one regression, `host-core-src-lines` 88367 of 88000. This branch does not change that crate.
+
+NOT RUN: any check of the new code on a live phone, simulator or emulator. The shared simulator booted without a working display.
+NOT RUN: a real unmounted developer image, and a sidecar that sends `annotate` marks, `unchanged`, `dhash64` or `screenHealth`. Fake sidecars cover these.
+NOT RUN: whether the sidecar held its own taint in the reported Android case. If it did, input stays refused there until the sidecar changes, and the observation says why.

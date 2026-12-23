@@ -106,6 +106,19 @@ fn scoped<'a, F: std::future::Future + Send + 'a>(
     Box::pin(goat2_phone::scope_input_budget(budget, fut))
 }
 
+/// Whether the call, or the batch step that ended it, was refused as `tainted_session`.
+fn refused_as_tainted(res: &Result<PhoneReply, PhoneError>) -> bool {
+    let code = match res {
+        Ok(reply) => reply
+            .value
+            .get("refusal")
+            .and_then(|refusal| refusal.get("code"))
+            .and_then(Value::as_str),
+        Err(err) => Some(err.code()),
+    };
+    code == Some("tainted_session")
+}
+
 #[async_trait]
 impl PhoneEngine for Goat2PhoneEngine {
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
@@ -120,6 +133,11 @@ impl PhoneEngine for Goat2PhoneEngine {
     ) -> Result<PhoneReply, PhoneError> {
         let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
         let res = self.call_inner(ctx, method, args).await;
+        if let Some(dev_id) = device_id_hint.as_deref()
+            && refused_as_tainted(&res)
+        {
+            self.adapter.note_tainted_refusal(dev_id).await;
+        }
         match res {
             Ok(reply) => {
                 if let Some(dev_id) = device_id_hint

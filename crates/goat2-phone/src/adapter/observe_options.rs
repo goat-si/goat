@@ -18,11 +18,18 @@ pub(super) fn claims_unchanged(receipt: &CommandReceipt) -> bool {
 /// The sidecar's refusal to clear a taint because it judges the observation locked or unknown.
 pub const TAINT_CLEAR_REFUSED_CODE: &str = "taint_clear_requires_clean_observation";
 
-fn proves_a_clear_screen(detail: &Value) -> bool {
+/// The screen explicitly says it is unlocked, not secure and not curtained, on an attested surface.
+fn proves_an_open_screen(detail: &Value) -> bool {
     let clear = |key: &str| detail.get(key) == Some(&Value::Bool(false));
     clear("locked")
         && clear("secureScreenDetected")
         && clear("privacyCurtainActive")
+        && detail_has_attested_surface_metadata(detail)
+}
+
+/// [proves_an_open_screen], with no password field on it either.
+fn proves_a_clear_screen(detail: &Value) -> bool {
+    proves_an_open_screen(detail)
         && matches!(
             detail.get("hasPasswordField"),
             None | Some(Value::Null | Value::Bool(false))
@@ -32,7 +39,17 @@ fn proves_a_clear_screen(detail: &Value) -> bool {
             Some(Value::Array(regions)) => regions.is_empty(),
             Some(_) => false,
         }
-        && detail_has_attested_surface_metadata(detail)
+}
+
+/// Whether what the screen says about password fields can be read at all.
+fn password_marks_are_well_formed(detail: &Value) -> bool {
+    matches!(
+        detail.get("hasPasswordField"),
+        None | Some(Value::Null | Value::Bool(_))
+    ) && matches!(
+        detail.get("maskedRegions"),
+        None | Some(Value::Null | Value::Array(_))
+    )
 }
 
 impl Goat2PhoneAdapter {
@@ -75,14 +92,44 @@ impl Goat2PhoneAdapter {
         without_unchanged(self.observe_frame(target, &options).await)
     }
 
+    fn driver_holds_taint(&self, device_id: &str) -> bool {
+        self.driver_tainted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            == Some(&self.sidecar.daemon_generation())
+    }
+
+    /// Records an input refused as `tainted_session`. When the host holds no taint the refusal is
+    /// the sidecar's: the host then keeps one too, so observations say why input is refused.
+    pub async fn note_tainted_refusal(&self, device_id: &str) {
+        if self.is_adapter_tainted(device_id) || !self.use_sidecar_for(device_id).await {
+            return;
+        }
+        self.driver_tainted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.to_owned(), self.sidecar.daemon_generation());
+        self.mark_adapter_tainted(device_id);
+    }
+
+    pub(super) fn driver_taint_cleared(&self, device_id: &str) {
+        self.driver_tainted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(device_id);
+    }
+
     /// Whether the host's own taint of `device_id` ends although the sidecar refused to clear.
     ///
-    /// A sidecar can judge the caller's clean observation as "locked or unknown" every time, which
-    /// kept a session tainted forever after one lost answer. A second, read-only look must then
-    /// prove the screen clear. A taint the sidecar holds itself stays, and it still refuses input.
+    /// A sidecar judges every screen with a masked password field as unsafe to clear on, which kept
+    /// the whole screen refused after one lost answer. A second, read-only look must then prove the
+    /// screen open. The field itself stays closed to typing, taps are checked as always, and a
+    /// taint the sidecar holds itself stays: it still refuses input.
     pub(super) async fn host_taint_may_end(&self, device_id: &str, refused: &PhoneError) -> bool {
         if !refused.to_string().contains(TAINT_CLEAR_REFUSED_CODE)
             || self.privacy_curtain.is_active(device_id)
+            || self.driver_holds_taint(device_id)
         {
             return false;
         }
@@ -91,7 +138,8 @@ impl Goat2PhoneAdapter {
             return false;
         };
         receipt.verdict == CommandVerdict::Confirmed
-            && proves_a_clear_screen(&receipt.detail)
+            && proves_an_open_screen(&receipt.detail)
+            && password_marks_are_well_formed(&receipt.detail)
             && detect_sensitive_surface_leak(&self.sensitive_denylist, &receipt.detail).is_none()
             && !self.privacy_curtain.is_active(device_id)
     }

@@ -668,6 +668,7 @@ async fn a_sleep_ends_with_the_cell_or_an_emergency_stop() {
     assert_eq!(short.value["haltReason"], "deadline_exceeded");
 
     let stop = async {
+        // discipline-allow: test-fixed-sleep the stop only has to land while the 5 s sleep step runs
         tokio::time::sleep(Duration::from_millis(50)).await;
         phone.engine.emergency_stop_all().await;
     };
@@ -773,12 +774,20 @@ async fn an_unchanged_observe_step_does_not_renew_refs() {
 /// A phone whose launch outcome is lost and whose sidecar never accepts an observation as clean.
 /// "background" is what the reads of the host itself add to the screen.
 fn lost_launch(background: Value, sidecar_tainted: bool) -> Phone {
+    lost_launch_on(json!({}), background, sidecar_tainted)
+}
+
+fn lost_launch_on(shown: Value, background: Value, sidecar_tainted: bool) -> Phone {
     let snaps = std::sync::atomic::AtomicU64::new(0);
     Phone::new(move |method, params| match method {
-        "observe" if params.get("background").is_some() => screen(params, &background),
+        "observe" if params.get("background").is_some() => {
+            let mut extra = shown.clone();
+            merge(&mut extra, &background);
+            screen(params, &extra)
+        }
         "observe" => {
             let n = snaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let mut reply = screen(params, &json!({}));
+            let mut reply = screen(params, &shown);
             reply["result"]["snapshotId"] = json!(format!("snap-{n}"));
             reply["result"]["detail"]["snapshotId"] = json!(format!("snap-{n}"));
             reply
@@ -840,11 +849,53 @@ async fn a_fresh_observation_ends_the_taint_of_a_lost_launch() {
         assert_eq!(refused.code(), "tainted_session", "{unclear}");
     }
 
-    // A sidecar that holds a taint of its own still refuses the input.
+    // A sidecar that holds a taint of its own still refuses the input, and from then on the
+    // observation says so instead of looking clean.
     let phone = lost_launch(json!({}), true);
     phone.observe(json!({})).await;
     let _ = phone.call(PhoneMethod::PhoneOpenApp, lose).await;
     phone.observe(json!({})).await;
-    let refused = press_home(&phone).await.unwrap_err();
-    assert_eq!(refused.code(), "tainted_session");
+    for _ in 0..2 {
+        let refused = press_home(&phone).await.unwrap_err();
+        assert_eq!(refused.code(), "tainted_session");
+        assert!(refused.nothing_sent());
+        let seen = phone.observe(json!({})).await;
+        assert_eq!(seen["sessionTainted"], json!(true), "{seen}");
+    }
+    assert_eq!(
+        phone.sent("act").len(),
+        2,
+        "one launch and one refused press"
+    );
+}
+
+/// A masked password field is neither a lock nor a secure screen: the rest of the screen stays
+/// usable after a lost launch. Typing into the field is the driver's refusal, tainted or not.
+#[tokio::test]
+async fn a_password_field_does_not_keep_the_session_tainted() {
+    let form = json!({ "hasPasswordField": true, "maskedRegions": [{ "x": 1, "y": 200, "width": 90, "height": 30 }],
+        "elements": [
+            element(1, "Continue", json!({})),
+            element(2, "Password", json!({ "role": "textfield", "isSecure": true })),
+        ] });
+    let lose = json!({ "bundleId": "com.example.lost" });
+    let phone = lost_launch_on(form.clone(), json!({}), false);
+    phone.observe(json!({})).await;
+    let _ = phone.call(PhoneMethod::PhoneOpenApp, lose.clone()).await;
+    let seen = phone.observe(json!({})).await;
+    assert!(seen.get("sessionTainted").is_none(), "{seen}");
+    let tap = json!({ "ref": "@e1", "snapshotId": seen["snapshotId"] });
+    phone
+        .call(PhoneMethod::PhoneTap, tap)
+        .await
+        .expect("an ordinary button works beside a password field");
+
+    // When the driver keeps its own taint there, the reply names the field as the cause.
+    let phone = lost_launch_on(form, json!({}), true);
+    phone.observe(json!({})).await;
+    let _ = phone.call(PhoneMethod::PhoneOpenApp, lose).await;
+    phone.observe(json!({})).await;
+    let _ = press_home(&phone).await;
+    let seen = phone.observe(json!({})).await;
+    assert_eq!(seen["taintReason"], "password_field_visible", "{seen}");
 }

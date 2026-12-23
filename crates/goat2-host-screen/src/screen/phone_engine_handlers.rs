@@ -362,7 +362,7 @@ impl Goat2PhoneEngine {
                 .clear_taint(&binding.device_id, &snapshot_id)
                 .await
         {
-            taint_reason = taint_clear_reason(&err);
+            taint_reason = taint_clear_reason(&err, &reply.value);
             tracing::warn!(
                 target: "goat2_host_screen::screen::phone_port::engine",
                 device_id = %binding.device_id,

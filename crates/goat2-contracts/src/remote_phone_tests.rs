@@ -294,8 +294,8 @@ fn listing_and_asserting_only_need_view_access() {
 #[test]
 fn sleep_is_a_batch_step_and_never_a_call() {
     assert!(serde_json::from_value::<RemotePhoneMethod>(json!("sleep")).is_err());
-    let sleep = |args: Value| batch(json!({"steps": [{"method": "sleep", "args": args}]}));
-    assert!(sleep(json!({"ms": 5000})).is_ok());
+    let step = |args: Value| batch(json!({"steps": [{"method": "sleep", "args": args}]}));
+    assert!(step(json!({"ms": 5000})).is_ok());
     for args in [
         json!({}),
         json!({"ms": 0}),
@@ -304,13 +304,13 @@ fn sleep_is_a_batch_step_and_never_a_call() {
         json!({"ms": 1.5}),
     ] {
         assert_eq!(
-            sleep(args.clone()),
+            step(args.clone()),
             Err(RemotePhoneInvalid::Limits),
             "{args}"
         );
     }
     assert_eq!(
-        sleep(json!({"ms": 1, "text": "x"})),
+        step(json!({"ms": 1, "text": "x"})),
         Err(RemotePhoneInvalid::UnknownArg)
     );
     // Sleeps and waits share the longest time a remote call may run.

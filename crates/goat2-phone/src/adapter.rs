@@ -173,6 +173,8 @@ pub struct Goat2PhoneAdapter {
     sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
     /// Daemon generation that last attested each device's surface.
     attested_devices: StdMutex<BTreeMap<String, u64>>,
+    /// Devices whose own taint the running daemon (by generation) named when it refused an input.
+    driver_tainted: StdMutex<BTreeMap<String, u64>>,
     /// Per-device serialization lock for mutating input admission and taint/release recovery.
     device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
@@ -249,6 +251,7 @@ impl Goat2PhoneAdapter {
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
@@ -468,6 +471,7 @@ impl Goat2PhoneAdapter {
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
             sidecar_caps: StdMutex::new(None),
             attested_devices: StdMutex::new(BTreeMap::new()),
+            driver_tainted: StdMutex::new(BTreeMap::new()),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
             idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
