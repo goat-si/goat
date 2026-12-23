@@ -67,6 +67,8 @@ interface CalledThread {
   readonly host: string | null;
   readonly nodeId: string | null;
   readonly title: string | null;
+  /** The whole result, for a call that asked for no other machine, says the thread runs on this one. */
+  readonly isHere: boolean;
   /** The title the result gives the thread, also for a send. */
   readonly recordedTitle: string | null;
   /** thread.send: the message it delivered. */
@@ -234,15 +236,15 @@ export function readGoatThreadCall(item: TurnThreadItemInput): GoatThreadCall | 
     if (threadId === null) return [];
     const recordedTitle = text(thread.title) ?? text(started?.title);
     const sources = [thread, started, asked?.[row], args];
+    const askedHost = text(args.host) ?? text(record(args.target)?.host);
+    // A local launch's result names this machine without a node id, so it carries no host.
+    const host = kind === "send" || nodeId !== null ? (text(thread.host) ?? text(result.host) ?? askedHost) : null;
     return [
       {
         threadId,
-        // A local launch's result names this machine without a node id, so it carries no host.
-        host:
-          kind === "send" || nodeId !== null
-            ? (text(thread.host) ?? text(result.host) ?? text(args.host) ?? text(record(args.target)?.host))
-            : null,
+        host,
         nodeId,
+        isHere: item.outputOmitted !== true && host === null && nodeId === null && askedHost === null,
         title: kind === "send" ? null : records.length > 1 ? recordedTitle : (text(args.title) ?? recordedTitle),
         recordedTitle,
         modelLabel: firstOf(sources, modelOf),
@@ -314,7 +316,7 @@ function createdTarget(runId: string, item: TurnThreadItemInput): TurnThreadTarg
 function calledTargets(runId: string, item: TurnThreadItemInput): TurnThreadTarget[] {
   const call = readGoatThreadCall(item);
   if (call === null) return [];
-  return call.threads.map(({ messageId: _messageId, recordedTitle: _recordedTitle, ...thread }) => ({
+  return call.threads.map(({ messageId: _messageId, recordedTitle: _recordedTitle, isHere: _isHere, ...thread }) => ({
     ...thread, runId, via: call.kind === "send" ? "send" : "launch", callKind: call.kind, isSubagent: call.kind === "task",
     placed: call.placed, sourceItemId: call.placed ? null : item.itemId,
   }));
@@ -347,59 +349,97 @@ function rawThread(threadId: string): { readonly id: string; readonly nodeId: st
   return remote === null ? { id, nodeId: null } : { id: remote.threadId, nodeId: remote.nodeId };
 }
 
-interface HeldName {
-  readonly title: string;
-  readonly host: string | null;
-  readonly nodeId: string | null;
-  readonly isSenderLabel: boolean;
+/**
+ * Which machine a row or a card means. Two machines can hold the same thread id, so a title belongs to an id and a place.
+ * "here" is the machine this feed's thread runs on; null is unknown.
+ */
+type Place = "here" | { readonly host: string | null; readonly nodeId: string | null } | null;
+
+function namedPlace(host: string | null | undefined, nodeId: string | null | undefined): Place {
+  const named = { host: text(host)?.toLowerCase() ?? null, nodeId: text(nodeId) };
+  return named.host === null && named.nodeId === null ? null : named;
 }
+
+/** Whether both are one machine, or null when that cannot be told. */
+function samePlace(a: Place, b: Place): boolean | null {
+  if (a === null || b === null) return null;
+  if (a === "here" || b === "here") return a === b;
+  if (a.nodeId !== null && b.nodeId !== null) return a.nodeId === b.nodeId;
+  return a.host !== null && b.host !== null ? a.host === b.host : null;
+}
+
+const placeKey = (place: Place): string => (place === null || place === "here" ? String(place) : JSON.stringify([place.host, place.nodeId]));
+
+interface PositionedName {
+  readonly position: number;
+  readonly title: string;
+}
+
+/** The newest names one place gives a thread. */
+interface PlacedNames {
+  readonly place: Place;
+  title?: PositionedName;
+  senderLabel?: PositionedName;
+}
+
+const newestOf = (names: readonly (PositionedName | undefined)[]): string | undefined =>
+  names.reduce((newest, name) => (name !== undefined && (newest === undefined || name.position >= newest.position) ? name : newest), undefined)?.title;
 
 /** The titles the loaded feed gives other threads, so a missing title never costs a request. */
 export class FeedThreadTitleIndex {
-  readonly #names = new Map<string, HeldName[]>();
+  readonly #names = new Map<string, Map<string, PlacedNames>>();
 
-  constructor(entries: Iterable<CrossThreadFeedEntry>) {
-    for (const entry of entries) {
+  constructor(entries: readonly CrossThreadFeedEntry[]) {
+    for (const [position, entry] of entries.entries()) {
       if (entry.type === "name") {
-        this.#add(entry.value);
+        const { threadId, title, host, nodeId, isSenderLabel } = entry.value;
+        this.#add(position, threadId, title, namedPlace(host, nodeId), isSenderLabel === true);
       } else if (entry.type === "hostMessage") {
         const report = parseChildCompletionWakeHeader(entry.value.trimStart());
-        if (report !== null) this.#add({ threadId: report.childThreadId, title: report.title });
+        if (report !== null) this.#add(position, report.childThreadId, report.title, null);
       } else if (entry.value.itemType === "thread_created") {
         const { targetThreadId, title, targetMachineName, targetMachineNodeId } = entry.value;
-        if (targetThreadId != null) {
-          this.#add({ threadId: targetThreadId, title: title ?? null, host: targetMachineName, nodeId: targetMachineNodeId });
-        }
+        if (targetThreadId != null) this.#add(position, targetThreadId, title, namedPlace(targetMachineName, targetMachineNodeId));
       } else {
         for (const thread of readGoatThreadCall(entry.value)?.threads ?? []) {
-          this.#add({ ...thread, title: thread.title ?? thread.recordedTitle });
+          const place = thread.isHere ? "here" : namedPlace(thread.host, thread.nodeId);
+          this.#add(position, thread.threadId, thread.title ?? thread.recordedTitle, place);
         }
       }
     }
   }
 
-  #add(name: FeedThreadName): void {
-    const { id, nodeId } = rawThread(name.threadId);
-    const title = text(name.title);
+  #add(position: number, threadId: string, name: string | null | undefined, named: Place, isSenderLabel = false): void {
+    const { id, nodeId } = rawThread(threadId);
+    const title = text(name);
     // An id in place of a title is what a row shows when it has none.
     if (id === "" || title === null || title === id || title === shortThreadIdLabel(id)) return;
-    const held = { title, host: text(name.host), nodeId: text(name.nodeId) ?? nodeId, isSenderLabel: name.isSenderLabel === true };
-    const names = this.#names.get(id);
-    if (names === undefined) this.#names.set(id, [held]);
-    else names.push(held);
+    const place = named ?? namedPlace(null, nodeId);
+    const places = this.#names.get(id) ?? new Map<string, PlacedNames>();
+    this.#names.set(id, places);
+    const held: PlacedNames = places.get(placeKey(place)) ?? { place };
+    places.set(placeKey(place), held);
+    held[isSenderLabel ? "senderLabel" : "title"] = { position, title };
   }
 
-  /** The newest title the feed gives the thread. The id can carry its machine (env::id, goat2-remote:node:id). */
+  /**
+   * The newest title the feed gives the thread. The id can carry its machine (env::id, goat2-remote:node:id). When the
+   * feed knows the id from different machines, only the asked machine's own names count, and a question that names no
+   * machine has no answer: the titles of two threads never mix.
+   */
   titleOf(threadId: string, host: string | null = null, nodeId: string | null = null): string | null {
+    return this.titleAt(threadId, namedPlace(host, nodeId));
+  }
+
+  titleAt(threadId: string, named: Place): string | null {
     const raw = rawThread(threadId);
-    const askedHost = text(host)?.toLowerCase();
-    const askedNode = text(nodeId) ?? raw.nodeId;
-    // Two machines can hold the same thread id, so machines that are both named have to match.
-    const names = (this.#names.get(raw.id) ?? []).filter((name) => {
-      if (name.nodeId !== null && askedNode !== null) return name.nodeId === askedNode;
-      return name.host === null || askedHost === undefined || name.host.toLowerCase() === askedHost;
-    });
-    return (names.findLast((name) => !name.isSenderLabel) ?? names.at(-1))?.title ?? null;
+    const asked = named ?? namedPlace(null, raw.nodeId);
+    const places = [...(this.#names.get(raw.id)?.values() ?? [])];
+    const mixed = places.some(
+      ({ place }, at) => samePlace(place, asked) === false || places.slice(at + 1).some((next) => samePlace(place, next.place) === false),
+    );
+    const held = mixed ? places.filter(({ place }) => samePlace(place, asked) === true) : places;
+    return newestOf(held.map((names) => names.title)) ?? newestOf(held.map((names) => names.senderLabel)) ?? null;
   }
 }
 
@@ -427,7 +467,9 @@ export function collectCrossThreadTargets(entries: readonly CrossThreadFeedEntry
   if (targets.every((target) => target.title !== null)) return targets;
   const titles = new FeedThreadTitleIndex(entries);
   return targets.map((target) =>
-    target.title === null ? { ...target, title: titles.titleOf(target.threadId, target.host, target.nodeId) } : target,
+    target.title === null
+      ? { ...target, title: titles.titleAt(target.threadId, namedPlace(target.host, target.nodeId) ?? (target.placed ? "here" : null)) }
+      : target,
   );
 }
 

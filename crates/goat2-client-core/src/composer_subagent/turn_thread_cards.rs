@@ -319,6 +319,8 @@ pub(super) struct CalledThread {
     pub(super) host: Option<String>,
     pub(super) node_id: Option<String>,
     pub(super) title: Option<String>,
+    /// The whole result, for a call that asked for no other machine, says the thread runs on this one.
+    pub(super) is_here: bool,
     /// The title the result gives the thread, also for a send.
     pub(super) recorded_title: Option<String>,
     model: Option<String>,
@@ -446,6 +448,10 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
         } else {
             (SentBot::default(), None)
         };
+        let asked_host =
+            text_at(Some(&args), "host").or_else(|| text_at(child(&args, "target"), "host"));
+        let is_here =
+            !item.output_omitted && host.is_none() && node_id.is_none() && asked_host.is_none();
         let asked = requested.as_ref().map(|rows| rows[row]);
         let sources = [Some(record), started, asked, Some(&args)];
         threads.push(CalledThread {
@@ -453,6 +459,7 @@ pub(super) fn read_goat_thread_call(item: &TurnThreadItemInput) -> Option<Parsed
             host,
             node_id,
             title,
+            is_here,
             recorded_title: own_title,
             model: sources.iter().flatten().find_map(|o| model_of(o)),
             provider: sources.iter().flatten().find_map(|o| provider_of(o)),

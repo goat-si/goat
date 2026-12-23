@@ -57,22 +57,23 @@ function redactLink(written: string): string {
 
 /** One pass: a key block without an end takes the rest of the text. */
 function redactPrivateKeys(text: string): string {
-  let out = "";
+  const parts: string[] = [];
   let from = 0;
   KEY_BLOCK_START.lastIndex = 0;
   for (let start = KEY_BLOCK_START.exec(text); start !== null; start = KEY_BLOCK_START.exec(text)) {
     if (!/private key/i.test(start[1] ?? "")) continue;
-    out += text.slice(from, start.index) + REDACTED;
+    parts.push(text.slice(from, start.index), REDACTED);
     KEY_BLOCK_END.lastIndex = KEY_BLOCK_START.lastIndex;
-    if (KEY_BLOCK_END.exec(text) === null) return out;
+    if (KEY_BLOCK_END.exec(text) === null) return parts.join("");
     from = KEY_BLOCK_END.lastIndex;
     KEY_BLOCK_START.lastIndex = from;
   }
-  return out + text.slice(from);
+  parts.push(text.slice(from));
+  return parts.join("");
 }
 
 function redactKeyedValues(text: string): string {
-  let out = "";
+  const parts: string[] = [];
   let from = 0;
   KEY.lastIndex = 0;
   for (let match = KEY.exec(text); match !== null; match = KEY.exec(text)) {
@@ -86,11 +87,12 @@ function redactKeyedValues(text: string): string {
     const value = VALUE.exec(text)?.[0];
     if (value === undefined || (quoted && /^(?:null|true|false)$/.test(value))) continue;
     const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? (quoted ? '"' : "");
-    out += text.slice(from, valueAt) + quote + REDACTED + quote;
+    parts.push(text.slice(from, valueAt), quote, REDACTED, quote);
     from = valueAt + value.length;
     KEY.lastIndex = from;
   }
-  return out + text.slice(from);
+  parts.push(text.slice(from));
+  return parts.join("");
 }
 
 /** The text with every recognized secret replaced by "[REDACTED]". Redact before cutting: a cut token can escape the rules. */

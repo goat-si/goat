@@ -34,7 +34,10 @@ Work class C3.
   signature and answers, so the native apps can move in their own pull request.
 - The feed is a list of three kinds of row: a turn item, a message the host or an agent wrote, and a name the app already
   read. A person's message is never passed, because a person can paste a report header.
-- The newest title wins. Machines that are both named have to match. A sender's label counts only without a title.
+- A title belongs to a machine and a thread id (asked for by the coordinator, 2026-12-23). When the feed knows an id from
+  different machines, only the asked machine's own names count, and a lookup without a machine finds nothing. While it
+  knows one machine or none, the newest title wins. This is stricter than Android, where a title without a machine
+  could reach any of them. A sender's label counts only without a title.
 - `에게서` and `한테서` follow Android: the message talks about the bot and stays in its chat. `에겐` and `한텐` follow iOS.
 - The longest name wins, so `@Ops Night에게` reaches "Ops Night" when a bot "Ops" exists too. A bot's own name goes before
   a particle, so a bot called "친구에게" stays reachable.
