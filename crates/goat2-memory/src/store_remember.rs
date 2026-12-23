@@ -812,24 +812,18 @@ impl MemoryStore {
         self.bump_mutation_epoch();
         for removed in &file_outcome.removed_files {
             self.index.remove_doc(removed)?;
-            if self.vector_index.is_available() {
-                let _ = self.vector_index.remove_path(removed);
-            }
+            let _ = self.vector_index.forget_path(removed);
         }
         for updated in &file_outcome.updated_files {
             if !updated.starts_with("episodic/") {
                 self.reindex_regular_file(updated)?;
             }
-            if self.vector_index.is_available() {
-                let _ = self.vector_index.remove_path(updated);
-            }
+            let _ = self.vector_index.forget_path(updated);
         }
         for date in &file_outcome.touched_episodic_dates {
             self.reindex_episodic_date(date)?;
-            if self.vector_index.is_available()
-                && let Ok(vpath) = episodic::virtual_logical_path(date)
-            {
-                let _ = self.vector_index.remove_path(&vpath);
+            if let Ok(vpath) = episodic::virtual_logical_path(date) {
+                let _ = self.vector_index.forget_path(&vpath);
             }
         }
 

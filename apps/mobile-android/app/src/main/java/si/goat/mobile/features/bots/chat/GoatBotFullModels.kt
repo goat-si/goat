@@ -6,6 +6,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.bots.GoatBotHostLink
 import si.goat.mobile.features.threads.detail.CrossThreadBot
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -480,6 +481,8 @@ data class GoatBotFullSnapshot(
     val avatarImageUrl: String? = null,
     /** Custom avatar framing crop (`circle` | `rounded` | `square`). */
     val avatarCrop: String? = null,
+    /** What the bot's face reads from the cards of this chat and its workers. */
+    val face: BotFaceInput? = null,
     /** Canonical bot identifier (`goat` or member bot id), hashed for avatar/face identity instead of `botName`. */
     val botId: String? = null,
     /** Active conversation thread id for rich content scope and attachment resolution. */

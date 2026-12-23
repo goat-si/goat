@@ -474,14 +474,20 @@ pub enum MemorySemanticState {
     Error,
 }
 
-/// Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).
+/// The latest build of the semantic vector index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryVectorBuildStatus {
     pub reason: String,
     pub provider: String,
+    /// Files with at least one chunk this build embeds.
     pub items: u32,
+    /// Chunks this build embeds.
     pub chunks: u32,
+    /// Chunks whose existing vector this build keeps (0 for a full rebuild). Absent from older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reused_chunks: Option<u32>,
     pub outcome: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -491,6 +497,7 @@ pub struct MemoryVectorBuildStatus {
     pub error: Option<String>,
 }
 
+/// Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemorySemanticStatus {

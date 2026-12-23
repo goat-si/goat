@@ -54,11 +54,12 @@ import si.goat.mobile.features.bots.botCall
 import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.rememberBotText
-import si.goat.mobile.features.bots.tab.BotAvatar
+import si.goat.mobile.features.bots.face.BotFacePlace
+import si.goat.mobile.features.bots.face.BotFaceState
+import si.goat.mobile.features.bots.tab.BotDrawnFace
 import si.goat.mobile.features.bots.tab.BotRosterAvatar
 import si.goat.mobile.features.bots.tab.BotsAvatarTabs
 import si.goat.mobile.features.bots.tab.BotsNewBotOptions
-import si.goat.mobile.features.bots.tab.botAvatarArt
 import si.goat.mobile.features.bots.tab.botFaceShapes
 import si.goat.mobile.features.bots.tab.botShapeLabel
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -210,11 +211,11 @@ private fun ColumnScope.FaceEditor(
             id = snapshot.botId.orEmpty(), name = form.name, avatar = form.avatar, avatarColor = form.color,
             avatarImageUrl = form.imageUrl, avatarCrop = form.imageCrop,
         )
-        BotRosterAvatar(preview, 80.dp, false, false, roster, environmentId)
+        BotRosterAvatar(preview, 80.dp, false, false, roster, environmentId, BotFacePlace.PREVIEW)
     }
     if (roster != null) BotsAvatarTabs(roster.botCreationCapabilities(environmentId), tab, !busy) { tab = it }
     if (tab == "face") {
-        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground
+        val accent = BotFaceContractBridge.isExplicitHexColor(form.color)?.let { Color(android.graphics.Color.parseColor(it)) }
         botFaceShapes.keys.chunked(4).forEach { shapes ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 shapes.forEach { shape ->
@@ -223,7 +224,7 @@ private fun ColumnScope.FaceEditor(
                         isSelected = form.imageUrl == null && form.avatar == shape,
                         enabled = !busy,
                         onClick = { edit { it.copy(avatar = shape, imageUrl = null) } },
-                    ) { BotAvatar(botAvatarArt(shape, accent, colors.screen), 40.dp, false) }
+                    ) { BotDrawnFace(shape, accent, 40.dp, shape, BotFaceState.IDLE, BotFacePlace.STILL) }
                 }
             }
         }

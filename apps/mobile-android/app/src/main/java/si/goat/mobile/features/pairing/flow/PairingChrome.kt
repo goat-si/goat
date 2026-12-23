@@ -103,6 +103,8 @@ internal fun PairingPageHeader(
     actions: List<PairingHeaderAction> = emptyList(),
     bottomBorder: Boolean = false,
     centered: Boolean = false,
+    /** False while the page shows its title itself. */
+    showsTitle: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -125,7 +127,7 @@ internal fun PairingPageHeader(
         } else {
             Spacer(Modifier.width(12.dp))
         }
-        Text(
+        if (!showsTitle) Spacer(Modifier.weight(1f)) else Text(
             text = title,
             style = PairingText.title,
             color = colors.foreground,

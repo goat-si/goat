@@ -1,28 +1,38 @@
 //! Opening and handshaking a `/mesh/rpc` peer stream (phase 1, before anything is sent).
-//!
-//! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
-use super::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+use goat2_host_api::{ErrorCode, SurfaceResult};
+
+use super::{BrainStamp, PeerRpcClient};
+use crate::hello::{HelloCheck, read_hello, ws_config};
+use crate::peer::{
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
+    MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND, MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION,
+    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH,
+};
+use crate::rpc::{PeerDialer, RemoteDialError};
 
 /// Phase 1 (pre-send): open Pen 2 stream, upgrade WS to `/mesh/rpc`, and validate `MeshHello` +
 /// `remote_dispatch/1` capability under one single deadline.
 ///
 /// Any error returned here proves NOTHING ran on the remote peer (`peer_unreachable` /
 /// `remote_outdated`), so keyed callers cleanly release their `clientRequestId`.
-pub async fn open_and_handshake_peer_rpc(
-    svc: &RemoteDispatchService,
-    host_name: &str,
-) -> Result<PeerRpcClient, SurfaceResult> {
-    open_scoped_peer_rpc(svc, host_name, None).await
-}
-
-pub(super) async fn open_scoped_peer_rpc(
-    svc: &RemoteDispatchService,
+///
+/// No dialer means this host has no Pen 2 link. timeout bounds the call from the dial to the peer's answer.
+pub async fn open_peer_rpc(
+    dialer: Option<Arc<dyn PeerDialer>>,
+    timeout: Duration,
     host_name: &str,
     hub_scope: Option<&str>,
 ) -> Result<PeerRpcClient, SurfaceResult> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let dialer = svc.current_dialer().ok_or_else(|| {
+    let dialer = dialer.ok_or_else(|| {
         SurfaceResult::err(
             ErrorCode::Unavailable,
             "peer_unreachable",
@@ -30,7 +40,7 @@ pub(super) async fn open_scoped_peer_rpc(
             true,
         )
     })?;
-    let deadline = tokio::time::Instant::now() + svc.timeout();
+    let deadline = tokio::time::Instant::now() + timeout;
     let opened = tokio::time::timeout_at(deadline, dialer.open_rpc_stream(host_name))
         .await
         .map_err(|_| {
@@ -62,7 +72,7 @@ pub(super) async fn open_scoped_peer_rpc(
         .map_err(invalid)?;
     if let Some(scope) = hub_scope {
         upgrade.headers_mut().insert(
-            goat2_host_peer::peer::FLEET_HUB_HEADER,
+            crate::peer::FLEET_HUB_HEADER,
             scope.parse().map_err(|_| {
                 SurfaceResult::err(
                     ErrorCode::InvalidRequest,
@@ -143,9 +153,9 @@ pub(super) async fn open_scoped_peer_rpc(
     let supports_ui_remote_settings = has(MESH_CAP_UI_REMOTE_SETTINGS);
     let supports_ui_mark_read = has(MESH_CAP_UI_MARK_READ);
     let supports_ui_attachments = has(MESH_CAP_UI_ATTACHMENTS);
-    let supports_ui_thread_commands = has(goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
-    let supports_ui_secret_answers = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
-    let supports_ui_secret_envelopes = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ENVELOPES);
+    let supports_ui_thread_commands = has(crate::peer::MESH_CAP_UI_THREAD_COMMANDS);
+    let supports_ui_secret_answers = has(crate::peer::MESH_CAP_UI_SECRET_ANSWERS);
+    let supports_ui_secret_envelopes = has(crate::peer::MESH_CAP_UI_SECRET_ENVELOPES);
 
     Ok(PeerRpcClient {
         socket,
@@ -156,44 +166,40 @@ pub(super) async fn open_scoped_peer_rpc(
         peer_name,
         supports_lineage,
         supports_session_caps: has(MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
-        supports_bot_work_kind: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
-        supports_personal_origin: has(
-            goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN,
-        ),
-        supports_brain_fence: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
+        supports_bot_work_kind: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND),
+        supports_personal_origin: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN),
+        supports_brain_fence: has(crate::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE),
         brain: BrainStamp::Unstamped,
         supports_interaction_mode: has(MESH_CAP_REMOTE_DISPATCH_INTERACTION),
         supports_send_mode: has(MESH_CAP_REMOTE_SEND_MODE),
         supports_remote_stop: has(MESH_CAP_REMOTE_STOP),
-        supports_remote_cancel: has(goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL),
+        supports_remote_cancel: has(crate::peer::MESH_CAP_REMOTE_CANCEL),
         supports_remote_organize: has(MESH_CAP_REMOTE_ORGANIZE),
         supports_remote_resend: has(MESH_CAP_REMOTE_RESEND),
-        supports_remote_decisions: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
-        supports_remote_diagnostics: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
-        supports_remote_repo_bootstrap: has(goat2_host_peer::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
+        supports_remote_decisions: has(crate::peer::MESH_CAP_REMOTE_DECISIONS),
+        supports_remote_diagnostics: has(crate::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
+        supports_remote_repo_bootstrap: has(crate::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
         supports_remote_list_client_request_id: has(
-            goat2_host_peer::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
+            crate::peer::MESH_CAP_REMOTE_LIST_CLIENT_REQUEST_ID,
         ),
         supports_ui_start,
         supports_ui_start_interaction: has(MESH_CAP_UI_START_INTERACTION),
-        supports_opencodex_child_sync: has(goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
-        supports_fleet_update_hub: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_HUB),
-        supports_fleet_update_report: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
-        supports_fleet_update_apply: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
-        supports_fleet_update_idle_gate: has(
-            goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE,
-        ),
-        supports_machine_drain: has(goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
+        supports_opencodex_child_sync: has(crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
+        supports_fleet_update_hub: has(crate::peer::MESH_CAP_FLEET_UPDATE_HUB),
+        supports_fleet_update_report: has(crate::peer::MESH_CAP_FLEET_UPDATE_REPORT),
+        supports_fleet_update_apply: has(crate::peer::MESH_CAP_FLEET_UPDATE_APPLY),
+        supports_fleet_update_idle_gate: has(crate::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE),
+        supports_machine_drain: has(crate::peer::MESH_CAP_MACHINE_DRAIN),
         supports_machine_decommission: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DECOMMISSION),
+            .any(|c| c == crate::peer::MESH_CAP_MACHINE_DECOMMISSION),
         supports_machine_forget: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_FORGET),
+            .any(|c| c == crate::peer::MESH_CAP_MACHINE_FORGET),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -201,83 +207,65 @@ pub(super) async fn open_scoped_peer_rpc(
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_ARTIFACTS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_THREAD_ARTIFACTS),
         supports_ui_remote_panels,
         supports_ui_review_hunks: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REVIEW_HUNKS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_REVIEW_HUNKS),
         supports_ui_issue_get: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_GET),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ISSUE_GET),
         supports_ui_issue_comments: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_COMMENTS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ISSUE_COMMENTS),
         supports_ui_issue_search: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_SEARCH),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ISSUE_SEARCH),
         supports_ui_issue_write: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ISSUE_WRITE),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ISSUE_WRITE),
         supports_ui_remote_pr_worktree: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
-        supports_ui_remote_pr_deployments: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
-        ),
-        supports_ui_remote_pr_templates: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES,
-        ),
+            .any(|c| c == crate::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
+        supports_ui_remote_pr_deployments: has(crate::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS),
+        supports_ui_remote_pr_templates: has(crate::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES),
         supports_ui_remote_repository_parent: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_REPOSITORY_PARENT,
+            crate::peer::MESH_CAP_UI_REMOTE_REPOSITORY_PARENT,
         ),
-        supports_ui_remote_create_pr_fork: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CREATE_PR_FORK,
-        ),
+        supports_ui_remote_create_pr_fork: has(crate::peer::MESH_CAP_UI_REMOTE_CREATE_PR_FORK),
         supports_ui_remote_settings,
-        supports_ui_remote_add_project: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
-        supports_ui_remote_projects: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS),
-        supports_ui_mcp_apps: has(goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS),
-        supports_ui_remote_provider_setup: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
-        ),
-        supports_ui_remote_provider_flows: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
-        ),
-        supports_ui_remote_storage: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
-        supports_multi_account_settings: has(
-            goat2_host_peer::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS,
-        ),
-        supports_ui_remote_skills_mcp: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
-        supports_ui_remote_mcp_edit: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
-        supports_ui_remote_codex_hooks: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS),
-        supports_ui_watch_policy: has(goat2_host_peer::peer::MESH_CAP_UI_WATCH_POLICY),
+        supports_ui_remote_add_project: has(crate::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
+        supports_ui_remote_projects: has(crate::peer::MESH_CAP_UI_REMOTE_PROJECTS),
+        supports_ui_mcp_apps: has(crate::peer::MESH_CAP_UI_MCP_APPS),
+        supports_ui_remote_provider_setup: has(crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
+        supports_ui_remote_provider_flows: has(crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
+        supports_ui_remote_storage: has(crate::peer::MESH_CAP_UI_REMOTE_STORAGE),
+        supports_multi_account_settings: has(crate::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS),
+        supports_ui_remote_skills_mcp: has(crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
+        supports_ui_remote_mcp_edit: has(crate::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
+        supports_ui_remote_codex_hooks: has(crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS),
+        supports_ui_watch_policy: has(crate::peer::MESH_CAP_UI_WATCH_POLICY),
         supports_live_access: has(goat2_contracts::LIVE_ACCESS_CAPABILITY),
-        supports_ui_remote_source_control: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
-        ),
-        supports_ui_remote_computer_use: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE,
-        ),
-        supports_ui_remote_devices: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
-        supports_ui_remote_phone_relay: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
-        supports_ui_remote_fleet_routing: has(
-            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING,
-        ),
-        supports_ui_remote_memory: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY),
-        supports_ui_remote_bots: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS),
-        supports_ui_remote_secrets: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS),
+        supports_ui_remote_source_control: has(crate::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL),
+        supports_ui_remote_computer_use: has(crate::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE),
+        supports_ui_remote_devices: has(crate::peer::MESH_CAP_UI_REMOTE_DEVICES),
+        supports_ui_remote_phone_relay: has(crate::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
+        supports_ui_remote_fleet_routing: has(crate::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
+        supports_ui_remote_memory: has(crate::peer::MESH_CAP_UI_REMOTE_MEMORY),
+        supports_ui_remote_bots: has(crate::peer::MESH_CAP_UI_REMOTE_BOTS),
+        supports_ui_remote_secrets: has(crate::peer::MESH_CAP_UI_REMOTE_SECRETS),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -290,7 +278,7 @@ pub(super) async fn open_scoped_peer_rpc(
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_INTERACTION),
+            .any(|c| c == crate::peer::MESH_CAP_UI_THREAD_INTERACTION),
         supports_ui_delete_archive: hello
             .hello
             .capabilities
@@ -302,77 +290,77 @@ pub(super) async fn open_scoped_peer_rpc(
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_REMOTE_SKILLS),
         supports_ui_assets: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ASSETS),
         supports_ui_artifacts: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_ARTIFACTS),
         supports_ui_side_chat_fork: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
+            .any(|c| c == crate::peer::MESH_CAP_UI_SIDE_CHAT_FORK),
         supports_ui_more_thread_commands: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_MORE_THREAD_COMMANDS),
         supports_ui_thread_workspace: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_THREAD_WORKSPACE),
+            .any(|c| c == crate::peer::MESH_CAP_UI_THREAD_WORKSPACE),
         supports_ui_remove_worktree: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOVE_WORKTREE),
+            .any(|c| c == crate::peer::MESH_CAP_UI_REMOVE_WORKTREE),
         supports_ui_merge_receipts: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MERGE_RECEIPTS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_MERGE_RECEIPTS),
         supports_ui_worktree_scripts: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_WORKTREE_SCRIPTS),
+            .any(|c| c == crate::peer::MESH_CAP_UI_WORKTREE_SCRIPTS),
         supports_ui_branch: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_BRANCH),
+            .any(|c| c == crate::peer::MESH_CAP_UI_BRANCH),
         supports_wait_reply: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY),
+            .any(|c| c == crate::peer::MESH_CAP_REMOTE_WAIT_REPLY),
         supports_wait_run: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_RUN),
+            .any(|c| c == crate::peer::MESH_CAP_REMOTE_WAIT_RUN),
         supports_agent_attachments: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS),
+            .any(|c| c == crate::peer::MESH_CAP_REMOTE_ATTACHMENTS),
         supports_report_attachments: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS),
+            .any(|c| c == crate::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS),
         supports_artifacts: hello
             .hello
             .capabilities
             .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_ARTIFACTS),
+            .any(|c| c == crate::peer::MESH_CAP_REMOTE_ARTIFACTS),
         deadline,
     })
 }

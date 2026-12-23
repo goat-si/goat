@@ -28,8 +28,7 @@ struct InboxFocusView: View {
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
                 // RN WorkspaceBotGlyph shape="goat" size 18 (InboxTabScreen.tsx:1077).
-                GoatBotGlyphView(size: 18, inkColor: palette.icon.color, eyeColor: palette.screen.color)
-                    .accessibilityHidden(true)
+                BotDrawnFace(drawing: .goat(), size: 18)
                 Text("\(threadLabel) · \(machineLabel)")
                     .goatScaledFont(size: 13, weight: .medium)
                     .foregroundStyle(palette.foregroundMuted.color)

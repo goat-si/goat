@@ -145,6 +145,15 @@ pub struct BekkoModelManager {
     search_waiters: AtomicUsize,
 }
 
+/// The model every vector of this manager comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingModel {
+    pub id: String,
+    pub sha256: String,
+    pub dimension: usize,
+    pub provider: String,
+}
+
 impl BekkoModelManager {
     /// Creates a new model manager using the default Bekko `a8m` manifest, `reqwest` byte source,
     /// and the idle auto-unload timeout (`MEMORY_SEMANTIC_IDLE_UNLOAD_SECS` after the last embedding).
@@ -259,6 +268,23 @@ impl BekkoModelManager {
         *guard = BekkoOnnxEmbedder::unverified(config, Some(backend));
         drop(guard);
         self.loaded.store(false, Ordering::SeqCst);
+    }
+
+    /// The model identity from the pinned manifest. [`Self::prewarm`] refuses a model file with another
+    /// hash, so this holds without loading the model or waiting for the embedder.
+    pub fn embedding_model(&self) -> Option<EmbeddingModel> {
+        let sha256 = manifest_onnx_sha256(&self.manifest)?.to_ascii_lowercase();
+        let backend = self.backend.lock().unwrap_or_else(|p| p.into_inner());
+        Some(EmbeddingModel {
+            id: self.manifest.model_id.clone(),
+            sha256,
+            dimension: goat2_memory::semantic::BEKKO_EMBEDDING_DIM,
+            provider: backend
+                .as_ref()
+                .and_then(|b| b.execution_provider())
+                .unwrap_or("unknown")
+                .to_owned(),
+        })
     }
 
     /// Returns `true` when an ONNX inference backend has been attached.
@@ -504,11 +530,10 @@ impl BekkoModelManager {
         detect_os_metered_network().await
     }
 
-    /// Records that an engine session became active. Sessions do not keep the model loaded: only
-    /// embedding use does (the service rewarms the model on a session start).
+    /// Records that an engine session became active. Sessions do not keep the model loaded or load it:
+    /// only embedding use does.
     pub fn on_session_started(&self) {
         self.active_sessions.fetch_add(1, Ordering::SeqCst);
-        self.touch_used();
     }
 
     /// Records that an engine session ended. Not an embedding use: the idle countdown keeps running.
@@ -630,12 +655,17 @@ impl BekkoModelManager {
         if !self.is_enabled() {
             return self.status();
         }
-        self.touch_used();
         if check_manifest_installed_sync(&self.model_dir, &self.manifest) {
             let loaded = {
                 let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
-                match guard.prewarm() {
-                    Ok(()) => Ok(guard.status_snapshot(0, 0).ram_bytes),
+                // Two callers can find the model cold at once; the second must not load it again.
+                let loaded = if guard.is_ready() {
+                    Ok(())
+                } else {
+                    guard.prewarm().inspect(|()| self.touch_used())
+                };
+                match loaded {
+                    Ok(()) => Ok(guard.ram_bytes()),
                     Err(err) => Err((guard.semantic_state(), err.to_string())),
                 }
             };

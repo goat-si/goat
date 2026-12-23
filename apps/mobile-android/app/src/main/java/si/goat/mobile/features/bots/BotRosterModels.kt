@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.bots.chat.GoatBotReplySanitizer
+import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
 
 /** RN features/workspace/BotsTabScreen.tsx:480-510 and BotsTabScreen.rosterStatus.ts:105-133. */
@@ -26,6 +27,8 @@ data class BotRosterEntry(
     val ownedAsks: Int = 0,
     val hidden: Boolean = false,
     val unread: Boolean = false,
+    /** What the bot's face reads. Null when only [waiting] and [working] are known. */
+    val face: BotFaceInput? = null,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }

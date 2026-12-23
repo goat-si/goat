@@ -1,6 +1,7 @@
 // Unified Bot Face Picker (Presets + Upload + AI Image Generation via BYOS/BYOK).
 // Used across BotInspector (quick popover), Settings > Bots (IdentityCard), and NewBotDialog.
 // Follows $dev-design neutral ink restraint (color only in faces, swatches, and focus rings).
+import "../i18n/groups/botFace.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   BOT_AVATAR_CROPS,

@@ -1,0 +1,16 @@
+{
+  "providers.health.accountDeactivated": "O provedor encerrou esta conta ou a assinatura.",
+  "providers.health.appeal": "Contestar",
+  "providers.health.atLimit": "No limite",
+  "providers.health.billingRefused": "O provedor recusou uma solicitação por motivos de cobrança.",
+  "providers.health.creditsActive": "O limite do plano acabou. Esta conta está gastando créditos extras.",
+  "providers.health.creditsProtected": "O limite do plano acabou. O GOAT não escolhe esta conta pelos créditos extras sem a sua permissão.",
+  "providers.health.duplicate": "Conectada à mesma conta que {account}.",
+  "providers.health.modelLimit": "Os modelos {model} atingiram o limite. Os outros ainda funcionam.",
+  "providers.health.needsReauth": "O provedor não aceita mais este login. Entre novamente.",
+  "providers.health.onCredits": "Créditos extras",
+  "providers.health.orgDisabled": "O provedor desativou a organização desta conta.",
+  "providers.health.quotaExhausted": "O limite desta conta acabou.",
+  "providers.health.rateLimited": "O provedor está limitando as solicitações desta conta.",
+  "providers.health.someModelsLimit": "Alguns modelos atingiram o limite. Os outros ainda funcionam."
+}
