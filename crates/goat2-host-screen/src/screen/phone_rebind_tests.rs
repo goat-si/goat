@@ -322,7 +322,7 @@ async fn a_bind_without_an_id_reads_the_adb_state_too() {
 async fn slow_listings_do_not_skip_the_last_look() {
     let started = Instant::now();
     let s = sidecar_with(true, Duration::from_millis(120), move || {
-        if started.elapsed() >= Duration::from_millis(2_500) {
+        if started.elapsed() >= Duration::from_millis(2_700) {
             Row::Ready
         } else {
             Row::Absent
@@ -330,7 +330,7 @@ async fn slow_listings_do_not_skip_the_last_look() {
     });
     s.bind(PHONE, PLENTY)
         .await
-        .expect("back after two and a half seconds");
+        .expect("the fifth look finds the phone");
     assert!(started.elapsed() <= Duration::from_millis(3_300));
 }
 

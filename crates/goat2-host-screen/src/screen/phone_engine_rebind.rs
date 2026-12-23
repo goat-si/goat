@@ -74,6 +74,11 @@ pub(super) fn is_ready(device: &DeviceDescriptor) -> bool {
     )
 }
 
+/// Whether the phone has not allowed USB debugging for this computer.
+pub(super) fn is_unauthorized(device: &DeviceDescriptor) -> bool {
+    adb_state(device) == Some("unauthorized")
+}
+
 fn sight(devices: Vec<DeviceDescriptor>, names: &[&str], complete: bool) -> Sighting {
     let Some(found) = names
         .iter()

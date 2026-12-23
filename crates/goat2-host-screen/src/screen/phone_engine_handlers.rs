@@ -71,10 +71,14 @@ impl Goat2PhoneEngine {
         };
         let mut device_id = device_id;
         let mut descriptor = listed(&devices, &device_id);
-        // The phone picked without an id may still be connecting, or not trust this computer: take another one that is
-        // ready, else wait for this one.
-        if descriptor.as_ref().is_some_and(|d| !rebind::is_ready(d)) {
-            let ready: Vec<_> = devices.into_iter().filter(rebind::is_ready).collect();
+        // The phone picked without an id may still be connecting: wait for it, never move to another phone. One that
+        // does not trust this computer needs a person, so a device that is ready goes first.
+        if let Some(picked) = descriptor.as_ref().filter(|d| !rebind::is_ready(d)) {
+            let ready: Vec<_> = if rebind::is_unauthorized(picked) {
+                devices.into_iter().filter(rebind::is_ready).collect()
+            } else {
+                Vec::new()
+            };
             let (id, devices) = match select_preferred_device_id(&ready) {
                 Some(id) => (id, ready),
                 None => Box::pin(self.find_requested_phone(ctx, &device_id)).await?,
