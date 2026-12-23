@@ -3,7 +3,7 @@ package si.goat.mobile.threadfeed
 /**
  * Strictly test-only in-memory `FeedReducerBackend` for isolated Robolectric UI layout tests
  * (`GoatThreadFeedViewTest.kt`) compiled without `goat-pen-rs` / Rust. Real Rust↔Kotlin conformance
- * runs through `apps/mobile/modules/goat-pen-rs/scripts/test-kotlin-ffi.sh`.
+ * runs through `native/goat-pen-rs/scripts/test-kotlin-ffi.sh`.
  */
 internal class TestFeedReducerBackend : FeedReducerBackend {
   private var revision = 0L

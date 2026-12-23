@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/rpc/remote_gates.rs
 // Per-machine remote settings and provider feeds (P1 machine-scoped settings), shared by Web and the phone. One wire
 // subscription per remote machine serves every mounted settings and provider watcher. Never sends `machine` on settings
 // or provider frames until the connected host advertises `host_status.remoteSettings === true`. Pure: the platform

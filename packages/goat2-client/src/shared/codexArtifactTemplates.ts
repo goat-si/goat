@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-markdown/src/codex_directives.rs
 const CODEX_ARTIFACT_TEMPLATE_KINDS = [
   "document",
   "presentation",
@@ -112,24 +113,4 @@ export function codexArtifactTemplateUsePrompt(template: CodexArtifactTemplate):
 
 export function codexArtifactTemplatePresentationLabel(kind: CodexArtifactTemplateKind): string {
   return CODEX_ARTIFACT_TEMPLATE_LABEL_BY_KIND[kind];
-}
-
-export function appendCodexArtifactTemplateUsePrompt(
-  draft: string,
-  template: CodexArtifactTemplate,
-): string {
-  const prompt = codexArtifactTemplateUsePrompt(template);
-  const trimmedDraft = draft.trimEnd();
-  const promptStart = trimmedDraft.length - prompt.length;
-  const alreadyEndsWithPrompt =
-    promptStart >= 0 &&
-    trimmedDraft.slice(promptStart) === prompt &&
-    (promptStart === 0 || /\s/.test(trimmedDraft[promptStart - 1] ?? ""));
-
-  if (alreadyEndsWithPrompt) {
-    return draft;
-  }
-
-  const needsLeadingSpace = draft.length > 0 && !/\s$/.test(draft);
-  return `${draft}${needsLeadingSpace ? " " : ""}${prompt}`;
 }

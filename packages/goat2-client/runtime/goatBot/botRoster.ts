@@ -1,10 +1,4 @@
-import {
-  type BotProfile,
-  type ChannelBotRef,
-  ChannelGatewayError,
-  MAIN_BOT_ID,
-} from "@goat2/contracts";
-import * as Schema from "effect/Schema";
+import { type BotProfile, MAIN_BOT_ID } from "@goat2/contracts";
 
 export type BotRosterEntry =
   | { readonly kind: "main"; readonly profile: BotProfile | null }
@@ -12,10 +6,6 @@ export type BotRosterEntry =
 
 const isMain = (bot: BotProfile) => bot.role === "main" || bot.botId === MAIN_BOT_ID;
 
-/** What a bot's chat is called: its profile name, or GOAT Bot before a profile exists. */
-export function goatBotName(profile: Pick<BotProfile, "name"> | null): string {
-  return profile?.name ?? "GOAT Bot";
-}
 const byCreation = (a: BotProfile, b: BotProfile) =>
   a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
 
@@ -49,21 +39,4 @@ export function botRoster({
     { kind: "main", profile: groups.main },
     ...groups.members.map((profile) => ({ kind: "member" as const, profile })),
   ];
-}
-
-/** Where a member's messages go: its own conversation, in the main bot's project. */
-export function memberBotRef<Ref extends Pick<ChannelBotRef, "environmentId" | "threadId">>(
-  profile: BotProfile,
-  main: Ref,
-): Ref {
-  return { ...main, environmentId: profile.environmentId, threadId: profile.sessionThreadId };
-}
-
-const isGatewayError = Schema.is(ChannelGatewayError);
-
-/** What to tell a person when creating, hiding, deleting or restoring a bot failed. */
-export function botManageFailure(error: unknown): string {
-  if (isGatewayError(error) && error.reason === "bot_busy") return "Stop its open tasks first.";
-  if (error instanceof Error && error.message !== "") return error.message;
-  return "Please try again.";
 }

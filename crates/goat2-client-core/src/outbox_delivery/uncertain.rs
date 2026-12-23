@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/outbox.ts
 //! Sends whose outcome is unknown, and what a person can do about them: Check, Resend or Discard
 //! (React Native: apps/mobile/src/state/threadOutboxUncertain.ts).
 //!

@@ -54,7 +54,7 @@ const IDENTITIES: Readonly<Record<DesktopBuildChannel, DesktopChannelIdentity>> 
     bundleId: "si.goat.goat2.nightly",
     scheme: "goat2-nightly",
     // ~/.goat2 is the release data folder: the host then uses the Release Pen channel and the existing
-    // ~/.goat2/pen node, which the TestFlight phone app pairs with (scripts/mobile-testflight.ts).
+    // ~/.goat2/pen node, which the TestFlight phone app pairs with.
     dataDirName: ".goat2",
     hostPort: 3874,
     computerUseHelperBundleId: "si.goat.goat2.nightly.computer-use",

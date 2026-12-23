@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The secret, handoff and held-message cards of a bot chat. They are the cards a thread shows for the same requests.
+/// The secret, handoff and held-message cards of a bot chat. A secret is typed in the thread, the others are answered here.
 struct GoatBotPersonRequestCardsStack: View {
     let viewModel: GoatBotFullViewModel
 
@@ -22,13 +22,11 @@ struct GoatBotPersonRequestCardsStack: View {
         let isBusy = viewModel.requestState.inFlight.contains(request.id)
         switch request {
         case .secret(let card):
-            ThreadSecretRequestCardView(
+            GoatBotSecretRequestCard(
                 card: card,
-                isSubmitting: isBusy,
-                onSubmit: { await viewModel.answer(request, with: .secret($0, kind: card.requestKind)) },
-                onDecline: {
-                    await viewModel.answer(request, with: .secret(InboxSecretSubmission(declined: true), kind: card.requestKind))
-                }
+                isDisabled: isBusy || !card.canRespond,
+                openThread: { if let chatID = viewModel.chatID { viewModel.navigation.openThread(chatID) } },
+                onDecline: { Task { await viewModel.answer(request, with: .declineSecret(kind: card.requestKind)) } }
             )
         case .handoff(let card):
             ThreadHumanHandoffCardView(
@@ -69,6 +67,41 @@ private struct GoatBotPersonRequestError: View {
             .foregroundStyle(palette.danger.color)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// Who asks for a secret and why. The value goes in from the thread, as with the same request in the Inbox.
+private struct GoatBotSecretRequestCard: View {
+    @Environment(\.goatPalette) private var palette
+    let card: ThreadSecretRequestCard
+    let isDisabled: Bool
+    let openThread: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(card.label)
+                    .font(.headline)
+                    .foregroundStyle(palette.foreground.color)
+                    .accessibilityAddTraits(.isHeader)
+                if !card.reason.isEmpty {
+                    Text(card.reason)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            SecretInboxThreadNote(openThread: openThread)
+            SecretPillButton(title: SecretVaultL10n.pick("거절", "Decline"), isDisabled: isDisabled, fillsWidth: true, action: onDecline)
+        }
+        .padding(GoatBotFullMetrics.approvalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.approvalRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: GoatBotFullMetrics.approvalRadius, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
     }
 }
 

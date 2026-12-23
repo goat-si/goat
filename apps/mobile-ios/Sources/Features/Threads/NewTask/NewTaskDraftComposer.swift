@@ -141,6 +141,11 @@ struct NewTaskDraftComposer: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(SecretTextWarning(
+            scope: viewModel.secretScope, text: { viewModel.text },
+            onHide: { viewModel.text = ComposerSecretScanner.replacingSecrets(in: viewModel.text) { $0.suggestedName } },
+            onSend: { Task { await viewModel.send() } }
+        ))
         .modifier(
             NewTaskDraftAttachmentPickers(
                 viewModel: viewModel,
@@ -389,7 +394,8 @@ struct NewTaskDraftComposer: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
-        case .mediaStudio, .persistence:
+        // A key needs a thread whose agent can ask for it, so a new task does not offer one.
+        case .secret, .mediaStudio, .persistence:
             break
         }
     }

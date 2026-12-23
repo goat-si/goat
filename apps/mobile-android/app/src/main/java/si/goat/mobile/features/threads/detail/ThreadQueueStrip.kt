@@ -56,6 +56,9 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.liveview.overlay.Wave11FComputerUseHistoryDialog
 import si.goat.mobile.features.liveview.overlay.Wave11FThreadSurfaces
+import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.SentSecretChips
+import si.goat.mobile.features.secrets.takeKeysIntoEdit
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ThreadFeedRunStatus
@@ -88,6 +91,7 @@ import si.goat.mobile.features.threads.OutboxStatus
 @Composable
 fun ThreadQueueStrip(
     queuedItems: List<OutboxMessageItem>,
+    threadKey: String = "",
     heldTurnId: String? = null,
     heldTurnReason: String? = null,
     canOperateThread: Boolean = true,
@@ -110,6 +114,8 @@ fun ThreadQueueStrip(
     var expanded by remember(queuedItems.isEmpty(), heldTurnId) { mutableStateOf(initialExpanded) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf(TextFieldValue()) }
+    // Secrets the message names. The field never holds their markup, so they show as chips below it.
+    var editSecrets by remember { mutableStateOf(emptyList<String>()) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -199,19 +205,24 @@ fun ThreadQueueStrip(
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 GoatTextField(
                                     value = editDraft,
-                                    onValueChange = { editDraft = ComposerMentionLinks.keepWhole(editDraft, it) },
+                                    onValueChange = {
+                                        val (draft, names) = takeKeysIntoEdit(threadKey, editDraft, ComposerMentionLinks.keepWhole(editDraft, it), editSecrets)
+                                        editDraft = draft
+                                        editSecrets = names
+                                    },
                                     visualTransformation = rememberMentionLabels(),
                                     placeholder = ComposerCopy.editQueuedPlaceholder(),
                                     enabled = isMutable,
                                     singleLine = false,
                                     minLines = 2,
                                 )
+                                SentSecretChips(editSecrets)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
                                         text = ComposerCopy.saveLabel(),
-                                        enabled = isMutable && editDraft.text.isNotBlank(),
+                                        enabled = isMutable && (editDraft.text.isNotBlank() || editSecrets.isNotEmpty()),
                                         onClick = {
-                                            val updated = editDraft.text.trim()
+                                            val updated = ComposerSecretReferences.outgoingText(editDraft.text.trim(), editSecrets)
                                             editingId = null
                                             editDraft = TextFieldValue()
                                             onEdit(item.id, updated)
@@ -233,7 +244,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = remember(item.text) { ComposerContextDisplay.forCopy(item.text) }.ifBlank {
+                                    text = remember(item.text) { ComposerSecretReferences.readable(ComposerContextDisplay.forCopy(item.text)) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -256,7 +267,9 @@ fun ThreadQueueStrip(
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
-                                        editDraft = ComposerContextDisplay.forDraft(item.text).let { TextFieldValue(it, TextRange(it.length)) }
+                                        val (draft, names) = ComposerSecretReferences.strip(ComposerContextDisplay.forDraft(item.text))
+                                        editDraft = TextFieldValue(draft, TextRange(draft.length))
+                                        editSecrets = names
                                     },
                                 )
                                 if (index > 0) {
@@ -406,6 +419,7 @@ internal fun ThreadQueueStripSlot(
     if (ownQueued.isEmpty() && effectiveHeldTurnId.isNullOrBlank()) return
     ThreadQueueStrip(
         queuedItems = ownQueued,
+        threadKey = controlCoordinator.resolvedThreadKey,
         heldTurnId = effectiveHeldTurnId,
         heldTurnReason = liveServerState.startHold?.reason,
         canOperateThread = canOperateThread,

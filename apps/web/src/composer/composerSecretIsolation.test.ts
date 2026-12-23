@@ -5,13 +5,14 @@ import {
   formatMaskedSecretPreview,
 } from "./composerSecretIsolation.ts";
 import {
-  clearIsolatedSecretsForDraft,
   clearIsolatedSecretsForScope,
   consumeRawIsolatedSecret,
   dismissIsolatedSecret,
   getIsolatedSecretChips,
   isolateSecretsInScope,
   normalizeComposerSecretScope,
+  renameIsolatedSecret,
+  secretScopeForRawDraftKey,
   vaultAllIsolatedSecrets,
   vaultIsolatedSecret,
 } from "./composerSecretStore.ts";
@@ -65,8 +66,8 @@ describe("composerSecretIsolation", () => {
     expect(result.redactedText).not.toContain(TEST_GOOGLE_KEY);
     expect(result.redactedText).not.toContain(TEST_AWS_KEY);
     // Preserves space after "Bearer " and surrounding syntax.
-    expect(result.redactedText).toContain("Authorization: Bearer [secret:API_KEY_9876_2]");
-    expect(result.redactedText).toContain("OPENAI_API_KEY=[secret:API_KEY_9876]");
+    expect(result.redactedText).toContain("Authorization: Bearer [secret:API_KEY_9876]");
+    expect(result.redactedText).toContain("OPENAI_API_KEY=[secret:OPENAI_API_KEY]");
   });
 
   it("formats masked previews without exposing interior secret bytes or PEM contents", () => {
@@ -92,7 +93,7 @@ describe("composerSecretIsolation", () => {
     expect(result.redactedText).toBe("Use [secret:API_KEY_9876_3]");
   });
 
-  it("normalizes thread, side, new-thread, and bot draftIdentity to the exact clearIsolatedSecretsForDraft scope", () => {
+  it("normalizes thread, side, new-thread, and bot draftIdentity to the exact scope a sent draft uses", () => {
     expect(normalizeComposerSecretScope("thread:thr_42:draft", "i1")).toBe("draft:thr_42");
     expect(normalizeComposerSecretScope("side:thr_42:draft", "i1")).toBe("draft:thr_42");
     expect(normalizeComposerSecretScope("thread:new:draft", "i1")).toBe("draft:new");
@@ -103,7 +104,7 @@ describe("composerSecretIsolation", () => {
     const extracted = extractIsolatedSecrets({ text: TEST_OPENAI_KEY }).extracted;
     isolateSecretsInScope("draft:thr_test", extracted);
     expect(getIsolatedSecretChips("draft:thr_test")).toHaveLength(1);
-    clearIsolatedSecretsForDraft("thr_test");
+    clearIsolatedSecretsForScope(secretScopeForRawDraftKey("thr_test"));
     expect(getIsolatedSecretChips("draft:thr_test")).toHaveLength(0);
   });
 
@@ -120,7 +121,7 @@ describe("composerSecretIsolation", () => {
     expect(serialized).not.toContain(TEST_OPENAI_KEY);
     expect(serialized).not.toContain(TEST_GH_TOKEN);
 
-    // Vault first chip with already_exists retry -> succeeds on _2 suffix and scrubs RAM.
+    // A taken name is never replaced by a second one: after a lost reply that would save the same key twice.
     const createSpy = vi.fn<SecretsStorePort["createSecret"]>(async (input) => {
       if (input.name === "API_KEY_9876") {
         return { ok: false as const, message: "already exists", code: "already_exists" as const };
@@ -147,9 +148,20 @@ describe("composerSecretIsolation", () => {
         replacements.push([placeholder, replacement]);
       },
     });
-    expect(outcome).toEqual({ ok: true, vaultRef: "vault:API_KEY_9876_2" });
-    expect(createSpy).toHaveBeenCalledTimes(2);
-    expect(replacements).toEqual([["[secret:API_KEY_9876]", "vault:API_KEY_9876_2"]]);
+    expect(outcome).toEqual({ ok: false, errorMessage: "already exists" });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(replacements).toEqual([]);
+
+    // The person renames it, and the second save forgets the value.
+    expect(renameIsolatedSecret(scope, firstChip!.id, "DEPLOY_KEY").ok).toBe(true);
+    const renamed = await vaultIsolatedSecret(scope, firstChip!.id, store, {
+      description: "Saved from composer",
+      onReplacePlaceholder: (placeholder, replacement) => {
+        replacements.push([placeholder, replacement]);
+      },
+    });
+    expect(renamed).toEqual({ ok: true, vaultRef: "vault:DEPLOY_KEY" });
+    expect(replacements).toEqual([["[secret:DEPLOY_KEY]", "vault:DEPLOY_KEY"]]);
     // Raw value was scrubbed from RAM: consuming it afterwards returns null.
     expect(consumeRawIsolatedSecret(scope, firstChip!.id)).toBeNull();
 
@@ -200,5 +212,22 @@ describe("composerSecretIsolation", () => {
     expect(failed?.errorMessage).toBe("Vault unavailable");
     const unmasked = consumeRawIsolatedSecret(scope, failed!.id);
     expect(unmasked?.rawValue).toBe(TEST_GH_TOKEN);
+  });
+
+  it("handles a paste with thousands of assignments", () => {
+    const lines = Array.from({ length: 5000 }, (_, index) => "API_TOKEN=value" + index + "x");
+    const { extracted, redactedText } = extractIsolatedSecrets({ text: lines.join("\n") });
+    expect(extracted).toHaveLength(5000);
+    expect(redactedText).not.toContain("value4999x");
+    expect(isolateSecretsInScope("draft:thr_test", extracted)).toHaveLength(5000);
+  });
+});
+
+describe("overlapping matches", () => {
+  it("leaves no part of a password next to a key block on the same line", () => {
+    const block = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==\n-----END PRIVATE KEY-----";
+    const { redactedText, extracted } = extractIsolatedSecrets({ text: "DB_PASSWORD=Hunter2-prefix " + block });
+    expect(redactedText).not.toContain("Hunter2");
+    expect(extracted.map((item) => item.rawValue).join("")).toContain("Hunter2-prefix");
   });
 });

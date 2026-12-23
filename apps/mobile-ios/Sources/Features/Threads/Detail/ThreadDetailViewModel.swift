@@ -361,7 +361,7 @@ public final class ThreadDetailViewModel {
             && opensForSending
             && !awaitingQuestionAnswer
             && !hidesOpenRequest
-            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty)
+            && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty || !composerSecretChips.isEmpty)
             && !isSelectedModelUnavailable
             && !isSending
             && !isStagingAttachments

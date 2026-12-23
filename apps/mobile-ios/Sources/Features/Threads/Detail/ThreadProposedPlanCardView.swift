@@ -24,6 +24,16 @@ struct ThreadProposedPlanCardView: View {
         ThreadProposedPlanText.stripDisplayedMarkdown(plan.markdown)
     }
 
+    private func sendRevision() {
+        let feedback = revisionFeedback.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            if await onRevise(feedback) {
+                revisionFeedback = ""
+                isRevising = false
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
@@ -85,21 +95,16 @@ struct ThreadProposedPlanCardView: View {
 
                     ThreadWrappingButtons {
                         let trimmed = revisionFeedback.trimmingCharacters(in: .whitespacesAndNewlines)
-                        pillButton("Send revision", primary: true, disabled: isBusy || trimmed.isEmpty) {
-                            let feedback = trimmed
-                            Task {
-                                let succeeded = await onRevise(feedback)
-                                if succeeded {
-                                    revisionFeedback = ""
-                                    isRevising = false
-                                }
-                            }
-                        }
+                        pillButton("Send revision", primary: true, disabled: isBusy || trimmed.isEmpty, action: sendRevision)
                         pillButton("Cancel", primary: false, disabled: isBusy) {
                             isRevising = false
                         }
                     }
                 }
+                .modifier(SecretTextWarning(
+                    scope: SecretAnswerText.scope(plan.planID, in: "plan"), text: { revisionFeedback },
+                    onHide: { revisionFeedback = SecretAnswerText.withoutKeys(revisionFeedback) }, onSend: sendRevision
+                ))
             } else {
                 ThreadWrappingButtons {
                     if isActionable {

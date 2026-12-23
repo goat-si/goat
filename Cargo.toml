@@ -2,8 +2,7 @@
 resolver = "3"
 # Flat folders, folder name = crate name (docs/structure/41_host_crates.md). Each crate declares its layer in
 # [package.metadata.goat2]; scripts/check-layers.py (run by pnpm check:ratchets) enforces the order.
-# The mobile Rust bridge (Part 9 P9-1) lives beside its Expo module folder.
-members = ["crates/*", "apps/mobile/modules/goat-pen-rs"]
+members = ["crates/*"]
 # Vendored upstream source, built as a path dependency but not linted or formatted as GOAT code.
 exclude = ["vendor/cua-driver-contract"]
 
@@ -101,7 +100,7 @@ ref-cast = "1.0.27"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, taken from the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.79.2-goat.3, goat-cu-src f5bd333e). MIT; docs/PROVENANCE.md,
+# (cua::pin, tag cua-driver-rs-v0.79.2-goat.4, goat-cu-src a86bf441). MIT; docs/PROVENANCE.md,
 # docs/structure/40_deps.md. Vendored (vendor/cua-driver-contract/README.md: source, changes, refresh)
 # because goat-cu-src is private: a git+ dependency on it would break every build without goat-cu-src access.
 # Bump it only together with cua::pin and scripts/fetch-cua-driver.sh.

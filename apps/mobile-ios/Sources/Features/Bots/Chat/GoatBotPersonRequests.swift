@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// A request only the person can finish. Each kind takes its own answer (host `actor/resolve.rs`), so none of them is an
-/// approval: a secret is saved or declined, a handoff is taken over and handed back, a held message is resent or dropped.
+/// approval: a secret is answered in its thread or declined, a handoff is taken over and handed back, a held message is resent or dropped.
 public enum GoatBotPersonRequest: Identifiable, Sendable, Equatable {
     case secret(ThreadSecretRequestCard)
     case handoff(ThreadHumanHandoffCard)
@@ -87,7 +87,8 @@ struct GoatBotPersonRequestFold {
 
 /// What the person did with a request.
 public enum GoatBotPersonAnswer: Sendable {
-    case secret(InboxSecretSubmission, kind: InboxSecretRequestKind)
+    /// A secret is only declined here. Its value is typed in the thread, where the site and the connection are checked.
+    case declineSecret(kind: InboxSecretRequestKind)
     case takeOver(fallbackLocation: String)
     case complete
     case cancel
@@ -170,7 +171,7 @@ extension GoatBotFullViewModel {
             }
             guard !(error is CancellationError) else { return false }
             // An error may repeat what was sent, so a secret's error never shows its own words.
-            let message = if case .secret = answer { "" } else { Self.message(for: error) }
+            let message = if case .declineSecret = answer { "" } else { Self.message(for: error) }
             state.errors[id] = message.isEmpty ? BotL10n.requestAnswerFailed(GoatL10n.activeLocale) : message
             return false
         }

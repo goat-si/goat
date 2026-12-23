@@ -311,7 +311,8 @@ public final class InboxViewModel {
             itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
         }
-        guard let answerUserInput = routes.answerUserInput else { return false }
+        guard let answerUserInput = routes.answerUserInput,
+              SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")) else { return false }
         let sent = await perform(itemID: item.id) {
             try await answerUserInput(item.id, answers)
         }

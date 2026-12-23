@@ -47,6 +47,34 @@ final class Build26ThreadStateTests: XCTestCase {
         XCTAssertTrue(out == ["Also run the tests"] || queued.count == 1, "\(out) \(queued.count)")
     }
 
+    func testAKeyNeverLeavesAThreadThatHasNotLoadedWithoutAsking() async throws {
+        let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined()
+        let host = try await SlowNetHost()
+        await host.socketState("closed")
+        let vm = host.screen()
+        await vm.load()
+        XCTAssertTrue(vm.sendsBeforeLoading || vm.isMachineOffline)
+        vm.secretStore.clear(vm.draftKey)
+        defer {
+            vm.secretStore.clear(vm.draftKey)
+            ComposerSecretState.shared.dismissWarning(vm.draftKey)
+        }
+        vm.draftText = "Use \(key)"
+        let typed = await vm.sendDraft()
+        XCTAssertFalse(typed)
+        XCTAssertEqual(ComposerSecretState.shared.warning(in: vm.draftKey), .found)
+        XCTAssertEqual(vm.draftText, "Use \(key)")
+
+        // As a chip it cannot wait in the queue of this phone, so the message stays in the composer.
+        vm.keepTypedSecretsPrivate()
+        XCTAssertFalse(vm.draftText.contains(key))
+        let kept = await vm.sendDraft()
+        XCTAssertFalse(kept)
+        XCTAssertEqual(vm.sendErrorMessage, ThreadDetailViewModel.keyNeedsConnection)
+        XCTAssertEqual(vm.composerSecretChips.count, 1)
+        XCTAssertEqual(try host.bridge.listOutbox(environmentID: "env-1", scopeID: "thr-1").count, 0)
+    }
+
     func testAnOfflineColdThreadKeepsTheMessage() async throws {
         let host = try await SlowNetHost()
         await host.socketState("closed")

@@ -18,7 +18,7 @@ extension ThreadDetailViewModel {
     /// computer runs it with the thread's own model, which is not known here yet.
     func sendBeforeLoading() async -> Bool {
         let rawDraft = draftText, attachments = stagedAttachments
-        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmed = preparedSecretText(rawDraft) else { return false }
         guard !trimmed.isEmpty || !attachments.isEmpty else { return false }
         if let limitError = validateStagedAttachmentsForSend(attachments) {
             sendErrorMessage = limitError
@@ -30,10 +30,20 @@ extension ThreadDetailViewModel {
             sendErrorMessage = "Cannot send while thread is not loaded."
             return false
         }
+        guard isComputerConnected || !keepsSecretsOutOfOutbox(outgoingSecretIDs) else {
+            sendErrorMessage = Self.keyNeedsConnection
+            return false
+        }
         guard await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachments) else { return false }
-        if case .up? = opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID) { return true }
+        // A key that was taken out of the message has its own note.
+        if isComputerConnected || sendErrorMessage != nil { return true }
         sendErrorMessage = ThreadDetailCopy.queuedOffline(openMachineName)
         return true
+    }
+
+    private var isComputerConnected: Bool {
+        if case .up? = opening.client?.threadSocketStatus(threadID: threadID, machineID: machineID) { return true }
+        return false
     }
 }
 

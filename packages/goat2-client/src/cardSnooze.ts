@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/activity/rules.rs
 // The card snooze rule (matches crates/goat2-host/src/thread_actions/rules.rs is_snoozed), read by the web sidebar,
 // thread menu and notifications over host ThreadCard fields.
 

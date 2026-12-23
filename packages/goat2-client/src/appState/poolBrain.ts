@@ -112,51 +112,6 @@ export function visibleFailover(brain: PoolBrainStatus | null | undefined, dismi
   return notice && !dismissed.includes(notice.id) ? notice : null;
 }
 
-/** Axis 1: does a desktop answer for the main bot now? */
-export type PoolBrainAxis = "online" | "offline";
-/** Axis 2: is the primary computer awake? awake only on evidence (it answers now), asleep while the host shows a
- * failover, unknown otherwise: the host holds a failover back until two keeper reads agree and shows none before the
- * first brain lease (goat2-host-core bot/pool_view.rs), so "no failover" alone does not prove the primary is awake. */
-export type PoolPrimaryAxis = "awake" | "asleep" | "unknown";
-
-/**
- * - primary: the primary computer answers (so it is awake).
- * - elsewhere: a desktop answers and no failover is on, but not the primary (a switch settling, a failover the host
- *   has not confirmed yet, or Auto without a known primary).
- * - standIn: the primary computer sleeps and another desktop answers meanwhile.
- * - waiting: the primary computer sleeps and no desktop that may answer is online; messages wait.
- * - starting: no desktop holds the brain yet and no failover is on.
- */
-export type PoolAvailabilityKind = "primary" | "elsewhere" | "standIn" | "waiting" | "starting";
-
-export interface PoolAvailability {
-  readonly kind: PoolAvailabilityKind;
-  readonly brain: PoolBrainAxis;
-  readonly primaryMachine: PoolPrimaryAxis;
-  /** The machine answering for the main bot now; null when none does. */
-  readonly answering: string | null;
-  /** The primary computer in effect; null when none is known. */
-  readonly primary: string | null;
-  /** The answering machine is this machine (the host the client is connected to). */
-  readonly answeringHere: boolean;
-}
-
-/** The two availability axes of one poolBrain status. */
-export function poolAvailability(brain: PoolBrainStatus): PoolAvailability {
-  const failover = brain.failover ?? null;
-  const primary = failover?.sleepingMachine ?? brain.primary ?? null;
-  const answering = failover ? (failover.answeredBy ?? null) : (brain.answering ?? null);
-  const answeringHere = answering !== null && answering === brain.machine;
-  if (failover) {
-    return answering
-      ? { kind: "standIn", brain: "online", primaryMachine: "asleep", answering, primary, answeringHere }
-      : { kind: "waiting", brain: "offline", primaryMachine: "asleep", answering: null, primary, answeringHere: false };
-  }
-  if (answering === null) return { kind: "starting", brain: "offline", primaryMachine: "unknown", answering, primary, answeringHere };
-  if (primary !== null && answering === primary) return { kind: "primary", brain: "online", primaryMachine: "awake", answering, primary, answeringHere };
-  return { kind: "elsewhere", brain: "online", primaryMachine: "unknown", answering, primary, answeringHere };
-}
-
 /** A stable key for one status's content, so a client can skip a status that changed nothing. */
 export function poolBrainKey(brain: PoolBrainStatus | null | undefined): string {
   return brain ? JSON.stringify([brain.machine, brain.primarySet ?? null, brain.primary ?? null, brain.answering ?? null, brain.failover?.id ?? null, brain.failover?.sleepingMachine ?? null, brain.failover?.answeredBy ?? null]) : "null";
@@ -197,13 +152,4 @@ export function clearPoolBrainStatus(environmentId: string, owner: object): void
   brainOwners.delete(environmentId);
   brains.release(environmentId, owner);
   if (brains.read(environmentId) === undefined) brainKeys.delete(environmentId);
-}
-
-/** host_status.poolBrain of the environment's session; null with the Pool off, on an older host or before a status. */
-export function poolBrainStatus(environmentId: string | null): PoolBrainStatus | null {
-  return environmentId === null ? null : (brains.read(environmentId) ?? null);
-}
-
-export function subscribePoolBrainStatus(listener: () => void): () => void {
-  return brains.subscribe(listener);
 }

@@ -9,9 +9,9 @@ extension LiveGoatCoreClient {
         var payload: [String: Any] = ["threadId": chatID, "requestId": requestID]
         var method = "resolve_request", fallbackLocation: String?
         switch answer {
-        case .secret(let submission, let kind):
+        case .declineSecret(let kind):
             method = "answer_secret_request"
-            payload["answer"] = try Self.encodeThreadSecretRequestAnswer(submission: submission, expectedKind: kind)
+            payload["answer"] = try Self.encodeThreadSecretRequestAnswer(submission: InboxSecretSubmission(declined: true), expectedKind: kind)
         case .takeOver(let location):
             method = "handoff_take_over"
             fallbackLocation = location

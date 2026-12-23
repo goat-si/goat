@@ -79,6 +79,9 @@ final class ComposerKeyTextView: UITextView {
                 break
             case .refused:
                 return
+            case .replace(let clean):
+                insertText(clean)
+                return
             case .attached:
                 if let selected = selectedTextRange, !selected.isEmpty {
                     replace(selected, withText: "")

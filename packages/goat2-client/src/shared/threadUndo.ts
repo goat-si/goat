@@ -41,30 +41,6 @@ export type ThreadUndoStep =
   | { readonly action: "pin"; readonly orderKey?: string }
   | { readonly action: "snooze"; readonly snoozedUntil: string };
 
-export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
-
-export function planThreadUndo(
-  action: "settle" | "snooze" | "unpin",
-  thread?: {
-    readonly pinnedAt?: string | null;
-    readonly pinOrderKey?: string | null;
-    readonly snoozedUntil?: string | null;
-  } | null,
-): ThreadUndoPlan {
-  if (action === "snooze") return [{ action: "unsnooze" }];
-  const pin: ThreadUndoStep = {
-    action: "pin",
-    ...(thread?.pinOrderKey != null ? { orderKey: thread.pinOrderKey } : {}),
-  };
-  // Pinning clears snooze on the server; restore it after restoring pin placement.
-  const snooze =
-    thread?.snoozedUntil != null
-      ? [{ action: "snooze" as const, snoozedUntil: thread.snoozedUntil }]
-      : [];
-  if (action === "unpin") return [pin, ...snooze];
-  return [{ action: "unsettle" }, ...(thread?.pinnedAt != null ? [pin] : []), ...snooze];
-}
-
 /**
  * True when a step cancelled a change that was still waiting to sync. The server never applied
  * it, so the rest of the plan has nothing to restore; see `restoresAfterDeviceCancel`.
@@ -83,20 +59,4 @@ export function restoresAfterDeviceCancel(
   current: { readonly snoozedUntil?: string | null } | null | undefined,
 ): boolean {
   return step.action === "snooze" && current?.snoozedUntil !== step.snoozedUntil;
-}
-
-export async function executeThreadUndo<Result>(
-  plan: ThreadUndoPlan,
-  execute: (step: ThreadUndoStep) => Promise<Result>,
-  succeeded: (result: Result) => boolean,
-): Promise<Result> {
-  let result = await execute(plan[0]);
-  for (const step of plan.slice(1)) {
-    if (!succeeded(result)) return result;
-    // A snooze can expire before Undo runs, and the server rejects an expired restore.
-    // @effect-diagnostics-next-line globalDate:off
-    if (step.action === "snooze" && Date.parse(step.snoozedUntil) <= Date.now()) continue;
-    result = await execute(step);
-  }
-  return result;
 }

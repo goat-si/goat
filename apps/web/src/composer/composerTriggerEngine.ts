@@ -491,22 +491,3 @@ export function routeTriggerMenuKeyDown(input: {
 
   return null;
 }
-
-/**
- * Computes the replacement string and trailing-space swallow count when accepting a trigger item into plain text.
- * Swallows a single existing trailing space at `rangeEnd` so replacements never introduce double spaces.
- */
-export function replaceTriggerRangeCleanly(
-  text: string,
-  rangeStart: number,
-  rangeEnd: number,
-  insertion: string,
-  options?: { readonly appendSpace?: boolean },
-): { readonly text: string; readonly cursor: number } {
-  const safeStart = Math.max(0, Math.min(text.length, rangeStart));
-  const safeEnd = Math.max(safeStart, Math.min(text.length, rangeEnd));
-  const appendSpace = options?.appendSpace ?? true;
-  const swallowEnd = appendSpace && text[safeEnd] === " " ? safeEnd + 1 : safeEnd;
-  const replacement = appendSpace ? `${insertion} ` : insertion;
-  return replaceTextRange(text, safeStart, swallowEnd, replacement);
-}

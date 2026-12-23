@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/hostStore.ts
 //! Where a steer's bubble sits among the rows of its run: the port of
 //! `packages/contracts-rs/src/steerOrder.ts`, shared by the native iOS and Android feeds (live QA #4).
 //!

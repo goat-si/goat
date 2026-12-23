@@ -57,7 +57,7 @@ final class Build26AppClientTests: XCTestCase {
         _ = try await calls.goatBotAnswerPersonRequest(botID: main, chatID: chat, requestID: "r", answer: .resend)
         _ = try await calls.goatBotAnswerPersonRequest(botID: main, chatID: chat, requestID: "r", answer: .takeOver(fallbackLocation: "x"))
         _ = try await calls.goatBotAnswerPersonRequest(
-            botID: main, chatID: chat, requestID: "r", answer: .secret(InboxSecretSubmission(declined: true), kind: .value)
+            botID: main, chatID: chat, requestID: "r", answer: .declineSecret(kind: .value)
         )
         try await calls.goatBotMarkBriefingRead(botID: main, briefingID: "b")
         let tools = try XCTUnwrap(client as Any as? any SettingsBotToolsServing)

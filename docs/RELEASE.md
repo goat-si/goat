@@ -156,13 +156,14 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 - **The home folder was reset** (a rebuild from an image): rerun the installer with the same `--data-dir`. If the data folder was lost too, the host starts empty: pair it again and, if the machine was in a Pen 2 mesh, rerun the installer with `--join <code>` (it joins with the bundled `goat2-pen`).
 - **Pen 2**: the keepalive never starts the Pen 2 node. If this machine is in a mesh, run `goat2-pen up` once the host answers.
 
-### `trygoat.ai/goat2-download` API Contract
+### `trygoat.ai/download` API Contract
 
-`trygoat.ai/goat2-download` resolves GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above:
+`trygoat.ai/download` and the earlier single-file page `trygoat.ai/goat2-download` resolve GOAT 2 downloads from `goat-si/goat2-releases` using the channel metadata above. The new page offers Nightly only. The channel switch and the `.apk.sha256` links are on `goat2-download`.
 
 - **Stable (`channel=stable`)**: selects the latest published release with `draft == false` and `prerelease == false` (GitHub `/repos/goat-si/goat2-releases/releases/latest`, `make_latest: "true"`), or reads `feeds/latest.json` / `feeds/host-latest.json`.
 - **Nightly (`channel=nightly`)**: selects the newest published release with `draft == false` and `prerelease == true` whose tag matches `goat2-v*-nightly.*`, or reads `feeds/nightly.json` / `feeds/host-nightly.json`.
-- **Android beta**: selects the newest published release whose tag matches `goat2-android-v*` and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The page is deployed outside this repository; as of 2026-12-13 the live page still has that fixed fallback until the owner deploys the fix.
+- **Android beta**: selects the newest published release whose tag matches `goat2-native-android-v*` (the native app, owner decision 2026-12-23; `goat2-android-v*` React Native builds are no longer offered) and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The pages are deployed outside this repository.
+- **iPhone and iPad**: the `GOAT 2 Native` TestFlight group, `https://testflight.apple.com/join/z4zb74Ga`.
 - Every release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
 
 ## Stable Promotion (Immutable-Commit Rebuild & No-Rebuild Promotion Ladder)
@@ -202,7 +203,6 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
    - `Pen (Go)`
    - `Web & Desktop`
    - `Web browser`
-   - `Mobile`
    - `Repo Hygiene`
 3. **Additional local gates on a clean checkout at `<sha>`** (`scripts/goat2-release.ts`, `HEAD == <sha>`, clean working tree):
    - `cargo test --locked -p goat2-parity`
@@ -250,25 +250,13 @@ macOS Developer ID signing and Apple notarization run exclusively on the self-ho
     - **`goat2-release-assemble`**: deployment tags `goat2-v*` and `goat2-dryrun-v*`; holds `GOAT2_RELEASE_ED25519_PRIVATE_KEY` as an environment secret.
     - **`goat2-release-publish`**: deployment tags strictly `goat2-v*` (never `goat2-dryrun-v*`). (`GOAT_RELEASES_APP_ID` and `GOAT_RELEASES_APP_PRIVATE_KEY` remain repository-level secrets because v1 release workflows also read them.)
 
-## iOS TestFlight: Simulator Boot Gate
-
-The iOS app ships through TestFlight separately from the desktop release (runbook:
-[`docs/operations/mobile-testflight-goat2.md`](./operations/mobile-testflight-goat2.md)). Before any
-TestFlight upload, the same head must pass the simulator boot gate:
-`node scripts/mobile-testflight.ts --simulator` builds the Hermes Release bundle as an unsigned
-simulator app, which is installed and launched on `GOAT Dev iPhone` (or `iPhone 17e`). It must get past
-the splash screen into the live UI with 0 JS errors, and its screenshot is kept as evidence. A failed or
-skipped gate blocks the upload: Build 29945313 crashed on the splash screen because of a Hermes-only
-`Intl.PluralRules` path (#4433). Mobile PRs also carry a simulator screenshot (the PR Evidence check
-enforces it).
-
 ## Step-by-Step Release Commands
 
 Always run from a clean checkout at the exact commit you are releasing (`git fetch origin && git checkout <sha>`).
 
 ### 0. Full CI before a release
 
-A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web/mobile core parity gate, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
+A PR merge to `goat2` runs no CI job (force pushes and direct pushes/branch merges run the fast subset; each PR already passed the fast CI checks on its exact head: Repo Hygiene, `Fast TypeScript checks`: `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web core parity gate, `Fast Rust check`: `cargo fmt --check` and `cargo check --workspace --all-targets --locked`). Before a release (nightly, dry run or stable), dispatch the full suite on the candidate SHA and wait for it to be green:
 
 ```bash
 scripts/ci-full.sh <40-char-sha>        # pushes ci/full-<sha12> at that commit, then dispatches ci.yml lane=full there
@@ -284,7 +272,7 @@ git push origin <sha>:refs/heads/ci/full-<sha12>
 gh workflow run ci.yml -R goat-si/goat --ref ci/full-<sha12> -f lane=full
 ```
 
-A dispatched run is a concurrency group of its own (keyed on its run id), so a later push to `goat2` never cancels it. Narrower lanes (`--lane rust|web|mobile|pen`) check one area on demand; they never satisfy the release gate. Then validate the gates with step 1.
+A dispatched run is a concurrency group of its own (keyed on its run id), so a later push to `goat2` never cancels it. Narrower lanes (`--lane rust|web|pen`) check one area on demand; they never satisfy the release gate. Then validate the gates with step 1.
 
 ### 1. Validate Gates Without Tagging (`--check-only`)
 

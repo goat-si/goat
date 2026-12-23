@@ -1,7 +1,7 @@
 # Patches on the pinned libghostty-vt
 
 Applied in name order on the revision in `../VERSION` by `apps/web/scripts/build-libghostty-wasm.sh` and by
-`apps/mobile/modules/goat-terminal/scripts/build-libghostty-android.sh`. Each carries its own tests; run them with
+`native/libghostty-vt/scripts/build-libghostty-android.sh`. Each carries its own tests; run them with
 `apps/web/scripts/build-libghostty-wasm.sh --test`.
 
 | Patch | What it fixes |

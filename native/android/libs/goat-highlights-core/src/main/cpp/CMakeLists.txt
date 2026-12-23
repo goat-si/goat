@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(goathighlights LANGUAGES C)
 
-set(GOAT_HIGHLIGHTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../../apps/mobile/modules/goat-highlights")
+set(GOAT_HIGHLIGHTS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../goat-highlights")
 
 add_library(
   goathighlights SHARED

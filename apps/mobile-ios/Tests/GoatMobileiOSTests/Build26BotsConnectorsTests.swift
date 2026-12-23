@@ -32,6 +32,26 @@ final class Build26BotsConnectorsTests: XCTestCase {
         XCTAssertEqual(model.composerText, "")
     }
 
+    func testAKeyTypedIntoAQueuedMessageAsksFirst() async {
+        let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined()
+        let calls = Build26ChatCalls(), model = model(calls), state = ComposerSecretState.shared
+        defer { state.dismissWarning(model.secretScope) }
+        model.replaceRows([queuedRow()])
+        await model.editMessageAction(rowID: "in-1")
+        model.composerText = "Use \(key)"
+        await model.submitQueuedEdit()
+        XCTAssertEqual(state.warning(in: model.secretScope), .found)
+        XCTAssertNotNil(model.queuedEdit, "The edit waits for the person")
+        var log = await calls.log
+        XCTAssertEqual(log, [])
+
+        state.approve(model.composerText, in: model.secretScope)
+        model.sendAfterKeyWarning()
+        await settle { model.queuedEdit == nil }
+        log = await calls.log
+        XCTAssertEqual(log, ["edit in-1 Use \(key)"], "Only after the person agreed to this text")
+    }
+
     func testAnEditWhileOfflineOrAfterAnotherDevicesEditSaysSo() async {
         let calls = Build26ChatCalls(), model = model(calls)
         model.replaceRows([queuedRow()])
@@ -162,14 +182,12 @@ final class Build26BotsConnectorsTests: XCTestCase {
             try await calls.goatBotAnswerPersonRequest(botID: "env-home::goat", chatID: "bot-chat", requestID: "r", answer: answer)
         }
         pages.results["handoff_take_over"] = #"{"handoffTakeOver":{"human":{"location":"Safari","userCode":"AB-12"}}}"#
-        _ = try await send(.secret(InboxSecretSubmission(value: "hunter2"), kind: .value))
-        _ = try await send(.secret(InboxSecretSubmission(declined: true), kind: .value))
+        _ = try await send(.declineSecret(kind: .value))
         let human = try await send(.takeOver(fallbackLocation: "Browser tab"))
         for answer in [GoatBotPersonAnswer.complete, .cancel, .resend, .drop] { _ = try await send(answer) }
         XCTAssertEqual(human?.userCode, "AB-12")
-        XCTAssertEqual(pages.sent.map(\.method), ["answer_secret_request", "answer_secret_request", "handoff_take_over"] + Array(repeating: "resolve_request", count: 4))
-        XCTAssertEqual(pages.sent[0].params["answer"] as? [String: String], ["type": "save", "secret": "hunter2"])
-        XCTAssertEqual(pages.sent[1].params["answer"] as? [String: String], ["type": "decline"])
+        XCTAssertEqual(pages.sent.map(\.method), ["answer_secret_request", "handoff_take_over"] + Array(repeating: "resolve_request", count: 4))
+        XCTAssertEqual(pages.sent[0].params["answer"] as? [String: String], ["type": "decline"])
         XCTAssertEqual(pages.sent.suffix(4).map { $0.params["outcome"] as? String }, ["accept", "cancel", "resend", "dropped"])
         for call in pages.sent {
             XCTAssertEqual(call.params["threadId"] as? String, "bot-chat")
@@ -181,13 +199,13 @@ final class Build26BotsConnectorsTests: XCTestCase {
         let calls = Build26ChatCalls(failure: .rpcFailure(message: "bad value hunter2")), model = model(calls)
         model.apply(snapshot: project([checkpoint([Self.secret, Self.handoff])]))
         let secret = try XCTUnwrap(model.personRequests.first)
-        let accepted = await model.answer(secret, with: .secret(InboxSecretSubmission(value: "hunter2"), kind: .value))
+        let accepted = await model.answer(secret, with: .declineSecret(kind: .value))
         XCTAssertFalse(accepted)
         XCTAssertEqual(model.personRequests.count, 2)
         XCTAssertEqual(model.requestState.errors["r-secret"], BotL10n.requestAnswerFailed(GoatL10n.activeLocale))
 
         await calls.recover()
-        _ = await model.answer(secret, with: .secret(InboxSecretSubmission(value: "hunter2"), kind: .value))
+        _ = await model.answer(secret, with: .declineSecret(kind: .value))
         XCTAssertEqual(model.personRequests.map(\.id), ["r-hand"])
         model.apply(snapshot: project([checkpoint([Self.secret, Self.handoff])]))
         XCTAssertEqual(model.personRequests.map(\.id), ["r-hand"], "A page read before the answer does not bring it back")

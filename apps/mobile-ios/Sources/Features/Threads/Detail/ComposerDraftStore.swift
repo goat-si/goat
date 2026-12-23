@@ -223,6 +223,9 @@ public final class ComposerDraftStore: @unchecked Sendable {
             return (merged, flushNow)
         }
         if readError != nil { scheduleHydrationRetry() }
+        if loaded.values.contains(where: { ComposerSecretScanner.redactedForStorage($0.text) != $0.text }), lock.withLock({ armWriteScheduleLocked() }) {
+            scheduler(Self.debounceSeconds) { [weak self] in self?.flush() }
+        }
         guard async else { return }
         if readError != nil { postErrorChange() }
         for key in hydratedKeys { postDraftChange(for: key, hydrated: true) }
@@ -257,6 +260,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
+        let text = ComposerSecretScanner.redactedForStorage(text)
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
             let awaitsFile = !isHydrated || _hydrationFailed
             if awaitsFile { touchedKeysBeforeHydration.insert(key) }
@@ -388,7 +392,9 @@ public final class ComposerDraftStore: @unchecked Sendable {
                 do {
                     try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.sortedKeys]
-                    try enc.encode(FileShape(version: Self.schemaVersion, drafts: payload)).write(to: fileURL, options: .atomic)
+                    // The file never holds a key, not even one that an earlier build wrote.
+                    let clean = payload.mapValues { ComposerDraftRecord(text: ComposerSecretScanner.redactedForStorage($0.text), attachments: $0.attachments, updatedAt: $0.updatedAt) }
+                    try enc.encode(FileShape(version: Self.schemaVersion, drafts: clean)).write(to: fileURL, options: .atomic)
                     lock.withLock { needsWriteRetry = false; _lastWriteError = nil }
                 } catch {
                     lock.withLock { needsWriteRetry = true; _lastWriteError = "Composer drafts could not be saved: \(error.localizedDescription)" }

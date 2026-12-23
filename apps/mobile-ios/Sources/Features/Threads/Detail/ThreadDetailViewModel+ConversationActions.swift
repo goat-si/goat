@@ -102,6 +102,12 @@ extension ThreadDetailViewModel {
     func sendCardPrompt(_ prompt: String) async -> Bool {
         let text = GenUiValidator.jsTrimmed(prompt)
         guard !text.isEmpty else { return false }
+        // A card has its own fields and no way to ask first.
+        guard !ComposerSecretScanner.containsSecret(text) else {
+            sendErrorMessage = SecretVaultL10n.pick("카드에 적은 글에 키가 들어 있어 보내지 않았어요. 필요하면 메시지로 직접 보내 주세요.",
+                                                    "The text in the card contains a key, so it was not sent. Send it as a message if you need to.")
+            return false
+        }
         let sends = Self.cardSends.state(for: self)
         // A second tap on the same button while its message is on the way.
         guard sends.waiting.insert(text).inserted else { return false }

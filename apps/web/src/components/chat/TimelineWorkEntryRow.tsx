@@ -77,7 +77,7 @@ import { ComputerUseHistorySection } from "./ComputerUseHistorySection";
 import { fileChangeTargetPaths } from "@goat2/client-runtime/work-log/file-change-diff";
 import { fileChangeRowLabel } from "./fileChangeInlineDiff.logic";
 import { fileChangeLineCounts } from "@goat2/client-runtime/work-log/line-counts";
-import { workEntryToolSummary } from "@goat2/client-runtime/work-log/tool-presentation";
+import { workEntryToolSummary } from "@goat2/client/runtime/work-log/toolPresentation";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DiffStatLabel } from "./DiffStatLabel";

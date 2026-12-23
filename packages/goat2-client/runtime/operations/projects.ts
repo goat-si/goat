@@ -1,11 +1,6 @@
-import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 import { canCreateProjectInEnvironment } from "@goat2/client/connection-phase";
 import type {
-  CommandId,
   EnvironmentId,
-  ProjectMutation,
-  ProjectId,
-  ServerConfig,
   ServerSettings,
   SourceControlDiscoveryResult,
   SourceControlRepositoryInfo,
@@ -25,12 +20,8 @@ import * as Order from "effect/Order";
 import {
   appendBrowsePathSegment,
   ensureBrowseDirectoryPath,
-  findProjectByPath,
   getBrowseParentPath,
   inferProjectTitleFromPath,
-  isExplicitRelativeProjectPath,
-  isUnsupportedWindowsProjectPath,
-  resolveProjectPathForDispatch,
 } from "@goat2/client/project-paths";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import type { SourceControlDefinition } from "../sourceControlClients.ts";
@@ -39,15 +30,6 @@ export type AddProjectRemoteSource = SourceControlProviderKind | "url";
 
 // Moved to @goat2/client (Cut 2B) with the connection phase; v1 callers keep this path.
 export { canCreateProjectInEnvironment };
-
-export function availableScratchWorkspaceRoot(
-  connectionPhase: EnvironmentConnectionPhase | null | undefined,
-  serverConfig: Pick<ServerConfig, "scratchWorkspaceRoot"> | null | undefined,
-): string | null {
-  return canCreateProjectInEnvironment(connectionPhase)
-    ? (serverConfig?.scratchWorkspaceRoot ?? null)
-    : null;
-}
 
 export interface AddProjectRemoteSourceReadinessEntry {
   readonly ready: boolean;
@@ -88,12 +70,6 @@ export function addProjectRemoteSourceProvider(
   source: AddProjectRemoteSource,
 ): SourceControlProviderKind | null {
   return source === "url" ? null : source;
-}
-
-export function parseAddProjectRemoteSource(
-  value: string | null | undefined,
-): AddProjectRemoteSource {
-  return (value ? sourceControlClients.find(value)?.kind : undefined) ?? "url";
 }
 
 const REPOSITORY_SHORTHAND = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]+(?:\.git)?$/;
@@ -356,56 +332,4 @@ export function getCloneDestinationForPickedFolder(input: {
     cloneDirectoryName: input.cloneDirectoryName,
     caseSensitive: input.caseSensitive,
   });
-}
-
-export function resolveAddProjectPath(input: {
-  readonly rawPath: string;
-  readonly currentProjectCwd?: string | null;
-  readonly platform: string;
-}): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
-  const rawPath = input.rawPath.trim();
-  if (rawPath.length === 0) {
-    return { ok: false, error: "Enter a project path." };
-  }
-  if (isUnsupportedWindowsProjectPath(rawPath, input.platform)) {
-    return { ok: false, error: "Windows-style paths are only supported on Windows environments." };
-  }
-  if (isExplicitRelativeProjectPath(rawPath) && !input.currentProjectCwd) {
-    return { ok: false, error: "Relative paths require an active project in this environment." };
-  }
-  const path = resolveProjectPathForDispatch(rawPath, input.currentProjectCwd);
-  return path.length === 0 ? { ok: false, error: "Enter a project path." } : { ok: true, path };
-}
-
-export function findExistingAddProject<
-  Project extends { readonly environmentId: EnvironmentId; readonly workspaceRoot: string },
->(input: {
-  readonly projects: ReadonlyArray<Project>;
-  readonly environmentId: EnvironmentId;
-  readonly path: string;
-}): Project | null {
-  return (
-    findProjectByPath(
-      input.projects.filter((project) => project.environmentId === input.environmentId),
-      input.path,
-    ) ?? null
-  );
-}
-
-export function buildProjectCreateCommand(input: {
-  readonly commandId: CommandId;
-  readonly projectId: ProjectId;
-  readonly workspaceRoot: string;
-  /** Through a hub, only an existing folder can be registered; the hub refuses creating one. */
-  readonly proxiedByHub: boolean;
-}): Extract<ProjectMutation, { type: "project.create" }> {
-  return {
-    type: "project.create",
-    commandId: input.commandId,
-    projectId: input.projectId,
-    title: inferProjectTitleFromPath(input.workspaceRoot),
-    workspaceRoot: input.workspaceRoot,
-    createWorkspaceRootIfMissing: !input.proxiedByHub,
-    defaultModelSelection: null,
-  };
 }
