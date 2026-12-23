@@ -53,7 +53,13 @@ Review and size follow-ups (2026-12-23):
     fits: losing the draft on a reload in that state is preferred to sending it to the wrong bot.
 15. **Two dialogs load when they open.** The rows, bar and chip added about 8.9 KB gzip to the bots first frame, over its
     budget. `ProactiveDraftModal` and `ComposerAddSecretDialog` open only on a click or command, so they left that frame. The
-    budgets are unchanged.
+    budgets are unchanged. Opening Add secret takes focus out of the editor, so a key pasted while the dialog loads never
+    lands in the message.
+16. **An open question never changes a draft's recipient.** It owns the composer's text while it is open, and the draft it
+    set aside keeps its own target. A message to another bot cannot be copied into an answer.
+17. **Files in a chat that can address bots upload without a thread**, as a new thread's do. The host binds them to the
+    thread that takes the message, so a file can go to the bot picked as recipient.
+18. **A message with linked context keeps its own row.** Record ids belong to one message.
 
 ## Wiring
 | Layer | Inbound card | Outbound card | `@` pick in a thread | `@` pick in a bot chat |
@@ -73,10 +79,45 @@ Review and size follow-ups (2026-12-23):
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/bot-cross-thread-ux-web` | web lane | `apps/web`, `packages/goat2-client` | in progress |
+| `feat/bot-cross-thread-ux-web` | web lane | `apps/web`, `packages/goat2-client` | code at `6145e0218d` (2026-12-23), base `b1ce71ef16` merged in |
+
+## Audits
+| Round | On | Result |
+|---|---|---|
+| Plan audit | `3a9bd6149d` | 1 P0, 7 P1. The recipient now survives empty text, reload and stash, and the logged sender decides who wrote a message |
+| Code review 1 | `796d5aea44` | 2 P1, 6 P2, fixed in `f12d08c74b` |
+| Code review 2 | `f12d08c74b` | 1 P1, 1 P2, fixed in `94e6231ce3` |
+| Whole-branch review | `fbf5423b27` | 2 P1, 1 P2, 2 P3, fixed in `42025427a7` |
+| Fix check | `f40743f0c6` | 0 P0, 0 P1, 2 P3. One is fixed in `6145e0218d`, the other is under Open Gaps |
 
 ## Verification Proofs
-- `node apps/web/scripts/check-entry-bundle.mjs` on the baseline -> passed, entry 4,664,992 B raw / 1,388,534 B gzip (observed 2026-12-23).
+Observed 2026-12-23 on `6145e0218d`, except where another commit is named:
+
+| Command | Result |
+|---|---|
+| `pnpm typecheck` in `packages/goat2-client` and `apps/web` | exit 0 |
+| `pnpm lint:oxlint`, `pnpm check:i18n`, `pnpm check:frontend --changed origin/goat2` | exit 0 |
+| `pnpm check:ratchets`, `pnpm check:parity` | exit 0 |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
+| `node apps/web/scripts/check-entry-bundle.mjs` | passed, budgets unchanged. Bots first frame 2,587,555 B gzip of 2,590,000 |
+| `vitest run --project browser` for `bot-home`, `composer`, `timeline`, `components/chat`, `threads`, `requests`, `dock`, `composerUploads` | 305 passed |
+| `vitest run --project unit` for `composer`, `bot-home`, `app`, `components/chat`, `timeline` | 1,957 passed, 1 failed (`ProofTimelineCard`, below) |
+| `vitest run --project unit`, all of `apps/web`, on `f40743f0c6` | 9,587 passed, 9 failed, 3 skipped |
+| `pnpm test` in `packages/goat2-client`, on `c32beb3147` | 3,369 passed |
+
+Of the 9 unit failures, 3 were timeouts in `SidebarOrganizePopover.test.tsx` and `sidebarShowMoreReset.test.tsx` on a loaded
+machine and pass when run alone. The other 6 are in `developerSettings.test.tsx` (4), `ProofTimelineCard.test.tsx` (1) and
+`liveVoiceV2.test.ts` (1). The same three files also have 6 failures on the base `b1ce71ef16`. This branch changes none of them.
+
+The tests added for each review finding fail without its fix and pass with it.
+
+NOT RUN: a live host, a second machine or a Pool. Hosts and remote cards are test doubles.
+NOT RUN: a screen reader, the packaged desktop app, and the browser suites outside the folders above.
+NOT RUN: the opt-in CI jobs.
 
 ## Open Gaps
-Filled in as the work moves.
+- "Replied to", the paused bot exchange, "Waiting on" and delivery states wait for explicit host fields. Nothing is guessed.
+- Acknowledgement-only messages still show, because the host does not mark them.
+- With localStorage full, a draft over 16 KB without a large paste, readdressed just before a reload, is not restored.
+- An image whose send was refused and then succeeded on Retry can show as unavailable until its own Retry is pressed. The bot
+  still receives it. The cached preview failure (`assets/assetUrls.ts`) should clear when the message is accepted.
