@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.tab
 
+import si.goat.mobile.core.transport.fleetMachines
+import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsController
+import si.goat.mobile.features.settings.bot.connectapps.LiveConnectAppsSource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +64,19 @@ internal class BotsTabState(
     var showAll by mutableStateOf(false)
     var hiddenOpen by mutableStateOf(false)
     var query by mutableStateOf("")
+    /** The search row under the header, as on Threads. */
+    var searchOpen by mutableStateOf(false); private set
+    fun openSearch() { searchOpen = true }
+    fun cancelSearch() { searchOpen = false; query = "" }
+    var connectAppsOpen by mutableStateOf(false)
+    /** One for the header's dot, the entry under the list and the sheet, so they never disagree. */
+    val connectApps by lazy { ConnectAppsController(LiveConnectAppsSource.of(client), scope) }
+
+    /** Follows the computer this tab shows and reads its apps for the dot, at most once in a while. */
+    fun syncConnectApps(snapshot: WorkspaceSnapshot) {
+        connectApps.machinesChanged(snapshot.fleetMachines(), fleetState.selectedMachineId ?: rosterClient?.botRoster?.value?.environmentId)
+        connectApps.refreshIfOld()
+    }
     var revision by mutableIntStateOf(0); private set
     private var onBotsTab = false
     private var navigationRevision = 0L

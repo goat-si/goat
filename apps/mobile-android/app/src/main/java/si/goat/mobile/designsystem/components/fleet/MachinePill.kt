@@ -25,11 +25,46 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.R
 import si.goat.mobile.core.transport.FleetPillDot
 import si.goat.mobile.core.transport.fleetPillPresentation
+
+/**
+ * The same pill where three buttons share the row: a dot, then connected of all computers, or the name of the chosen one. The words
+ * that are left out are still spoken.
+ */
+@Composable
+fun CompactMachinePill(machineName: String?, machineOnline: Boolean, onlineCount: Int, totalCount: Int, needsYouCount: Int,
+    active: Boolean, onClick: (() -> Unit)?) {
+    val colors = GoatTheme.colors
+    val ink = if (active) colors.onPrimary else colors.foreground
+    val description = when {
+        machineName == null -> stringResource(R.string.fleet_pill_connected_a11y, stringResource(R.string.fleet_all_machines), onlineCount, totalCount)
+        machineOnline -> stringResource(R.string.fleet_pill_machine_connected_a11y, machineName)
+        else -> stringResource(R.string.fleet_pill_machine_offline_a11y, machineName)
+    }
+    val dot = when {
+        needsYouCount > 0 -> colors.attention
+        machineOnline -> colors.statusOnline
+        else -> colors.foregroundMuted
+    }
+    // As tall as the round buttons beside it, in the same 48dp touch box.
+    Box(Modifier.heightIn(min = GoatTokens.MinTouchTarget).clip(CircleShape)
+        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .semantics(mergeDescendants = true) { contentDescription = description; selected = active }, contentAlignment = Alignment.Center) {
+    Row(Modifier.heightIn(min = GoatLayout.HeaderActionButtonSize).clip(CircleShape).background(if (active) colors.primary else colors.groupedCard)
+        .padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        Text(machineName ?: "$onlineCount/$totalCount", Modifier.weight(1f, false),
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, color = ink)
+        if (onClick != null) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(16.dp), tint = if (active) colors.onPrimary else colors.foregroundMuted)
+    }
+    }
+}
 
 /** RN apps/mobile/src/features/fleet/MachinePill.tsx:27-79. */
 @Composable

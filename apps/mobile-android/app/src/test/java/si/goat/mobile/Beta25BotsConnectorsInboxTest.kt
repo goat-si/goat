@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
@@ -88,7 +89,9 @@ import si.goat.mobile.features.bots.chat.resolveGoatBotAttachmentFromUri
 import si.goat.mobile.features.bots.editor.MemberBotEditorSheet
 import si.goat.mobile.features.bots.pool.BotHostStatusStore
 import si.goat.mobile.features.bots.proactive.BotBriefingHiddenItems
+import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
 import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsTabHeaderTrailing
 import si.goat.mobile.features.bots.tab.BotsTabState
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -1208,10 +1211,28 @@ class Beta25BotsConnectorsInboxTest {
         val live = attachLive()
         val ui = renderBots(live)
         ui.await("the roster") { ui.has("Scout") && ui.has("Archivist") }
+        assertFalse("No search row until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
+        ui.click("Search bots")
         ui.type("Search bots", "sco")
         ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
         ui.type("Search bots", "nobody")
         ui.await("the empty result") { ui.has("No bots match") }
+    }
+
+    @Test
+    fun connectAppsOpensFromTheHeaderAndFromUnderTheBots() = runTest {
+        val live = attachLive()
+        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected"))).put("catalog", JSONArray())
+        val ui = renderBots(live)
+        ui.await("the roster") { ui.has("Scout") }
+        ui.click("Connect apps")
+        ui.await("the sheet") { ui.has("1 connected") }
+        ui.click("Close")
+        assertFalse(ui.has("1 connected"))
+        val entry = "Connect apps, Let your bots work with mail, calendars and documents."
+        ui.scrollTo(entry)
+        ui.click(entry)
+        ui.await("the same sheet") { ui.has("1 connected") }
     }
 
     // ---- GP-08: a command card with text in the composer ----
@@ -1352,8 +1373,14 @@ class Beta25BotsConnectorsInboxTest {
             live.emit(JSONObject().put("type", "bot_changed").put("subId", "sub-cards").put("bot", bot).toString())
         }
         live.emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
-        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), backgroundScope, {}, { _, _ -> }, { true })
-        return render { BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null) }
+        val state = BotsTabState(live.client, InMemoryFleetKeyValueStore(), CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)), {}, { _, _ -> }, { true })
+        return render {
+            Column {
+                BotsTabHeaderTrailing(searchOpen = state.searchOpen, onSearch = state::openSearch, onConnectApps = { state.connectAppsOpen = true }) { }
+                if (state.searchOpen) BotsInlineSearchRow(state)
+                BotsScreen(live.client, state, onOpenPairing = null, onManageMachines = null)
+            }
+        }
     }
 
     private suspend fun opened(chat: GoatBotFullService): GoatBotFullSnapshot = (chat.loadSnapshot() as M4CResult.Success).value
@@ -1675,6 +1702,9 @@ class Beta25BotsConnectorsInboxTest {
             }
             throw AssertionError("No '$label' after scrolling; saw ${texts()}")
         }
+
+        fun fieldExists(label: String): Boolean =
+            nodes().any { node -> textsOf(node).any { it == label } && node.config.getOrNull(SemanticsActions.SetText) != null }
 
         fun type(fieldLabel: String, text: String) {
             val field = nodes().lastOrNull { node -> textsOf(node).any { it == fieldLabel } && node.config.getOrNull(SemanticsActions.SetText) != null }

@@ -31,7 +31,16 @@ internal data class ConnectorTool(val name: String, val actionClass: SettingsAct
         own ?: (if (isReadOnly) ToolApprovalTier.ALWAYS_ALLOW else defaultWrite) ?: ToolApprovalTier.NEEDS_APPROVAL.takeIf { asksByDefault }
 }
 
-internal data class ConnectorAccount(val id: String, val label: String, val isDefault: Boolean, val needsSignIn: Boolean)
+internal data class ConnectorAccount(val id: String, val label: String, val isDefault: Boolean, val needsSignIn: Boolean, val email: String? = null) {
+    companion object {
+        /** Null for an entry without an ID. The email is sent only by newer computers. */
+        fun parse(account: JSONObject): ConnectorAccount? {
+            val id = account.optString("id").ifBlank { return null }
+            val email = sequenceOf("email", "displayEmail").map { if (account.isNull(it)) "" else account.optString(it).trim() }.firstOrNull { it.isNotEmpty() }
+            return ConnectorAccount(id, account.optString("label").ifBlank { id }, account.optBoolean("isDefault"), account.optBoolean("needsSignIn"), email)
+        }
+    }
+}
 
 /** The parts of the connectors snapshot that only the Connectors page needs. */
 internal data class ConnectorDetails(
@@ -61,10 +70,7 @@ internal data class ConnectorDetails(
                 }.toMap(),
                 defaultWriteTier = ToolApprovalTier.of(root.optString("defaultWriteTier")),
                 accounts = connectors.associate { connector ->
-                    connector.optString("id") to connector.optJSONArray("accounts").objects().mapNotNull { account ->
-                        val id = account.optString("id").ifBlank { return@mapNotNull null }
-                        ConnectorAccount(id, account.optString("label").ifBlank { id }, account.optBoolean("isDefault"), account.optBoolean("needsSignIn"))
-                    }
+                    connector.optString("id") to connector.optJSONArray("accounts").objects().mapNotNull(ConnectorAccount::parse)
                 },
                 instructions = connectors.associate { it.optString("id") to if (it.isNull("customInstructions")) "" else it.optString("customInstructions") },
                 githubConnected = root.optJSONArray("channels").objects().firstOrNull { it.optString("platform") == "github" }?.optBoolean("connected"),

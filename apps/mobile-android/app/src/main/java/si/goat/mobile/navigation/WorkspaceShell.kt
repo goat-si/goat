@@ -79,6 +79,8 @@ import si.goat.mobile.features.library.memory.LibraryDestination
 import si.goat.mobile.features.library.memory.LibrarySearchState
 import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
 import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.bots.tab.BotsInlineSearchRow
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
 import si.goat.mobile.features.threads.list.ThreadsScreen
 import si.goat.mobile.features.threads.list.ThreadsTabFilter
 import si.goat.mobile.features.threads.list.ThreadsTabHeaderTitle
@@ -429,6 +431,8 @@ private fun WorkspaceScopedTabHeader(
                     onCancelSearch = threadsVm::cancelSearch,
                 )
             }
+        } else if (tab == WorkspaceTab.BOTS && tabs.bots.searchOpen) {
+            { BotsInlineSearchRow(tabs.bots) }
         } else {
             null
         },
@@ -483,7 +487,14 @@ private fun BotsScopedHeaderTrailing(
         coreClient.workspace.map { it.hosts.isNotEmpty() }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = coreClient.workspace.value.hosts.isNotEmpty())
     if (hasHosts || tabs.bots.canPair()) {
-        BotsTabHeaderTrailing {
+        val apps by tabs.bots.connectApps.state.collectAsStateWithLifecycle()
+        val bots = tabs.bots
+        BotsTabHeaderTrailing(
+            searchOpen = bots.searchOpen,
+            onSearch = if (hasHosts) ({ if (bots.searchOpen) bots.cancelSearch() else bots.openSearch() }) else null,
+            showReauthDot = apps.view.showReauthDot,
+            onConnectApps = if (hasHosts) ({ bots.connectAppsOpen = true }) else null,
+        ) {
             val roster = (coreClient as? GoatBotRosterClient)?.botRoster?.value ?: BotRosterSnapshot()
             tabs.bots.openNewBot(coreClient.workspace.value, roster)
         }
@@ -717,6 +728,7 @@ internal fun TabContentHost(
                 { openSettingsPage(navigator, GoatRouteName.SettingsEnvironments) }
             } else null,
             bottomClearance = LocalWorkspaceDockClearance.current,
+            onOpenSettings = { route -> openSettingsPage(navigator, SettingsSuiteRoutes.nameOf(route)) },
         )
 
         WorkspaceTab.THREADS -> ThreadsScreen(

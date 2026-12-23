@@ -5,16 +5,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.RosterSections
-
-/** A roster this small is read faster than it is searched. */
-internal const val BOT_SEARCH_MIN_BOTS = 2
+import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
 
 /** The bots whose name or last line has [query] in it, as one list. Hidden bots are found too (BotSidebar.tsx visibleRows). */
 internal fun botSearchSections(entries: List<BotRosterEntry>, query: String): RosterSections {
@@ -26,18 +21,12 @@ internal fun botSearchSections(entries: List<BotRosterEntry>, query: String): Ro
     )
 }
 
+/** The search row the header opens: the Threads row with this tab's words. */
 @Composable
-internal fun BotsSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    val label = stringResource(R.string.b25_bots_search)
-    GoatWorkspaceSearchField(
-        query = query,
-        placeholder = label,
-        clearContentDescription = stringResource(R.string.b25_bots_search_clear),
-        onQueryChange = onQueryChange,
-        onClear = { onQueryChange("") },
-        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = label },
-    )
-}
+internal fun BotsInlineSearchRow(state: BotsTabState) = ThreadsInlineSearchRow(
+    query = state.query, onQueryChange = { state.query = it }, onClear = { state.query = "" }, onCancelSearch = state::cancelSearch,
+    placeholder = stringResource(R.string.b25_bots_search), clearLabel = stringResource(R.string.b25_bots_search_clear),
+)
 
 @Composable
 internal fun BotsNoMatches(modifier: Modifier = Modifier) {
