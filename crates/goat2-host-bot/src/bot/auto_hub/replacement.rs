@@ -13,10 +13,10 @@ const OTHER_HUB: &str =
 const OTHER_MOVE: &str = "Another Hub move is in progress.";
 const AWAY: &str = "Waiting for the current Hub computer to come back online.";
 const CALLED_OFF: &str =
-    "This computer could not take the Hub's copy. Check its free disk space. GOAT tries again.";
+    "The Hub's copy did not finish. Check the free disk space on both computers. GOAT tries again.";
 const NOT_MOVED: &str = "This computer already runs the Hub, so no bots were moved. Keep the replaced computer until you no longer need its bots.";
-const LEFT_BEHIND: &str = "The replaced computer's bots are not in the Hub. Keep that computer until you no longer need them.";
-const CHANNELS: &str = "Chat channels still connect through the replaced computer and stop when it is removed. Reconnect them on this computer first.";
+const LEFT_BEHIND: &str = "GOAT can't confirm that the replaced computer's bots are in the Hub. Check them before you remove that computer.";
+const CHANNELS: &str = "Chat channels still connect through the replaced computer and stop when it is removed. Reconnect them on this computer, then start the replacement again.";
 /// How the Hub's leader refuses a move over the wire. It accepted nothing.
 const DECLINED: &str = "Fleet Hub request declined";
 
@@ -101,7 +101,13 @@ pub(super) async fn offered_rank(
             && Some(&r.target_node_id) == me.as_ref()
             && (r.prefer_make_hub || r.replacing_node_id.is_some())
     });
-    if yields {
+    // One that already sealed its bots to hand them over must finish that with the rank it sealed.
+    // Bots are only ever sealed behind the freeze of their writes.
+    let sealed = async || {
+        host.bot_runtime().bot_writes_frozen(host)
+            && !formation::unsealed(host).await.unwrap_or(false)
+    };
+    if yields && !sealed().await {
         return Ok(rank::Rank::default());
     }
     rank::activity(host, roster).await

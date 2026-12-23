@@ -382,7 +382,7 @@ pub(super) fn retired(host: &Host, record: &Assignment) -> Result<Value> {
 // always follows the atomic adoption snapshot in transfer/adoption.rs. Check the
 // whole slot, not just this invitation's generation or operation. Never create or
 // repair a missing table while deciding whether the source can write again.
-async fn unsealed(host: &Host) -> Result<bool> {
+pub(super) async fn unsealed(host: &Host) -> Result<bool> {
     let root = host.options().data_dir.clone();
     tokio::task::spawn_blocking(move || {
         use rusqlite::{Connection, OpenFlags};
