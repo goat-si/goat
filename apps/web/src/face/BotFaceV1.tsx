@@ -241,6 +241,50 @@ const MemberFace = memo(function MemberFace({
 
 export type BotFacePlace = keyof typeof FACE_MOTION_RANK;
 
+/**
+ * A bot's face held still: the same art with no motion, observer or timer, for cards, menu rows and chips where many
+ * faces can be on screen beside the page's one moving face. The name next to it says who it is, so it is decorative.
+ */
+export const StillBotFace = memo(function StillBotFace(props: {
+  readonly face: { readonly shape: string; readonly color: string; readonly imageUrl?: string | null | undefined; readonly imageCrop?: string | null | undefined };
+  readonly main: boolean;
+  readonly size: number;
+  readonly machineId?: string | null | undefined;
+  readonly className?: string | undefined;
+}) {
+  const { shape, color, imageUrl, imageCrop } = props.face;
+  const image = useBotAvatarSrc(imageUrl, props.machineId);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const goatHead = shape === "goat" || (props.main && !Object.hasOwn(SHAPES, shape));
+  const neutral = isNeutralMainFaceColor(color) && resolveFaceColorKey(color) !== "goat";
+  const hex = resolveFaceColorHex(color);
+  return (
+    <span
+      aria-hidden
+      data-v1=""
+      data-still-bot-face=""
+      className={cn("relative inline-block shrink-0", props.className)}
+      style={{ width: props.size, height: props.size, ...(goatHead && !neutral ? { color: hex } : {}) }}
+    >
+      {image !== null && failedImage !== image ? (
+        <img
+          src={image}
+          alt=""
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onError={() => setFailedImage(image)}
+          className="block size-full object-cover"
+          style={{ borderRadius: cropBorderRadius(imageCrop) }}
+        />
+      ) : goatHead ? (
+        <StillGoatBotFace state="idle" size={props.size} customColor={!neutral} className="size-full" />
+      ) : (
+        <MemberFace shape={shape} color={hex} state="idle" motion={null} size={props.size} />
+      )}
+    </span>
+  );
+});
+
 interface FaceLook {
   readonly shape: string;
   readonly color: string;

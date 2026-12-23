@@ -198,6 +198,8 @@ object SettingsControlIds {
     const val APPEARANCE_DARK_THEME = "appearance.darkTheme"
     const val APPEARANCE_BOTH_THEMES = "appearance.bothThemes"
     const val APPEARANCE_TERMINAL_SIZE_HALF = "appearance.terminalFontHalf"
+    const val APPEARANCE_HIGH_CONTRAST = "appearance.highContrast"
+    const val APPEARANCE_DIFF_COLORS = "appearance.diffColors"
     const val APPEARANCE_AGENT_RESET = "appearance.agentReset"
     const val KEYBOARD_RETURN_KEY = "keyboard.returnKey"
     const val KEYBOARD_PROMPT_SUGGESTIONS = "keyboard.promptSuggestions"

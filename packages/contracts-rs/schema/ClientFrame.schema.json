@@ -2884,6 +2884,20 @@
         },
         {
           "properties": {
+            "botId": {
+              "description": "The bot whose own chat this thread is, when the person picked it as a bot. Display\nidentity only: the record stays context, and only [Self::Bot] addresses a message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "botName": {
+              "description": "Display snapshot of that bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "thread",
               "type": "string"

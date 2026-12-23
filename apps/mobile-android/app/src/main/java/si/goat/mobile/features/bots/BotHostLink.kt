@@ -13,6 +13,8 @@ data class BotProfileSettings(
     val runtimeMode: String? = null,
     val finalConfirm: Boolean = false,
     val defaultWorkMachineId: String? = null,
+    /** BotProfile.tools as sent. Null for a bot without limits. */
+    val toolsJson: String? = null,
 )
 
 /** How the open bot chat reaches the bot's host, and what only that host knows. */

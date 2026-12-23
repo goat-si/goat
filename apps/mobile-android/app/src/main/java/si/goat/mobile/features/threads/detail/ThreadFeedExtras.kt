@@ -22,7 +22,9 @@ import si.goat.mobile.core.rpc.FeedPreparationFailure
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.InheritedHistory
 import si.goat.mobile.core.rpc.InheritedHistoryStore
+import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.core.rpc.RunEndRows
+import si.goat.mobile.core.rpc.unwrapLiveCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
@@ -83,7 +85,9 @@ internal class ThreadFeedExtrasController(
     val changes: Flow<Any?> = combine(InheritedHistoryStore.histories.map { it[historyKey] }.distinctUntilChanged(), retried) { history, keys -> history to keys }
 
     private val inherited: InheritedHistory? get() = InheritedHistoryStore.of(historyKey)
+    val inheritedHistory: InheritedHistory? get() = inherited
     val hasMoreInherited: Boolean get() = inherited?.hasMore == true
+    @Volatile private var inheritedLines = PART_LINES
 
     // ---- Rows ----
 
@@ -230,36 +234,43 @@ internal class ThreadFeedExtrasController(
         coordinator.fetchTurnItem(itemId, runId, onError = onFailed, onLoaded = onLoaded)
     }
 
-    /** Reads older inherited parts until one has something to show. */
+    /** Reads the next older inherited part, with the same patience as the thread's own pages. It can have nothing to show. */
     suspend fun loadOlderInherited(): CoreActionResult {
-        val rpc = coreClient as? LiveViewHostRpc ?: return CoreActionResult.Unavailable("This action requires a connected host.")
-        val shown = inherited?.items?.size ?: 0
+        val history = inherited?.takeIf { it.hasMore } ?: return CoreActionResult.Accepted
         val (transport, machine) = ThreadRequestWireParser.resolveFleetTransportAndMachine(coreClient, scoped.environmentId.ifBlank { null })
-        repeat(MAX_PARTS) {
-            val history = inherited?.takeIf { it.hasMore } ?: return CoreActionResult.Accepted
-            val params = JSONObject().put("threadId", scoped.threadId).put("before", 1L).put("limit", PART_LINES).put("includeInherited", true)
-            history.nextCursor?.let { params.put("inheritedCursor", JSONObject(it)) }
-            machine?.let { params.put("machine", it) }
-            when (val answer = rpc.performLiveViewRpc(transport, "read_page", params, null)) {
-                is CoreValueResult.Failure -> {
-                    if ("inherited cursor" in answer.message) InheritedHistoryStore.startOver(historyKey)
-                    return if (answer.isUnavailable) CoreActionResult.Unavailable(answer.message) else CoreActionResult.Rejected(answer.message)
-                }
-                is CoreValueResult.Success -> {
-                    val root = runCatching { JSONObject(answer.value) }.getOrNull()
-                    val part = root?.optJSONObject("inheritedHistory") ?: root?.optJSONObject("page")?.optJSONObject("inheritedHistory")
-                    InheritedHistoryStore.receiveOlder(historyKey, part ?: JSONObject().put("status", "incomplete"))
-                }
-            }
-            if ((inherited?.items?.size ?: 0) > shown) return CoreActionResult.Accepted
+        val params = JSONObject().put("threadId", scoped.threadId).put("before", 1L).put("includeInherited", true)
+        history.nextCursor?.let { params.put("inheritedCursor", JSONObject(it)) }
+        machine?.let { params.put("machine", it) }
+        var answer = readInherited(transport, params.put("limit", inheritedLines))
+        if (answer is CoreValueResult.Failure && answer.errorCode == RPC_OUTCOME_UNKNOWN && inheritedLines > FEW_LINES) {
+            inheritedLines = FEW_LINES
+            answer = readInherited(transport, params.put("limit", inheritedLines))
         }
-        return CoreActionResult.Accepted
+        return when (answer) {
+            is CoreValueResult.Failure -> {
+                if ("inherited cursor" in answer.message) InheritedHistoryStore.startOver(historyKey)
+                if (answer.isUnavailable) CoreActionResult.Unavailable(answer.message) else CoreActionResult.Rejected(answer.message)
+            }
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(answer.value) }.getOrNull()
+                val part = root?.optJSONObject("inheritedHistory") ?: root?.optJSONObject("page")?.optJSONObject("inheritedHistory")
+                InheritedHistoryStore.receiveOlder(historyKey, part ?: JSONObject().put("status", "incomplete"))
+                CoreActionResult.Accepted
+            }
+        }
+    }
+
+    private suspend fun readInherited(transport: String?, params: JSONObject): CoreValueResult<String> {
+        val live = coreClient.unwrapLiveCoreClient()?.runtime
+        if (live != null) return live.outboxSync.openLoader.also { it.attach(live) }.readPageOverOneConnection(scoped, transport, params)
+        val rpc = coreClient as? LiveViewHostRpc ?: return CoreValueResult.Failure("This action requires a connected host.", isUnavailable = true)
+        return rpc.performLiveViewRpc(transport, "read_page", params, null)
     }
 
     private companion object {
         const val PREPARATION = "workspace_preparation"
         const val PART_LINES = 100
-        const val MAX_PARTS = 8
+        const val FEW_LINES = 25
     }
 }
 

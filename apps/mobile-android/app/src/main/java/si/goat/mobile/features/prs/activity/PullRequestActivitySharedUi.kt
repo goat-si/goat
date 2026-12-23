@@ -1,5 +1,7 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.features.prs.ui.LocalForgeLinkOpener
+import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +60,8 @@ import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.RichContentWebLinks
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * Shared composables for the PR Activity, Discussion, and Guide surfaces.
@@ -72,8 +76,9 @@ internal fun PullRequestAvatar(
     modifier: Modifier = Modifier,
     size: Dp = 24.dp,
 ) {
+    val tr = pullRequestTranslator()
     val initial = actor?.login?.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-    val label = actor?.login ?: "Unknown author"
+    val label = actor?.login ?: tr("Unknown author")
     Box(
         modifier = modifier
             .size(size)
@@ -101,6 +106,7 @@ internal fun PullRequestReadStatus(
     terminology: ChangeRequestTerminology,
     modifier: Modifier = Modifier,
 ) {
+    val tr = pullRequestTranslator()
     when {
         unavailable != null -> {
             Text(
@@ -124,7 +130,7 @@ internal fun PullRequestReadStatus(
         }
         error != null -> {
             PullRequestEmptyState(
-                title = "Couldn't load this ${terminology.singular}",
+                title = tr("Couldn't load this ${terminology.singular}"),
                 detail = error,
                 modifier = modifier,
             )
@@ -218,8 +224,8 @@ internal fun PullRequestMarkdownText(
 ) {
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
-    val openUrl: (String) -> Unit = onOpenUrl ?: { url ->
-        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+    val openUrl: (String) -> Unit = onOpenUrl ?: LocalForgeLinkOpener.current ?: { url ->
+        if (RichContentWebLinks.isWeb(url) && !isWebLinkNeverFromAMessage(url)) {
             runCatching { uriHandler.openUri(url) }
         }
     }

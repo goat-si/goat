@@ -1,8 +1,7 @@
 // Parity-Pair: crates/goat2-client-core/src/internal_delivery/wakes.rs
 // Platform-neutral GOAT 2 subagent projection helpers shared by Web
 // (apps/web/src/timeline/childSubagentRows.ts, projectThread.ts, apps/web/src/agents/project.ts)
-// and Mobile runtime (packages/goat2-client/runtime/goat2/threadProjectionSubagents.ts,
-// packages/client-runtime/src/goat2/threadProjection.ts).
+// and Mobile runtime (retired with the React Native app).
 // Depends only on @goat2/contracts-rs and ./childSubagents.ts (no React, Effect, or v1 contracts).
 import type { ThreadCard } from "@goat2/contracts-rs";
 import {

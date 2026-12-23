@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { hasUnseenCompletion, resolveSidebarRowStatus, resolveThreadLastVisitedAt, withSidebarChildRequest, type SidebarChildAttention } from "../components/Sidebar.logic.ts";
 import { observeSidebarSpinner } from "../components/sidebar/sidebarSpinner.ts";
 import { CircleAlertIcon, CircleDotIcon, MessageCircleQuestionIcon, ShieldQuestionIcon, UserRoundIcon } from "../components/solar/index.tsx";

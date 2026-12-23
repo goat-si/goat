@@ -24,7 +24,7 @@ import { ComposerVoiceButton, type ComposerVoiceButtonProps } from "./ComposerVo
 import {
   alternateComposerDispatchAction,
   resolveComposerDispatchMode,
-} from "@goat2/client-runtime/state/composer-dispatch";
+} from "@goat2/client/composer-dispatch";
 
 interface PendingActionState {
   questionIndex: number;

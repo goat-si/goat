@@ -1,4 +1,4 @@
-import "@goat2/client-runtime/assembly-highlighting";
+import "./assemblyHighlighting.ts";
 import { useSyncExternalStore } from "react";
 import {
   disposeHighlighter,

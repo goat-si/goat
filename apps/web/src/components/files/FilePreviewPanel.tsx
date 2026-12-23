@@ -50,7 +50,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "~/lib/atomCommands.ts";
-import { mediaFileReference } from "@goat2/client-runtime/media-reference";
+import { mediaFileReference } from "@goat2/client/runtime/mediaReference";
 import {
   FolderTreeIcon as FolderTree,
   GlobeIcon as Globe2,

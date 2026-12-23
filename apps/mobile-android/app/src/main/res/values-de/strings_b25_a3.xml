@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">Kopple %1$s direkt, um Schlüssel oder gespeicherte Elemente zu ändern oder Bearbeitungen und Videos zu erstellen.</string>
+    <string name="b25_save">Speichern</string>
+    <string name="b25_go">Los</string>
+    <string name="b25_open_in_browser">Im Browser öffnen</string>
+    <string name="b25_files_edit">Bearbeiten</string>
+    <string name="b25_files_find">In Datei suchen</string>
+    <string name="b25_files_go_to_line">Gehe zu Zeile</string>
+    <string name="b25_files_line_number">Zeilennummer</string>
+    <string name="b25_files_no_matches">Keine Treffer</string>
+    <string name="b25_files_previous_match">Vorheriger Treffer</string>
+    <string name="b25_files_next_match">Nächster Treffer</string>
+    <string name="b25_files_close_find">Suche schließen</string>
+    <string name="b25_files_close_editor">Editor schließen</string>
+    <string name="b25_files_unsaved">Nicht gespeicherte Änderungen</string>
+    <string name="b25_files_contents_of">Inhalt von %1$s</string>
+    <string name="b25_files_discard_title">Änderungen verwerfen?</string>
+    <string name="b25_files_discard_message">Deine Änderungen an dieser Datei sind nicht gespeichert.</string>
+    <string name="b25_files_discard">Verwerfen</string>
+    <string name="b25_files_keep_editing">Weiter bearbeiten</string>
+    <string name="b25_files_changed_title">Diese Datei wurde auf dem Computer geändert</string>
+    <string name="b25_files_changed_message">Überschreibe sie mit deinem Text oder verwirf deinen Text und verwende die Version auf dem Computer.</string>
+    <string name="b25_files_changed_locked">Sie kann hier nicht mehr bearbeitet werden. Kopiere deinen Text, bevor du den Editor schließt.</string>
+    <string name="b25_files_overwrite">Überschreiben</string>
+    <string name="b25_files_use_latest">Version des Computers verwenden</string>
+    <string name="b25_files_deleted_title">Diese Datei wurde auf dem Computer gelöscht</string>
+    <string name="b25_files_deleted_message">Erstelle sie mit deinem Text neu oder bearbeite weiter.</string>
+    <string name="b25_files_create_again">Neu erstellen</string>
+    <string name="b25_git_search_branches">Branches suchen</string>
+    <string name="b25_git_no_matching_branches">Keine passenden Branches</string>
+    <string name="b25_git_remote_branches">Remote-Branches</string>
+    <string name="b25_git_no_remote_branches">Keine weiteren Remote-Branches</string>
+    <string name="b25_git_branch_remote">Nur auf dem Remote. Beim Auschecken entsteht ein lokaler Branch.</string>
+    <string name="b25_git_pr_title">Titel</string>
+    <string name="b25_git_pr_description">Beschreibung</string>
+    <string name="b25_git_pr_base">Ziel-Branch</string>
+    <string name="b25_git_pr_generated">Wird automatisch verfasst, wenn leer</string>
+    <string name="b25_git_pr_base_default">Standard-Branch</string>
+    <string name="b25_git_pr_draft">Als Entwurf erstellen</string>
+    <string name="b25_git_pr_create">Pushen und erstellen</string>
+    <string name="b25_git_publish">Auf GitHub veröffentlichen</string>
+    <string name="b25_git_publish_hint">Ein GitHub-Repository erstellen und diesen Ordner dorthin pushen.</string>
+    <string name="b25_git_publish_unfinished">Die Veröffentlichung wurde unterbrochen. Setze sie fort.</string>
+    <string name="b25_git_publish_checking">GitHub-Konto wird geprüft…</string>
+    <string name="b25_git_publish_sign_in">Dieser Computer ist nicht bei GitHub angemeldet. Melde dich zuerst dort an.</string>
+    <string name="b25_git_publish_account">GitHub-Konto %1$s</string>
+    <string name="b25_git_publish_repository">Repository</string>
+    <string name="b25_git_publish_private">Privates Repository</string>
+    <string name="b25_git_publish_action">Veröffentlichen</string>
+    <string name="b25_git_publishing">Wird veröffentlicht…</string>
+    <string name="b25_git_publish_resume">Veröffentlichung fortsetzen</string>
+    <string name="b25_git_published">Repository veröffentlicht</string>
+    <string name="b25_git_published_no_commit">Es gibt noch keinen Commit zum Pushen. Erst committen, dann pushen.</string>
+    <string-array name="b25_pr_text">
+        <item>\u0020hat genehmigt</item>
+        <item>\u0020hat kommentiert</item>
+        <item>\u0020hat Änderungen angefordert</item>
+        <item>\u0020hat eine Diskussion gestartet</item>
+        <item>#{0} · Offline</item>
+        <item>1 geänderte Datei</item>
+        <item>1 Datei</item>
+        <item>1 Station</item>
+        <item>1 Testdatei ausgeblendet</item>
+        <item>1 sichtbare Datei</item>
+        <item>Ein zu prüfender Vertrag</item>
+        <item>Eine Produktentscheidung</item>
+        <item>Ein zu bewertendes Risiko</item>
+        <item>Ein abzuwägender Kompromiss</item>
+        <item>Aktion erforderlich</item>
+        <item>Aktivität</item>
+        <item>Aktivitäten sind auf diesem Host nicht verfügbar.</item>
+        <item>Aktivitätstyp, {0}</item>
+        <item>Reaktion hinzufügen</item>
+        <item>Kommentar hinzufügen</item>
+        <item>Labels hinzufügen</item>
+        <item>Fügt die Commits unverändert hinzu. Der Branch muss die Basis enthalten.</item>
+        <item>Fügt die Commits ohne Merge-Commit hinzu.</item>
+        <item>Feedback umsetzen</item>
+        <item>Alle Aktivitäten</item>
+        <item>Alle Checks bestanden</item>
+        <item>Änderungen durch Maintainer erlauben</item>
+        <item>Workflows dieses Merge Requests ausführen lassen? Prüfe zuerst die Workflow-Änderungen.</item>
+        <item>Workflows dieses Pull Requests ausführen lassen? Prüfe zuerst die Workflow-Änderungen.</item>
+        <item>Eine Barrierefreiheitsentscheidung</item>
+        <item>Ein Agent liest die Änderung und schreibt die Tour. Du kannst gehen und zurückkommen, wenn sie fertig ist.</item>
+        <item>Workflows genehmigen</item>
+        <item>Genehmigt</item>
+        <item>Vor dem letzten Commit genehmigt</item>
+        <item>Genehmigt von {0}</item>
+        <item>Archivierter Thread</item>
+        <item>Frage stellen</item>
+        <item>Anhänge</item>
+        <item>Auto-Merge ausstehend</item>
+        <item>Auto-Merge ausstehend ({0})</item>
+        <item>Review ausstehend</item>
+        <item>Basis: {0}. Öffne eine Ebene zum Prüfen oder merge den Stack bis zu dieser Ebene.</item>
+        <item>Bot-Kommentare</item>
+        <item>Branch</item>
+        <item>Branch, {0}</item>
+        <item>Abgebrochen</item>
+        <item>Geänderte Dateien</item>
+        <item>Änderungen angefordert</item>
+        <item>Ausgewählt</item>
+        <item>Gespeicherter Leitfaden wird gesucht…</item>
+        <item>Stack-Zugehörigkeit wird geprüft…</item>
+        <item>Stack wird geprüft…</item>
+        <item>Checks abgeschlossen</item>
+        <item>Checks erfordern Aufmerksamkeit</item>
+        <item>Checks laufen</item>
+        <item>Checks, {0}</item>
+        <item>Merge Request schließen</item>
+        <item>Pull Request schließen</item>
+        <item>Diesen Merge Request schließen, ohne die Änderungen zu mergen?</item>
+        <item>Diesen Pull Request schließen, ohne die Änderungen zu mergen?</item>
+        <item>Geschlossen</item>
+        <item>Code</item>
+        <item>Beschreibung einklappen</item>
+        <item>Zugeklappt</item>
+        <item>Fasst die Commits zu einem Commit zusammen.</item>
+        <item>Kommentiert</item>
+        <item>Kommentare</item>
+        <item>Commits</item>
+        <item>Konflikte mit {0}</item>
+        <item>Kontext</item>
+        <item>Thread fortsetzen</item>
+        <item>In Entwurf umwandeln</item>
+        <item>Basis-Branch {0} kopieren</item>
+        <item>Head-Branch {0} kopieren</item>
+        <item>Link kopieren</item>
+        <item>Leitfaden konnte nicht aktualisiert werden</item>
+        <item>Maintainer-Zugriff konnte nicht gespeichert werden</item>
+        <item>Beschreibung konnte nicht gespeichert werden</item>
+        <item>Der Review-Leitfaden konnte nicht gestartet werden.</item>
+        <item>Leitfaden konnte nicht geschrieben werden</item>
+        <item>Stack-Zugehörigkeit konnte nicht geprüft werden. Vor dem Mergen aktualisieren.</item>
+        <item>Merge-Aktion konnte nicht abgeschlossen werden</item>
+        <item>Dieser Merge Request konnte nicht geladen werden</item>
+        <item>Dieser Pull Request konnte nicht geladen werden</item>
+        <item>Thread konnte nicht geöffnet werden</item>
+        <item>Reaktion konnte nicht gespeichert werden</item>
+        <item>Dieser Merge Request konnte nicht aktualisiert werden</item>
+        <item>Dieser Pull Request konnte nicht aktualisiert werden</item>
+        <item>Merge-Commit erstellen</item>
+        <item>Revert-Merge-Request erstellen</item>
+        <item>Revert-Pull-Request erstellen</item>
+        <item>Aktuell</item>
+        <item>Branch löschen</item>
+        <item>{0} aus {1} löschen? Lokale Branches und Worktrees bleiben unverändert.</item>
+        <item>Wird gelöscht…</item>
+        <item>Beschreibung</item>
+        <item>Automatisches Mergen deaktivieren</item>
+        <item>Auto-Merge deaktivieren?</item>
+        <item>Diskussion</item>
+        <item>Diskussionsantwort</item>
+        <item>Doku</item>
+        <item>Entwurf</item>
+        <item>Bearbeiten</item>
+        <item>Kommentar bearbeiten</item>
+        <item>Beschreibung bearbeiten</item>
+        <item>Labels bearbeiten</item>
+        <item>Titel bearbeiten</item>
+        <item>Automatisches Mergen aktivieren</item>
+        <item>Auto-Merge aktivieren?</item>
+        <item>Ende des Leitfadens</item>
+        <item>Auszüge bleiben ausgeblendet, bis der Leitfaden für den aktuellen Stand neu erstellt wurde.</item>
+        <item>Beschreibung ausklappen</item>
+        <item>Erweitert</item>
+        <item>Diesen MR erklären</item>
+        <item>Diesen PR erklären</item>
+        <item>Fehlgeschlagen</item>
+        <item>Fast-Forward-Merge</item>
+        <item>Aktivität filtern, {0} ausgeblendet</item>
+        <item>Review-Dateien filtern</item>
+        <item>Review abschließen</item>
+        <item>Rundgang abschließen</item>
+        <item>Fehlgeschlagene Checks beheben</item>
+        <item>Generiert</item>
+        <item>Eine Tour durch die Änderung mit Codeauszügen und Hinweisen, was du genauer ansehen solltest.</item>
+        <item>Leitfaden</item>
+        <item>Leitfaden-Optionen</item>
+        <item>Hat Konflikte</item>
+        <item>Testdateien ausblenden</item>
+        <item>Behält die Commits und fügt einen Merge-Commit hinzu.</item>
+        <item>Weitere Dateien laden</item>
+        <item>Weitere Antworten laden</item>
+        <item>Geänderte Dateien werden geladen</item>
+        <item>Leitfaden wird geladen…</item>
+        <item>Pull-Request-Details werden geladen</item>
+        <item>Station wird geladen…</item>
+        <item>{0} wird geladen…</item>
+        <item>Wird geladen...</item>
+        <item>MR-Agent-Aktionen</item>
+        <item>Maintainer können Änderungen in diesen Branch pushen. Enthält dein Fork Workflows, können sie möglicherweise auch auf dessen Geheimnisse zugreifen.</item>
+        <item>Markiere alle zu mergenden Ebenen als bereit für Review.</item>
+        <item>Als bereit für Review markieren</item>
+        <item>Markiere diesen Entwurf vor dem Mergen als bereit für Review.</item>
+        <item>Mergen</item>
+        <item>#{0} per {2} in {1} mergen.</item>
+        <item>#{0} per {1} mergen, sobald alle Anforderungen erfüllt sind. Dies kann sofort geschehen.</item>
+        <item>Merge Request mergen</item>
+        <item>Merge-Optionen</item>
+        <item>Pull Request mergen</item>
+        <item>Merge Request-Status, {0}</item>
+        <item>Merge nicht verfügbar</item>
+        <item>{0} per {2} in {1} mergen. Ebenen über #{3} bleiben offen.</item>
+        <item>{0} Stack-Ebenen mergen?</item>
+        <item>Gemergt</item>
+        <item>Mocks</item>
+        <item>Weitere Aktionen</item>
+        <item>Weitere Aktivitäten findest du beim Anbieter.</item>
+        <item>Neutral</item>
+        <item>Neue Änderungen seit diesem Leitfaden</item>
+        <item>Neueste</item>
+        <item>Neueste zuerst</item>
+        <item>Nächste Station</item>
+        <item>Weiter · {0} von {1}</item>
+        <item>Keine Aktivität passt zu diesen Filtern.</item>
+        <item>Keine Prüfungen gemeldet</item>
+        <item>Keine Checks gemeldet.</item>
+        <item>Keine Konflikte</item>
+        <item>Keine Konflikte mit {0}</item>
+        <item>Keine Beschreibung vorhanden.</item>
+        <item>Noch keine Dateien außer Tests geladen</item>
+        <item>Keine Textänderungen vorhanden.</item>
+        <item>Niemand zugewiesen</item>
+        <item>Nicht gemeldet</item>
+        <item>Hinweise zu dieser Station</item>
+        <item>Älteste</item>
+        <item>Älteste zuerst</item>
+        <item>Nur Testdateien geändert</item>
+        <item>Offen</item>
+        <item>Einen neuen Merge Request öffnen, der diese Änderungen rückgängig macht?</item>
+        <item>Einen neuen Pull Request öffnen, der diese Änderungen rückgängig macht?</item>
+        <item>Anhang {0} öffnen</item>
+        <item>Checks beim Anbieter öffnen</item>
+        <item>Auf {0} öffnen</item>
+        <item>Gelöste Diskussion in {0} öffnen</item>
+        <item>Ungelöste Diskussion in {0} öffnen</item>
+        <item>{0} bei Zeile {1} im vollständigen Diff öffnen</item>
+        <item>Veraltet</item>
+        <item>Übersicht</item>
+        <item>PR-Agent-Aktionen</item>
+        <item>Bestanden</item>
+        <item>Ausstehend</item>
+        <item>Wird gesendet…</item>
+        <item>Pull Request-Status, {0}</item>
+        <item>Zu bedenkende Fragen</item>
+        <item>Schreibgeschützte Verbindung</item>
+        <item>Rebase</item>
+        <item>Rebase und Merge</item>
+        <item>Verbinde dich neu oder bitte jemanden mit Schreibzugriff, es erneut zu versuchen.</item>
+        <item>Verbinde dich erneut, um diesen Branch zu löschen.</item>
+        <item>Zum Mergen erneut verbinden</item>
+        <item>Zum Mergen erneut verbinden.</item>
+        <item>Aktualisiere den Stack vor dem Mergen.</item>
+        <item>Aktualisiere den Stack vor dem Mergen, um die neuesten Revisionen zu laden.</item>
+        <item>Umbenannt von {0}</item>
+        <item>Merge Request wieder öffnen</item>
+        <item>Pull Request wieder öffnen</item>
+        <item>Öffne die geschlossenen Ebenen wieder, bevor du diesen Stack mergst.</item>
+        <item>Öffne diesen Merge Request vor dem Mergen erneut.</item>
+        <item>Diesen Merge Request wieder öffnen?</item>
+        <item>Öffne diesen Pull Request vor dem Mergen erneut.</item>
+        <item>Diesen Pull Request wieder öffnen?</item>
+        <item>Antworten</item>
+        <item>Antwort gesendet.</item>
+        <item>Antworten…</item>
+        <item>Stammverzeichnis</item>
+        <item>Review anfordern</item>
+        <item>Review anfragen</item>
+        <item>Als gelöst markieren</item>
+        <item>Konflikte lösen</item>
+        <item>Konflikte zum Mergen lösen</item>
+        <item>Löse die Branch-Konflikte vor dem Mergen.</item>
+        <item>Gelöst</item>
+        <item>Gelöst oder verworfen</item>
+        <item>Dateien erneut laden</item>
+        <item>Stack-Abfrage wiederholen</item>
+        <item>Review-Leitfaden</item>
+        <item>Review-Leitfäden sind für diesen Server deaktiviert.</item>
+        <item>Reviews</item>
+        <item>Reviews genehmigt</item>
+        <item>Leitfaden neu schreiben</item>
+        <item>Leitfaden wird neu geschrieben</item>
+        <item>Wird neu geschrieben…</item>
+        <item>Wird gespeichert...</item>
+        <item>Erledigter Thread</item>
+        <item>Erledigt: {0}</item>
+        <item>Teilen…</item>
+        <item>Weniger anzeigen</item>
+        <item>Mehr anzeigen</item>
+        <item>Testdateien anzeigen</item>
+        <item>Übersprungen</item>
+        <item>Squash</item>
+        <item>Zusammenfassen und mergen</item>
+        <item>Stack</item>
+        <item>Stack, {0} von {1}</item>
+        <item>Stack, {0} von {1}, gespeicherter Stack wird angezeigt</item>
+        <item>Neuen Thread starten</item>
+        <item>Tour starten</item>
+        <item>Gestartet {0}</item>
+        <item>Um die Arbeit an diesem MR zu starten, ist Schreibzugriff auf die Versionsverwaltung nötig.</item>
+        <item>Um die Arbeit an diesem PR zu starten, ist Schreibzugriff auf die Versionsverwaltung nötig.</item>
+        <item>Automatisches Mergen dieses Merge Requests durch den Anbieter beenden.</item>
+        <item>Automatisches Mergen dieses Pull Requests durch den Anbieter beenden.</item>
+        <item>Station {0}</item>
+        <item>Station {0}: {1}</item>
+        <item>Review absenden</item>
+        <item>Review absenden · {0}</item>
+        <item>Testdateien sind in diesem Review ausgeblendet.</item>
+        <item>Mit Testdateien</item>
+        <item>Tests</item>
+        <item>Der Anbieter konnte diese Aktion nicht ausführen.</item>
+        <item>Es gibt keine offenen Ebenen, die bis zu diesem Merge Request gemergt werden können.</item>
+        <item>Es gibt keine offenen Ebenen, die bis zu diesem Pull Request gemergt werden können.</item>
+        <item>Diese Diskussion ist nicht mehr verfügbar.</item>
+        <item>Diese Umgebung kann Stacks anzeigen, aber nicht mergen.</item>
+        <item>Diese Umgebungsverbindung ist schreibgeschützt.</item>
+        <item>Dieser Leitfaden wurde neu erstellt. Geh zurück, um den neuen Rundgang zu starten.</item>
+        <item>Dieser Merge Request wurde bereits gemergt.</item>
+        <item>Dieser Merge Request ist nicht mehr im Stack. Aktualisiere ihn.</item>
+        <item>Dieser Anbieter unterstützt das Mergen hier nicht.</item>
+        <item>Stacks dieses Anbieters können hier nicht gemergt werden. Merge zuerst die unterste offene Ebene.</item>
+        <item>Dieser Pull Request wurde bereits gemergt.</item>
+        <item>Dieser Pull Request ist nicht mehr im Stack. Aktualisiere ihn.</item>
+        <item>In diesem Repository sind keine Merge-Methoden verfügbar.</item>
+        <item>Erneut versuchen</item>
+        <item>Versuche es gleich noch einmal.</item>
+        <item>Versuche es erneut.</item>
+        <item>Nicht verfügbar</item>
+        <item>Nicht ausgewählt</item>
+        <item>Unbekannter Autor</item>
+        <item>Unbekannter Prüfer</item>
+        <item>Als ungelöst markieren</item>
+        <item>Ungelöst</item>
+        <item>Auf dem neuesten Stand</item>
+        <item>Branch aktualisieren</item>
+        <item>Mit Merge aktualisieren</item>
+        <item>Mit Rebase aktualisieren</item>
+        <item>Vor {0} aktualisiert</item>
+        <item>Wird aktualisiert…</item>
+        <item>Commit {0} ansehen, {1}</item>
+        <item>Diff von {0} ansehen, {1} hinzugefügt, {2} entfernt</item>
+        <item>Diff von {0} ansehen, {1} hinzugefügt, {2} entfernt, angesehen</item>
+        <item>Datei-Diff anzeigen</item>
+        <item>Prüfer beim Anbieter ansehen</item>
+        <item>MR beobachten</item>
+        <item>PR beobachten</item>
+        <item>Zeilenumbruch</item>
+        <item>An MR arbeiten</item>
+        <item>An PR arbeiten</item>
+        <item>Wird verarbeitet…</item>
+        <item>Leitfaden schreiben</item>
+        <item>Zum Schreiben eines Leitfadens sind eine Verbindung und Schreibzugriff nötig.</item>
+        <item>Leitfaden wird geschrieben…</item>
+        <item>Du</item>
+        <item>Du kannst diesen Leitfaden weiterlesen, während der Agent die Aktualisierung schreibt.</item>
+        <item>Du kannst den bisherigen Leitfaden lesen oder ihn für die neuesten Änderungen neu schreiben.</item>
+        <item>Dein Konto kann diesen Merge Request nicht mergen.</item>
+        <item>Dein Konto kann diesen Pull Request nicht mergen.</item>
+        <item>hinter {0}</item>
+        <item>Merge Request</item>
+        <item>Versionsverwaltung</item>
+        <item>der Übersicht</item>
+        <item>durch 1 Datei</item>
+        <item>durch {0} Dateien</item>
+        <item>Daumen runter</item>
+        <item>Daumen hoch</item>
+        <item>{0} und {1}</item>
+        <item>{0} genehmigt</item>
+        <item>{0} warten auf Aktion</item>
+        <item>{0} hinter {1}</item>
+        <item>{0} geänderte Dateien</item>
+        <item>{0} Check fehlgeschlagen</item>
+        <item>{0} Checks fehlgeschlagen</item>
+        <item>{0} abgeschlossen</item>
+        <item>{0} Dateien</item>
+        <item>{0} ausgeblendet</item>
+        <item>{0} erfordern Aufmerksamkeit</item>
+        <item>{0} erfordert Aufmerksamkeit</item>
+        <item>{0} von {1}</item>
+        <item>{0} von {1} bestanden</item>
+        <item>{0} ausstehend</item>
+        <item>{0} hat mit {1} reagiert</item>
+        <item>{0} Reviewer</item>
+        <item>{0} Reviewer</item>
+        <item>Stack: {0} ({1})</item>
+        <item>{0} Stationen</item>
+        <item>{0} Testdateien ausgeblendet</item>
+        <item>{0} angesehen</item>
+        <item>{0} sichtbare Dateien</item>
+        <item>{0} warten auf Genehmigung</item>
+        <item>{0} · Auto-Merge aus</item>
+        <item>{0} · Auto-Merge an</item>
+        <item>{0}, Review angefragt</item>
+        <item>{0}:{1}–{2} ist nicht im geladenen Diff.</item>
+    </string-array>
+</resources>

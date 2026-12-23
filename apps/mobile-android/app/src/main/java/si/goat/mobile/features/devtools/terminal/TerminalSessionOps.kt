@@ -42,9 +42,9 @@ internal suspend fun <T> runTerminalOp(screenIsActive: () -> Boolean, block: sus
         block()
     } catch (cancel: CancellationException) {
         if (!screenIsActive()) throw cancel
-        CoreValueResult.Failure(cancel.message ?: "Terminal operation cancelled.")
+        CoreValueResult.Failure(cancel.message ?: TerminalStrings.cancelled)
     } catch (ex: Exception) {
-        CoreValueResult.Failure(ex.message ?: "Terminal operation failed.")
+        CoreValueResult.Failure(ex.message ?: TerminalStrings.failed)
     }
 
 /** The client keeps no subscription it could not send, so this sends it again until one goes out or the host answers. */

@@ -157,7 +157,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 "apps/desktop/src/main.ts",
                 "packages/contracts/src/index.ts",
                 "packages/shared/src/index.ts",
-                "packages/client-runtime/src/index.ts",
+                "packages/pen-protocol/src/index.ts",
                 "packages/pen-protocol/src/wire.ts",
                 "packages/goat2-client/src/index.ts",
             ]

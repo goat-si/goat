@@ -9,14 +9,7 @@ use goat2_client_core::domains::artifacts::{
     ARTIFACT_MAX_PINNED_VERSIONS, ArtifactVersionRecord, pin_toggle,
 };
 use goat2_client_core::domains::bot_session::approvals::parse_approvals_from_page_json;
-use goat2_client_core::domains::bot_session::projections::run_status_presentation;
 use goat2_client_core::domains::conversation_find::find_text::find_utf16_highlight_spans;
-use goat2_client_core::domains::conversation_find::wire::{
-    HISTORY_CONTEXT_MESSAGES, HISTORY_HITS_PER_THREAD, HISTORY_PAGE_SIZE,
-};
-use goat2_client_core::domains::prs::{
-    PrChecksFilter, PrDraftFilter, PrReviewFilter, parse_pull_request_query,
-};
 use goat2_client_core::domains::terminal::{TerminalBinaryCodecError, decode_terminal_output};
 use goat2_client_core::feed_projection::pagination::{
     ProjectedReplayGap, advance_replay_gap, merge_replay_gap,
@@ -64,9 +57,6 @@ fn flag(value: &Value, key: &str) -> bool {
 fn constant(input: &Value) -> Value {
     match text(input, "constant") {
         "compactionSuggestionMinTokens" => json!(COMPACTION_SUGGESTION_MIN_TOKENS),
-        "historyPageSize" => json!(HISTORY_PAGE_SIZE),
-        "historyHitsPerThread" => json!(HISTORY_HITS_PER_THREAD),
-        "historyContextMessages" => json!(HISTORY_CONTEXT_MESSAGES),
         "finishedOutputsKept" => json!(FINISHED_OUTPUTS_KEPT),
         "artifactMaxPinnedVersions" => json!(ARTIFACT_MAX_PINNED_VERSIONS),
         "reconnectBaseDelayMs" => json!(RECONNECT_BASE_DELAY_MS),
@@ -131,12 +121,6 @@ fn artifact_pin(input: &Value) -> Value {
         .collect();
     let version = i32::try_from(input["version"].as_i64().expect("version")).expect("i32");
     json!(pin_toggle(&versions, version, flag(input, "connected")))
-}
-
-fn run_status(input: &Value) -> Value {
-    let (_, label, tone) =
-        run_status_presentation(text(input, "status"), flag(input, "dispatchFailed"));
-    json!({ "label": label, "tone": tone })
 }
 
 fn thread_search(input: &Value) -> Value {
@@ -393,31 +377,6 @@ fn usage_ledger_scope(input: &Value) -> Value {
     json!({ "machines": machines, "omitted": parsed.omitted_machines })
 }
 
-fn pull_request_query(input: &Value) -> Value {
-    let parsed = parse_pull_request_query(text(input, "query"));
-    let filters = parsed.filters;
-    json!({
-        "text": parsed.text,
-        "draft": filters.draft.map(|draft| match draft {
-            PrDraftFilter::Only => "only",
-            PrDraftFilter::Hide => "hide",
-        }),
-        "review": filters.review.map(|review| match review {
-            PrReviewFilter::Approved => "approved",
-            PrReviewFilter::ChangesRequested => "changes-requested",
-            PrReviewFilter::ReviewRequired => "review-required",
-            PrReviewFilter::NoReviews => "none",
-        }),
-        "checks": filters.checks.map(|checks| match checks {
-            PrChecksFilter::Passing => "passing",
-            PrChecksFilter::Failing => "failing",
-        }),
-        "labels": filters.labels,
-        "excludedLabels": filters.excluded_labels,
-        "author": filters.author,
-    })
-}
-
 fn remote_command_types(input: &Value) -> Value {
     let table = match text(input, "table") {
         "panel" => tables::REMOTE_PANEL_COMMAND_TYPES,
@@ -560,7 +519,6 @@ const RULES: &[(&str, golden::Rule)] = &[
         json!(mask_frontmatter(text(input, "markdown")))
     }),
     ("prWatchWake", pr_watch_wake),
-    ("pullRequestQuery", pull_request_query),
     ("reconnectBackoff", reconnect_backoff),
     ("remoteCommandTypes", remote_command_types),
     ("remoteOutdatedError", remote_outdated_error),
@@ -574,7 +532,6 @@ const RULES: &[(&str, golden::Rule)] = &[
     }),
     ("replayGapAdvance", replay_gap_advance),
     ("replayGapMerge", replay_gap_merge),
-    ("runStatus", run_status),
     ("terminalFrame", terminal_frame),
     ("threadSearch", thread_search),
     ("usageLedgerScope", usage_ledger_scope),

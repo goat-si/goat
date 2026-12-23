@@ -43,6 +43,7 @@ data class GoatBotApprovalRequest(
 object GoatBotApprovalOptions {
     private val allowOnce = GoatBotApprovalOption("accept", "Allow once", true)
     private val allowSession = GoatBotApprovalOption("acceptForSession", "Allow session", true)
+    private val alwaysThisSession = GoatBotApprovalOption("acceptForSession", "Always allow this session", true)
     private val decline = GoatBotApprovalOption("decline", "Decline", false)
     private val defaultOptions = listOf(allowOnce, allowSession, decline)
     private val singleOptions = listOf(allowOnce, decline)
@@ -108,7 +109,7 @@ object GoatBotApprovalOptions {
             return GoatBotApprovalPresentation(
                 badge = "Computer use approval",
                 title = target.ifEmpty { "Computer use" },
-                fallbackOptions = singleOptions,
+                fallbackOptions = if (singleCall.containsMatchIn(combined)) singleOptions else listOf(allowOnce, alwaysThisSession, decline),
             )
         }
         val options = if (singleCall.containsMatchIn(combined)) singleOptions else defaultOptions

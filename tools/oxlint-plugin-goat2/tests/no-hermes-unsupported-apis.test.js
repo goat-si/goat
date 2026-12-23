@@ -24,7 +24,7 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     { filename: phone, code: "const copy = typeof structuredClone === \"undefined\" ? clone(value) : structuredClone(value);" },
     { filename: phone, code: "const copied = typeof structuredClone !== \"function\" || structuredClone(value);" },
     { filename: phone, code: code("const { Segmenter: Words = FallbackSegmenter } = Intl;", "const words = new Words(\"en\");") },
-    { filename: "packages/client-runtime/src/features/share/loaders.tsx", code: "export async function LoadSharing() { return import(\"expo-sharing\"); }" },
+    { filename: "packages/goat2-client/src/features/share/loaders.tsx", code: "export async function LoadSharing() { return import(\"expo-sharing\"); }" },
     {
       name: "an early exit on either of two absence tests",
       filename: phone,
@@ -64,13 +64,13 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     { name: "passing the member along does not throw", filename: phone, code: "installSegmenter(Intl.Segmenter);" },
     { filename: "packages/goat2-client/src/lib/text.web.ts", code: "const copy = structuredClone(value);" },
     { filename: "packages/goat2-client/src/lib/text.test.ts", code: "const copy = structuredClone(value);" },
-    { filename: "packages/client-runtime/src/features/heavy/HeavyScreen.tsx", code: "const Heavy = lazy(() => import(\"./Heavy\"));" },
+    { filename: "packages/goat2-client/src/features/heavy/HeavyScreen.tsx", code: "const Heavy = lazy(() => import(\"./Heavy\"));" },
     { filename: phone, code: "export async function loadSharing() { return import(\"expo-sharing\"); }" },
   ],
   invalid: [
     { filename: phone, code: "const words = new Intl.Segmenter(\"en\", { granularity: \"word\" });", errors: [intl("Intl.Segmenter")] },
     { filename: phone, code: "const locales = Intl.PluralRules.supportedLocalesOf([\"en\"]);", errors: [intl("Intl.PluralRules")] },
-    { filename: "packages/client-runtime/src/state/copy.ts", code: "const copy = structuredClone(value);", errors: [missing("structuredClone")] },
+    { filename: "packages/goat2-client/src/state/copy.ts", code: "const copy = structuredClone(value);", errors: [missing("structuredClone")] },
     { filename: phone, code: "const copy = globalThis.structuredClone(value);", errors: [missing("structuredClone")] },
     { filename: phone, code: "const pattern = new URLPattern({ pathname: \"/t/:id\" });", errors: [missing("URLPattern")] },
     { filename: phone, code: code("const { PluralRules } = Intl;", "const rules = new PluralRules(\"en\");"), errors: [intl("Intl.PluralRules")] },
@@ -104,7 +104,7 @@ ruleTester().run("no-hermes-unsupported-apis", rule, {
     },
     { filename: phone, code: code("let Words;", "Words = Intl.Segmenter;", "const words = new Words(\"en\");"), errors: [intl("Intl.Segmenter")] },
     {
-      filename: "packages/client-runtime/src/features/share/ShareScreen.tsx",
+      filename: "packages/goat2-client/src/features/share/ShareScreen.tsx",
       code: "export function ShareScreen() { useEffect(() => { void import(\"expo-sharing\"); }, []); return null; }",
       errors: [dynamic("component", "ShareScreen")],
     },

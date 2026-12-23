@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
@@ -203,11 +204,17 @@ fun ThreadQueueStrip(
                         val isEditing = editingId == item.id
                         if (isEditing) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val parts = ThreadMentionDraft.of(editDraft.text)
+                                if (parts.hasChips) {
+                                    ThreadMentionChipRow(parts, enabled = isMutable, onChange = { editDraft = TextFieldValue(it, TextRange(parts.body.length)) })
+                                }
                                 GoatTextField(
-                                    value = editDraft,
-                                    onValueChange = {
-                                        val (draft, names) = takeKeysIntoEdit(threadKey, editDraft, ComposerMentionLinks.keepWhole(editDraft, it), editSecrets)
-                                        editDraft = draft
+                                    value = parts.shownIn(editDraft),
+                                    onValueChange = { typed ->
+                                        // Keys are looked for in the words the field shows. The references of the message join them again after.
+                                        val shown = parts.shownIn(editDraft)
+                                        val (words, names) = takeKeysIntoEdit(threadKey, shown, ComposerMentionLinks.keepWhole(shown, typed), editSecrets)
+                                        editDraft = parts.withBody(words)
                                         editSecrets = names
                                     },
                                     visualTransformation = rememberMentionLabels(),
@@ -244,7 +251,7 @@ fun ThreadQueueStrip(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = remember(item.text) { ComposerSecretReferences.readable(ComposerContextDisplay.forCopy(item.text)) }.ifBlank {
+                                    text = remember(item.text) { ComposerSecretReferences.readable(ComposerContextDisplay.forReading(item.text)) }.ifBlank {
                                         if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
                                     },
                                     style = PendingBodyStyle,
@@ -268,7 +275,7 @@ fun ThreadQueueStrip(
                                     onClick = {
                                         editingId = item.id
                                         val (draft, names) = ComposerSecretReferences.strip(ComposerContextDisplay.forDraft(item.text))
-                                        editDraft = TextFieldValue(draft, TextRange(draft.length))
+                                        editDraft = TextFieldValue(draft, TextRange(ThreadMentionDraft.of(draft).body.length))
                                         editSecrets = names
                                     },
                                 )
@@ -335,15 +342,23 @@ private fun QueueStripIconAction(
 internal fun ThreadWorktreeSetupSlot(
     feed: ThreadFeedUiState,
     controller: ThreadFeedController,
-    controlCoordinator: ThreadControlCoordinator,
+    canWork: Boolean,
+    onOpenThread: ((String) -> Unit)?,
 ) {
     val snapshot = feed.worktreeSetup
     val preparing = feed.latestRunStatus == ThreadFeedRunStatus.PREPARING
     if (snapshot == null && !preparing) return
     var detailsOpen by remember(snapshot?.threadId) { mutableStateOf(false) }
     val turnStarted = feed.rows.any { it is ThreadFeedRow.Working || it is ThreadFeedRow.Thinking }
-    val onWorkLocally: (() -> Unit)? = if (controlCoordinator.isAvailable) {
-        { controller.cancelWorktreeSetupAndWorkLocally(controlCoordinator) }
+    val context = LocalContext.current
+    remember(context) { ThreadWorkLocallyJournal.attach(context) }
+    val isMoving by controller.workLocally.isRunning.collectAsStateWithLifecycle()
+    val onWorkLocally: (() -> Unit)? = if (canWork && !isMoving && onOpenThread != null && controller.canWorkLocally()) {
+        {
+            controller.workLocally.start(
+                context.noBackupFilesDir, texts = ThreadWorkLocallyTexts.of(context.resources), onOpenThread = onOpenThread,
+            )
+        }
     } else {
         null
     }

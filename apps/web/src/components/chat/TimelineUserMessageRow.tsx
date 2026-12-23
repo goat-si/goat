@@ -6,8 +6,10 @@ import { EditUserMessageButton, ForkUserMessageButton } from "../../timeline/Use
 import { DeferredUserMessageInlineEditor } from "../../timeline/deferredRewindBranchDialog";
 import { MessageMediaGrid } from "./MessageMediaGrid";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
-import { TimelineSentByLabel, type SentBySender } from "./TimelineSentByLabel";
-import { useConnectedEnvironmentIds, useEnvironment } from "../../state/environments";
+import { AgentMessageRow, type SentBySender } from "./TimelineSentByLabel";
+import { crossThreadBody, crossThreadPreview } from "@goat2/client/bot-input-notice";
+import { useBotOfThread } from "../../host/botIdentity";
+import { useConnectedEnvironmentIds } from "../../state/environments";
 import { filePreviewKind } from "@goat2/shared/filePreview";
 import { findRevealRef } from "./markdownFindContext";
 import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat2/contracts";
@@ -33,7 +35,7 @@ import {
 } from "~/components/solar";
 import { ChevronDownIcon, ChevronRightIcon, LinkIcon } from "~/components/solar";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { ModelSwitchRow } from "./V2LifecycleRow";
 import { UserMessageIntentMarker } from "./UserMessageIntentMarker";
 import { useAssetUrls } from "../../assets/assetUrls";
@@ -332,14 +334,13 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       ? { environmentId: ctx.activeThreadEnvironmentId, threadId: senderThreadId }
       : null,
   );
+  const senderBot = useBotOfThread(folded ? (senderThreadId ?? null) : null);
   const senderTitle = senderShell?.title.trim() || "Untitled thread";
   // An inherited message in a fork was delivered to the thread it was forked from.
   const destinationThreadId = row.projectedItem?.item.threadId ?? ctx.threadRef?.threadId ?? null;
   // A send from another machine names its sender in the context, as that machine described it.
   const remoteSender = senderThreadId ? undefined : row.message.context?.remoteSender;
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  const localMachine = useEnvironment(folded ? ctx.activeThreadEnvironmentId : null)?.label ?? null;
-  const machine = remoteSender?.environmentLabel ?? localMachine;
   // Only a sender this environment still holds gets a link; anything else would open nowhere.
   const sender: SentBySender = remoteSender
     ? {
@@ -356,13 +357,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         : senderShell.deletedAt !== null
           ? { kind: "deleted", title: senderTitle }
           : { kind: "open", threadId: senderThreadId, title: senderTitle };
-  const footerSender =
-    folded && senderThreadId
-      ? { threadId: senderThreadId }
-      : sender.kind === "remote" && sender.connected
-        ? { threadId: sender.threadId, environmentId: sender.environmentId }
-        : null;
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const resolvedContext = resolveUserMessageContext({
+    ...row.message,
+    text: folded ? crossThreadBody(userMessage.text) : userMessage.text,
+  });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
   const chippedAttachmentIds = new Set(
     collectComposerContextReferences(resolvedContext.text).flatMap((occurrence) => {
@@ -380,11 +378,6 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     (reference) => reference.label,
   );
   const promptLink = promptLinkFor(plainText);
-  const foldSummary =
-    plainText
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
   const mediaRecords = resolvedContext.records.flatMap((record) => {
     const known = asKnownContextRecord(record);
     return (known?.kind === "image" || known?.kind === "file") &&
@@ -503,6 +496,126 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     );
   };
 
+  const messageBody = (
+    <>
+      {(regularImages.length > 0 || userVideos.length > 0) && (
+        <MessageMediaGrid
+          environmentId={ctx.activeThreadEnvironmentId}
+          images={regularImages}
+          videos={userVideos}
+          onImageExpand={ctx.onImageExpand}
+          copySnapshot={copySnapshot}
+        />
+      )}
+      {userAudio.length > 0 ? (
+        <div className="mb-2 flex max-w-full flex-col gap-1">
+          {userAudio.map((file) => (
+            <InlineAudioPreview
+              key={file.id}
+              name={file.name}
+              environmentId={ctx.activeThreadEnvironmentId}
+              resource={{
+                _tag: "attachment",
+                attachmentId: file.id,
+                fileName: file.name,
+                mimeType: file.mimeType,
+                disposition: "inline",
+              }}
+              onOpen={() => ctx.onFileOpen(file)}
+            />
+          ))}
+        </div>
+      ) : null}
+      {unchippedFiles.length > 0 || unknownAttachments.length > 0 ? (
+        <div className="mb-2 flex flex-col gap-1">
+          {unchippedFiles.map((file) => {
+            const label = userMessageFileLabel(file);
+            const fileIdentity = (
+              <>
+                <PierreEntryIcon
+                  pathValue={file.name}
+                  kind="file"
+                  theme={ctx.resolvedTheme}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {label}
+                  {file.downloadable === false ? " · Sending…" : ""}
+                </span>
+              </>
+            );
+            if (file.downloadable !== false) {
+              return (
+                <div key={file.id} className="flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Preview ${label}`}
+                    onClick={() => ctx.onFileOpen(file)}
+                    className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
+                  >
+                    {fileIdentity}
+                    <EyeIcon className="size-4 shrink-0" />
+                  </button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={`Download ${label}`}
+                          onClick={() => ctx.onFileDownload(file)}
+                        />
+                      }
+                    >
+                      <DownloadIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">Download {label}</TooltipPopup>
+                  </Tooltip>
+                </div>
+              );
+            }
+
+            return (
+              <div key={file.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+                {fileIdentity}
+              </div>
+            );
+          })}
+          {unknownAttachments.map((attachment) => (
+            <div key={attachment.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+              <PierreEntryIcon
+                pathValue={attachment.name}
+                kind="file"
+                theme={ctx.resolvedTheme}
+              />
+              <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {userMessage.standingInstructions ? (
+        <UserMessageStandingInstructions block={userMessage.standingInstructions} />
+      ) : null}
+      <div onCopyCapture={onBodyCopyCapture}>
+        <CollapsibleUserMessageBody
+          text={resolvedContext.text}
+          renderContextReference={renderContextReference}
+          skills={ctx.skills}
+          markdownCwd={ctx.markdownCwd}
+          collapsible={!folded}
+        />
+      </div>
+    </>
+  );
+  const copyButton = copyText ? (
+    <MessageCopyButton
+      text={contextClipboardFragment ? copyText : plainText}
+      {...(contextClipboardFragment
+        ? { extraFlavors: { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment } }
+        : {})}
+      variant="ghost"
+    />
+  ) : null;
+
   const isSteerRow = row.message.inputIntent === "steer" || row.message.inputIntent === "promoted_queued_to_steer";
   const runId = !isSteerRow && branchCtx && row.projectedItem?.item.runId ? branchCtx.resolveLocalRunId(row.projectedItem.item.runId) : null;
   const siblingInfo = runId ? (branchCtx?.branches.siblingsByRunId.get(runId) ?? null) : null;
@@ -514,24 +627,40 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     canRewindThisRow && branchCtx.editing?.messageId === row.message.id && branchCtx.editing.targetRunId === runId
       ? branchCtx.editing
       : null;
+  if (folded) {
+    const updates = row.agentUpdates ?? [];
+    const latest = updates.at(-1);
+    return (
+      <AgentMessageRow
+        sender={sender}
+        bot={senderBot}
+        senderThreadId={senderThreadId ?? null}
+        machine={remoteSender?.environmentLabel ?? senderBot?.machine?.name ?? null}
+        destination={destinationThreadId === null ? null : { threadId: destinationThreadId, messageId: row.message.id }}
+        preview={crossThreadPreview(latest ? latest.text : plainText)}
+        updateCount={updates.length + 1}
+        attachmentCount={row.message.attachments?.length ?? 0}
+        sentAt={formatChatTimestampTooltip((latest ?? row.message).createdAt, ctx.timestampFormat)}
+        time={formatDayAwareTimestamp((latest ?? row.message).createdAt, ctx.timestampFormat)}
+        expanded={expanded}
+        onToggle={() => setExpanded((value) => !value)}
+        keepMounted={ctx.findActive}
+        bodyRef={revealFoldRef}
+        copyButton={updates.length === 0 ? copyButton : null}
+        status={<UserMessageProjectedStatus row={row} />}
+        onOpenThread={ctx.onOpenThread}
+      >
+        {messageBody}
+        {updates.map((update) => (
+          <div key={update.id} className="mt-3 border-t border-border/60 pt-3">
+            <UserMessageBody text={crossThreadBody(update.text)} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
+          </div>
+        ))}
+      </AgentMessageRow>
+    );
+  }
   return (
-    <div
-      className="group flex flex-col items-end gap-1"
-      data-user-message-attribution={folded ? "agent" : undefined}
-    >
-      {folded ? (
-        <TimelineSentByLabel
-          sender={sender}
-          destination={
-            destinationThreadId === null
-              ? null
-              : { threadId: destinationThreadId, messageId: row.message.id }
-          }
-          machine={machine}
-          sentAt={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
-          onOpenThread={ctx.onOpenThread}
-        />
-      ) : null}
+    <div className="group flex flex-col items-end gap-1">
       {userMessage.attribution === "goat2" ? (
         <p
           className="me-1 text-2xs text-muted-foreground/70"
@@ -546,10 +675,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <GuestMessageName name={userMessage.guestName} />
         </div>
       ) : null}
-      {/* A message from another thread names its sender instead; how it arrived adds nothing. */}
-      {!folded &&
-      (row.message.inputIntent === "steer" ||
-        row.message.inputIntent === "promoted_queued_to_steer") ? (
+      {row.message.inputIntent === "steer" ||
+      row.message.inputIntent === "promoted_queued_to_steer" ? (
         <UserMessageIntentMarker
           intent={row.message.inputIntent}
           unread={row.projectedItem?.item.status === "pending"}
@@ -569,227 +696,51 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       ) : (
         <div
           className={cn(
-            "relative min-w-0 rounded-2xl text-message-foreground",
+            "relative min-w-0 max-w-[70%] rounded-2xl px-4 py-2.5 text-message-foreground",
             userMessage.attribution === "guest" ? guestBubbleClassName(false) : "bg-message",
-            folded ? "max-w-[80%]" : "max-w-[70%] px-4 py-2.5",
-            folded && expanded && "w-full",
           )}
         >
           <MessageAuthorHeading>
-            {folded
-              ? sender.kind === "open" || sender.kind === "deleted"
-                ? sender.title
-                : "Agent"
-              : userMessage.guestName === undefined
-                ? "You"
-                : `${userMessage.guestName} (guest)`}
+            {userMessage.guestName === undefined ? "You" : `${userMessage.guestName} (guest)`}
           </MessageAuthorHeading>
-          {folded ? (
-            <FoldedMessageHeader
-              name={
-                sender.kind === "open" || sender.kind === "deleted" ? sender.title : "another thread"
-              }
-              summary={foldSummary}
-              expanded={expanded}
-              onToggle={() => setExpanded((value) => !value)}
-            />
-          ) : null}
-          {/* Find reads the DOM, so a folded message stays mounted but hidden while find is open. */}
-          {!folded || expanded || ctx.findActive ? (
-            <div
-              ref={folded ? revealFoldRef : undefined}
-              hidden={folded && !expanded}
-              className={cn(
-                folded && "px-3 pb-3",
-                folded && !ctx.findActive && "max-h-96 overflow-auto",
-              )}
-            >
-              {(regularImages.length > 0 || userVideos.length > 0) && (
-                <MessageMediaGrid
-                  environmentId={ctx.activeThreadEnvironmentId}
-                  images={regularImages}
-                  videos={userVideos}
-                  onImageExpand={ctx.onImageExpand}
-                  copySnapshot={copySnapshot}
-                />
-              )}
-              {userAudio.length > 0 ? (
-                <div className="mb-2 flex max-w-full flex-col gap-1">
-                  {userAudio.map((file) => (
-                    <InlineAudioPreview
-                      key={file.id}
-                      name={file.name}
-                      environmentId={ctx.activeThreadEnvironmentId}
-                      resource={{
-                        _tag: "attachment",
-                        attachmentId: file.id,
-                        fileName: file.name,
-                        mimeType: file.mimeType,
-                        disposition: "inline",
-                      }}
-                      onOpen={() => ctx.onFileOpen(file)}
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {unchippedFiles.length > 0 || unknownAttachments.length > 0 ? (
-                <div className="mb-2 flex flex-col gap-1">
-                  {unchippedFiles.map((file) => {
-                    const label = userMessageFileLabel(file);
-                    const fileIdentity = (
-                      <>
-                        <PierreEntryIcon
-                          pathValue={file.name}
-                          kind="file"
-                          theme={ctx.resolvedTheme}
-                        />
-                        <span className="min-w-0 flex-1 truncate">
-                          {label}
-                          {file.downloadable === false ? " · Sending…" : ""}
-                        </span>
-                      </>
-                    );
-                    if (file.downloadable !== false) {
-                      return (
-                        <div key={file.id} className="flex min-w-0 items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`Preview ${label}`}
-                            onClick={() => ctx.onFileOpen(file)}
-                            className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
-                          >
-                            {fileIdentity}
-                            <EyeIcon className="size-4 shrink-0" />
-                          </button>
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost-muted"
-                                  aria-label={`Download ${label}`}
-                                  onClick={() => ctx.onFileDownload(file)}
-                                />
-                              }
-                            >
-                              <DownloadIcon />
-                            </TooltipTrigger>
-                            <TooltipPopup side="top">Download {label}</TooltipPopup>
-                          </Tooltip>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div key={file.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
-                        {fileIdentity}
-                      </div>
-                    );
-                  })}
-                  {unknownAttachments.map((attachment) => (
-                    <div key={attachment.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
-                      <PierreEntryIcon
-                        pathValue={attachment.name}
-                        kind="file"
-                        theme={ctx.resolvedTheme}
-                      />
-                      <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-              {userMessage.standingInstructions ? (
-                <UserMessageStandingInstructions block={userMessage.standingInstructions} />
-              ) : null}
-              <div onCopyCapture={onBodyCopyCapture}>
-                <CollapsibleUserMessageBody
-                  text={resolvedContext.text}
-                  renderContextReference={renderContextReference}
-                  skills={ctx.skills}
-                  markdownCwd={ctx.markdownCwd}
-                  collapsible={!folded}
-                />
-              </div>
-            </div>
-          ) : null}
+          {messageBody}
         </div>
       )}
       <UserMessageProjectedStatus row={row} />
-      {!folded || expanded ? (
-        // GOAT 2: data-user-message-meta / data-user-message-time let the Bot chat put its read receipt on this line.
-        <div
-          className={cn(
-            "flex w-full items-center justify-end gap-2 pe-1 text-xs tabular-nums",
-            folded ? "max-w-[80%]" : "max-w-[70%]",
-          )}
-          data-user-message-meta=""
-        >
-          <div className="flex shrink-0 items-center gap-2 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
-            {sender.kind === "remote" && !sender.connected ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={<span tabIndex={0} className="text-muted-foreground/70 text-xs" />}
-                >
-                  Open thread
-                </TooltipTrigger>
-                <TooltipPopup>{`Connect ${machine ?? "that machine"} to open this thread`}</TooltipPopup>
-              </Tooltip>
+      {/* GOAT 2: data-user-message-meta / data-user-message-time let the Bot chat put its read receipt on this line. */}
+      <div
+        className="flex w-full max-w-[70%] items-center justify-end gap-2 pe-1 text-xs tabular-nums"
+        data-user-message-meta=""
+      >
+        <div className="flex shrink-0 items-center gap-2 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
+          <Tooltip>
+            <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" data-user-message-time="" />}>
+              {formatDayAwareTimestamp(row.message.createdAt, ctx.timestampFormat)}
+            </TooltipTrigger>
+            <TooltipPopup>
+              {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
+            </TooltipPopup>
+          </Tooltip>
+          <div className="flex items-center gap-0.5">
+            {canRewindThisRow ? (
+              <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText })} />
             ) : null}
-            {footerSender !== null ? (
-              <InlineButton
-                onClick={() =>
-                  "environmentId" in footerSender
-                    ? ctx.onOpenThread(footerSender.threadId, {
-                        environmentId: footerSender.environmentId,
-                      })
-                    : ctx.onOpenThread(footerSender.threadId)
-                }
-                tone="muted"
-              >
-                Open thread
-              </InlineButton>
-            ) : null}
-            <Tooltip>
-              <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" data-user-message-time="" />}>
-                {formatDayAwareTimestamp(row.message.createdAt, ctx.timestampFormat)}
-              </TooltipTrigger>
-              <TooltipPopup>
-                {formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat)}
-              </TooltipPopup>
-            </Tooltip>
-            <div className="flex items-center gap-0.5">
-              {canRewindThisRow ? (
-                <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText })} />
-              ) : null}
-              {canForkThisRow ? <ForkUserMessageButton messageId={row.message.id} itemId={row.projectedItem ? String(row.projectedItem.item.id) : null} /> : null}
-              {copyText && (
-                <MessageCopyButton
-                  text={contextClipboardFragment ? copyText : plainText}
-                  {...(contextClipboardFragment
-                    ? {
-                        extraFlavors: {
-                          [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment,
-                        },
-                      }
-                    : {})}
-                  variant="ghost"
-                />
-              )}
-              {promptLink !== null && (
-                <MessageCopyButton
-                  text={promptLink}
-                  label="Copy prompt link"
-                  icon={LinkIcon}
-                  variant="ghost"
-                />
-              )}
-            </div>
+            {canForkThisRow ? <ForkUserMessageButton messageId={row.message.id} itemId={row.projectedItem ? String(row.projectedItem.item.id) : null} /> : null}
+            {copyButton}
+            {promptLink !== null && (
+              <MessageCopyButton
+                text={promptLink}
+                label="Copy prompt link"
+                icon={LinkIcon}
+                variant="ghost"
+              />
+            )}
           </div>
-          {siblingInfo !== null && branchCtx !== null ? (
-            <BranchSwitcher info={siblingInfo} disabled={branchDisabled} onSwitch={branchCtx.onSwitchBranch} />
-          ) : null}
         </div>
-      ) : null}
+        {siblingInfo !== null && branchCtx !== null ? (
+          <BranchSwitcher info={siblingInfo} disabled={branchDisabled} onSwitch={branchCtx.onSwitchBranch} />
+        ) : null}
+      </div>
     </div>
   );
 }

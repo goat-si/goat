@@ -216,6 +216,7 @@ internal object ThreadLogFactsStore {
                 inputIds.filter(String::isNotEmpty).forEach { readAt.merge(it, at, ::minOf) }
             }
             when (id(line, "type").lowercase()) {
+                "request.opened" -> CodeCellApprovals.record(id(line, "requestId"), line)
                 "request.resolved" -> id(line, "requestId").takeIf(String::isNotEmpty)?.let { resolutions[it] = line }
                 "input.cancelled", "input.dropped" -> withdrawn.add(inputId)
                 "input.changed" -> if (line.optBoolean("cancelled", false)) withdrawn.add(inputId)

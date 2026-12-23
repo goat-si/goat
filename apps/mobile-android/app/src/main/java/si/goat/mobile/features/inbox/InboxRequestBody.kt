@@ -22,6 +22,8 @@ import si.goat.mobile.designsystem.components.GoatInboxLink
 import si.goat.mobile.designsystem.components.GoatInboxError
 import si.goat.mobile.designsystem.components.GoatInboxQuestionOption
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.bots.botPlainLine
+import si.goat.mobile.features.bots.RoutedMarkdown
 
 /** RN InboxTabScreen.tsx:1115-1200, 1375-1584. */
 @Composable
@@ -81,7 +83,7 @@ fun InboxRequestBody(
                     color = colors.foregroundMuted)
                 item.questions.forEach { question ->
                     val draft = actions.draft(item, question)
-                    Text(question.text, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                    RoutedMarkdown(question.text, item.environmentId, threadId = item.threadId)
                     question.options.forEach { option ->
                         val value = option.answerValue()
                         GoatInboxQuestionOption(option.label, option.description,
@@ -89,7 +91,7 @@ fun InboxRequestBody(
                             actions.select(item, question, value)
                         }
                     }
-                    if (question.allowCustomAnswer) GoatInboxCustomAnswer(draft.custom.orEmpty(), question.text,
+                    if (question.allowCustomAnswer) GoatInboxCustomAnswer(draft.custom.orEmpty(), botPlainLine(question.text),
                         stringResource(R.string.inbox_queue_custom_answer), canAnswer, multiline = question.initialAnswer != null) { actions.custom(item, question, it) }
                 }
                 val canSubmit = canAnswer && (actions.answers(item) != null || onOpenSideChat != null && actions.opensSideChat(item))
@@ -103,7 +105,7 @@ fun InboxRequestBody(
             }
             InboxQueueKind.DECISION -> {
                 Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+                item.detail?.let { RoutedMarkdown(it, item.environmentId, threadId = item.threadId) }
                 val resumable = InboxFleetFanInDedup.isDecisionResumable(item)
                 val canAnswerDecision = enabled && resumable
                 if (!resumable) Text(

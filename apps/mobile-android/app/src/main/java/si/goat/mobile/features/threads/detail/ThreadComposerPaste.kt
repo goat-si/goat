@@ -1,5 +1,12 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.attach.validatePickedFileCandidates
+import si.goat.mobile.features.threads.attach.ComposerImageConversion
+import si.goat.mobile.features.adaptive.AdaptiveDropPayload
+import si.goat.mobile.features.adaptive.AdaptiveConsumedDrop
+import si.goat.mobile.R
+import java.io.OutputStream
+import java.io.InputStream
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -9,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.core.rpc.OutboxReadMemory
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.secrets.ComposerPasteRoute
 import si.goat.mobile.features.secrets.PendingComposerSecretsStore
@@ -44,7 +52,7 @@ internal class ThreadComposerPasteController(
         scope.launch {
             val candidates = withContext(Dispatchers.IO) {
                 deleteStaleCopies()
-                uris.map(::copyImage)
+                uris.map { fitted(copyImage(it)) }
             }
             if (!viewModel.uiState.value.hasSnapshot) {
                 deleteCopies(candidates)
@@ -73,8 +81,8 @@ internal class ThreadComposerPasteController(
                 copy.outputStream().use { output ->
                     val buffer = ByteArray(16 * 1024)
                     var total = 0L
-                    // One byte over the limit is enough for the size check to refuse it.
-                    while (total <= COMPOSER_MAX_IMAGE_BYTES) {
+                    // A larger picture is made smaller afterwards ([fitted]). Past this size it is refused.
+                    while (total <= MAX_SOURCE_BYTES) {
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -94,6 +102,71 @@ internal class ThreadComposerPasteController(
             isImage = !copied || mimeType != null,
             unreadable = !copied,
         )
+    }
+
+    /** Pictures over the limit, and HEIC, become a JPEG that fits, as picked ones do. */
+    private fun fitted(copy: CandidateAttachmentInput): CandidateAttachmentInput {
+        if (copy.sizeBytes > MAX_SOURCE_BYTES) return copy
+        val fit = ComposerImageConversion.fit(context, Uri.parse(copy.uriString), copy, resize = true)
+        if (fit.uriString != copy.uriString) deleteCopies(listOf(copy))
+        return fit
+    }
+
+    /**
+     * Attaches what was dropped on the thread. The app may read dropped files only until [AdaptiveConsumedDrop.release], so
+     * they are copied first.
+     */
+    suspend fun attachDropped(drop: AdaptiveConsumedDrop, maxFileBytes: Long?) {
+        val files = drop.result.accepted.filterIsInstance<AdaptiveDropPayload.Attachment>()
+        val copies = try {
+            withContext(Dispatchers.IO) { files.map { file -> copyDropped(file, maxFileBytes) } }
+        } finally {
+            drop.release()
+        }
+        val texts = drop.result.accepted.filterIsInstance<AdaptiveDropPayload.TextSnippet>().map { it.text }
+        if (texts.isNotEmpty()) {
+            viewModel.updateDraftText((listOf(viewModel.uiState.value.draftText.trimEnd()) + texts).filter { it.isNotBlank() }.joinToString("\n"))
+        }
+        val (images, others) = copies.partition { it.isImage }
+        var error = if (drop.result.hasRejected) context.getString(R.string.b25_drop_refused, drop.result.rejected.joinToString { it.label }) else null
+        for ((group, isFiles) in listOf(images to false, others to true)) {
+            if (group.isEmpty()) continue
+            val existing = viewModel.uiState.value.attachments.size
+            val outcome = if (isFiles) validatePickedFileCandidates(existing, maxFileBytes, group) else validatePickedMediaCandidates(existing, null, group)
+            val overflow = if (outcome.accepted.isEmpty()) 0 else viewModel.addAttachments(outcome.accepted)
+            val kept = outcome.accepted.dropLast(overflow).mapTo(HashSet()) { it.uriString }
+            deleteCopies(group.filterNot { it.uriString in kept })
+            (outcome.error ?: if (overflow > 0) maxAttachmentsError(forFiles = isFiles) else null)?.let { error = it.resolve(context.resources) }
+        }
+        error?.let(viewModel::showFeedback)
+    }
+
+    private fun copyDropped(file: AdaptiveDropPayload.Attachment, maxFileBytes: Long?): CandidateAttachmentInput {
+        val uri = Uri.parse(file.uriString)
+        if (file.isImage) return fitted(copyImage(uri)).let { if (it.unreadable) it else it.copy(name = if (it.mimeType == "image/jpeg") it.name else file.displayName) }
+        val id = UUID.randomUUID().toString()
+        val copy = File(directory, id)
+        val limit = maxFileBytes ?: 0L
+        val copied = runCatching {
+            directory.mkdirs()
+            context.contentResolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyAtMost(it, limit + 1) } } != null
+        }.getOrDefault(false)
+        return CandidateAttachmentInput(
+            id = "att-drop-$id", name = file.displayName, uriString = Uri.fromFile(copy).toString(), mimeType = file.mimeType,
+            sizeBytes = copy.length(), isVideo = false, isImage = false, unreadable = !copied,
+        )
+    }
+
+    private fun InputStream.copyAtMost(out: OutputStream, limit: Long): Long {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (total < limit) {
+            val read = read(buffer, 0, minOf(buffer.size.toLong(), limit - total).toInt())
+            if (read < 0) break
+            out.write(buffer, 0, read)
+            total += read
+        }
+        return total
     }
 
     private fun displayName(uri: Uri, mimeType: String?): String {
@@ -119,12 +192,14 @@ internal class ThreadComposerPasteController(
                 .getString(SharedPreferencesThreadDraftPersistence.PREFS_KEY_DRAFTS, null).orEmpty()
             runtime.bridge.listOutboxEntries(null).map { it.payloadJson } + drafts +
                 viewModel.uiState.value.attachments.mapNotNull { it.uriString }
-        }.getOrNull() ?: return
+        }.getOrNull()?.takeUnless { OutboxReadMemory.lastReadFailed } ?: return
         stalePasteCopies(directory, references, System.currentTimeMillis()).forEach { it.delete() }
     }
 
     internal companion object {
         const val DIRECTORY_NAME = "composer-paste"
+        /** A picture this large still opens on a phone. */
+        private const val MAX_SOURCE_BYTES = 64L * 1024 * 1024
     }
 }
 

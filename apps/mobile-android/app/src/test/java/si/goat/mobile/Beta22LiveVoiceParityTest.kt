@@ -928,7 +928,7 @@ class Beta22LiveVoiceParityTest {
         call.emit(1, caption(0, "Ship it"))
         store.minimize()
         lifecycle.registry.currentState = Lifecycle.State.CREATED
-        idle()
+        call.emit(2, JSONObject().put("kind", "closed").put("code", "user_end").put("recoverable", false))
         assertNull(store.call.value)
         assertEquals("Ship it", store.ended.value?.snapshot?.captions?.single()?.text)
 

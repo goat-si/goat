@@ -221,6 +221,7 @@ internal object LivePullRequestJsonParsers {
                 mentions = caps.optBoolean("mentions", detail.capabilities.mentions),
                 workflowRuns = caps.optBoolean("workflowRuns", false),
                 forgeActions = LivePullRequestWorkflowParsers.actionKinds(caps),
+                expectedHeadMergeMethods = parseMergeMethodList(caps.optJSONArray("expectedHeadMergeMethods"), emptyList()),
             )
         } ?: detail.capabilities
         val nextPerms = payload.optJSONObject("viewerPermissions")?.let { p ->
