@@ -156,9 +156,84 @@ public struct SettingsConnectorAccount: Identifiable, Equatable, Sendable {
     public let authKind: String
     public let isDefault: Bool
     public let needsSignIn: Bool
-    public init(id: String, label: String, authKind: String, isDefault: Bool = false, needsSignIn: Bool = false) {
-        self.id = id; self.label = label; self.authKind = authKind; self.isDefault = isDefault; self.needsSignIn = needsSignIn
+    /// The address the person signed in with. Nil until the computer reads it after a sign-in.
+    public let email: String?
+    public init(id: String, label: String, authKind: String, isDefault: Bool = false, needsSignIn: Bool = false, email: String? = nil) {
+        self.id = id; self.label = label; self.authKind = authKind; self.isDefault = isDefault; self.needsSignIn = needsSignIn; self.email = email
     }
+}
+
+/// One app a computer knows how to connect (StarterCatalogEntry, connector.rs). `topic` and `featured` are newer fields.
+public struct SettingsConnectorCatalogEntry: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let summary: String
+    public let authMode: String
+    public let availability: String
+    public let macOSOnly: Bool
+    public let oauthSupported: Bool
+    public let channelPlatform: String?
+    public let topic: String?
+    public let featured: Bool
+    /// Why nobody can connect it yet: "needs_provider_approval" or "not_released".
+    public let unavailableReason: String?
+    /// The computer brings GOAT's own sign-in client, so the person sets none up.
+    public let managedOAuthClient: Bool
+    public init(id: String, displayName: String, summary: String = "", authMode: String, availability: String = "ready", macOSOnly: Bool = false, oauthSupported: Bool = false, channelPlatform: String? = nil, topic: String? = nil, featured: Bool = false, unavailableReason: String? = nil, managedOAuthClient: Bool = false) {
+        self.id = id; self.displayName = displayName; self.summary = summary; self.authMode = authMode
+        self.availability = availability; self.macOSOnly = macOSOnly; self.oauthSupported = oauthSupported
+        self.channelPlatform = channelPlatform; self.topic = topic; self.featured = featured
+        self.unavailableReason = unavailableReason; self.managedOAuthClient = managedOAuthClient
+    }
+}
+
+/// What a computer says about sending Google data to the AI a bot answers with (GoogleAiTransferPolicyState).
+public struct SettingsGoogleAITransfer: Equatable, Sendable {
+    public enum Policy: String, Sendable {
+        case personalPlan = "personal_plan_confirm"
+        /// The name is older than its use: a computer sends it for every AI it blocks, and `reason` says why.
+        case blocked = "free_gemini_blocked"
+        case commercial = "commercial_or_api_confirm"
+        case localOnly = "local_only"
+    }
+    public let policy: Policy
+    public let reason: String?
+    public let providerID: String?
+    public let providerInstanceID: String?
+    /// Opaque. It only tells accounts apart and is never shown.
+    public let accountID: String?
+    public let planTier: String?
+    public let fingerprint: String?
+    public let canAttestPaidKey: Bool
+    public let paidKeyAttested: Bool
+    public init(policy: Policy, reason: String? = nil, providerID: String? = nil, providerInstanceID: String? = nil, accountID: String? = nil, planTier: String? = nil, fingerprint: String? = nil, canAttestPaidKey: Bool = false, paidKeyAttested: Bool = false) {
+        self.policy = policy; self.reason = reason; self.providerID = providerID; self.providerInstanceID = providerInstanceID; self.accountID = accountID; self.planTier = planTier
+        self.fingerprint = fingerprint; self.canAttestPaidKey = canAttestPaidKey; self.paidKeyAttested = paidKeyAttested
+    }
+    /// For a computer that does not say which AI answers: the careful question.
+    public static let unknown = SettingsGoogleAITransfer(policy: .personalPlan)
+}
+
+/// What a computer offers to connect, and whether it lets this phone add an app.
+public struct SettingsConnectorCatalog: Equatable, Sendable {
+    public let entries: [SettingsConnectorCatalogEntry]
+    public let recommendedIDs: [String]
+    public let phoneCanInstall: Bool
+    /// Connector id to the tools a person still has to allow.
+    public let reviewTools: [String: [String]]
+    /// Connectors that already have a sign-in client of the person's own.
+    public let ownClientIDs: Set<String>
+    public let aiTransfer: SettingsGoogleAITransfer?
+    /// Bots that answer with another AI than `aiTransfer` describes.
+    public let aiTransferPerBot: [String: SettingsGoogleAITransfer]
+    /// Voice and background use by provider, such as "live-voice:openai". The computer decides there. No screen asks about it.
+    public let aiTransferPerProvider: [String: SettingsGoogleAITransfer]
+    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:]) {
+        self.entries = entries; self.recommendedIDs = recommendedIDs; self.phoneCanInstall = phoneCanInstall
+        self.reviewTools = reviewTools; self.ownClientIDs = ownClientIDs
+        self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferPerProvider = aiTransferPerProvider
+    }
+    public static let empty = SettingsConnectorCatalog(entries: [])
 }
 
 public struct SettingsConnectorToolSummary: Identifiable, Equatable, Sendable {
@@ -231,5 +306,5 @@ public struct SettingsBotConnector: Identifiable, Equatable, Sendable {
 public enum SettingsBotConnectorsSnapshot: Equatable, Sendable {
     case noComputer
     case available(connectors: [SettingsBotConnector])
-    case detailed(connectors: [SettingsBotConnector], bots: [SettingsConnectorBot], grants: [SettingsConnectorGrant], approvals: [SettingsConnectorApproval], builtIns: [SettingsConnectorBuiltIn])
+    case detailed(connectors: [SettingsBotConnector], bots: [SettingsConnectorBot], grants: [SettingsConnectorGrant], approvals: [SettingsConnectorApproval], builtIns: [SettingsConnectorBuiltIn], catalog: SettingsConnectorCatalog)
 }

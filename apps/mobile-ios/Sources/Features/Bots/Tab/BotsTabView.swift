@@ -14,11 +14,16 @@ public struct BotsTabView: View {
     @State private var tabMounted = false
     @State private var searchText = ""
     @State private var isSearchOpen = false
+    @State private var showsConnectApps = false
+    @State private var connectApps: SettingsBotConnectorsModel
+    @State private var connectAppsClock = BotsConnectAppsClock()
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
         _viewModel = State(initialValue: BotsViewModel())
-        _routes = State(initialValue: BotsTabRoutes.attached(to: workspace))
+        let routes = BotsTabRoutes.attached(to: workspace)
+        _routes = State(initialValue: routes)
+        _connectApps = State(initialValue: BotsConnectApps.model(for: workspace, routes: routes))
     }
 
     private var effectiveLocale: Locale {
@@ -96,6 +101,10 @@ public struct BotsTabView: View {
         .onChange(of: searchable) { _, isSearchable in
             if !isSearchable { closeSearch() }
         }
+        .task(id: connectAppsReadID) { await readConnectApps() }
+        .connectAppsSheet(isPresented: $showsConnectApps, model: connectApps, onClosed: { connectAppsClock.markRead(connectAppsReadID) }) {
+            routes.openSettingsPage($0)
+        }
         .sheet(item: $sheet) { model in
             NewBotSheet(model: model, onCancel: { sheet = nil }) {
                 Task { await submit(model) }
@@ -123,11 +132,8 @@ public struct BotsTabView: View {
             trailingAccessibilityLabel: GoatL10n.string(.botsNew, locale: effectiveLocale),
             // P5A2-03: with no machine the plus leads only to Add Environment; hidden until that route is registered.
             trailingVisible: BotsNewBotGate.plusVisible(newBotContext, addEnvironmentAvailable: routes.addEnvironmentAvailable()),
-            secondaryAction: searchable ? WorkspaceTabHeaderAction(
-                symbol: isSearchOpen ? "xmark" : "magnifyingglass",
-                accessibilityLabel: isSearchOpen ? GoatL10n.string(.actionCancel, locale: effectiveLocale) : BotL10n.searchBots(effectiveLocale),
-                action: { if isSearchOpen { closeSearch() } else { withAnimation(.snappy(duration: 0.2)) { isSearchOpen = true } } }
-            ) : nil,
+            extraActions: headerActions,
+            centerAlignment: .leading,
             onAccountTap: { workspace.presentAccountMenu() },
             onTrailingTap: openNewBot
         ) {
@@ -141,7 +147,8 @@ public struct BotsTabView: View {
                 machines: machines,
                 selectedMachineName: MachinePillSelection.name(selectedID: workspace.fleetUI.selectedEnvironmentId, machines: machines),
                 needsYouCount: workspace.needsYouCount,
-                isActive: workspace.fleetUI.selectedEnvironmentId != nil
+                isActive: workspace.fleetUI.selectedEnvironmentId != nil,
+                style: .compact
             ) {
                 if machines.isEmpty {
                     routes.openAddEnvironment()
@@ -151,6 +158,45 @@ public struct BotsTabView: View {
             }
             }
         }
+    }
+
+    private var hasMachines: Bool { !(workspace.snapshot?.machines ?? []).isEmpty }
+
+    /// Search shows over a roster only, and Connect Apps once a computer is paired: neither is ever a dead button.
+    private var headerActions: [WorkspaceTabHeaderAction] {
+        var actions: [WorkspaceTabHeaderAction] = []
+        if searchable {
+            actions.append(WorkspaceTabHeaderAction(
+                id: "search", glyph: .symbol(isSearchOpen ? "xmark" : "magnifyingglass"),
+                accessibilityLabel: isSearchOpen ? GoatL10n.string(.actionCancel, locale: effectiveLocale) : BotL10n.searchBots(effectiveLocale),
+                action: toggleSearch
+            ))
+        }
+        if hasMachines {
+            let showsDot = connectApps.connectApps.showsReauthDot
+            actions.append(WorkspaceTabHeaderAction(
+                id: "connect-apps", glyph: .plug, accessibilityLabel: ConnectAppsText.title.string(effectiveLocale),
+                accessibilityValue: showsDot ? ConnectAppsText.needsSignInHint.string(effectiveLocale) : "", showsDot: showsDot,
+                action: { showsConnectApps = true }
+            ))
+        }
+        return actions
+    }
+
+    private func toggleSearch() {
+        if isSearchOpen { closeSearch() } else { withAnimation(.snappy(duration: 0.2)) { isSearchOpen = true } }
+    }
+
+    /// The dot is about the computer Connect Apps would open: the picked one, else the first connected one.
+    private var connectAppsReadID: String {
+        guard isTabActive, hasMachines else { return "" }
+        return (workspace.fleetUI.selectedEnvironmentId ?? "") + "|" + onlineMachineIDs.joined(separator: ",")
+    }
+
+    private func readConnectApps() async {
+        guard !connectAppsReadID.isEmpty, !showsConnectApps, connectAppsClock.isDue(connectAppsReadID) else { return }
+        connectAppsClock.markRead(connectAppsReadID)
+        await connectApps.show(computerID: workspace.fleetUI.selectedEnvironmentId)
     }
 
     @ViewBuilder
@@ -173,7 +219,7 @@ public struct BotsTabView: View {
                     machines.map { ($0.id, $0.name) },
                     uniquingKeysWith: { first, _ in first }
                 )
-                let query = searchable ? searchText : ""
+                let query = searchable && isSearchOpen ? searchText : ""
                 let projection = viewModel.rosterProjection(for: effectiveBots)
                     .matching(query, machineNamesByID: machineNamesByID, locale: effectiveLocale)
                 if projection.sections.isEmpty {
@@ -206,6 +252,11 @@ public struct BotsTabView: View {
                         onHide: { viewModel.hide(botID: $0.id, in: effectiveBots) },
                         onUnhide: { viewModel.unhide(botID: $0.id) }
                     )
+                }
+                if !BotsRosterProjection.isSearch(query) {
+                    ConnectAppsEntryRow(showsDot: connectApps.connectApps.showsReauthDot) { showsConnectApps = true }
+                        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                        .padding(.top, 16)
                 }
             } else if strip == nil {
                 VStack(spacing: 12) {

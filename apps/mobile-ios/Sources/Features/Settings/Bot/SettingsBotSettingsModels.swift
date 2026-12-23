@@ -478,6 +478,8 @@ final class SettingsBotConnectorsModel {
     private(set) var selectedComputerID: String?
     @ObservationIgnored private let computerService: (any SettingsConnectorComputersServing)?
     @ObservationIgnored private let detailService: (any SettingsConnectorDetailsServing)?
+    @ObservationIgnored private let preferredComputerID: String?
+    let signIn: SettingsConnectorSignInFlow
     var selectedComputer: SettingsConnectorComputer? { computers.first { $0.id == selectedComputerID } }
     var busy: Bool { loading || busyRevision == revision }
     init(load: @escaping @MainActor () async throws -> SettingsBotConnectorsSnapshot,
@@ -495,7 +497,11 @@ final class SettingsBotConnectorsModel {
          performDetail: @escaping @MainActor (SettingsConnectorDetailAction) async throws -> Void = { _ in
              throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
          },
-         detailService: (any SettingsConnectorDetailsServing)? = nil) {
+         detailService: (any SettingsConnectorDetailsServing)? = nil,
+         preferredComputerID: String? = nil,
+         signIn: SettingsConnectorSignInFlow = SettingsConnectorSignInFlow()) {
+        self.preferredComputerID = preferredComputerID
+        self.signIn = signIn
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
         self.performDetailAction = performDetail
         self.computerService = computerService
@@ -508,20 +514,22 @@ final class SettingsBotConnectorsModel {
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
     /// RN runPost (useMobileConnectors.ts:358-376): the host's own redacted message, else "Request failed.".
     static func hostRefusal(_ error: any Error) -> String {
-        SettingsBotErrorFormatter.message(error, fallback: "Request failed.")
+        SettingsBotErrorFormatter.message(error, fallback: SettingsConnectorText.requestFailed.string())
     }
     var showsLoadedContent: Bool { snapshot != nil }
     var canStartOAuth: Bool { acceptsScheme(callbackScheme) }
     func handleOAuthReturn(_ url: URL) async {
+        if await finishGuide(returning: url) { return }
         guard let state = pendingOAuthState, acceptsScheme(callbackScheme),
               let result = SettingsConnectorOAuthReturn.parse(url, scheme: callbackScheme, expectedState: state) else { return }
         pendingOAuthState = nil
         let expectedRevision = revision &+ 1
         await refresh()
         guard revision == expectedRevision else { return }
-        if result == "error" { error = "OAuth sign-in did not complete. Try again or use manual fallback." }
+        if result == "error" { error = SettingsConnectorText.signInIncomplete.string() }
     }
     func setOpenURL(_ handler: @escaping @MainActor (URL) async throws -> Void) { openURL = handler }
+    func openInBrowser(_ url: URL) async throws { try await openURL(url) }
     func canOpenBuiltIn(platform: String) -> Bool {
         canOpen(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels)
     }
@@ -532,28 +540,25 @@ final class SettingsBotConnectorsModel {
     @discardableResult
     func perform(_ action: SettingsConnectorAction) async -> Bool {
         guard !busy else { return false }
-        if case let .startOAuth(_, scheme) = action, (!canStartOAuth || scheme != callbackScheme) { return false }
+        if case let .startOAuth(server, scheme) = action {
+            guard canStartOAuth, scheme == callbackScheme, googleConsentAllows(server), await googleConsentIsRecorded(server) else { return false }
+            if signIn.authorize != nil { return await runSignIn(server) }
+        }
         let actionRevision = revision
         busyRevision = actionRevision
         defer { if busyRevision == actionRevision { busyRevision = nil } }
         error = nil
         do {
-            let url: URL? = if let computerService, let selectedComputerID {
-                try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
-            } else {
-                try await performAction(action)
-            }
+            let url = try await send(action)
             guard revision == actionRevision else { return false }
+            if case let .revokeOAuth(server) = action {
+                await withdrawGoogleConsent(server)
+                guard revision == actionRevision else { return false }
+            }
             if case .startOAuth = action {
-                guard let url, url.scheme?.lowercased() == "https", url.host != nil, url.user == nil else {
-                    throw SettingsConnectorOAuthStartError.invalidAuthorizationURL
-                }
-                let states = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.filter { $0.name == "state" } ?? []
-                guard states.count == 1, let state = states[0].value, !state.isEmpty else {
-                    throw SettingsConnectorOAuthStartError.missingState
-                }
-                pendingOAuthState = state
-                try await openURL(url)
+                let address = try SettingsConnectorSignInAddress(url)
+                pendingOAuthState = address.state
+                try await openURL(address.url)
                 guard revision == actionRevision else { return false }
             }
             let expectedRevision = revision &+ 1
@@ -566,8 +571,37 @@ final class SettingsBotConnectorsModel {
             return false
         }
     }
+    func send(_ action: SettingsConnectorAction) async throws -> URL? {
+        guard let computerService, let selectedComputerID else { return try await performAction(action) }
+        return try await computerService.performConnectorAction(environmentID: selectedComputerID, action)
+    }
+    /// Asks the computer on screen for a sign-in address, and opens nothing.
+    func requestSignInAddress(_ connectorID: String) async -> Result<SettingsConnectorSignInAddress, SettingsConnectorRequestFailure> {
+        switch await sendStep(.startOAuth(server: connectorID, mobileScheme: callbackScheme)) {
+        case .success(let url):
+            do { return .success(try SettingsConnectorSignInAddress(url)) } catch { return .failure(.init(message: Self.hostRefusal(error))) }
+        case .failure(let failure): return .failure(failure)
+        }
+    }
+    /// One step of a longer flow: it keeps the page as it is.
+    func sendStep(_ action: SettingsConnectorAction) async -> Result<URL?, SettingsConnectorRequestFailure> {
+        guard !busy else { return .failure(.init(message: nil)) }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        error = nil
+        do {
+            let url = try await send(action)
+            guard revision == actionRevision else { return .failure(.init(message: nil)) }
+            return .success(url)
+        } catch {
+            return .failure(.init(message: revision == actionRevision ? Self.hostRefusal(error) : nil))
+        }
+    }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
+    func canOpenSettingsPage(_ name: SettingsRouteName) -> Bool { canOpen(name) }
+    func openSettingsPage(_ name: SettingsRouteName) { if canOpen(name) { onOpen(SettingsRouteRequest(name)) } }
 
     @discardableResult
     func performDetail(_ action: SettingsConnectorDetailAction) async -> Bool {
@@ -616,11 +650,7 @@ final class SettingsBotConnectorsModel {
     }
 
     private func instructions(of connectorID: String) -> String? {
-        let connectors: [SettingsBotConnector] = switch snapshot {
-        case .available(let connectors), .detailed(let connectors, _, _, _, _): connectors
-        default: []
-        }
-        return connectors.first { $0.id == connectorID }.map { $0.customInstructions ?? "" }
+        connectors.first { $0.id == connectorID }.map { $0.customInstructions ?? "" }
     }
 
     @discardableResult
@@ -638,7 +668,7 @@ final class SettingsBotConnectorsModel {
     }
 
     private func removeReadOnlyAllow(_ record: SettingsConnectorBotReadOnlyAllow) {
-        guard case let .detailed(connectors, bots, grants, approvals, builtIns) = snapshot else { return }
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns, catalog) = snapshot else { return }
         let updated = connectors.map { connector in
             guard connector.id == record.connectorID else { return connector }
             return SettingsBotConnector(
@@ -650,7 +680,7 @@ final class SettingsBotConnectorsModel {
                 defaultWriteTier: connector.defaultWriteTier
             )
         }
-        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
+        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns, catalog: catalog)
     }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         if !preservingSnapshotOnFailure { pendingOAuthState = nil }
@@ -660,14 +690,15 @@ final class SettingsBotConnectorsModel {
         do {
             guard let next = try await loadSnapshot(requestRevision), revision == requestRevision else { return }
             snapshot = next; error = nil
+            if next != .noComputer { signIn.consent.reconcile(computerID: selectedComputerID, connectors: connectors) }
         } catch {
             guard revision == requestRevision else { return }
             if !preservingSnapshotOnFailure { snapshot = nil }
             // Keep generic refresh fallback per SettingsBotRegressionTests.connectorRefreshFailureKeepsLoadedViewAndDoesNotSucceed.
             self.error = if let computer = selectedComputer, !computer.connected {
-                "\(computer.label) is offline. Connect it or choose another computer."
+                SettingsConnectorText.selectedOffline.format(GoatL10n.activeLocale, computer.label)
             } else {
-                "The action could not be completed. Try again."
+                SettingsConnectorText.actionFailed.string()
             }
         }
         loading = false
@@ -679,8 +710,10 @@ final class SettingsBotConnectorsModel {
         guard revision == requestRevision else { return nil }
         computers = listed
         if selectedComputer == nil {
-            selectedComputerID = (listed.first(where: \.connected) ?? listed.first)?.id
+            let preferred = listed.first { $0.id == preferredComputerID }
+            selectedComputerID = (preferred ?? listed.first(where: \.connected) ?? listed.first)?.id
             snapshot = nil
+            signIn.showOtherComputer()
         }
         guard let selectedComputerID else { return .noComputer }
         return try await computerService.loadConnectors(environmentID: selectedComputerID)
@@ -689,6 +722,7 @@ final class SettingsBotConnectorsModel {
     func selectComputer(_ id: String) async {
         guard id != selectedComputerID, busyRevision != revision, computers.contains(where: { $0.id == id }) else { return }
         selectedComputerID = id
+        signIn.showOtherComputer()
         snapshot = nil
         error = nil
         await refresh()

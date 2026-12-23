@@ -5,6 +5,8 @@ enum SettingsConnectorOAuthReturn {
     struct PastedCallbackURL: Equatable, Sendable, CustomStringConvertible {
         let url: String
         let hasProviderError: Bool
+        /// The person said no on the provider's page.
+        var isDenied = false
         var description: String { "PastedCallbackURL(providerError: \(hasProviderError))" }
     }
 
@@ -29,7 +31,7 @@ enum SettingsConnectorOAuthReturn {
         let code = codes.first?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         let error = errors.first?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (code.map { !$0.isEmpty } ?? false) || (error.map { !$0.isEmpty } ?? false) else { return nil }
-        return PastedCallbackURL(url: trimmed, hasProviderError: error.map { !$0.isEmpty } ?? false)
+        return PastedCallbackURL(url: trimmed, hasProviderError: error.map { !$0.isEmpty } ?? false, isDenied: error?.lowercased() == "access_denied")
     }
 
     /// Whether the build registers the scheme is the caller's check (GoatDeepLink.acceptsScheme, P12U-02).
@@ -46,6 +48,7 @@ enum SettingsConnectorOAuthReturn {
         guard states.count == 1, let state = states[0].value?.trimmingCharacters(in: .whitespacesAndNewlines), !state.isEmpty, state == expectedState,
               results.count <= 1 else { return nil }
         let result = results.first?.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "ok"
+        if result == "error", items.contains(where: { $0.name != "state" && $0.value?.lowercased() == "access_denied" }) { return "cancelled" }
         return ["ok", "cancelled", "error"].contains(result) ? result : nil
     }
 }
