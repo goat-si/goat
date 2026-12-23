@@ -1308,11 +1308,19 @@ async fn a_stop_made_by_an_agent_beats_a_resume_that_waits() {
 async fn turning_device_support_off_and_on_leaves_no_pause_behind() {
     let host = host_with(Vec::new()).await;
     let (mut paired, _) = host.driven().await;
-    // Support is off, and the engine is stopped for it before and after the connection ends.
+    let session = host.svc.android_bridges.session(&paired.id).unwrap();
+    // Support is off, and the engine is stopped for it before the connection ends.
     host.svc.inner.lock().unwrap().config.enable_device_support = false;
     host.engine.emergency_stop_all().await;
+    assert!(session.is_paused());
+    // One answer from the phone and some turns: the pause was seen by whoever records pauses.
+    session.health().await.unwrap();
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let recorded = || host.svc.inner.lock().unwrap().paused_devices.len();
+    assert_eq!(recorded(), 0);
     enable(&host, false).await;
-    host.engine.emergency_stop_all().await;
     paired.phone.ended().await;
     host.engine.resume_all().await.unwrap();
     enable(&host, true).await;
@@ -1320,6 +1328,40 @@ async fn turning_device_support_off_and_on_leaves_no_pause_behind() {
         .await
         .unwrap();
     host.online(&paired.id).await;
-    assert_ne!(host.row(&paired.id).await.unwrap().paused, Some(true));
+    assert_eq!(recorded(), 0);
     host.claim(&paired.id).await;
+}
+
+#[tokio::test]
+async fn a_resume_from_before_the_engine_has_the_phone_does_not_finish() {
+    let host = host_with(Vec::new()).await;
+    let paired = slow_to_resume(&host).await;
+    paired.phone.release();
+    let session = host.svc.android_bridges.session(&paired.id).unwrap();
+    let mut early = BridgeResume::begin(&paired.id, session.clone());
+    assert!(early.registered, "a connected phone is registered");
+    early.registered = false;
+    let late = host.svc.resume_device_from(None, &paired.id, Some(early));
+    assert_eq!(late.await.unwrap_err().reason, "paused_again");
+    host.stays_paused(&paired.id).await;
+    host.svc.resume_device(None, &paired.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_absent_companion_phone_is_not_waited_for() {
+    let host = host_with(Vec::new()).await;
+    let paired = host.pair().await;
+    host.open(&paired.id).await;
+    paired.phone.cut();
+    host.offline(&paired.id).await;
+    // The thread's session is still there, which makes the host wait for a USB phone.
+    assert!(host.svc.expects_android_phone(&paired.id));
+    let waited = host
+        .svc
+        .await_android_phone(LOCAL_DEVICE_HOST_ID, &paired.id);
+    let mut waited = Box::pin(waited);
+    match futures_util::poll!(&mut waited) {
+        std::task::Poll::Ready(back) => assert!(!back.unwrap()),
+        std::task::Poll::Pending => panic!("waited for a phone that is on no cable"),
+    }
 }

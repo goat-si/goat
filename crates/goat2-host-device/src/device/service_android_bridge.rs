@@ -105,6 +105,20 @@ pub(super) struct BridgeResume {
     device_id: String,
     session: Arc<AndroidBridgeSession>,
     pauses: u64,
+    /// False when the phone engine did not have this connection yet. A stop made in the engine then
+    /// went past it, so this resume must not finish.
+    registered: bool,
+}
+
+impl BridgeResume {
+    fn begin(device_id: &str, session: Arc<AndroidBridgeSession>) -> Self {
+        Self {
+            device_id: device_id.to_owned(),
+            registered: session.is_registered(),
+            pauses: session.pauses(),
+            session,
+        }
+    }
 }
 
 fn paused_on_phone() -> DeviceError {
@@ -327,6 +341,7 @@ impl DeviceService {
         if let Some(registrar) = bridges.registrar() {
             register(&*registrar, &row, session).await;
         }
+        session.set_registered();
         self.keep_recorded_pause(id).await;
         tracing::info!(device = %id, "companion phone connected");
         true
@@ -512,11 +527,7 @@ impl DeviceService {
     /// Starts a person's resume of a connected companion phone.
     pub(super) fn begin_android_bridge_resume(&self, device_id: &str) -> Option<BridgeResume> {
         let session = self.android_bridges.session(device_id)?;
-        Some(BridgeResume {
-            device_id: device_id.to_owned(),
-            pauses: session.pauses(),
-            session,
-        })
+        Some(BridgeResume::begin(device_id, session))
     }
 
     /// Lifts the pause of a companion phone. The caller holds the service state and clears the
@@ -531,7 +542,9 @@ impl DeviceService {
         let done = match (resume, current) {
             (None, None) => true,
             (Some(resume), Some(current)) => {
-                Arc::ptr_eq(&resume.session, &current) && current.finish_resume(resume.pauses)
+                resume.registered
+                    && Arc::ptr_eq(&resume.session, &current)
+                    && current.finish_resume(resume.pauses)
             }
             // It connected or left since the person asked.
             _ => false,
@@ -553,11 +566,7 @@ impl DeviceService {
             .sessions()
             .iter()
             .filter(|(_, session)| session.level() == FenceLevel::Paused)
-            .map(|(id, session)| BridgeResume {
-                device_id: id.clone(),
-                pauses: session.pauses(),
-                session: session.clone(),
-            })
+            .map(|(id, session)| BridgeResume::begin(id, session.clone()))
             .collect()
     }
 

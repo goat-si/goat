@@ -212,6 +212,10 @@ async fn a_broken_oversized_or_closed_stream_ends_the_connection() {
     assert_eq!(read.await.unwrap().unwrap_err().code, "disconnected");
     assert_eq!(client.level(), FenceLevel::Closed);
 
+    // A connection that is over takes no new pause.
+    client.raise_pause();
+    assert!(!client.is_paused());
+
     let (client, phone) = pair();
     drop(phone);
     assert_eq!(

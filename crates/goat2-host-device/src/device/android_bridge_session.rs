@@ -6,6 +6,7 @@
 //! target is (or may be) a password field.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,8 @@ pub struct AndroidBridgeSession {
     replies: ReplyLedger,
     /// One check-and-send at a time.
     input: tokio::sync::Mutex<()>,
+    /// The phone engine has this session's driver, so its stops reach this session.
+    registered: AtomicBool,
 }
 
 fn locked<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -145,6 +148,7 @@ impl AndroidBridgeSession {
             notifications,
             replies,
             input: tokio::sync::Mutex::new(()),
+            registered: AtomicBool::new(false),
         }
     }
 
@@ -201,6 +205,14 @@ impl AndroidBridgeSession {
                 CONTROL_DEADLINE,
             )
             .await
+    }
+
+    pub fn set_registered(&self) {
+        self.registered.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_registered(&self) -> bool {
+        self.registered.load(Ordering::SeqCst)
     }
 
     pub fn pauses(&self) -> u64 {

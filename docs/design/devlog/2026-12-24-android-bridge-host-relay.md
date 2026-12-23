@@ -157,6 +157,10 @@ lands either before that step and makes the resume fail, or after it and stays.
 The fourth review found that a stop an agent makes with `phone.emergencyStop()` reached only the phone engine, so a
 waiting resume could undo it. The engine now tells the driver about every stop in the step that makes it.
 
+The fifth review, after the merge of `goat2`, found no P0 or P1. Its smaller findings are fixed as well: opening a
+companion phone that is away no longer looks at adb, and a resume that began before the phone engine had the new
+connection does not finish.
+
 Checked against the Android app's published samples and its request handling: swipes are at most 3,000 ms, keys the app
 does not have are refused here, and a `paused` answer to `open_app` is an unknown outcome, because the app checks once
 more after it opened the other app.
