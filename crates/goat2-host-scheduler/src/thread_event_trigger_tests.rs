@@ -58,6 +58,7 @@ fn needs(card: &mut ThreadCard, kind: RequestKind, at: &str, asks: u32) {
     card.needs_you = Some(NeedsYou {
         kind,
         summary: "SECRET-SUMMARY".into(),
+        request_id: None,
     });
     card.needs_you_at = Some(at.into());
     card.open_asks = asks;

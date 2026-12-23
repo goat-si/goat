@@ -653,6 +653,7 @@ fn evict_lru_cards_preserves_idle_card_with_needs_you_or_open_resends() {
     needs_card.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "approve".into(),
+        request_id: None,
     });
     let mut resend_card = card(
         "resend-old",
@@ -701,11 +702,13 @@ fn evict_lru_cards_enforces_hard_protected_ceiling_preferring_inbox_over_running
     ask_old.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "approve".into(),
+        request_id: None,
     });
     let mut ask_new = card("ask-new", 2, ThreadStatus::NeedsYou, "2026-01-02T00:00:00Z");
     ask_new.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: "approve 2".into(),
+        request_id: None,
     });
     let run_old = card("run-old", 3, ThreadStatus::Running, "2026-11-01T00:00:00Z");
     let run_new = card("run-new", 4, ThreadStatus::Running, "2026-12-01T00:00:00Z");

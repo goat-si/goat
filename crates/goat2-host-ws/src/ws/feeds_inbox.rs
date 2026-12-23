@@ -198,125 +198,8 @@ pub(super) fn inbox_frame(
     })
 }
 
-/// `subscribe_inbox` (docs/structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
-/// once, then the whole list again after each change the host publishes ([crate::core::inbox_feed]).
-///
-/// Without `accept_parts`: each frame is the whole list; a list larger than
-/// [INBOX_FRAME_MAX_BYTES] is refused once with `not_available` until a list fits again.
-/// With `accept_parts`: lists larger than [limits::INBOX_PART_MAX_BYTES] are split back-to-back
-/// into `inbox` frames carrying `part: { snapshotId, index, last }` bounded at
-/// [limits::INBOX_PART_MAX_BYTES] bytes of `items` JSON per part (single oversized items travel
-/// alone without being cut). A part over [limits::HOST_FRAME_MAX_BYTES] (C5-28 rule 4) is never
-/// sent: the parts before it go out, then the `payload_too_large` error frame for this `subId`
-/// ([over_cap_refusal]), and the subscription ends (no later part, no later list); the client
-/// subscribes again with a new `subId`.
-///
-/// Memory: the list's JSON is built once per snapshot for every subscription ([InboxWires]), and
-/// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
-/// copy of it, not one each.
-/// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
-/// wire-clamped `DecisionItem`s with authoritative `machine` attribution, using the
-/// hub's O(M + K) `inbox_snapshot()` index without cloning quiet cards across 100 peers.
-pub(super) fn remote_inbox_items_from_cards(
-    hub: &RemoteCards,
-) -> Vec<goat2_contracts::DecisionItem> {
-    let machines = hub.inbox_snapshot();
-    let mut out = Vec::new();
-    for machine_inbox in machines {
-        let node_slug: String = machine_inbox
-            .machine
-            .node_id
-            .chars()
-            .map(|ch| if ch == ':' { '-' } else { ch })
-            .take(64)
-            .collect();
-        for card in &machine_inbox.cards {
-            if card.fenced.is_some() {
-                continue;
-            }
-            let Some(needs) = card.needs_you.as_ref() else {
-                continue;
-            };
-            let durable = needs.kind == goat2_contracts::RequestKind::Decision;
-            let prefix = if durable { "decision" } else { "pending" };
-            let kind_slug: String = needs
-                .kind
-                .as_str()
-                .chars()
-                .map(|ch| if ch == ':' { '-' } else { ch })
-                .take(32)
-                .collect();
-            let id = format!("{prefix}:{}:remote-{node_slug}-{kind_slug}", card.id);
-            let parent = card
-                .parent
-                .as_ref()
-                .and_then(|parent| machine_inbox.parents.get(&parent.thread_id));
-            let at = card
-                .needs_you_at
-                .clone()
-                .unwrap_or_else(|| card.updated_at.clone());
-            let title = if needs.summary.trim().is_empty() {
-                card.title.clone()
-            } else {
-                needs.summary.clone()
-            };
-            let human_required = matches!(
-                needs.kind,
-                goat2_contracts::RequestKind::Approval
-                    | goat2_contracts::RequestKind::Signin
-                    | goat2_contracts::RequestKind::Secret
-                    | goat2_contracts::RequestKind::Handoff
-                    | goat2_contracts::RequestKind::Unknown(_)
-            );
-            let mut item = goat2_contracts::DecisionItem {
-                machine: Some((*machine_inbox.machine).clone()),
-                kind: Some(needs.kind.clone()),
-                bot_id: card
-                    .bot_id
-                    .clone()
-                    .or_else(|| parent.and_then(|p| p.bot_id.clone())),
-                counted: needs.kind != goat2_contracts::RequestKind::UsageLimit,
-                dock: None,
-                id,
-                source: if durable {
-                    goat2_contracts::DecisionSource::Decision
-                } else {
-                    goat2_contracts::DecisionSource::PendingRequest
-                },
-                from: goat2_contracts::DecisionFrom {
-                    thread_id: Some(card.id.clone()),
-                    thread_title: Some(card.title.clone()),
-                    parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.clone()),
-                    parent_thread_title: parent.map(|p| p.title.clone()),
-                },
-                title,
-                context: String::new(),
-                options: Vec::new(),
-                recommended: None,
-                expires_at: None,
-                status: goat2_contracts::DecisionStatus::Open,
-                answer: None,
-                answered_by: None,
-                answered_by_label: None,
-                created_at: at.clone(),
-                updated_at: at,
-                human_required,
-                routed_to: Some(goat2_contracts::DecisionRoute::Person),
-                escalation: None,
-                pending: None,
-                truncated: true,
-                approval_origin: None,
-                external_send_warning: None,
-            };
-            item.clamp_for_wire();
-            item.truncated = true;
-            out.push(item);
-        }
-    }
-    out
-}
-
-/// Merges the local inbox snapshot with live remote peer items from `remote_cards`. Preserves the
+/// Merges the local inbox snapshot with live remote peer items from `remote_cards`
+/// ([goat2_host_ports::bot::decisions::remote_inbox_items]). Preserves the
 /// original `Arc` (and `InboxWires` zero-copy wire cache) when no remote peer items exist.
 pub(super) fn merge_inbox_with_remote(
     local: &crate::core::inbox_feed::InboxItems,
@@ -325,7 +208,7 @@ pub(super) fn merge_inbox_with_remote(
     let Some(hub) = remote_cards else {
         return local.clone();
     };
-    let remote = remote_inbox_items_from_cards(hub);
+    let remote = goat2_host_ports::bot::decisions::remote_inbox_items(hub);
     if remote.is_empty() && local.items.iter().all(|item| item.machine.is_none()) {
         return local.clone();
     }
@@ -354,6 +237,22 @@ pub(super) async fn inbox(
     inbox_with_remote(rx, None, tx, sub_id, accept_parts, wires).await;
 }
 
+/// `subscribe_inbox` (docs/structure/71 I-1, v1 DecisionFeed; C5-20 `acceptParts`): every open item at
+/// once, then the whole list again after each change the host publishes ([crate::core::inbox_feed]).
+///
+/// Without `accept_parts`: each frame is the whole list; a list larger than
+/// [INBOX_FRAME_MAX_BYTES] is refused once with `not_available` until a list fits again.
+/// With `accept_parts`: lists larger than [limits::INBOX_PART_MAX_BYTES] are split back-to-back
+/// into `inbox` frames carrying `part: { snapshotId, index, last }` bounded at
+/// [limits::INBOX_PART_MAX_BYTES] bytes of `items` JSON per part (single oversized items travel
+/// alone without being cut). A part over [limits::HOST_FRAME_MAX_BYTES] (C5-28 rule 4) is never
+/// sent: the parts before it go out, then the `payload_too_large` error frame for this `subId`
+/// ([over_cap_refusal]), and the subscription ends (no later part, no later list); the client
+/// subscribes again with a new `subId`.
+///
+/// Memory: the list's JSON is built once per snapshot for every subscription ([InboxWires]), and
+/// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
+/// copy of it, not one each.
 pub(super) async fn inbox_with_remote(
     mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>,
     remote_cards: Option<Arc<RemoteCards>>,

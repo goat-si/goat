@@ -99,19 +99,60 @@ pub fn effective_turn_summary(text: &str, attachments: &[ChatAttachment]) -> Str
     }
 }
 
-/// Computes an initial card title seed from the first non-blank line of `text`, falling back to
-/// the clamped media-only attachment summary when `attachments` is non-empty, or `"New thread"`.
+/// Computes an initial card title seed from the first non-blank line of `text`, falling back for a
+/// media-only turn to a readable name of its files ([media_title]), or `"New thread"`. The seed is
+/// provisional: the automatic title replaces it ([is_media_title_seed]).
 pub fn first_line_or_media_title(text: &str, attachments: &[ChatAttachment]) -> String {
     let seed = text
         .lines()
         .find(|line| !line.trim().is_empty())
         .map(|line| line.trim().to_owned())
-        .or_else(|| {
-            let summary = format_media_turn_summary(attachments);
-            (!summary.is_empty()).then_some(summary)
-        })
+        .or_else(|| media_title(attachments))
         .unwrap_or_else(|| "New thread".to_owned());
     goat2_contracts::text::clamp_chars(&seed, 80)
+}
+
+/// Whether `title` is the seed [first_line_or_media_title] made for this media-only turn, and so may
+/// still be replaced by the automatic title.
+pub fn is_media_title_seed(title: &str, text: &str, attachments: &[ChatAttachment]) -> bool {
+    text.trim().is_empty()
+        && !attachments.is_empty()
+        && title.trim() == first_line_or_media_title(text, attachments).trim()
+}
+
+/// The first file's name, with `+N` for N more files. None without files.
+fn media_title(attachments: &[ChatAttachment]) -> Option<String> {
+    let (first, more) = attachments.split_first()?;
+    let name = readable_name(first);
+    Some(if more.is_empty() {
+        name
+    } else {
+        format!("{name} +{}", more.len())
+    })
+}
+
+/// The file's name on one line, or its kind when the name says nothing: a blank one, or a UUID as
+/// phone photo pickers write.
+fn readable_name(attachment: &ChatAttachment) -> String {
+    let name = attachment
+        .name
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name.as_str(), |(stem, _)| stem);
+    if !name.is_empty() && uuid::Uuid::try_parse(stem).is_err() {
+        return name;
+    }
+    let mime = attachment.mime_type.to_ascii_lowercase();
+    let kind = match mime.split('/').next() {
+        Some("image") => "Photo",
+        Some("video") => "Video",
+        Some("audio") => "Audio",
+        _ => "File",
+    };
+    kind.to_owned()
 }
 
 #[cfg(test)]
@@ -196,12 +237,65 @@ mod tests {
         );
         let summary = effective_turn_summary("   ", std::slice::from_ref(&video));
         assert_eq!(summary, "[Attachments: demo.mp4 (1920x1080, 42s)]");
+        // The title a person sees until the automatic one arrives never shows that internal line.
         let title = first_line_or_media_title("   ", std::slice::from_ref(&video));
-        assert_eq!(title, summary);
-        // Seed matches title_set_before_first_message so initial LLM title generation still fires.
-        assert!(!crate::title_prompt::title_set_before_first_message(
-            &title, &summary, false, false
-        ));
+        assert_eq!(title, "demo.mp4");
+        // It is still a seed, so the automatic title fires; another title or a turn with words is not.
+        let files = std::slice::from_ref(&video);
+        assert!(is_media_title_seed(&title, "   ", files));
+        assert!(!is_media_title_seed("Release demo", "   ", files));
+        assert!(!is_media_title_seed(&title, "words", files));
+        assert!(!is_media_title_seed("New thread", "", &[]));
         assert_eq!(first_line_or_media_title("   ", &[]), "New thread");
+    }
+
+    #[test]
+    fn a_media_only_first_message_gets_a_readable_provisional_title() {
+        let named = |name: &str, mime: &str| sample_attachment(name, mime, None, None, None);
+        let title = |attachments: &[ChatAttachment]| first_line_or_media_title("", attachments);
+        assert_eq!(title(&[named("IMG_2041.png", "image/png")]), "IMG_2041.png");
+        // Phone photo pickers name their files with a UUID, which tells a person nothing.
+        let uuid = "7B1F0C52-9D0E-4E0B-8F39-2C1D5A6E7F80";
+        for (name, mime, expected) in [
+            (format!("{uuid}.png"), "image/png", "Photo"),
+            (uuid.to_lowercase().replace('-', ""), "image/jpeg", "Photo"),
+            (format!("{uuid}.mov"), "video/quicktime", "Video"),
+            (format!("{uuid}.m4a"), "audio/mp4", "Audio"),
+            (format!("{uuid}.pdf"), "application/pdf", "File"),
+            ("  ".into(), "image/png", "Photo"),
+        ] {
+            assert_eq!(title(&[named(&name, mime)]), expected, "{name:?}");
+        }
+        assert_eq!(
+            title(&[
+                named("notes.pdf", "application/pdf"),
+                named("a.png", "image/png"),
+                named("b.png", "image/png"),
+            ]),
+            "notes.pdf +2"
+        );
+        // One line, at most 80 characters.
+        assert_eq!(
+            title(&[named(
+                "a
+ b.png",
+                "image/png"
+            )]),
+            "a b.png"
+        );
+        let long = title(&[
+            named(&"x".repeat(200), "image/png"),
+            named("b", "image/png"),
+        ]);
+        assert_eq!(long.chars().count(), 80);
+        // Words still win over the files.
+        assert_eq!(
+            first_line_or_media_title(
+                "
+Look at this",
+                &[named("a.png", "image/png")]
+            ),
+            "Look at this"
+        );
     }
 }
