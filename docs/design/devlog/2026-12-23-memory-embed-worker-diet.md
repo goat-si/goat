@@ -90,5 +90,31 @@ Out of scope: the model, the chunker, search ranking, the full FTS rebuild after
 Plan audit (independent, claude-opus-5-6 high): GO-WITH-FIXES, 0 P0/P1, 6 P2, 4 P3. All ten are folded into decisions 6, 8,
 9 and 10 and the build.
 
+New tests: `semantic/tests.rs` (3: reuse, delete, model change, old index, damaged index, forget), `onnx_backend/tests.rs`
+(2: the thread choice, and the thread count of a child process with a real ONNX session), `service/vector_build/tests.rs`
+(8), `embed_helper/tests.rs` (2: nice value and idle exit with real child processes), one parser test, and an older payload
+in the contract test. `idle_unload_followed_by_session_start_auto_reprewarms_to_ready_warm` encoded the behaviour that
+decision 8 removes; it now checks that turn recall warms the model and a session start does not.
+
+Old behaviour put back, one at a time: without reuse 4 tests fail; with external edits on the full path 1 fails; with the
+session start resetting the idle clock the idle test times out.
+
+Real worker (`goat2-host --memory-embed-worker`, dev build, installed model, M4 Max, `bekko_rss` with 1,274 chunks,
+sampled every 0.5 s): full index 22.3 s and 21.8 s at about 103% CPU (4 threads before: about 320%). Worker footprint
+188 MB loaded, 328 MB after the index, and no process after the unload. One edited page is a few chunks at about 60 chunks/s.
+
+Commands on the merged tree (base 79e44965b7):
+- `cargo test -p goat2-memory --features semantic-onnx`, `cargo test -p goat2-host-memory -p goat2-contracts`
+- `cargo clippy -p goat2-memory -p goat2-host-memory -p goat2-contracts --all-targets -- -D warnings`, and
+  `-p goat2-memory --features semantic-onnx`
+- `cargo fmt --all --check`, `python3 scripts/check-layers.py --manifests`, `node scripts/check-discipline.ts origin/goat2 HEAD`
+- `pnpm check:ratchets`: every GOAT ratchet passes. The `ts-orphan-exports-and-stubs` seam is 221 / 211 on the base; the ten
+  extra exports are in `packages/goat2-client/runtime/state/` (#7104), which this change does not touch.
+
+NOT RUN: Linux and Windows worker runs (nice value, `BELOW_NORMAL_PRIORITY_CLASS`). NOT RUN: the reporting Mac's live vault.
+NOT RUN: `cargo test --workspace` (crate-scoped).
+
 ## Open Gaps
-Pending.
+- The first change after the update embeds the whole vault once, because older indexes have no checksum.
+- A file edited while the model is missing, followed by a restart, stays without vectors until the next change (as before).
+- An external edit still rebuilds the whole FTS index (SQLite only, no model).

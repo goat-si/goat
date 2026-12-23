@@ -278,3 +278,40 @@ async fn a_build_overtaken_by_an_edit_and_a_forget_embeds_only_the_difference() 
         .collect();
     assert_eq!(indexed_paths(&svc), expected);
 }
+
+/// Two callers that both find the model cold used to start one worker each.
+#[tokio::test]
+async fn a_warm_model_is_not_loaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let status = svc.handle_semantic_action("prewarm").await.unwrap();
+    assert_eq!(status.state, MemorySemanticState::ReadyWarm);
+    assert_eq!(backend.loads.load(Ordering::SeqCst), 1);
+}
+
+/// While a build batch holds the embedder, a search gives up on it at half its budget, so the Exact and
+/// FTS5 lanes still have time.
+#[tokio::test]
+async fn a_search_beside_a_build_keeps_half_its_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _backend, _) = indexed_vault(dir.path()).await;
+    let mm = Arc::clone(svc.model_manager());
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let mm = Arc::clone(&mm);
+        move || {
+            mm.with_ready_embedder(|_| {
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv();
+            });
+        }
+    });
+    held_rx.recv().unwrap();
+    let budget = Duration::from_secs(4);
+    let (vectors, spent) = precompute_query_vectors(&mm, &["fact".to_owned()], budget);
+    drop(release_tx);
+    holder.join().unwrap();
+    assert!(vectors.is_none());
+    assert!(spent >= budget / 2 && spent < budget, "{spent:?}");
+}
