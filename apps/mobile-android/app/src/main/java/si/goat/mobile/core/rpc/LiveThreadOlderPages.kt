@@ -208,7 +208,9 @@ internal class LiveThreadOlderPages(
         older.forEach { byId[it.runId] = it }
         for (run in shown) {
             val known = byId[run.runId]
-            byId[run.runId] = ThreadRunBoundary(run.runId, known?.startedAtEpochMs ?: run.startedAtEpochMs, run.finishedAtEpochMs ?: known?.finishedAtEpochMs)
+            // Without an end of its own, or with a guessed one, the run takes the end that the log has.
+            val end = known?.takeIf { it.finishedAtEpochMs != null && (run.finishedAtEpochMs == null || run.isEndGuessed) } ?: run
+            byId[run.runId] = end.copy(startedAtEpochMs = known?.startedAtEpochMs ?: run.startedAtEpochMs)
         }
         return byId.values.toList()
     }

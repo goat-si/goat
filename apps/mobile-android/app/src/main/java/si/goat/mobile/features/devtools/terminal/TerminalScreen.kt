@@ -98,6 +98,8 @@ import si.goat.mobile.designsystem.components.GoatMenuItem
 import si.goat.mobile.designsystem.components.GoatStateCard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.git.openPullRequestRoute
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * Retains per-destination [ViewModelStore]s across configuration changes and compact/split layout
@@ -292,7 +294,11 @@ private fun ThreadTerminalScreen(
     val openLink: (String) -> Unit = { url ->
         val computer = activeSession?.environmentId?.ifBlank { null } ?: environmentId
         val route = terminalLinkRoute(url, coreClient.newTaskCatalog.value, computer)?.takeIf { navigator?.canDraw(it) == true }
-        val opened = if (route != null && navigator != null) navigator.push(route) else runCatching { uriHandler.openUri(url) }.isSuccess
+        val opened = when {
+            route is GoatRoute.PullRequest && navigator != null -> navigator.openPullRequestRoute(route)
+            route != null && navigator != null -> navigator.push(route)
+            else -> !isWebLinkNeverFromAMessage(url) && runCatching { uriHandler.openUri(url) }.isSuccess
+        }
         if (!opened) pasteNotice = context.getString(R.string.b25_a4_link_failed) to true
     }
     var linkToConfirm by remember { mutableStateOf<String?>(null) }

@@ -61,7 +61,7 @@ internal fun terminalLinkRoute(url: String, catalog: NewTaskCatalog, environment
     return if (kind.equals("issues", ignoreCase = true)) {
         GoatRoute.IssueDetail(project.environmentId, project.id, host.lowercase(), repository, number)
     } else {
-        GoatRoute.PullRequest(project.environmentId, project.id, repository, number)
+        GoatRoute.PullRequest(project.environmentId, project.id, repository, number, host.lowercase(), url)
     }
 }
 

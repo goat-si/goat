@@ -632,6 +632,16 @@ class Beta25FilesGitPrsMediaTest {
     }
 
     @Test
+    fun a05_aPairingLinkInAPullRequestOpensNothing() {
+        answerPullRequest(body = "Please [connect](https://goat.si/pair), see [docs](https://example.com/a)")
+        onPullRequest {
+            follow("connect")
+            assertNull(startedUrl())
+            assertEquals(prRoute(), navigator.topRoute)
+        }
+    }
+
+    @Test
     fun a21_linksToAPlaceInThePullRequestGoThere() {
         val link = "https://github.com/goat-si/goat/pull/700"
         fun open(url: String, verify: Screen.() -> Unit) {

@@ -419,9 +419,9 @@ class Beta25A4SurfacesTest {
             projects = listOf(project("mini", "p1", "github.com/goat-si/goat"), project("studio", "p2", "github.com/goat-si/goat"), project("studio", "p3", "gitlab.com/a/b/c")),
         )
         fun route(url: String) = terminalLinkRoute(url, catalog, "studio")
-        assertEquals(GoatRoute.PullRequest("studio", "p2", "goat-si/goat", 7062), route("https://github.com/goat-si/goat/pull/7062/files#diff"))
+        assertEquals(GoatRoute.PullRequest("studio", "p2", "goat-si/goat", 7062, "github.com", "https://github.com/goat-si/goat/pull/7062/files#diff"), route("https://github.com/goat-si/goat/pull/7062/files#diff"))
         assertEquals(GoatRoute.IssueDetail("studio", "p2", "github.com", "Goat-si/goat", 12), route("https://www.GitHub.com/Goat-si/goat/issues/12"))
-        assertEquals(GoatRoute.PullRequest("studio", "p3", "a/b/c", 4), route("https://gitlab.com/a/b/c/-/merge_requests/4"))
+        assertEquals(GoatRoute.PullRequest("studio", "p3", "a/b/c", 4, "gitlab.com", "https://gitlab.com/a/b/c/-/merge_requests/4"), route("https://gitlab.com/a/b/c/-/merge_requests/4"))
         assertEquals("another computer has it", "mini", (terminalLinkRoute("https://github.com/goat-si/goat/pull/1", catalog, "laptop") as GoatRoute.PullRequest).environmentId)
         for (other in listOf("https://github.com/else/where/pull/1", "https://github.com/goat-si/goat/pulls", "https://github.com/goat-si/goat/pull/0", "https://github.com@evil.example/goat-si/goat/pull/1", "https://goat.si")) {
             assertNull(other, route(other))

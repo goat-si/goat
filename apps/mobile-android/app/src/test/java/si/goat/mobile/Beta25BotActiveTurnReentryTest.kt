@@ -106,6 +106,38 @@ class Beta25BotActiveTurnReentryTest {
         assertEquals(chat.snapshot().entries.size, chat.snapshot().entries.map { it.id }.toSet().size)
     }
 
+    /** After a reconnect the page can bring the finished reply before the live lines do. */
+    @Test
+    fun r4_aReplyThatThePageFinishesShowsOnce() = runTest {
+        for (isOver in listOf(false, true)) {
+            val pc = computer()
+            pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+            val chat = pc.openChat()
+            pc.text("a1", "Here is")
+            pc.hold("read_page")
+            chat.pullRefresh()
+            val finished = listOf(message(1, "u1", "user_message", "Hello"), started(2, "run-1"), message(3, "a1", "assistant_message", "Here is the answer"))
+            pc.answer("read_page", page(*(if (isOver) finished + finished(4, "run-1") else finished).toTypedArray()))
+            assertEquals("run over: $isOver", listOf("Hello", "Here is the answer"), chat.texts())
+        }
+    }
+
+    /** The computer can have written the reply under another id than the one it was streamed with. */
+    @Test
+    fun r4_noLiveTextStaysWhenThePageSaysTheRunIsOver() = runTest {
+        val pc = computer()
+        pc.pages = page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"))
+        val chat = pc.openChat()
+        pc.text("live-1", "Here is")
+        pc.hold("read_page")
+        chat.pullRefresh()
+        pc.answer(
+            "read_page",
+            page(message(1, "u1", "user_message", "Hello"), started(2, "run-1"), message(3, "a1", "assistant_message", "Here is the answer"), finished(4, "run-1")),
+        )
+        assertEquals(listOf("Hello", "Here is the answer"), chat.texts())
+    }
+
     @Test
     fun r4_twoRepliesOfOneTurnShowOnceEach() = runTest {
         val pc = computer()

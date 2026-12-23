@@ -60,6 +60,8 @@ import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.RichContentWebLinks
+import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
 
 /**
  * Shared composables for the PR Activity, Discussion, and Guide surfaces.
@@ -223,7 +225,7 @@ internal fun PullRequestMarkdownText(
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
     val openUrl: (String) -> Unit = onOpenUrl ?: LocalForgeLinkOpener.current ?: { url ->
-        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+        if (RichContentWebLinks.isWeb(url) && !isWebLinkNeverFromAMessage(url)) {
             runCatching { uriHandler.openUri(url) }
         }
     }

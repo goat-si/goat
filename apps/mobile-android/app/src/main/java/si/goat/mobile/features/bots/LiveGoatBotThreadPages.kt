@@ -18,6 +18,7 @@ import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 import java.util.concurrent.ConcurrentHashMap
+import si.goat.mobile.core.rpc.withoutRows
 
 /** The messages of a bot chat: what this phone saved, the newest page of the computer, and older pages on demand. */
 internal class LiveGoatBotThreadPages(
@@ -159,9 +160,11 @@ internal class LiveGoatBotThreadPages(
         val cachedMarkers = sessionClearedMarkersByThread[scopedKey]?.let { synchronized(it) { it.toList() } }.orEmpty()
         val isNewest = !prependOlder && !isSaved
         val savedSeqs = savedSeqsByThread[scopedKey].orEmpty()
+        // What the page holds is not being written any more, as in any other thread. A reply would show twice otherwise.
+        val written = if (isNewest) runtime.frames.threadFrames.live.logHolds(scopedKey, page.items) else emptySet()
         var isDisputed = false
         runtime.threadFlows.getOrPut(scopedKey) { MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey)) }.update { current ->
-            val base = current ?: runtime.defaultThreadSnapshot(scopedKey)
+            val base = (current ?: runtime.defaultThreadSnapshot(scopedKey)).withoutRows(written)
             val nowMs = runtime.clockMs()
             val runs = when {
                 isNewest -> LiveGoatBotPageMerge.runs(page, base, runtime.frames.coverage.newest(scopedKey), endedBefore, nowMs)
@@ -184,6 +187,7 @@ internal class LiveGoatBotThreadPages(
         }
         if (isNewest) savedSeqsByThread.remove(scopedKey)
         if (isDisputed) disputedThreads.add(scopedKey)
+        else if (isNewest && runtime.threadFlows[scopedKey]?.value?.isStreaming != true) runtime.frames.clearRawStreamBuffer(scopedKey)
     }
 
     private companion object {
