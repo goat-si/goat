@@ -67,7 +67,7 @@ take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
   `612f3c7dc0` (same task, earlier run): `developerSettings.test.tsx` x4, `timeline/ProofTimelineCard.test.tsx` x1,
   `voice/liveVoiceV2.test.ts` x1. `threads/steerFlash.test.tsx` passes (it failed 7/7 on `9aac5d38ef`).
 - `node apps/web/scripts/check-entry-bundle.mjs`, base `612f3c7dc0` -> head `6979fbee36` (raw / gzip bytes, same
-  numbers locally and on the Mac mini):
+  numbers locally and on the remote host):
 
   | Measure | Base | Head | Delta |
   |---|---|---|---|
