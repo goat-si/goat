@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 use crate::api::{
     Caller, EnvironmentSettingsReadArgs, EnvironmentSettingsUpdateArgs, ErrorCode,
     MachineConnectArgs, MachineForgetArgs, MachineStatusArgs, MachineTrustArgs, McpHost,
-    ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs, SurfaceResult, WsHost,
+    ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs, ProviderUseArgs,
+    SurfaceResult, WsHost,
 };
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
@@ -366,6 +367,15 @@ async fn invoke_mutation(host: &Host, caller: &Caller, path: &str, key: &str) ->
                 )
                 .await
         }
+        "provider.use" => {
+            let args = ProviderUseArgs {
+                driver: "codex".to_owned(),
+                instance_id: "codex".to_owned(),
+                client_request_id: key.to_owned(),
+                host: None,
+            };
+            host.mcp().provider_use(caller, args).await
+        }
         "provider.check" => {
             host.mcp()
                 .provider_check(
@@ -435,11 +445,12 @@ fn assert_mutation_ran(path: &str, result: SurfaceResult) {
 }
 
 #[tokio::test]
-async fn all_seven_mutations_gate_outside_full_access_and_bypass_inside_full_access() {
+async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() {
     let paths = [
         "environment.settings_update",
         "provider.set_enabled",
         "provider.set_default",
+        "provider.use",
         "provider.check",
         "machine.connect",
         "machine.trust",

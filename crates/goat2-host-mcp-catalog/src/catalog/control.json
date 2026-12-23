@@ -238,9 +238,9 @@
   {
     "path": "provider.update",
     "name": "goat_provider_update",
-    "summary": "Update a provider instance's enabled state or Code Mode preference.",
-    "description": "Update a configured provider instance on this machine or an authorized remote Pen 2 machine (enabled toggle and/or codeMode: auto | off). Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
-    "guide": "Update a provider instance's enabled flag and/or Code Mode preference ('auto' or 'off') on this machine or a named remote machine via host. Provide at least one of enabled or codeMode along with instanceId and clientRequestId. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
+    "summary": "Enable, name, pause or order a provider account, or set its Code Mode preference.",
+    "description": "Update a configured provider instance on this machine or an authorized remote Pen 2 machine: enabled, codeMode (auto | off), displayName, paused and accountOrder. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Give instanceId, clientRequestId and at least one field. paused keeps an account out of new work without signing it out. accountOrder is the whole order in which the accounts of the instance's driver are tried after its default account, and an empty list clears it. An empty displayName clears the name. The fields of one call are applied one after the other: accountOrder, displayName, paused, then enabled with codeMode. When one fails after another was applied, the error has details.partialSideEffect and details.applied, which gives true, false or 'unknown' for each field. A machine with an older GOAT 2 still takes enabled and codeMode, and answers remote_outdated for a call with any other field without changing anything. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
     "effect": "destructive",
     "capability": "settings.write",
     "idempotency": "key",
@@ -266,6 +266,26 @@
           "enum": ["auto", "off"],
           "description": "Optional Code Mode preference for the provider instance ('auto' or 'off')."
         },
+        "displayName": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "The account's name. Empty clears it."
+        },
+        "paused": {
+          "type": "boolean",
+          "description": "true keeps the account out of new work, false takes it back."
+        },
+        "accountOrder": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+          },
+          "description": "Instance ids of the same driver in the order they are tried after its default account. Replaces the order. Empty clears it."
+        },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,
@@ -287,6 +307,15 @@
           "instanceId": "claude",
           "codeMode": "off",
           "clientRequestId": "provider-update-1"
+        }
+      },
+      {
+        "title": "Name an account and pause it",
+        "args": {
+          "instanceId": "codex_work",
+          "displayName": "Work",
+          "paused": true,
+          "clientRequestId": "provider-update-2"
         }
       }
     ],
@@ -349,6 +378,67 @@
     ],
     "annotations": {
       "title": "Set default provider and model",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "provider.use",
+    "name": "goat_provider_use",
+    "summary": "Choose the default account of a provider.",
+    "description": "Set which account of a provider driver new work uses when it names none, on this machine or an authorized remote Pen 2 machine. Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "driver is a driver kind such as codex, and instanceId one of its accounts (provider.list gives driverKind, providerInstanceId and isDriverDefault). Only that driver's default account changes. provider.set_default sets the default provider and model instead. A paused account answers account_paused and one that is turned off account_disabled. A signed-out account is taken, and note says that work skips it until it is signed in. To use an account for one thread or task, name it there instead of changing the default. A machine with an older GOAT 2 answers remote_outdated. Outside full-access, opens an inline approval card without consuming the key.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "requires": "either",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Provider driver kind, for example codex or claudeAgent."
+        },
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Provider instance id of the account."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote machine device id, Pen node id, or unique name (or 'local'). Omit for this machine."
+        }
+      },
+      "required": ["driver", "instanceId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Use the work account of Codex by default",
+        "args": {
+          "driver": "codex",
+          "instanceId": "codex_work",
+          "clientRequestId": "provider-use-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Choose the default account of a provider",
       "idempotentHint": false,
       "openWorldHint": false
     }

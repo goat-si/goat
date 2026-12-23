@@ -2,7 +2,8 @@
 //! and `provider.check` (local or routed over Pen 2 `PeerRpcBody::UiSettings`).
 
 use goat2_contracts::{
-    ClientFrame, ModelSelection, ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry,
+    ClientFrame, ModelSelection, ProviderCodeMode, ProviderConfigPatch, ProviderInstanceId,
+    ServerProviderEntry,
 };
 use serde_json::{Value, json};
 
@@ -11,6 +12,8 @@ use crate::api::{
     ProviderUpdateArgs, SurfaceResult, WsHost,
 };
 use crate::core::Host;
+
+use super::accounts;
 
 // `validate_instance_id` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the settings validators use it.
 pub use goat2_host_ports::control::provider::validate_instance_id;
@@ -161,8 +164,9 @@ pub async fn set_enabled(
     SurfaceResult::ok(out)
 }
 
-/// `provider.update`: update an existing provider instance's enabled state and/or Code Mode
-/// setting (`auto` or `off`) while preserving its driver, agent id, display name, and secrets.
+/// provider.update: change fields of an existing provider instance and keep everything else about it. The
+/// account fields (displayName, paused, accountOrder) are applied first, one edit each, and need a machine
+/// that takes account edits. An older one refuses them before anything changed.
 pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> SurfaceResult {
     const PATH: &str = "provider.update";
 
@@ -174,114 +178,166 @@ pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> S
             false,
         );
     }
-    if args.enabled.is_none() && args.code_mode.is_none() {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "at least one of enabled or codeMode must be provided.",
-            false,
-        );
+    if let Some(message) = goat2_host_ports::control::provider::update_fields_error(&args) {
+        return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
     }
-    let target = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
-        Ok(target) => target,
+    let edits = accounts::edits_of(&args);
+    let (machine, seen) = match super::remote_settings::resolve_target(host, args.host.as_deref()) {
+        // An edit names its driver, which the owner's list tells.
+        Ok(Some(remote)) if !edits.is_empty() => {
+            let (entries, machine) =
+                match super::remote_settings::fetch_remote_providers(host, &remote).await {
+                    Ok(res) => res,
+                    Err(res) => return res,
+                };
+            match find_provider_entry(entries, &args.instance_id) {
+                Ok(entry) => (Some(machine), Some(entry)),
+                Err(res) => return res,
+            }
+        }
+        Ok(Some(remote)) => (Some(remote), None),
+        Ok(None) => {
+            // A headless host starts its first probes here; never wait under the fence.
+            let _ = host
+                .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                .await;
+            (None, None)
+        }
         Err(res) => return res,
     };
-
-    let build_config = || {
-        let mut config = ProviderConfigPatch::default();
-        if let Some(mode) = args.code_mode {
-            let val = match mode {
-                goat2_contracts::ProviderCodeMode::Auto => "auto",
-                goat2_contracts::ProviderCodeMode::Off => "off",
-            };
-            config.0.insert(
-                crate::providers::settings::CODE_MODE.to_owned(),
-                Some(val.to_owned()),
-            );
-        }
-        config
+    let gate_target = machine.as_ref().map(super::remote_settings::gate_target);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        gate_target.as_deref(),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
+    let seen = match (&machine, seen) {
+        (None, _) => match lookup_provider(host, &args.instance_id) {
+            Ok(entry) => Some(entry),
+            Err(res) => return res,
+        },
+        (Some(_), seen) => seen,
     };
 
-    if let Some(remote) = target {
-        let gate_target = super::remote_settings::gate_target(&remote);
-        let _fenced = match crate::control::gate::fence_and_authorize_write(
-            host,
-            caller,
-            PATH,
-            Some(&gate_target),
+    let instance_fields: Vec<&'static str> = [
+        args.enabled.map(|_| "enabled"),
+        args.code_mode.map(|_| "codeMode"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut progress = accounts::Progress {
+        instance_id: &args.instance_id,
+        machine: machine.as_ref(),
+        fields: edits
+            .iter()
+            .map(|(field, _)| *field)
+            .chain(instance_fields.iter().copied())
+            .collect(),
+        done: 0,
+    };
+    let mut out = json!({ "instanceId": args.instance_id });
+    let driver = seen.as_ref().map(|e| e.driver.clone()).unwrap_or_default();
+    for (field, edit) in edits {
+        let key = format!("{}:{field}", args.client_request_id);
+        let key = crate::control::command_key(caller, PATH, &key);
+        match accounts::apply(host, machine.as_ref(), key, &driver, edit).await {
+            Ok(now) => {
+                let (name, value) = match field {
+                    "displayName" => ("alias", json!(now.display_name)),
+                    "paused" => (
+                        "paused",
+                        json!(now.paused.iter().any(|id| id.as_str() == args.instance_id)),
+                    ),
+                    _ => ("accountOrder", json!(now.order)),
+                };
+                out[name] = value;
+                progress.done += 1;
+            }
+            Err(res) => return progress.stopped(host, 1, res),
+        }
+    }
+
+    let (enabled, code_mode) = if instance_fields.is_empty() {
+        let seen = seen.as_ref();
+        (
+            seen.is_none_or(|e| e.enabled),
+            seen.and_then(|e| e.code_mode).unwrap_or_default(),
         )
-        .await
-        {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
-        let (next_enabled, effective_code_mode, machine) =
-            match super::remote_settings::patch_remote_provider_instance(
+    } else {
+        // The same key as before there were account fields.
+        let key = crate::control::command_key(caller, PATH, &args.client_request_id);
+        let patched = match &machine {
+            Some(remote) => super::remote_settings::patch_remote_provider_instance(
                 host,
-                &remote,
-                crate::control::command_key(caller, PATH, &args.client_request_id),
+                remote,
+                key,
                 ProviderInstanceId::new(args.instance_id.clone()),
                 args.enabled,
                 args.code_mode,
             )
             .await
-            {
-                Ok(res) => res,
-                Err(res) => return res,
-            };
-        let mut out = json!({
-            "machine": machine,
-            "instanceId": args.instance_id,
-            "enabled": next_enabled,
-            "codeMode": effective_code_mode,
-        });
-        crate::control::redact_host_value(host, &mut out);
-        return SurfaceResult::ok(out);
-    }
-
-    // A headless host starts its first probes here; never wait under the fence.
-    let _ = host
-        .providers_ready(crate::providers::FIRST_LIST_WAIT)
-        .await;
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
+            .map(|(enabled, code_mode, _)| (enabled, code_mode)),
+            None => patch_own_instance(host, key, &args).await,
         };
-
-    let entry = match lookup_provider(host, &args.instance_id) {
-        Ok(entry) => entry,
-        Err(res) => return res,
+        match patched {
+            Ok(now) => now,
+            Err(res) => return progress.stopped(host, instance_fields.len(), res),
+        }
     };
+    out["enabled"] = json!(enabled);
+    out["codeMode"] = json!(code_mode);
+    if let Some(machine) = &machine {
+        out["machine"] = json!(machine);
+    }
+    crate::control::redact_host_value(host, &mut out);
+    crate::providers::mcp_list::mask_emails_in(&mut out);
+    SurfaceResult::ok(out)
+}
 
-    let next_enabled = args.enabled.unwrap_or(entry.enabled);
+/// The enabled and codeMode fields of a provider.update on this machine.
+async fn patch_own_instance(
+    host: &Host,
+    client_request_id: String,
+    args: &ProviderUpdateArgs,
+) -> Result<(bool, ProviderCodeMode), SurfaceResult> {
+    // Read again: the account fields of the same call may have renamed it.
+    let entry = lookup_provider(host, &args.instance_id)?;
+    let enabled = args.enabled.unwrap_or(entry.enabled);
+    let mut config = ProviderConfigPatch::default();
+    if let Some(mode) = args.code_mode {
+        let value = match mode {
+            ProviderCodeMode::Auto => "auto",
+            ProviderCodeMode::Off => "off",
+        };
+        config.0.insert(
+            crate::providers::settings::CODE_MODE.to_owned(),
+            Some(value.to_owned()),
+        );
+    }
     let frame = ClientFrame::SetProviderInstance {
         req_id: "mcp".to_owned(),
-        client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
+        client_request_id,
         instance_id: entry.instance_id.clone(),
         driver: entry.driver.clone(),
         acp_agent_id: entry.acp_agent_id.clone(),
-        enabled: next_enabled,
+        enabled,
         display_name: entry.display_name.clone(),
-        config: build_config(),
+        config,
         environment: Vec::new(),
         machine: None,
     };
-    if let Err(error) = WsHost::command(host, frame).await {
-        return crate::control::command_error_to_surface(host, error);
-    }
-
-    let effective_code_mode = args
-        .code_mode
-        .or(entry.code_mode)
-        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
-    let mut out = json!({
-        "instanceId": args.instance_id,
-        "enabled": next_enabled,
-        "codeMode": effective_code_mode,
-    });
-    crate::control::redact_host_value(host, &mut out);
-    SurfaceResult::ok(out)
+    WsHost::command(host, frame)
+        .await
+        .map_err(|error| crate::control::command_error_to_surface(host, error))?;
+    let code_mode = args.code_mode.or(entry.code_mode).unwrap_or_default();
+    Ok((enabled, code_mode))
 }
 
 fn pick_default_model(e: &ServerProviderEntry) -> Option<String> {
@@ -367,33 +423,9 @@ pub async fn set_default(
             };
             let label = super::remote_settings::safe_machine_label(&actual_machine);
             let cause_reason = error.reason.clone();
-            let class = goat2_host_ports::mcp::failure_classes::class_of(&error.reason);
-            let default_outcome_unknown = default_write_attempted
-                && (error.code == ErrorCode::UnknownOutcome
-                    || error.reason == "unknown_outcome"
-                    || error.code == ErrorCode::Timeout);
-            // Enable has already succeeded on the remote machine; never return a nothing-ran or
-            // key-releasing failure class that would let MCP release the caller's clientRequestId.
-            if let Some(fc) = class
-                && (fc.nothing_ran || fc.releases_key)
-            {
-                let transient = matches!(
-                    fc.code,
-                    ErrorCode::Unavailable
-                        | ErrorCode::Timeout
-                        | ErrorCode::ResourceExhausted
-                        | ErrorCode::Internal
-                );
-                if transient {
-                    error.code = ErrorCode::Unavailable;
-                    error.reason = "host_unavailable".to_owned();
-                    error.retryable = false;
-                } else {
-                    error.code = ErrorCode::FailedPrecondition;
-                    error.reason = "remote_refused".to_owned();
-                    error.retryable = false;
-                }
-            }
+            let default_outcome_unknown = default_write_attempted && accounts::may_have_run(&error);
+            // Enable has already succeeded on the remote machine.
+            accounts::keep_key(&mut error, true);
             error.message = if default_outcome_unknown {
                 format!(
                     "Provider '{}' was enabled on {label}, and setting it as the default has an unknown outcome: {}",

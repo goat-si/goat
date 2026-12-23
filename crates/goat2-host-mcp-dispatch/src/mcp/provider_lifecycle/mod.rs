@@ -14,6 +14,7 @@ use crate::core::Host;
 mod auth_local;
 mod auth_remote;
 mod auth_shared;
+mod check_wait;
 mod install;
 mod instances;
 

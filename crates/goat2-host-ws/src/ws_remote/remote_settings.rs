@@ -215,6 +215,9 @@ impl<'a> PeerSecretFilter<'a> {
     fn sanitize_auth_state(&self, auth_flow: &mut goat2_contracts::ProviderAuthState) {
         self.redact_opt(&mut auth_flow.flow_id);
         self.redact_opt(&mut auth_flow.message);
+        if let Some(failure) = auth_flow.failure.as_mut() {
+            self.redact_opt(&mut failure.alias);
+        }
         if let Some(url) = auth_flow.authorization_url.as_deref()
             && !self.is_identifier_safe(url)
         {

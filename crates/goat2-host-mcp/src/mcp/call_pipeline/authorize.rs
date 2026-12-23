@@ -231,6 +231,7 @@ pub(super) fn control_write_gate_target(
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.use"
             | "provider.check"
     ) {
         Ok(args

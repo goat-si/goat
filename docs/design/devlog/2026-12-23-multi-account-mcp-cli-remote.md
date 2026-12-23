@@ -74,7 +74,22 @@ Each is written to fail on the baseline first.
 
 ## Verification Proofs
 
-NOT RUN: nothing is implemented yet.
+### Phase 3, MCP tools (base `3a86b213d2`)
+
+- Shown failing first: `provider_accounts_mcp` (9 tests, every call through the MCP router, up to 25 machines) on the
+  base, the outside-client, remote-policy, circuit and alias redaction tests with their source change taken out.
+- Not shown failing first, written with the code: the unit tests of the email mask, the closed account row, the bounded
+  wait and the failure classes.
+- Green after: ten crates (`goat2-host-api`, `-ports`, `-engines`, `-core`, `-control-runtime`, `-mcp`, `-mcp-catalog`,
+  `-mcp-dispatch`, `-ws`, `goat2-engine-acp`) and eight `goat2-host` suites, except two headless browser tests of
+  `goat2-host-mcp-dispatch` that fail on the base too. Clippy with `-D warnings`, discipline, ratchets and layers pass.
+- `provider.update` applies the account fields before `enabled` and `codeMode`, the other way round than planned. An older
+  machine then refuses a mixed call before anything changed, where the planned order would leave half of it applied.
+- Found on the way: a `codeMode` change from another machine dropped the last check of the account and started no new one, so
+  each later read of that machine waited 20 seconds. The owner now checks again.
+- Found on the way: the name of the entry in a `duplicate_account` failure went to other machines without the owner's
+  redaction.
+- NOT RUN: two real machines over Pen 2, a real provider sign-in, macOS and Windows.
 
 ## Open Gaps
 

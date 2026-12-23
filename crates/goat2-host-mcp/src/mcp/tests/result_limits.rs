@@ -224,6 +224,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         "environment.usage",
         "provider.set_enabled",
         "provider.set_default",
+        "provider.use",
         "provider.check",
         "machine.status",
         "machine.connect",
@@ -441,6 +442,15 @@ async fn control_plane_pre_validation_refuses_invalid_inputs_before_caller() {
             "provider.set_default",
             json!({"instanceId": "codex", "model": "   ", "clientRequestId": "k2"}),
         ),
+        (
+            "provider.use",
+            json!({"driver": "codex", "instanceId": " ", "clientRequestId": "k2u"}),
+        ),
+        (
+            "provider.use",
+            json!({"driver": "no driver", "instanceId": "codex", "clientRequestId": "k2d"}),
+        ),
+        ("provider.list", json!({"allHosts": true, "host": "device-b"})),
         (
             "provider.check",
             json!({"instanceId": " ", "clientRequestId": "k3"}),
