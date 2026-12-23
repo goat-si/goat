@@ -63,8 +63,9 @@ pub const MAX_MONITOR_WAKES_PER_PROCESS: usize = 50;
 pub const MAX_MONITOR_LINES_PER_WAKE: usize = 25;
 /// Maximum characters of matched lines embedded directly in a monitor wake.
 pub const MAX_WAKE_EXCERPT_CHARS: usize = 4_000;
-/// Maximum bytes of a finished command's output embedded directly in its wake, start and end together.
-pub const MAX_WAKE_OUTPUT_BYTES: usize = 4_000;
+/// Maximum characters of a finished command's output embedded directly in its wake, start and end together
+/// (by the output's average character, so Korean text is not cut to a third).
+pub const MAX_WAKE_OUTPUT_CHARS: usize = 4_000;
 /// Maximum characters allowed for a human-readable process label.
 pub const MAX_LABEL_CHARS: usize = 160;
 
@@ -373,8 +374,9 @@ pub fn format_completion_wake(wake: &CompletionWake<'_>) -> String {
         Some(code) => code.to_string(),
         None => "none".to_owned(),
     };
-    let (excerpt, omitted_bytes) =
-        fit_output(redacted_output.trim(), MAX_WAKE_OUTPUT_BYTES, omitted_bytes);
+    let output = redacted_output.trim();
+    let max_bytes = MAX_WAKE_OUTPUT_CHARS * output.len() / output.chars().count().max(1);
+    let (excerpt, omitted_bytes) = fit_output(output, max_bytes, omitted_bytes);
     let mut msg = format!(
         "[Background process {status}] {label}\nprocessId: {process_id} | exitCode: {exit_str} | durationMs: {duration_ms}",
         status = status.as_str(),
@@ -538,14 +540,31 @@ mod tests {
         assert!(wake.contains("exitCode: 101") && wake.contains("logPath: /tmp/proc_1.log"));
         assert!(wake.contains("Output:\ncargo test\n"));
         assert!(wake.ends_with("error: 오류 🚨"));
-        assert!(wake.len() < MAX_WAKE_OUTPUT_BYTES + 400);
-        let (shown, omitted) = fit_output(output.trim(), MAX_WAKE_OUTPUT_BYTES, 1_000);
+        assert!(wake.len() < MAX_WAKE_OUTPUT_CHARS + 400);
+        let (shown, omitted) = fit_output(output.trim(), MAX_WAKE_OUTPUT_CHARS, 1_000);
         let marker = format!("[... {omitted} bytes omitted ...]\n");
         assert_eq!(
             shown.len() - marker.len() + omitted as usize,
             output.trim().len() + 1_000
         );
         assert!(wake.contains(&format!("outputOmittedBytes: {omitted} (call process.read")));
+    }
+
+    #[test]
+    fn a_wake_shows_as_many_korean_characters_as_latin_ones() {
+        let output = "가나다\n".repeat(5_000);
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "log",
+            status: BgProcessStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: 1,
+            redacted_output: &output,
+            omitted_bytes: 0,
+            log_path: None,
+        });
+        let shown = wake.chars().filter(|c| "가나다\n".contains(*c)).count();
+        assert!((3_900..=4_020).contains(&shown), "{shown}");
     }
 
     #[test]

@@ -27,8 +27,8 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 - An MCP spill file holds indented JSON, then each long text of the answer verbatim under its JSON pointer, so an agent can search and slice it by line. A file with such texts or an untrusted frame ends in `.txt`, because it is not JSON alone.
 - Outside clients and remote MCP callers get no file and no path.
 - Three kinds of answer are never written: `memory.*` (a later forget has nothing extra to remove), `screen.run` (GOAT never stores what is on a person's screen) and `secret.fetch` (a reply can hold a new secret no rule knows).
-- Screen and code cells of a thread share one process whose globals stay for later cells. Once a thread ran a screen cell, or one of its code cells made a private call, replayed one or loaded a stored value, none of its code cell answers is written until the host restarts, which ends that process too.
-- The client file reader of an ACP session serves its own thread's tool output folder, read only.
+- Screen and code cells of a thread share one process whose globals stay for later cells, and a code cell can read tabs, apps and phones through the `screen` global itself. A thread is marked before a screen cell runs, before a code cell runs whose code names `screen`, when a code cell makes a private call, replays one or loads a stored value, and when a screen call was recorded. None of a marked thread's code cell answers is written until the host restarts, which ends that process too. The word `screen` in a text or comment marks the thread as well: that costs a file and leaks nothing.
+- The client file reader of an ACP session serves its own thread's tool output folder, read only, and not when a symlink stands in its place.
 - Output that counts as untrusted keeps its untrusted frame inside the file, and the envelope repeats the warning beside the path.
 - A terminal gets one file, written once after its command exits. The note beside the path says when the middle was not kept or when reading stopped before the output ended. The counts include what was not kept.
 - The MCP envelope keeps every existing key. New keys are `previewTail`, `omittedBytes`, `approxTokens` and `outputPath`. The hint says how to read the file.
@@ -49,14 +49,14 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 | Agent surface | `terminal/output`, `process.run`, `process.read`, completion wake | every `tools/call` answer in `server_handler` | the turn start of a Pi session |
 
 ## Invariants
-- [ ] No code path edits an earlier turn's messages, tool results or images.
-- [ ] A capped MCP answer is valid JSON within its cap, with status, error code, reason, cursors, handoff and cell abort data kept.
-- [ ] Write receipts and handoffs keep their present limits.
-- [ ] Exit codes and the last lines of output survive every cut.
-- [ ] Cuts fall on character boundaries.
-- [ ] A failed spill write never fails the call and never names a path.
-- [ ] Answers under the cap are byte for byte what they were.
-- [ ] No file of the screen, computer use or screen cell crates changes.
+- [x] No code path edits an earlier turn's messages, tool results or images.
+- [x] A capped MCP answer is valid JSON within its cap, with status, error code, reason, cursors, handoff and cell abort data kept.
+- [x] Write receipts and handoffs keep their present limits.
+- [x] Exit codes and the last lines of output survive every cut.
+- [x] Cuts fall on character boundaries.
+- [x] A failed spill write never fails the call and never names a path.
+- [x] Answers under the cap are byte for byte what they were.
+- [x] No file of the screen, computer use or screen cell crates changes.
 
 ## Active Branches/SHAs
 | Branch | Scope | Baseline |
@@ -64,7 +64,22 @@ Shells that an engine runs itself (Codex, Claude, OpenCode, Pi) are bounded by t
 | `feat/compaction-tool-output-diet-2` | this entry | `9aa82b7676` |
 
 ## Verification Proofs
-Pending.
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `pnpm check:ratchets`, `scripts/check-layers.py`, `scripts/check-discipline.ts` | clean |
+| `cargo clippy --all-targets -- -D warnings` on the changed crates and `goat2-host` | clean |
+| `output_cap`, `image_tokens` | Korean, CJK, emoji and newline cuts, exact saved bytes, private modes, symlink refusal, pruning. A 1280 by 720 image counts as patches, whatever its base64 length. |
+| `goat2-host-mcp` | An over-cap answer names a file with the whole text. Outside clients, memory, screen content and secret replies get none, in fresh, resumed and later cells. |
+| `client_terminals` | Counts add up with output that was not kept, at every offset around the tail. One file per command. |
+| `bg_process` | The new long-output test fails on the baseline, which drops the start. |
+| `pi::pre_compaction` | Thresholds, pending images, the wait after a weak compaction and when it ends. |
+
+Failures that are not from this change:
+- Seven `mcp::stdio_pool` tests in `goat2-host-mcp` and two install recipe tests in `goat2-host-engines` fail the same way on the baseline on this machine.
+- `version_probe_bounds_stdout_stderr_and_kills_process_group_on_timeout` arms a 500 ms deadline before its child is up and fails under load. It passes alone.
 
 ## Open Gaps
-Pending.
+- NOT RUN: Windows builds, and a live session with each provider.
+- A code cell that reads a page through `screen` does not carry the untrusted frame in its inline answer. That was so before this change, and such an answer is never written to a file.
+- The code cell journal keeps completed step results, replies of `secret.fetch` included. That was so before this change.
+- `process.run` and `process.stop` now answer at most 16 KiB of start and end. The process log keeps the rest.

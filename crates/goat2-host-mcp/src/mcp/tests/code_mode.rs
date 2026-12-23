@@ -3190,3 +3190,22 @@ return 1;"#;
     assert!(cell_may_save(&host, &svc, plain).await.1);
     assert!(!cell_may_save(&host, &svc, json!({"code": fetch})).await.1);
 }
+
+/// A code cell reads tabs, apps and phones itself, without any screen.run and without a journal step.
+#[tokio::test]
+async fn a_code_cell_that_uses_the_screen_never_goes_to_a_file() {
+    let host = CodeModeMockHost::new();
+    let plain = json!({"code": "return globalThis.page;"});
+    let named = "try { globalThis.page = await screen.listTabs(); } catch {} return 1;";
+    // Not named in the code: the recorded call still tells.
+    let hidden = "try { await globalThis['scr' + 'een'].listTabs(); } catch {} return 1;";
+    for code in [named, hidden] {
+        let svc = host.service();
+        assert!(cell_may_save(&host, &svc, plain.clone()).await.1);
+        assert!(
+            !cell_may_save(&host, &svc, json!({"code": code})).await.1,
+            "{code}"
+        );
+        assert!(!cell_may_save(&host, &svc, plain.clone()).await.1);
+    }
+}

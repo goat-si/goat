@@ -45,6 +45,26 @@ fn gap(gone: usize) -> String {
     format!("\n[... {gone} bytes not kept ...]\n")
 }
 
+fn is_continuation(byte: u8) -> bool {
+    byte & 0b1100_0000 == 0b1000_0000
+}
+
+/// The length of `bytes` without a UTF-8 character that its end cuts apart.
+fn whole_chars(bytes: &[u8]) -> usize {
+    let Some(back) = (1..=bytes.len().min(3)).find(|n| !is_continuation(bytes[bytes.len() - n]))
+    else {
+        return bytes.len();
+    };
+    let start = bytes.len() - back;
+    let needs = match bytes[start] {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    };
+    if needs > back { start } else { bytes.len() }
+}
+
 impl OutputBuffer {
     pub(super) fn new(limit: usize) -> Self {
         Self {
@@ -122,19 +142,28 @@ impl OutputBuffer {
         String::from_utf8_lossy(&all[start..]).into_owned()
     }
 
-    /// Everything still held, the kept start included.
+    /// Everything still held, the kept start included. A character the gap cut apart is gone whole.
     pub(super) fn held(&self) -> Held {
-        let mut all = Vec::with_capacity(self.head.len() + self.bytes + 64);
-        all.extend_from_slice(&self.head);
+        let rest = self.chunks.iter().flatten();
+        let (mut head, mut skip) = (self.head.len(), 0);
         if self.gone > 0 {
-            all.extend_from_slice(gap(self.gone).as_bytes());
+            head = whole_chars(&self.head);
+            skip = rest
+                .clone()
+                .take(3)
+                .take_while(|b| is_continuation(**b))
+                .count();
         }
-        for chunk in &self.chunks {
-            all.extend_from_slice(chunk);
+        let gone = self.gone + (self.head.len() - head) + skip;
+        let mut all = Vec::with_capacity(self.head.len() + self.bytes + 64);
+        all.extend_from_slice(&self.head[..head]);
+        if gone > 0 {
+            all.extend_from_slice(gap(gone).as_bytes());
         }
+        all.extend(rest.skip(skip));
         Held {
             bytes: all,
-            gone: self.gone,
+            gone,
             gone_lines: self.gone_lines,
             incomplete: self.incomplete,
         }
@@ -190,14 +219,20 @@ pub(super) async fn answer(
     match cut_middle(&text, ANSWER_HEAD_BYTES, ANSWER_TAIL_BYTES) {
         Some(mut cut) => {
             if gone > 0 {
-                // The gap lies in the omitted part. Count what is gone, not the note that stands for it.
-                let note_bytes = gap(gone).len();
-                for bytes in [&mut cut.original_bytes, &mut cut.omitted_bytes] {
-                    *bytes = *bytes - note_bytes + gone;
-                }
-                for lines in [&mut cut.original_lines, &mut cut.omitted_lines] {
-                    *lines = (*lines + held.gone_lines).saturating_sub(2);
-                }
+                // Count what is gone, not the note that stands for it. The note lies in the omitted
+                // part, or at its edge.
+                let note = gap(gone);
+                let at = text.find(&note).unwrap_or(cut.head.len());
+                let left_out = cut.head.len()..text.len() - cut.tail.len();
+                let hidden = (at + note.len())
+                    .min(left_out.end)
+                    .saturating_sub(at.max(left_out.start));
+                let hidden_lines = if hidden == note.len() { 2 } else { 0 };
+                cut.original_bytes = cut.original_bytes + gone - note.len();
+                cut.omitted_bytes = cut.omitted_bytes + gone - hidden;
+                cut.original_lines = (cut.original_lines + held.gone_lines).saturating_sub(2);
+                cut.omitted_lines =
+                    (cut.omitted_lines + held.gone_lines).saturating_sub(hidden_lines);
             }
             (cut.render(&note), true)
         }

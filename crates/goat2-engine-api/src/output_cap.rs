@@ -112,6 +112,13 @@ pub fn spill_dir(thread_dir: &Path) -> PathBuf {
         .fold(thread_dir.to_path_buf(), |dir, part| dir.join(part))
 }
 
+/// Whether `root` is a [spill_dir] that is, or lies in, a symlink: such a folder is not the host's.
+pub fn is_linked_spill_dir(root: &Path) -> bool {
+    let linked = |dir: &Path| fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink());
+    root.ends_with(SPILL_DIR.iter().collect::<PathBuf>())
+        && (linked(root) || root.parent().is_some_and(linked))
+}
+
 /// Writes `bytes` as `name` into the spill folder of the thread folder `thread_dir`, private to the user,
 /// then removes the oldest files over [MAX_SPILL_FILES] and [MAX_SPILL_TOTAL_BYTES]. The caller holds the
 /// thread store's write gate and removed secrets before. The thread folder is never made here, so a

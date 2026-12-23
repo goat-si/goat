@@ -345,3 +345,28 @@ fn acp_client_reads_serve_the_threads_saved_tool_output_only() {
     assert!(read(&own.join("card.json")).is_err());
     std::fs::remove_dir_all(&threads).unwrap();
 }
+
+/// The agent can write in its thread folder: a link in place of the tool output folder opens nothing.
+#[cfg(unix)]
+#[test]
+fn acp_client_reads_refuse_a_linked_tool_output_folder() {
+    use goat2_engine_api::output_cap::spill_dir;
+    let base = std::env::temp_dir().join(format!("acp-spill-link-{}", launch_nonce()));
+    let outside = base.join("outside");
+    std::fs::create_dir_all(outside.join("tool-output")).unwrap();
+    for (thread, link, target) in [
+        ("thr_a", "scratch/tool-output", outside.clone()),
+        ("thr_b", "scratch", outside.clone()),
+    ] {
+        let own = base.join(thread);
+        let roots = [spill_dir(&own)];
+        std::fs::create_dir_all(own.join(link).parent().unwrap()).unwrap();
+        assert_eq!(readable_roots_for_client_read(&[], &roots).len(), 1);
+        std::os::unix::fs::symlink(target, own.join(link)).unwrap();
+        assert!(
+            readable_roots_for_client_read(&[], &roots).is_empty(),
+            "{link}"
+        );
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}

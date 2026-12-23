@@ -662,6 +662,14 @@ pub(super) async fn execute_code_run(
     };
 
     let landed_calls = ticket.landed_calls();
+    let private_reads = super::saved_output::PrivateReads::watch(
+        &service.private_threads,
+        &caller.thread_id,
+        &request.code,
+        journal.clone(),
+        &lineage_id,
+        ticket.actions(),
+    );
     let cell_id = crate::util::new_id("cell");
     let cell_title = request.title.as_deref().and_then(|raw| {
         let redacted = service.host.redact_text(raw);
@@ -746,17 +754,11 @@ pub(super) async fn execute_code_run(
         )
         .await;
 
+    // Before anything else waits: the thread's next cell may run now and see this one's globals.
+    drop(private_reads);
+
     // Drain ordered MCP progress notifications (with bounded wait) BEFORE returning any result.
     port.flush_progress().await;
-
-    // Replayed steps and stored values reach the cell without a call through the port.
-    if journal
-        .completed_steps_meta(caller.thread_id.as_str(), &lineage_id)
-        .iter()
-        .any(|step| super::saved_output::step_may_hold_private(&step.path))
-    {
-        service.private_threads.add(&caller.thread_id);
-    }
 
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let inner_calls = port.inner_calls.load(Ordering::Acquire);

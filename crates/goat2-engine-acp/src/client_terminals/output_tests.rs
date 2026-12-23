@@ -204,3 +204,45 @@ async fn a_file_of_output_whose_reading_stopped_is_not_called_full() {
     assert!(!stopped.contains("Full output"));
     assert!(stopped.contains("Output until reading stopped after the exit"));
 }
+
+#[test]
+fn a_gap_never_leaves_half_a_character() {
+    // Three bytes of the second emoji fit in the start, and the retained rest begins inside another.
+    let text = "🚀".repeat(10);
+    let mut buffer = OutputBuffer::new(10).keeping_head(7);
+    buffer.append(text.into_bytes());
+    let held = buffer.held();
+    assert_eq!(held.gone, 40 - 4 - 8);
+    assert_eq!(
+        String::from_utf8(held.bytes).expect("whole characters"),
+        "🚀\n[... 28 bytes not kept ...]\n🚀🚀"
+    );
+    for (bytes, whole) in [
+        ("줄".as_bytes(), 3),
+        (&"줄".as_bytes()[..2], 0),
+        (b"ab", 2),
+        (b"", 0),
+    ] {
+        assert_eq!(whole_chars(bytes), whole);
+    }
+}
+
+/// The retained rest is about as long as the tail of the answer, so the note for the gap falls in the
+/// omitted part, across its edge and in the tail. The counts add up in each case.
+#[tokio::test]
+async fn counts_hold_when_the_gap_meets_the_tail() {
+    for retained in (ANSWER_TAIL_BYTES - 60)..(ANSWER_TAIL_BYTES + 60) {
+        let mut buffer = OutputBuffer::new(retained).keeping_head(ANSWER_HEAD_BYTES);
+        buffer.append(vec![b'x'; 200_000]);
+        let (text, cut) = answer(buffer.held(), false, None, &OnceCell::new(), "1").await;
+        assert!(cut);
+        let shown = text.bytes().filter(|b| *b == b'x').count();
+        if let Some((_, counts)) = text.split_once("omitted of ") {
+            assert!(counts.starts_with("200000 bytes"), "{retained}");
+            assert!(
+                text.contains(&format!("[... {} bytes (", 200_000 - shown)),
+                "{retained}: {shown} shown"
+            );
+        }
+    }
+}

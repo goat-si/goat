@@ -10,6 +10,9 @@ use std::collections::HashSet;
 use goat2_contracts::ThreadId;
 use goat2_host_ports::untrusted::{ModelTrustTier, UntrustedPart, frame_untrusted_tool_output};
 
+use crate::screen::journal::CellJournalStore;
+use crate::screen::supervisor::CellActions;
+
 use super::outbound::SavedOutput;
 use super::*;
 
@@ -46,6 +49,72 @@ pub(super) fn is_private_path(path: &str) -> bool {
 /// earlier cell of the thread, one before a host restart included.
 pub(super) fn step_may_hold_private(path: &str) -> bool {
     is_private_path(path) || path == "goat.load"
+}
+
+/// Whether a cell's code names the `screen` global, its only way to a tab, an app or a phone. A mention
+/// in a text or comment counts too: it costs a file, never the other way round.
+fn names_screen(code: &str) -> bool {
+    code.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .any(|word| word == "screen")
+}
+
+/// Marks a code cell's thread for the private answers that reach the cell without a call through the
+/// port: replayed steps, stored values and the `screen` global. Looks before the cell runs and again
+/// when dropped, so a cell whose caller went away counts too.
+pub(super) struct PrivateReads {
+    threads: PrivateThreads,
+    thread: ThreadId,
+    journal: Arc<CellJournalStore>,
+    lineage_id: String,
+    actions: Arc<std::sync::Mutex<CellActions>>,
+}
+
+impl PrivateReads {
+    pub(super) fn watch(
+        threads: &PrivateThreads,
+        thread: &ThreadId,
+        code: &str,
+        journal: Arc<CellJournalStore>,
+        lineage_id: &str,
+        actions: Arc<std::sync::Mutex<CellActions>>,
+    ) -> Self {
+        let reads = Self {
+            threads: threads.clone(),
+            thread: thread.clone(),
+            journal,
+            lineage_id: lineage_id.to_owned(),
+            actions,
+        };
+        if names_screen(code) {
+            threads.add(thread);
+        }
+        reads.look();
+        reads
+    }
+
+    fn look(&self) {
+        let called_screen = !self
+            .actions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .calls
+            .is_empty();
+        if called_screen
+            || self
+                .journal
+                .completed_steps_meta(self.thread.as_str(), &self.lineage_id)
+                .iter()
+                .any(|step| step_may_hold_private(&step.path))
+        {
+            self.threads.add(&self.thread);
+        }
+    }
+}
+
+impl Drop for PrivateReads {
+    fn drop(&mut self) {
+        self.look();
+    }
 }
 
 /// Texts of at least this many bytes with line breaks are written as lines of their own.
@@ -166,6 +235,27 @@ mod tests {
         let (text, json_alone) = readable(small.clone()).unwrap();
         assert!(json_alone);
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), small);
+    }
+
+    #[test]
+    fn a_cell_that_names_the_screen_global_is_known() {
+        for code in [
+            "await screen.tab().batch([])",
+            "const {listTabs} = screen;",
+            "globalThis.screen",
+            "globalThis['screen']",
+            "x=[...screen.a]",
+        ] {
+            assert!(names_screen(code), "{code}");
+        }
+        for code in [
+            "goat.call('screenshot.list')",
+            "$screen",
+            "onscreen",
+            "screen_x",
+        ] {
+            assert!(!names_screen(code), "{code}");
+        }
     }
 
     #[test]
