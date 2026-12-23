@@ -173,10 +173,6 @@ export function clearIsolatedSecretsForScope(scopeKey: string): void {
   keys.clearScope(scopeKey);
 }
 
-export function clearIsolatedSecretsForDraft(rawDraftKey: string | null | undefined): void {
-  clearIsolatedSecretsForScope(secretScopeForRawDraftKey(rawDraftKey));
-}
-
 /** After a send: keys already in the vault leave the strip, undecided ones stay for the agent's request. */
 export function dropVaultedSecretsForDraft(rawDraftKey: string | null | undefined): void {
   keys.dropSaved(secretScopeForRawDraftKey(rawDraftKey));

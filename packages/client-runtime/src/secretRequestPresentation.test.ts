@@ -8,6 +8,7 @@ import {
   isRouteDowngrade,
   PAYMENT_HOSTS,
   secretReceipt,
+  secretRequestOrigin,
   secretRouteBadge,
   suggestedVaultChoice,
   type SecretRouteState,
@@ -78,11 +79,10 @@ describe("isRouteDowngrade", () => {
 });
 
 describe("secretReceipt", () => {
-  it("claims a fill only when the host confirmed it", () => {
+  it("says a value was delivered, never that it was entered on the page", () => {
     const base = { outcome: "answered", origin: "https://a.example" } as const;
     expect(secretReceipt(base).type).toBe("delivered_for_origin");
     expect(secretReceipt({ ...base, vaultItemName: "Work" }).type).toBe("vault_item_sent");
-    expect(secretReceipt({ ...base, filledConfirmed: true }).type).toBe("filled");
   });
 
   it("says one hour only when the host advertises it", () => {
@@ -138,5 +138,15 @@ describe("suggestedVaultChoice", () => {
         .map((line) => line.split('"')[1]);
     expect(hosts(between("IDENTITY_PROVIDER_HOSTS"))).toEqual(IDENTITY_PROVIDER_HOSTS);
     expect(hosts(between("PAYMENT_CHECKOUT_HOSTS"))).toEqual(PAYMENT_HOSTS);
+  });
+});
+
+describe("secretRequestOrigin", () => {
+  it("reads either name and reports a conflict only when they name different sites", () => {
+    expect(secretRequestOrigin({ siteOrigin: "https://a.example" })).toEqual({ origin: "https://a.example", conflict: false });
+    expect(secretRequestOrigin({ origin: "https://a.example" })).toEqual({ origin: "https://a.example", conflict: false });
+    expect(secretRequestOrigin({ siteOrigin: "https://a.example/login", origin: "https://a.example" }).conflict).toBe(false);
+    expect(secretRequestOrigin({ siteOrigin: "https://a.example", origin: "https://b.example" }).conflict).toBe(true);
+    expect(secretRequestOrigin(null)).toEqual({ origin: undefined, conflict: false });
   });
 });

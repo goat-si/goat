@@ -50,7 +50,9 @@ function subscribeVisible(listener: () => void): () => void {
 function onlyVisibleCard(threadId: string | null): VisibleSecretCard | null {
   if (threadId === null) return null;
   const cards = [...visibleCards].filter((card) => card.threadId === threadId);
-  return cards.length === 1 ? (cards[0] ?? null) : null;
+  const last = cards.at(-1);
+  // One request can be on screen twice (the dock and the timeline). Two requests leave the choice to the person.
+  return last && cards.every((card) => card.requestKey === last.requestKey) ? last : null;
 }
 
 /** The one card on screen for this thread that a pasted key could fill. With several, the person decides. */

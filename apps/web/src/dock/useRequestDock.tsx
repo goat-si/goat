@@ -81,7 +81,7 @@ import {
   type Goat2Resolve,
 } from "./requests.ts";
 import type { TurnItem } from "../host/wire.ts";
-import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem } from "./dockItems.ts";
+import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem, toSecretHostFacts } from "./dockItems.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const noop = () => {};
@@ -804,6 +804,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                   key={userInput.requestId}
                   environmentId={GOAT2_ENVIRONMENT_ID}
                   item={toDockSecretItem(threadId ?? "pending", secretEntry, t("dock.secret.header"))}
+                  hostFacts={toSecretHostFacts(secretEntry, resolvedMachine)}
                   visibility="local"
                   layout="dock"
                   disabled={disabled}

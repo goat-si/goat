@@ -107,19 +107,17 @@ export type SecretReceipt =
   | { readonly type: "saved_to_vault"; readonly origin: string | null }
   | { readonly type: "vault_item_sent"; readonly itemName: string }
   | { readonly type: "file"; readonly maxHours: 1 | 24 }
-  | { readonly type: "filled"; readonly origin: string }
   | { readonly type: "skipped" };
 
 const ONE_HOUR_SECONDS = 3600;
 
-/** `filled` needs the host's own confirmation. Until then the value was only delivered. */
+/** No host confirms a completed page fill yet, so no receipt says a value was entered on a page. */
 export function secretReceipt(input: {
   readonly outcome: "answered" | "declined" | "cancelled";
   readonly delivery?: string | undefined;
   readonly origin?: string | undefined;
   readonly savedToVault?: boolean | undefined;
   readonly vaultItemName?: string | undefined;
-  readonly filledConfirmed?: boolean | undefined;
   readonly fileTtlSeconds?: number | undefined;
 }): SecretReceipt {
   if (input.outcome !== "answered") return { type: "skipped" };
@@ -127,7 +125,6 @@ export function secretReceipt(input: {
     const oneHour = input.fileTtlSeconds !== undefined && input.fileTtlSeconds <= ONE_HOUR_SECONDS;
     return { type: "file", maxHours: oneHour ? 1 : 24 };
   }
-  if (input.filledConfirmed === true && input.origin) return { type: "filled", origin: input.origin };
   if (input.vaultItemName) return { type: "vault_item_sent", itemName: input.vaultItemName };
   if (input.savedToVault === true) return { type: "saved_to_vault", origin: input.origin ?? null };
   return input.origin
@@ -222,6 +219,18 @@ export function canonicalSecretOrigin(value: string | undefined): string | null 
   } catch {
     return null;
   }
+}
+
+/**
+ * The page a request is for. Hosts name the field `siteOrigin` today and `origin` in the shared contract. When both are
+ * there and disagree, `conflict` is true and the card must not take a value.
+ */
+export function secretRequestOrigin(value: unknown): { readonly origin: string | undefined; readonly conflict: boolean } {
+  const source = typeof value === "object" && value !== null ? (value as Readonly<Record<string, unknown>>) : {};
+  const site = typeof source.siteOrigin === "string" && source.siteOrigin !== "" ? source.siteOrigin : undefined;
+  const other = typeof source.origin === "string" && source.origin !== "" ? source.origin : undefined;
+  const same = (canonicalSecretOrigin(site) ?? site) === (canonicalSecretOrigin(other) ?? other);
+  return { origin: site ?? other, conflict: site !== undefined && other !== undefined && !same };
 }
 
 /**

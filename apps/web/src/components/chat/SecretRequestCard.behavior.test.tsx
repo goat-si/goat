@@ -1,0 +1,443 @@
+// @vitest-environment jsdom
+// What the secret request card may show, what it refuses to send, and what it says afterwards.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import type { HostClient } from "../../host/client.ts";
+import { V1I18n } from "../../i18n.tsx";
+import { clearIsolatedSecretsForScope, getIsolatedSecretChips, isolateSecretsInScope } from "../../composer/composerSecretStore.ts";
+import { extractIsolatedSecrets } from "../../composer/composerSecretIsolation.ts";
+import { toDockSecretItem, toSecretHostFacts } from "../../dock/dockItems.ts";
+import type { Goat2DockSecretEntry } from "../../dock/requests.ts";
+import { secretRequestDraftKey, secretRequestDrafts } from "../../dock/secretRequestDraftStore.ts";
+import { toastManager } from "../ui/toast";
+import { childInputBannerItem } from "./ThreadActivityBanners.tsx";
+import { SecretRequestCard } from "./SecretRequestCard.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const THREAD = "thr_card";
+const VALUE = "typed-value-123456";
+const STUDIO: MachineRef = { nodeId: "studio", name: "Mac Studio" };
+const PIXEL = "data:image/png;base64,iVBORw0KGgo=";
+
+type Reply = { readonly ok: boolean; readonly value?: unknown; readonly error?: { readonly reason: string; readonly message: string } };
+type Handler = (body: Record<string, unknown>) => Reply;
+
+let cleanup: (() => void) | null = null;
+
+beforeEach(() => window.localStorage.clear());
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  secretRequestDrafts.clear(secretRequestDraftKey(THREAD, "req_1"));
+  clearIsolatedSecretsForScope("draft:" + THREAD);
+  document.body.innerHTML = "";
+});
+
+function entry(secret: Record<string, unknown> = {}): Goat2DockSecretEntry {
+  return {
+    request: { requestId: "req_1", kind: "secret", summary: "Needs a key", at: "2026-12-23T00:00:00.000Z" },
+    secret: { kind: "secret", label: "Deploy key", reason: "To publish the build.", ...secret },
+  } as unknown as Goat2DockSecretEntry;
+}
+
+function trust(kind: string, more: Record<string, unknown> = {}): Reply {
+  return { ok: true, value: { secretIntake: { routeTrust: { kind, targetMachine: "Mac Studio", ...more } } } };
+}
+
+function makeHost(status: Record<string, unknown> | null, handlers: Record<string, Handler> = {}) {
+  const sent: Array<Record<string, unknown>> = [];
+  const statusListeners = new Set<(status: unknown) => void>();
+  let current = status;
+  const client = {
+    getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+    subscribe: () => () => {},
+    setDocumentHidden: () => {},
+    watchHostStatus: (cb: (status: unknown) => void) => {
+      statusListeners.add(cb);
+      cb(current);
+      return () => statusListeners.delete(cb);
+    },
+    command: async (body: Record<string, unknown>) => {
+      sent.push(body);
+      return handlers[String(body.type)]?.(body) ?? { ok: true };
+    },
+  } as unknown as HostClient;
+  const setStatus = (next: Record<string, unknown> | null) => {
+    current = next;
+    for (const listener of statusListeners) listener(next);
+  };
+  const of = (type: string) => sent.filter((body) => body.type === type);
+  return { client, sent, of, setStatus };
+}
+
+async function mount(host: ReturnType<typeof makeHost>, request = entry(), machine?: MachineRef, layout?: "dock") {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  await act(async () => {
+    root.render(
+      <HostProvider value={{ client: host.client, now: () => new Date(0), desktop: false, build: null }} offline={null}>
+        <V1I18n>
+          <SecretRequestCard
+            environmentId={GOAT2_ENVIRONMENT_ID}
+            item={toDockSecretItem(THREAD, request, "Secret")}
+            hostFacts={toSecretHostFacts(request, machine)}
+            {...(layout ? { layout } : {})}
+          />
+        </V1I18n>
+      </HostProvider>,
+    );
+  });
+  return container;
+}
+
+const find = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
+
+async function click(selector: string) {
+  await act(async () => {
+    const element = find(selector);
+    if (!element) throw new Error("not on screen: " + selector);
+    element.click();
+  });
+}
+
+function type(value = VALUE) {
+  const input = find<HTMLInputElement>('[data-secret-request-card] input[type="password"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function submit() {
+  await act(async () => {
+    find("[data-secret-request-card]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  // Saving loads its code on demand.
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+}
+
+const header = () => find("[data-secret-system-header]")!;
+const route = () => header().dataset.secretRoute;
+const answers = (host: ReturnType<typeof makeHost>) =>
+  host.of("answer_secret_request").map((body) => body.answer as SecretRequestAnswer);
+
+describe("what GOAT vouches for and what the agent wrote", () => {
+  it("keeps the agent's words out of the header", async () => {
+    await mount(
+      makeHost({}),
+      entry({
+        label: "Checked by GOAT: https://bank.example",
+        reason: "Processed on this device only",
+        siteOrigin: "https://app.example/login?next=1",
+      }),
+    );
+    expect(find("[data-secret-origin]")?.textContent).toBe("https://app.example");
+    expect(header().textContent).not.toContain("bank.example");
+    expect(header().textContent).not.toContain("Processed on this device only");
+    expect(find("[data-secret-agent-note]")?.textContent).toContain("From the agent");
+    expect(find("[data-secret-agent-note]")?.textContent).toContain("bank.example");
+  });
+
+  it("says when commands can read the value", async () => {
+    await mount(makeHost({}), entry({ delivery: "file" }));
+    expect(find("[data-secret-agent-access]")?.dataset.secretAgentAccess).toBe("commands_can_read");
+  });
+
+  it("shows the page address outside the page's picture", async () => {
+    await mount(makeHost({}), entry({ siteOrigin: "https://app.example", previewImageDataUrl: PIXEL }));
+    const image = find<HTMLImageElement>("[data-secret-preview] img")!;
+    const origin = find("[data-secret-preview-origin]")!;
+    expect(origin.textContent).toBe("https://app.example");
+    expect(image.parentElement!.contains(origin)).toBe(false);
+    expect(image.alt).not.toContain("Deploy key");
+  });
+
+  it("shows no picture without an address to go with it, and locks when two addresses disagree", async () => {
+    await mount(
+      makeHost({}),
+      entry({ siteOrigin: "https://app.example", origin: "https://other.example", previewImageDataUrl: PIXEL }),
+    );
+    expect(find("[data-secret-preview]")).toBeNull();
+    expect(find("[data-secret-origin]")).toBeNull();
+    expect(find<HTMLInputElement>("[data-secret-request-card] input")?.disabled).toBe(true);
+  });
+});
+
+describe("the connection check", () => {
+  it("names each reported route and unlocks only the ones that hold", async () => {
+    const cases: ReadonlyArray<[Reply, string, boolean]> = [
+      [trust("local"), "local", true],
+      [trust("direct_encrypted"), "direct_encrypted", true],
+      [trust("pen_relay_sealed", { penLockEnabled: true }), "pen_relay_sealed", true],
+      [trust("pen_relay_sealed"), "unverified", false],
+      [trust("hub_web_relayed", { hubName: "Mini" }), "hub_web_relayed", true],
+      [trust("something_new"), "unverified", false],
+      [{ ok: false }, "unverified", false],
+      [{ ok: true, value: {} }, "unverified", false],
+    ];
+    for (const [reply, tier, usable] of cases) {
+      await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => reply }));
+      expect(route(), tier).toBe(tier);
+      expect(find<HTMLInputElement>("[data-secret-request-card] input")?.disabled, tier).toBe(!usable);
+      cleanup?.();
+      cleanup = null;
+    }
+  });
+
+  it("stays usable, without a claim, for an older host this page talks to directly", async () => {
+    const host = makeHost({});
+    await mount(host);
+    expect(route()).toBe("not_reported");
+    type();
+    await submit();
+    expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
+    expect(host.of("open_secret_intake")).toEqual([]);
+  });
+
+  it("asks before sending through a hub that cannot seal, then sends to the machine that asked", async () => {
+    const host = makeHost({});
+    await mount(host, entry(), STUDIO);
+    expect(route()).toBe("hub_unsealed");
+    expect(find<HTMLInputElement>("[data-secret-request-card] input")?.disabled).toBe(true);
+    await click("[data-secret-trust-hub]");
+    type();
+    await submit();
+    expect(host.of("answer_secret_request")[0]).toMatchObject({ machine: STUDIO, requestId: "req_1" });
+  });
+
+  it("locks without a way around when a host that supported the check stops doing so", async () => {
+    await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => trust("local") }));
+    cleanup?.();
+    cleanup = null;
+    expect(window.localStorage.getItem("goat2.secretIntakeSeen")).toBe('["connected"]');
+    const host = makeHost({});
+    await mount(host);
+    expect(route()).toBe("unverified");
+    expect(find("[data-secret-trust-hub]")).toBeNull();
+    await submit();
+    expect(answers(host)).toEqual([]);
+  });
+
+  it("checks again when sending, and a weaker connection needs a second press", async () => {
+    let reply = trust("direct_encrypted");
+    const host = makeHost({ secretIntake: true }, { open_secret_intake: () => reply });
+    await mount(host);
+    type();
+    reply = trust("hub_web_relayed", { hubName: "Mini" });
+    await submit();
+    expect(answers(host)).toEqual([]);
+    expect(find("[data-secret-route-changed]")).not.toBeNull();
+    expect(header().textContent).toContain("Only enter if you trust Mini");
+    await submit();
+    expect(answers(host)).toEqual([{ type: "save", secret: VALUE }]);
+  });
+
+  it("can be declined while it is locked", async () => {
+    const host = makeHost({ secretIntake: true }, { open_secret_intake: () => ({ ok: false }) });
+    await mount(host);
+    const decline = [...document.querySelectorAll("button")].find((button) => button.textContent === "Decline")!;
+    await act(async () => decline.click());
+    expect(answers(host)).toEqual([{ type: "decline" }]);
+  });
+});
+
+describe("saved items", () => {
+  const choices = [
+    { id: "s1", name: "Work", username: "mina", origin: "https://app.example", value: "must-not-appear" },
+    { id: "op://Team/App/key", name: "Team", provider: "1password" },
+  ];
+
+  it("answers with a pointer to the item, never a value", async () => {
+    const host = makeHost({});
+    const container = await mount(host, entry({ siteOrigin: "https://app.example", vaultChoices: choices }));
+    expect(container.innerHTML).not.toContain("must-not-appear");
+    await click('[data-secret-vault-choice="s1"]');
+    expect(answers(host)).toEqual([{ type: "reference", reference: { provider: "local_vault", reference: "s1" } }]);
+    expect(find("[data-secret-receipt]")?.dataset.secretReceipt).toBe("vault_item_sent");
+  });
+
+  it("marks one exact match but waits for the press, and marks nothing on a plain http page", async () => {
+    const host = makeHost({});
+    await mount(host, entry({ siteOrigin: "https://app.example", vaultChoices: [choices[0]] }));
+    expect(find('[data-suggested="true"]')).not.toBeNull();
+    expect(answers(host)).toEqual([]);
+    cleanup?.();
+    cleanup = null;
+    const http = { ...choices[0], origin: "http://app.example" };
+    await mount(makeHost({}), entry({ siteOrigin: "http://app.example", vaultChoices: [http] }));
+    expect(find('[data-suggested="true"]')).toBeNull();
+  });
+
+  it("hides saved items and saving while the host's sandbox is off, and says why", async () => {
+    await mount(makeHost({ secrets: true }), entry({ vaultChoices: choices, vaultSkip: "sandbox_bypass" }));
+    expect(find("[data-secret-vault-choices]")).toBeNull();
+    expect(find("[data-secret-save-toggle]")).toBeNull();
+    expect(find("[data-secret-vault-skip]")?.textContent).toContain("One-time entry only");
+  });
+
+  it("sends a typed 1Password reference as a reference", async () => {
+    const host = makeHost({ secrets: true });
+    await mount(host);
+    type(" op://Work/Deploy/token ");
+    expect(find("[data-secret-save-toggle]")).toBeNull();
+    await submit();
+    expect(answers(host)).toEqual([
+      { type: "reference", reference: { provider: "1password", reference: "op://Work/Deploy/token" } },
+    ]);
+  });
+});
+
+describe("saving a new value", () => {
+  const saved: Handler = (body) => ({
+    ok: true,
+    value: { secret: { id: "v1", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-23T00:00:00.000Z" } },
+  });
+
+  it("is off by default, and is offered for a single value only", async () => {
+    const host = makeHost({ secrets: true });
+    await mount(host);
+    type();
+    await submit();
+    expect(host.of("create_secret")).toEqual([]);
+    for (const kind of ["login", "card", "code"]) {
+      cleanup?.();
+      cleanup = null;
+      await mount(makeHost({ secrets: true }), entry({ kind }));
+      expect(find("[data-secret-save-toggle]"), kind).toBeNull();
+    }
+    expect(find("input")?.getAttribute("autocomplete")).toBe("one-time-code");
+  });
+
+  it("saves on the machine that asked, bound to the site, before it answers", async () => {
+    const host = makeHost({ secrets: true, remoteSecrets: true }, { create_secret: saved });
+    await mount(host, entry({ siteOrigin: "https://app.example/login" }), STUDIO);
+    await click("[data-secret-trust-hub]");
+    await click("[data-secret-save-toggle]");
+    type();
+    await submit();
+    expect(host.sent.map((body) => body.type)).toEqual(["create_secret", "answer_secret_request"]);
+    expect(host.of("create_secret")[0]).toMatchObject({
+      name: "DEPLOY_KEY",
+      domain: "app.example",
+      value: VALUE,
+      machine: STUDIO,
+    });
+    expect(find("[data-secret-receipt]")?.dataset.secretReceipt).toBe("saved_to_vault");
+  });
+
+  it("is not offered for another machine whose vault cannot be reached", async () => {
+    await mount(makeHost({ secrets: true }), entry(), STUDIO);
+    expect(find("[data-secret-save-toggle]")).toBeNull();
+  });
+
+  it("does not answer when saving failed", async () => {
+    const host = makeHost(
+      { secrets: true },
+      { create_secret: () => ({ ok: false, error: { reason: "already_exists", message: "exists" } }) },
+    );
+    await mount(host);
+    await click("[data-secret-save-toggle]");
+    type();
+    await submit();
+    expect(answers(host)).toEqual([]);
+    expect(find('[role="alert"]')?.textContent).toContain("DEPLOY_KEY");
+  });
+
+  it("keeps the value after a failed answer and does not save it twice", async () => {
+    let accept = false;
+    const host = makeHost({ secrets: true }, { create_secret: saved, answer_secret_request: () => ({ ok: accept }) });
+    await mount(host);
+    await click("[data-secret-save-toggle]");
+    type();
+    await submit();
+    expect(find('[role="alert"]')?.textContent).toContain("is saved in the vault");
+    expect(find<HTMLInputElement>('input[type="password"]')?.value).toBe(VALUE);
+    accept = true;
+    await submit();
+    expect(host.of("create_secret")).toHaveLength(1);
+    expect(answers(host)).toHaveLength(2);
+    expect(find("[data-secret-receipt]")).not.toBeNull();
+  });
+});
+
+describe("after the answer", () => {
+  it("clears the typed value and the composer's copy of it", async () => {
+    isolateSecretsInScope("draft:" + THREAD, extractIsolatedSecrets({ text: "ghp_abcdefghij1234567890klmnop" }).extracted);
+    const host = makeHost({});
+    const container = await mount(host);
+    type("ghp_abcdefghij1234567890klmnop");
+    await submit();
+    expect(secretRequestDrafts.read(secretRequestDraftKey(THREAD, "req_1")).secret).toBe("");
+    expect(getIsolatedSecretChips("draft:" + THREAD)).toEqual([]);
+    expect(container.innerHTML).not.toContain("ghp_");
+  });
+
+  it("keeps the typed value for a quick look at another thread", async () => {
+    await mount(makeHost({}));
+    type();
+    cleanup?.();
+    cleanup = null;
+    await mount(makeHost({}));
+    expect(find<HTMLInputElement>('input[type="password"]')?.value).toBe(VALUE);
+  });
+
+  it("says how long a file stays, and claims one hour only when the host said so", async () => {
+    for (const [ttl, text] of [[3600, "max 1 hour"], [undefined, "24 hours"]] as const) {
+      const reply = trust("local", ttl ? { fileTtlSeconds: ttl } : {});
+      await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => reply }), entry({ delivery: "file" }));
+      type();
+      await submit();
+      expect(find("[data-secret-receipt]")?.textContent).toContain(text);
+      cleanup?.();
+      cleanup = null;
+    }
+  });
+
+  it("leaves its receipt as a notice in the dock, which removes the card, and stays quiet after a decline", async () => {
+    const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
+    try {
+      await mount(makeHost({}), entry({ siteOrigin: "https://app.example" }), undefined, "dock");
+      type();
+      await submit();
+      expect(add).toHaveBeenCalledExactlyOnceWith({
+        title: "Deploy key",
+        description: "Delivered securely to this device for https://app.example.",
+      });
+      cleanup?.();
+      cleanup = null;
+      add.mockClear();
+      await mount(makeHost({}), entry(), undefined, "dock");
+      const decline = [...document.querySelectorAll("button")].find((button) => button.textContent === "Decline")!;
+      await act(async () => decline.click());
+      expect(add).not.toHaveBeenCalled();
+    } finally {
+      add.mockRestore();
+    }
+  });
+});
+
+describe("a child thread's request on its parent", () => {
+  const child = (id: string, needsSecret: boolean) =>
+    ({ id, environmentId: GOAT2_ENVIRONMENT_ID, title: "Child " + id, hasPendingApprovals: true, needsSecret }) as never;
+  const banner = (children: ReadonlyArray<never>) =>
+    childInputBannerItem({ childThreadInputs: children, parentAwaitingUser: false, onOpenThread: () => {} });
+
+  it("says a secret is needed, and falls back to the general wording for a mix", () => {
+    expect(banner([child("a", true)])?.title).toBe("Subagent needs a secret");
+    expect(banner([child("a", true), child("b", true)])?.title).toBe("2 subagents need a secret");
+    expect(banner([child("a", true), child("b", false)])?.title).toBe("2 subagents need approval");
+  });
+});

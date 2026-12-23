@@ -1,0 +1,369 @@
+// What a secret request card can do: check how the value would travel, save it to the vault of the machine that asked, and
+// answer. A value is never logged, returned or put in an error here.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
+import { threadKey, threadKeyParts } from "@goat2/client";
+import { readSecretRouteTrust } from "@goat2/client-runtime/secret-request-extras";
+import {
+  canonicalSecretOrigin,
+  isRouteDowngrade,
+  secretReceipt,
+  secretRouteBadge,
+  type SecretReceipt,
+  type SecretRouteBadge,
+  type SecretRouteState,
+} from "@goat2/client-runtime/secret-request-presentation";
+import { forgetDeliveredSecret } from "../composer/composerSecretStore.ts";
+import type { HostClient } from "../host/client.ts";
+import type { CommandBody } from "../host/wire.ts";
+
+/** What the host says it can do for a secret request. Null until its status arrives. */
+interface SecretHostSupport {
+  readonly intake: boolean;
+  readonly vault: boolean;
+  readonly remoteVault: boolean;
+}
+
+const NO_SUPPORT: SecretHostSupport = { intake: false, vault: false, remoteVault: false };
+const supportByClient = new WeakMap<object, SecretHostSupport | null>();
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readSupport(status: unknown): SecretHostSupport | null {
+  if (!isRecord(status)) return null;
+  return {
+    intake: status.secretIntake === true,
+    vault: status.secrets === true,
+    remoteVault: status.remoteSecrets === true,
+  };
+}
+
+function sameSupport(a: SecretHostSupport | null | undefined, b: SecretHostSupport | null): boolean {
+  if (!a || !b) return a === b;
+  return a.intake === b.intake && a.vault === b.vault && a.remoteVault === b.remoteVault;
+}
+
+type Subscribe = (onChange: () => void) => () => void;
+const subscribers = new WeakMap<object, Subscribe>();
+const noSubscribe: Subscribe = () => () => {};
+
+function supportSubscriber(client: HostClient | null): Subscribe {
+  if (!client || typeof client.watchHostStatus !== "function") return noSubscribe;
+  let subscribe = subscribers.get(client);
+  if (!subscribe) {
+    subscribe = (onChange) =>
+      client.watchHostStatus((status) => {
+        const next = readSupport(status);
+        // Keep the old object while nothing changed, so React does not render again for every status.
+        if (!sameSupport(supportByClient.get(client), next)) supportByClient.set(client, next);
+        onChange();
+      });
+    subscribers.set(client, subscribe);
+  }
+  return subscribe;
+}
+
+function useSecretHostSupport(client: HostClient | null): SecretHostSupport | null {
+  return useSyncExternalStore(
+    supportSubscriber(client),
+    () =>
+      client && typeof client.watchHostStatus === "function" ? (supportByClient.get(client) ?? null) : NO_SUPPORT,
+    () => null,
+  );
+}
+
+const SEEN_KEY = "goat2.secretIntakeSeen";
+/** The host this page talks to. The page's own storage already belongs to one host. */
+const CONNECTED_HOST = "connected";
+
+function readSeen(): ReadonlyArray<string> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remembers that a machine supported the connection check, so losing it later locks the input. Ids only. */
+function rememberSupport(ids: ReadonlyArray<string>): void {
+  const seen = readSeen();
+  const added = ids.filter((id) => !seen.includes(id));
+  if (added.length === 0) return;
+  try {
+    window.localStorage.setItem(SEEN_KEY, JSON.stringify([...seen, ...added]));
+  } catch {
+    // Without storage the check still runs; only the memory of it is lost.
+  }
+}
+
+function supportedBefore(machine: MachineRef | undefined): boolean {
+  const seen = readSeen();
+  return seen.includes(CONNECTED_HOST) || (machine !== undefined && seen.includes(machine.nodeId));
+}
+
+/** Asks how a value would travel. The reply is not typed yet, so nothing in it is trusted before it is read. */
+async function openSecretIntake(client: HostClient, target: SecretRequestTarget): Promise<SecretRouteState> {
+  try {
+    const result = await client.command({
+      type: "open_secret_intake",
+      threadId: target.threadId,
+      requestId: target.requestId,
+      ...(target.machine ? { machine: target.machine } : {}),
+    } as unknown as CommandBody);
+    const reply: unknown = result.ok ? result.value : null;
+    if (!isRecord(reply)) return { type: "failed" };
+    const intake = reply.secretIntake;
+    const trust = isRecord(intake) ? readSecretRouteTrust(intake.routeTrust, target.machine?.name ?? "") : null;
+    if (trust === null) return { type: "failed" };
+    if (target.machine) rememberSupport([target.machine.nodeId]);
+    return { type: "reported", trust };
+  } catch {
+    return { type: "failed" };
+  }
+}
+
+export interface SecretRequestTarget {
+  readonly threadId: string;
+  readonly requestId: string;
+  readonly machine?: MachineRef | undefined;
+}
+
+export interface SecretVaultSave {
+  readonly name: string;
+  readonly description: string;
+}
+
+export type SecretSendError =
+  | "busy"
+  | "route_locked"
+  | "route_changed"
+  | "name_taken"
+  | "save_failed"
+  | "decline_failed"
+  | "answer_failed"
+  | "answer_failed_after_save";
+
+export type SecretSendResult =
+  | { readonly ok: true; readonly receipt: SecretReceipt }
+  | { readonly ok: false; readonly error: SecretSendError };
+
+interface SendContext {
+  readonly client: HostClient | null;
+  readonly target: SecretRequestTarget;
+  readonly origin: string | null;
+  readonly delivery: string | undefined;
+  readonly answer: (answer: SecretRequestAnswer) => Promise<void>;
+  /** The route the person was looking at when they pressed the button. */
+  readonly seen: SecretRouteState;
+  readonly inputLocked: boolean;
+  readonly recheck: (() => Promise<SecretRouteState>) | null;
+  readonly saved: { current: { readonly name: string; readonly value: string } | null };
+}
+
+/** The saved site: a bare host means https on its usual port, anything else keeps the whole origin. */
+function vaultDomain(origin: string | null): string | undefined {
+  if (origin === null) return undefined;
+  const url = new URL(origin);
+  return url.protocol === "https:" && url.port === "" ? url.hostname : origin;
+}
+
+async function saveToVault(context: SendContext, save: SecretVaultSave, value: string): Promise<SecretSendError | null> {
+  const { client, target, saved } = context;
+  // The vault copy exists already when only the answer failed last time.
+  if (saved.current?.name === save.name && saved.current.value === value) return null;
+  if (!client) return "save_failed";
+  const [{ createHostSecretsStore }, { machineScopedClient }] = await Promise.all([
+    import("../settings/secrets/hostAdapter.ts"),
+    import("../host/machineScopedClient.ts"),
+  ]);
+  const scoped = target.machine ? machineScopedClient(client, target.machine, new Set(["create_secret"])) : client;
+  const domain = vaultDomain(context.origin);
+  const result = await createHostSecretsStore(scoped).createSecret({
+    name: save.name,
+    scope: "global",
+    description: save.description,
+    value,
+    ...(domain ? { domain } : {}),
+  });
+  if (!result.ok) return result.code === "already_exists" ? "name_taken" : "save_failed";
+  saved.current = { name: save.name, value };
+  return null;
+}
+
+async function sendSecret(
+  context: SendContext,
+  answer: SecretRequestAnswer,
+  options: { readonly save?: SecretVaultSave | undefined; readonly vaultItemName?: string | undefined },
+): Promise<SecretSendResult> {
+  if (answer.type === "decline") {
+    try {
+      await context.answer(answer);
+      return { ok: true, receipt: secretReceipt({ outcome: "declined" }) };
+    } catch {
+      return { ok: false, error: "decline_failed" };
+    }
+  }
+  if (context.inputLocked) return { ok: false, error: "route_locked" };
+  let route = context.seen;
+  if (context.recheck) {
+    route = await context.recheck();
+    if (isRouteDowngrade(context.seen, route) || secretRouteBadge(route).inputLocked) {
+      return { ok: false, error: "route_changed" };
+    }
+  }
+  const save = answer.type === "save" ? options.save : undefined;
+  if (save && answer.type === "save") {
+    const failed = await saveToVault(context, save, answer.secret).catch(() => "save_failed" as const);
+    if (failed) return { ok: false, error: failed };
+  }
+  try {
+    await context.answer(answer);
+  } catch {
+    return { ok: false, error: save ? "answer_failed_after_save" : "answer_failed" };
+  }
+  context.saved.current = null;
+  if (answer.type === "save") {
+    const { threadId, machine } = context.target;
+    forgetDeliveredSecret(threadKey(threadId, machine), answer.secret);
+  }
+  return {
+    ok: true,
+    receipt: secretReceipt({
+      outcome: "answered",
+      delivery: context.delivery,
+      ...(context.origin ? { origin: context.origin } : {}),
+      ...(save ? { savedToVault: true } : {}),
+      ...(options.vaultItemName ? { vaultItemName: options.vaultItemName } : {}),
+      ...(route.type === "reported" && route.trust.fileTtlSeconds !== undefined
+        ? { fileTtlSeconds: route.trust.fileTtlSeconds }
+        : {}),
+    }),
+  };
+}
+
+export interface SecretRequestActions {
+  readonly route: SecretRouteState;
+  readonly badge: SecretRouteBadge;
+  /** True when nothing may be typed or sent yet. */
+  readonly inputLocked: boolean;
+  /** The connection got weaker after the person looked at it. The next press sends over the one shown now. */
+  readonly routeChanged: boolean;
+  readonly machine: MachineRef | undefined;
+  /** The vault of the machine that asked can take a new value. */
+  readonly canSave: boolean;
+  readonly trustHub: () => void;
+  /** Present when the check failed and can be tried again. */
+  readonly retryRoute: (() => void) | null;
+  readonly send: (
+    answer: SecretRequestAnswer,
+    options?: { readonly save?: SecretVaultSave | undefined; readonly vaultItemName?: string | undefined },
+  ) => Promise<SecretSendResult>;
+}
+
+export function useSecretRequestActions(input: {
+  readonly client: HostClient | null;
+  readonly threadId: string;
+  readonly requestId: string;
+  readonly machine?: MachineRef | undefined;
+  readonly siteOrigin?: string | undefined;
+  readonly originConflict: boolean;
+  readonly delivery?: string | undefined;
+  /** The card waits for an answer here. A finished or read-only card asks the host nothing. */
+  readonly active: boolean;
+  readonly answer: (answer: SecretRequestAnswer, target: SecretRequestTarget) => Promise<void>;
+}): SecretRequestActions {
+  const { client, requestId, active } = input;
+  const threadId = threadKeyParts(input.threadId)?.threadId ?? input.threadId;
+  // The timeline knows only the thread, so its machine is read from the host's cards.
+  const cardMachine = useSyncExternalStore(
+    client && typeof client.subscribe === "function" ? client.subscribe : noSubscribe,
+    () =>
+      client && typeof client.getSnapshot === "function"
+        ? client.getSnapshot().state.cards[input.threadId]?.machine
+        : undefined,
+    () => undefined,
+  );
+  const machine = input.machine ?? cardMachine;
+  const support = useSecretHostSupport(client);
+  const checkKey = [threadId, requestId, machine?.nodeId ?? ""].join("\u0000");
+  const [checked, setChecked] = useState<{ readonly key: string; readonly route: SecretRouteState } | null>(null);
+  const [trustedKey, setTrustedKey] = useState<string | null>(null);
+  const [changedKey, setChangedKey] = useState<string | null>(null);
+  const saved = useRef<{ readonly name: string; readonly value: string } | null>(null);
+  const inFlight = useRef(false);
+  const intake = support?.intake === true;
+
+  const check = useCallback(async (): Promise<SecretRouteState> => {
+    if (!client) return { type: "failed" };
+    const route = await openSecretIntake(client, { threadId, requestId, machine });
+    setChecked({ key: checkKey, route });
+    return route;
+  }, [checkKey, client, machine, requestId, threadId]);
+
+  // ratchet-allow react-effect-hooks -- Asks the host how a value would travel when the card opens or the host changes.
+  useEffect(() => {
+    if (!intake || !active) return;
+    rememberSupport([CONNECTED_HOST]);
+    void check();
+    // The machine object may be rebuilt on each snapshot; its id is part of checkKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, checkKey, client, intake]);
+
+  // ratchet-allow react-effect-hooks -- Drops the value kept for a retry when the card leaves the screen.
+  useEffect(
+    () => () => {
+      saved.current = null;
+    },
+    [],
+  );
+
+  const reported = checked?.key === checkKey ? checked.route : null;
+  const route: SecretRouteState = input.originConflict
+    ? { type: "failed" }
+    : support === null
+      ? { type: "checking" }
+      : support.intake
+        ? (reported ?? { type: "checking" })
+        : { type: "unsupported", forwarded: machine !== undefined, supportedBefore: supportedBefore(machine) };
+  const badge = secretRouteBadge(route);
+  const inputLocked = badge.inputLocked && !(badge.canUnlock === true && trustedKey === checkKey);
+
+  const send: SecretRequestActions["send"] = async (answer, options = {}) => {
+    if (inFlight.current) return { ok: false, error: "busy" };
+    inFlight.current = true;
+    const target: SecretRequestTarget = { threadId, requestId, machine };
+    const result = await sendSecret(
+      {
+        client,
+        target,
+        origin: canonicalSecretOrigin(input.siteOrigin),
+        delivery: input.delivery,
+        answer: (body) => input.answer(body, target),
+        seen: route,
+        inputLocked,
+        recheck: intake ? check : null,
+        saved,
+      },
+      answer,
+      options,
+    );
+    inFlight.current = false;
+    setChangedKey(!result.ok && result.error === "route_changed" ? checkKey : null);
+    return result;
+  };
+
+  return {
+    route,
+    badge,
+    inputLocked,
+    routeChanged: changedKey === checkKey,
+    machine,
+    canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
+    trustHub: () => setTrustedKey(checkKey),
+    retryRoute: intake && !input.originConflict && route.type === "failed" ? () => void check() : null,
+    send,
+  };
+}

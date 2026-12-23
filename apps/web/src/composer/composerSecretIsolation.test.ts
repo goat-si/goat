@@ -5,7 +5,6 @@ import {
   formatMaskedSecretPreview,
 } from "./composerSecretIsolation.ts";
 import {
-  clearIsolatedSecretsForDraft,
   clearIsolatedSecretsForScope,
   consumeRawIsolatedSecret,
   dismissIsolatedSecret,
@@ -13,6 +12,7 @@ import {
   isolateSecretsInScope,
   normalizeComposerSecretScope,
   renameIsolatedSecret,
+  secretScopeForRawDraftKey,
   vaultAllIsolatedSecrets,
   vaultIsolatedSecret,
 } from "./composerSecretStore.ts";
@@ -93,7 +93,7 @@ describe("composerSecretIsolation", () => {
     expect(result.redactedText).toBe("Use [secret:API_KEY_9876_3]");
   });
 
-  it("normalizes thread, side, new-thread, and bot draftIdentity to the exact clearIsolatedSecretsForDraft scope", () => {
+  it("normalizes thread, side, new-thread, and bot draftIdentity to the exact scope a sent draft uses", () => {
     expect(normalizeComposerSecretScope("thread:thr_42:draft", "i1")).toBe("draft:thr_42");
     expect(normalizeComposerSecretScope("side:thr_42:draft", "i1")).toBe("draft:thr_42");
     expect(normalizeComposerSecretScope("thread:new:draft", "i1")).toBe("draft:new");
@@ -104,7 +104,7 @@ describe("composerSecretIsolation", () => {
     const extracted = extractIsolatedSecrets({ text: TEST_OPENAI_KEY }).extracted;
     isolateSecretsInScope("draft:thr_test", extracted);
     expect(getIsolatedSecretChips("draft:thr_test")).toHaveLength(1);
-    clearIsolatedSecretsForDraft("thr_test");
+    clearIsolatedSecretsForScope(secretScopeForRawDraftKey("thr_test"));
     expect(getIsolatedSecretChips("draft:thr_test")).toHaveLength(0);
   });
 

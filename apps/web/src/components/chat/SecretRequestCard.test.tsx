@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { SecretRequestCard, type SecretRequestTurnItem } from "./SecretRequestCard.tsx";
+import { secretRequestDraftKey, secretRequestDrafts } from "../../dock/secretRequestDraftStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -89,6 +90,19 @@ function assertValidPasswordManagerInputsAndLabels(container: HTMLElement): void
 }
 
 describe("SecretRequestCard accessibility & password manager compatibility (WCAG 3.3.8)", () => {
+  it("reflects external draft changes without submitting and clears on cancellation", () => {
+    const item = makeSecretItem({ id: TurnItemId.make("draft-external") });
+    const key = secretRequestDraftKey(item.threadId, item.id);
+    let submits = 0;
+    const { container, root } = mount(
+      <SecretRequestCard environmentId={ENV_ID} item={item} onSubmit={() => { submits += 1; }} />,
+    );
+    act(() => secretRequestDrafts.write(key, { secret: "synthetic-value", username: "", setupKey: "" }));
+    expect(container.querySelector<HTMLInputElement>("input")?.value).toBe("synthetic-value");
+    expect(submits).toBe(0);
+    act(() => root.render(<SecretRequestCard environmentId={ENV_ID} item={{ ...item, secretStatus: "cancelled" }} />));
+    expect(secretRequestDrafts.read(key).secret).toBe("");
+  });
   it("allows password managers on secret, login, and card forms without blocking attributes", () => {
     const secretView = mount(
       <SecretRequestCard environmentId={ENV_ID} item={makeSecretItem()} visibility="local" />,
@@ -167,7 +181,7 @@ describe("SecretRequestCard accessibility & password manager compatibility (WCAG
     );
     expect(container.textContent).toContain("사용자 이름");
     expect(container.textContent).toContain("비밀번호");
-    expect(container.textContent).toContain("안전하게 저장");
+    expect(container.textContent).toContain("보내기");
     expect(container.textContent).toContain("거절");
   });
 });
