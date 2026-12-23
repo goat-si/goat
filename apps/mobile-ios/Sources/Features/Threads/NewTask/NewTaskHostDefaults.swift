@@ -84,7 +84,7 @@ extension NewTaskFlowStore {
 /// Which model a draft starts on (RN resolveNewTaskModelSelection). Only a model that can run is ever chosen for the person.
 extension NewTaskDraftViewModel {
     func resolveConfiguration() -> ComposerConfiguration? {
-        if let explicit = record?.configuration?.configuration { return onThisMachine(explicit) }
+        if let explicit = record?.configuration?.configuration { return explicit }
         let envModels = environmentModels
         let ready = (envModels?.models ?? []).filter { !$0.isUnavailable }
         if let saved = project.flatMap(flow.projectDefault(for:)) {
@@ -118,17 +118,6 @@ extension NewTaskDraftViewModel {
         guard let other = offered.first(where: { !$0.isUnavailable }) else { return nil }
         next.providerInstanceID = other.providerInstanceID
         return next
-    }
-
-    /// The person's choice. A draft moved to another machine may name an account that machine does not have, so it takes the one
-    /// that offers the model there. An account that is only signed out stays, and New Task says why it cannot start.
-    private func onThisMachine(_ choice: ComposerConfiguration) -> ComposerConfiguration {
-        guard let account = choice.providerInstanceID, let models = environmentModels?.models,
-              !models.contains(where: { $0.providerInstanceID == account }),
-              let other = models.first(where: { $0.id == choice.modelID && !$0.isUnavailable }) else { return choice }
-        var moved = choice
-        moved.providerInstanceID = other.providerInstanceID
-        return moved
     }
 
     private func configuration(for option: ComposerModelOption, in envModels: NewTaskEnvironmentModels?) -> ComposerConfiguration {

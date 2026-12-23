@@ -347,18 +347,18 @@ final class Build26NewTaskListInboxTests: XCTestCase {
         XCTAssertEqual(starts(bridge).count, 2)
     }
 
-    func testAMovedDraftUsesTheAccountTheOtherComputerHas() async throws {
-        let (client, _, _) = makeClient()
+    func testAPickedAccountIsNeverSwappedForAnotherOne() async throws {
+        let (client, bridge, _) = makeClient()
         deliverProject(to: client)
         deliverProviders([provider("claude-work")], to: client)
         let model = await openDraft(client)
+        model.text = "Go"
         model.configuration = ComposerConfiguration(modelID: "opus", providerInstanceID: "claude-home")
-        XCTAssertEqual(model.configuration?.providerInstanceID, "claude-work")
-        XCTAssertNil(model.unavailableModelReason)
-        deliverProviders([provider("claude-work"), provider("claude-home", signedIn: false)], to: client)
-        await model.flow.loadContext()
-        XCTAssertEqual(model.configuration?.providerInstanceID, "claude-home", "an account that is only signed out is not swapped")
-        XCTAssertNotNil(model.unavailableModelReason)
+        XCTAssertEqual(model.configuration?.providerInstanceID, "claude-home")
+        let sent = await model.send()
+        XCTAssertNil(sent)
+        XCTAssertNotNil(model.alert, "the person picks another account")
+        XCTAssertTrue(starts(bridge).isEmpty)
     }
 
     // MARK: - DV-08: a checkout over a slow connection
