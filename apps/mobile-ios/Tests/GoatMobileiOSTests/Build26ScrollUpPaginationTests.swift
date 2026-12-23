@@ -81,6 +81,23 @@ final class PagedLog: @unchecked Sendable {
         }
     }
 
+    /// One turn of 1,000 lines, folded to its "Worked for" row, after two short messages.
+    @MainActor static func longTurn(answer: String = "Message 1001") -> [[String: Any]] {
+        let at = "2026-12-22T01:00:00Z"
+        var lines = [SlowNetHost.message(1, user: true), SlowNetHost.message(2)]
+        lines.append(["v": 1, "seq": 3, "type": "run.started", "runId": "long", "at": at])
+        lines += (4...1_000).map { seq in
+            ["v": 1, "seq": seq, "type": "item.completed", "runId": "long", "at": at, "item": [
+                "id": "c\(seq)", "type": "command_execution", "command": "make \(seq)", "status": "completed",
+            ]]
+        }
+        lines.append(["v": 1, "seq": 1_001, "type": "item.completed", "runId": "long", "at": at, "item": [
+            "id": "end", "type": "assistant_message", "messageId": "end", "text": answer, "phase": "final_answer",
+        ]])
+        lines.append(["v": 1, "seq": 1_002, "type": "run.finished", "runId": "long", "status": "completed", "at": at])
+        return lines
+    }
+
     private func inherited(_ line: [String: Any], more: Bool, cursor: Bool) -> [String: Any] {
         if more { return ["status": "pending", "segments": []] }
         let next: [String: Any] = ["v": 1, "threadId": "thr-1", "epoch": "e2", "lineageHash": "a", "segment": 0, "through": 1]
@@ -374,25 +391,8 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
 
     // MARK: What the scroll view does with a page
 
-    /// One turn of 1,000 lines, folded to its "Worked for" row, after two short messages.
-    private static func longTurn() -> [[String: Any]] {
-        let at = "2026-12-22T01:00:00Z"
-        var lines = [SlowNetHost.message(1, user: true), SlowNetHost.message(2)]
-        lines.append(["v": 1, "seq": 3, "type": "run.started", "runId": "long", "at": at])
-        lines += (4...1_000).map { seq in
-            ["v": 1, "seq": seq, "type": "item.completed", "runId": "long", "at": at, "item": [
-                "id": "c\(seq)", "type": "command_execution", "command": "make \(seq)", "status": "completed",
-            ]]
-        }
-        lines.append(["v": 1, "seq": 1_001, "type": "item.completed", "runId": "long", "at": at, "item": [
-            "id": "end", "type": "assistant_message", "messageId": "end", "text": "Message 1001", "phase": "final_answer",
-        ]])
-        lines.append(["v": 1, "seq": 1_002, "type": "run.finished", "runId": "long", "status": "completed", "at": at])
-        return lines
-    }
-
     func testPagesThatShowNothingNewAreReadUntilOneDoes() async throws {
-        let log = PagedLog(Self.longTurn())
+        let log = PagedLog(PagedLog.longTurn())
         let (_, vm) = try await open(log)
         let feed = ThreadFeedState()
         func rows() -> [ThreadFeedRow] { vm.feedDetail.map { feed.rows(for: feed.resolved(for: $0)) } ?? [] }
