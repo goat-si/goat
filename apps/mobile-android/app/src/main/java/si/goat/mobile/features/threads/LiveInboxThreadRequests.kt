@@ -48,7 +48,7 @@ internal data class InboxThreadRequest(
         decisionOptions = options.ifEmpty { item.decisionOptions },
         decisionRecommended = recommended ?: item.decisionRecommended,
         handoffKind = handoffKind ?: item.handoffKind,
-        handoffLocation = item.handoffHuman?.location ?: handoffLocation ?: item.handoffLocation,
+        handoffLocation = handoffLocation ?: item.handoffLocation,
         secretKind = secretKind ?: item.secretKind,
         secretPlaceholder = secretPlaceholder ?: item.secretPlaceholder,
     )

@@ -1125,6 +1125,8 @@ class AndroidTF5AWireAndCoreTest {
         val client = LiveGoatCoreClient(PenChannel.RELEASE, bridge, ioDispatcher = dispatcher)
         val envId = "env-bio-1"
         connectHub(bridge, envId)
+        // Every computer says what the phone may do before it sends its Inbox.
+        bridge.emitInboundFrame(envId, "sock-$envId", """{"type":"phone_hello","environmentId":"$envId","scopes":["orchestration:operate"]}""")
 
         bridge.emitInboundFrame(
             envId,
