@@ -381,6 +381,72 @@
       "reason": "The inputs differ, so the 400-line limit and the path match are tested on each side."
     },
     {
+      "tsPath": "packages/goat2-client/runtime/shared/toolOutput.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/tool_failure.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "toolOutputFailure"
+      ],
+      "intentionalDiffs": [
+        "Rust scans at most 32768 UTF-16 units of an output."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/tool_failure.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript resolves the tool a call ran; Rust only decides whether it is a GOAT tool, and takes every goat_ and t3_ name."
+      ],
+      "reason": "UNPREFIXED_GOAT_TOOLS is a private copy of the names without a goat_ prefix: add a new one on both sides."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/goatMcpToolPresentationBase.ts",
+      "rustPath": "crates/goat2-client-core/src/composer_subagent/turn_thread_cards.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust knows only the tools that open or message a thread."
+      ],
+      "reason": "KNOWN_SUFFIXES is a private part of the TypeScript tool list."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/shared/model.ts",
+      "rustPath": "crates/goat2-client-core/src/thread_control/model_switch.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "modelSelectionMatch"
+      ],
+      "intentionalDiffs": [
+        "Only the comparison of two selections is shared; option mapping between providers is Rust only."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/userMessage.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery/wakes.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/runtime-rules.json",
+      "goldenSections": [
+        "legacyAutomation"
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/userMessage.ts",
+      "rustPath": "crates/goat2-client-core/src/internal_delivery.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "Rust reads host envelopes from the text and names what each one is; TypeScript takes the sender from the message's own fields."
+      ],
+      "reason": "The old automation prefix, the one rule on the text both have, is held by legacyAutomation in runtime-rules.json."
+    },
+    {
+      "tsPath": "packages/goat2-client/runtime/goatBot/rows.ts",
+      "rustPath": "crates/goat2-client-core/src/domains/bot_session/message_delivery.rs",
+      "goldenFixture": null,
+      "intentionalDiffs": [
+        "TypeScript reads one flag from the projected item; Rust follows the log lines of the queue."
+      ],
+      "reason": "The queue rules under both are held by queue-fold.json."
+    },
+    {
       "tsPath": "packages/goat2-client/src/shared/threadSearch.ts",
       "rustPath": "crates/goat2-client-core/src/domains/conversation_find/find_text.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",

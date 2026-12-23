@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/bot_session/message_delivery.rs
 import { botInputNotice, botNoticeText, type BotNoticeLabels } from "@goat2/client/bot-input-notice";
 import { couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder } from "@goat2/client/bot-notify-dedup";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
