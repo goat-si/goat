@@ -159,9 +159,15 @@ impl Providers {
     /// Writes the cooldowns when they changed since the last write. Never called with the state held: the
     /// disk must not stop probes and publishing.
     pub(super) fn save_account_health(&self) {
-        let mut saved = self.health_saved.lock().expect("account health");
+        let mut saved = self
+            .health_saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (revision, file) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.health.revision() == *saved {
                 return;
             }
@@ -186,7 +192,10 @@ impl Providers {
         signal: &AccountSignal,
     ) {
         let changed = {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.usage_epochs.get(instance_id).copied().unwrap_or(0) != session_epoch {
                 tracing::debug!("an account signal from a session older than the sign-in dropped");
                 return;
@@ -221,7 +230,10 @@ impl Providers {
         started_ms: i64,
     ) {
         let changed = {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.usage_epochs.get(instance_id).copied().unwrap_or(0) == session_epoch
                 && state.health.worked(instance_id, model, started_ms)
         };
@@ -240,7 +252,10 @@ impl Providers {
         auth: &ServerProviderAuth,
         account_id: Option<&str>,
     ) -> Option<String> {
-        let state = self.state.lock().expect("providers");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let own = state
             .instances
             .iter()
@@ -256,7 +271,10 @@ impl Providers {
         sample: &ProviderInstance,
         model: Option<&str>,
     ) -> Vec<AccountCandidate> {
-        let state = self.state.lock().expect("providers");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state
             .instances
             .iter()
@@ -314,7 +332,10 @@ impl Providers {
             .provider_account_order
             .get(driver)
             .map_or(&[][..], Vec::as_slice);
-        let mut cuts = self.walk_cuts.lock().expect("account walks");
+        let mut cuts = self
+            .walk_cuts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         choose(
             default_id,
             order,
@@ -326,7 +347,10 @@ impl Providers {
 
     /// The search cut_id is over.
     pub fn end_account_walk(&self, cut_id: &str) {
-        self.walk_cuts.lock().expect("account walks").end(cut_id);
+        self.walk_cuts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .end(cut_id);
     }
 
     /// Where new work that inherits own's account goes when that account cannot take it: None keeps own.
@@ -342,7 +366,10 @@ impl Providers {
         }
         let instance = self.instance(own)?;
         let closed = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let probe = state.probes.get(own)?;
             !takes_work(&self.health_in(&state, &settings, &instance, &probe.auth, Some(model)))
         };
@@ -382,7 +409,10 @@ impl Providers {
         }
         let sample = self.instance(logged_out_id)?;
         let signed_in: std::collections::HashSet<String> = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state
                 .probes
                 .iter()
