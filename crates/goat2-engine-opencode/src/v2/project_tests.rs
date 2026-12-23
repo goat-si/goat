@@ -325,3 +325,18 @@ fn outputs_over_the_read_bound_are_omitted() {
     assert!(image.get("output").is_none());
     assert_eq!(image["outputOmitted"], true);
 }
+
+/// Their output must never be stored, and the store knows them by the tool's name only.
+#[test]
+fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {
+    for name in [
+        "gmail_edit_draft",
+        "google-docs_write_text",
+        "google_drive_web_view",
+        "gmail_shell",
+    ] {
+        let row = result(&success(text("x"), None), &with(name, json!({})));
+        assert_eq!(row["type"], "dynamic_tool", "{name}");
+        assert_eq!(row["toolName"], name);
+    }
+}

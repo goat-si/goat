@@ -21,6 +21,7 @@ mod known;
 pub mod limit_auto_resume;
 mod line;
 mod log;
+mod purge_rules;
 pub mod remote_card_cache;
 mod segment;
 pub mod sqlite_space;
@@ -52,11 +53,12 @@ pub use limit_auto_resume::{
     LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,
     NewLimitAutoResumeHold,
 };
+pub use purge_rules::ConnectorPurge;
 pub use store::{
-    Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport, Faults,
-    FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired, Settled, SizedPage, Snapshot,
-    StartupReport, StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
-    data_dir_volume_problem,
+    Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
+    ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired,
+    Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
+    ThreadUpdate, VolumeProblem, data_dir_volume_problem,
 };
 
 #[doc(hidden)]

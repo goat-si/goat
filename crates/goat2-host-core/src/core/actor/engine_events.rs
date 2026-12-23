@@ -141,6 +141,9 @@ impl Actor {
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
+                // Before images are ingested below: nothing a Google Workspace connector returned
+                // is written to disk or published.
+                goat2_contracts::strip_google_tool_data(&mut item);
                 item.redact_screen_tool();
                 let item_id = item.id.clone();
                 // An html.render row whose engine lost the page (Antigravity's summary results)
