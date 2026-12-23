@@ -224,8 +224,13 @@ pub(super) async fn check(
                 &provenance,
             )
             .await;
-            if let AutoReviewOutcome::Escalate { reason } = &review {
-                tracing::info!(server, tool, reason = %reason, "auto review escalated a connector call");
+            if matches!(review, AutoReviewOutcome::Escalate { .. }) {
+                tracing::info!(
+                    server,
+                    tool,
+                    reason = review.log_code(),
+                    "auto review escalated a connector call"
+                );
             }
             ctx.auto_review = Some(&review);
         }

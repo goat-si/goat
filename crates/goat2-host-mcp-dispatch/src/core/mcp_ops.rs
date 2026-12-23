@@ -249,6 +249,9 @@ impl McpHost for McpSurface {
     fn call_busy(&self) -> Option<Box<dyn std::any::Any + Send>> {
         Some(Box::new(self.stall_recorder().busy()))
     }
+    fn note_read_result(&self, caller: &Caller, value: &serde_json::Value) {
+        self.note_private_output_read(&caller.thread_id, value);
+    }
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
@@ -708,7 +711,11 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_send(&self, caller: &Caller, args: ThreadSendArgs) -> SurfaceResult {
-        self.mcp_thread_send(caller, args).await
+        // A waited reply can hold private connector content.
+        let target = args.thread_id.clone();
+        let sent = self.mcp_thread_send(caller, args).await;
+        self.carry_private_output(&target, &caller.thread_id);
+        sent
     }
 
     async fn thread_replies_read(&self, caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
@@ -729,6 +736,8 @@ impl McpHost for McpSurface {
             .store()
             .card_and_fold(&card.id)
             .is_some_and(|(_, fold)| fold.active_run_id.is_some());
+        // Also read as a resource, which does not pass the tool dispatcher.
+        self.carry_private_output(&card.id, &caller.thread_id);
         match serde_json::to_value(crate::api::replies_snapshot(&card.id, &lines, running)) {
             Ok(value) => SurfaceResult::ok(value),
             Err(e) => internal(e),
@@ -840,7 +849,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
-        self.mcp_thread_read(caller, args).await
+        let source = args.thread_id.clone();
+        let read = self.mcp_thread_read(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        read
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
@@ -859,7 +871,10 @@ impl McpHost for McpSurface {
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
-        self.mcp_thread_wait(caller, args).await
+        let source = args.thread_id.clone();
+        let waited = self.mcp_thread_wait(caller, args).await;
+        self.carry_private_output(&source, &caller.thread_id);
+        waited
     }
 
     fn thread_wait_uses_remote_host(&self, caller: &Caller, thread_id: &ThreadId) -> bool {
