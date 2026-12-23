@@ -158,6 +158,8 @@ class Beta27CrossThreadCardsTest {
         assertNull(call("""{"threadId":"t"}""", tool = "goat_thread_read"))
         assertNull(call("""{"threadId":"t"}""", tool = "mcp__other__thread_send"))
         assertNull(call("""{"threadId":"t"}""", tool = "web_search"))
+        assertNull(call("""{"threadId":"t"}""", """{"path":"memory.search"}""", tool = "goat_call"))
+        assertEquals("t", call("""{"threadId":"t"}""", """{"resource":"thread","verb":"send"}""", tool = "goat_call")?.targets?.single()?.threadId)
     }
 
     @Test

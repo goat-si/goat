@@ -49,8 +49,8 @@ internal object PairingPlatform {
     }
 
     /**
-     * Whether Android still shows its question about notifications. Once it was asked and refused for good, only the settings can
-     * turn them on.
+     * Whether to ask Android's question about notifications again. After a refusal for good only the settings can turn them on. A
+     * question that was swiped away looks the same to an app, so the settings open for it too.
      */
     fun canAskForNotifications(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false

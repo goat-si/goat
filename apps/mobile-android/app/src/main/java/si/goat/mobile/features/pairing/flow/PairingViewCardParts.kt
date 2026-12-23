@@ -100,8 +100,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 /** How long the window stays protected after the code left the page. The last frame with the code is on the display a little longer. */
 internal const val CODE_GONE_HOLD_MS = 500L
 
-private val mainThread = Handler(Looper.getMainLooper())
-
 /**
  * Holds `FLAG_SECURE` while [active] so the 6-digit SAS code never appears in Android Recents or
  * screenshots (#5667), and [CODE_GONE_HOLD_MS] longer. Returns `true` only once the window flag is confirmed (or in preview mode).
@@ -112,6 +110,7 @@ internal fun rememberCaptureProtected(active: Boolean): Boolean {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val guard = LocalSecretWindowGuard.current
+    val mainThread = remember { Handler(Looper.getMainLooper()) }
     var attempt by remember { mutableIntStateOf(0) }
     val window = remember(context, attempt) { context.findActivity()?.window }
     var secured by remember { mutableStateOf(false) }
