@@ -543,7 +543,10 @@ function isApprovalKind(kind: string | undefined): boolean {
 export type ChildInputShellEntry = Pick<
   EnvironmentThreadShell,
   "id" | "environmentId" | "title" | "hasPendingApprovals"
->;
+> & {
+  /** The child asks for a password, a key or a code, so the parent says so instead of "approval". */
+  readonly needsSecret?: boolean;
+};
 
 /**
  * Derives waiting child thread shells for GOAT 1's childInputBannerItem.
@@ -574,6 +577,7 @@ export function deriveChildInputShells(input: {
       environmentId: envId,
       title: card.title.trim() || webT("childApprovals.defaultTitle"),
       hasPendingApprovals: isApprovalKind(card.needsYou?.kind),
+      ...(card.needsYou?.kind === "secret" ? { needsSecret: true } : {}),
     });
   }
 
@@ -590,6 +594,7 @@ export function deriveChildInputShells(input: {
         environmentId: envId,
         title: card?.title.trim() || agent.title?.trim() || webT("childApprovals.defaultTitle"),
         hasPendingApprovals: isApprovalKind(card?.needsYou?.kind),
+        ...(card?.needsYou?.kind === "secret" ? { needsSecret: true } : {}),
       });
     }
   }

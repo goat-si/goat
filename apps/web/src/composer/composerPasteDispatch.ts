@@ -4,6 +4,7 @@
 // The @goat2/secret-redaction/text detector chunk is loaded lazily on first secret-candidate paste so
 // threads first-frame JS stays lean while event.preventDefault() still runs synchronously on every candidate.
 import { isOnlyMacOsEphemeralTempPaths, type ComposerPasteClassification } from "@goat2/client";
+import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
@@ -21,6 +22,7 @@ import {
 } from "./composerEditorPerf.ts";
 import { evaluateLargePaste } from "./largePaste.ts";
 import type { SecretIsolationResult } from "./composerSecretIsolation.ts";
+import { mayContainPastedSecret } from "@goat2/client/secret-paste";
 import { getIsolatedSecretNames, isolateSecretsInScope } from "./composerSecretStore.ts";
 
 export interface ComposerPasteCallbacks {
@@ -39,7 +41,8 @@ type SecretExtractor = (input: {
   readonly existingDraftText?: string | undefined;
 }) => SecretIsolationResult;
 
-// Exact superset of literal prefixes for every rule in COMPOSER_SECRET_RULE_IDS (zero regexes, O(n) scan).
+// Literal prefixes for every rule in COMPOSER_SECRET_RULE_IDS (zero regexes, O(n) scan). mayContainPastedSecret adds
+// the paste scanner's own prefixes and `.env` lines.
 const SECRET_LITERAL_PREFIXES: ReadonlyArray<string> = [
   "-----BEGIN ",
   "sk-",
@@ -76,10 +79,10 @@ const SECRET_LITERAL_PREFIXES: ReadonlyArray<string> = [
 ];
 
 function mightContainHighConfidenceSecret(text: string): boolean {
-  if (text.length < 16) return false;
   for (const prefix of SECRET_LITERAL_PREFIXES) {
     if (text.includes(prefix)) return true;
   }
+  if (mayContainPastedSecret(text)) return true;
   const lower = text.toLowerCase();
   return lower.includes("bearer ") || lower.includes("bearer\t");
 }
@@ -102,6 +105,22 @@ function loadSecretExtractor(): Promise<SecretExtractor> {
     );
   }
   return extractorPromise;
+}
+
+/** One pass over the text, however many placeholders change. */
+function replacePlaceholders(text: string, changes: ReadonlyMap<string, string>): string {
+  if (changes.size === 0) return text;
+  const parts: string[] = [];
+  let cursor = 0;
+  for (let start = text.indexOf("[secret:"); start !== -1; start = text.indexOf("[secret:", cursor)) {
+    const end = text.indexOf("]", start) + 1;
+    if (end === 0) break;
+    const placeholder = text.slice(start, end);
+    parts.push(text.slice(cursor, start), changes.get(placeholder) ?? placeholder);
+    cursor = end;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join("");
 }
 
 function finalizePlainTextPaste(input: {
@@ -129,11 +148,15 @@ function finalizePlainTextPaste(input: {
     forceDispatch,
   } = input;
 
-  if (isolation.extracted.length > 0) {
-    isolateSecretsInScope(cb.secretScopeKey, isolation.extracted);
-  }
-
-  const effectiveText = isolation.extracted.length > 0 ? isolation.redactedText : sanitizedPlain;
+  let effectiveText = isolation.extracted.length > 0 ? isolation.redactedText : sanitizedPlain;
+  const chips = isolateSecretsInScope(cb.secretScopeKey, isolation.extracted);
+  // A key that is already held keeps its first placeholder, so both places in the message name the same key.
+  const renamed = new Map<string, string>();
+  isolation.extracted.forEach((item, index) => {
+    const placeholder = chips[index]?.placeholder;
+    if (placeholder && placeholder !== item.placeholder) renamed.set(item.placeholder, placeholder);
+  });
+  effectiveText = replacePlaceholders(effectiveText, renamed);
   const finalClassification =
     isolation.extracted.length > 0
       ? evaluateLargePaste({
@@ -229,6 +252,41 @@ export function handleComposerEditorPaste(
     }
   }
 
+  return insertExternalText(view, event, plainText, getCallbacks, pasteAsPlainText);
+}
+
+/**
+ * Text dragged in from another window or app. Without this the editor would insert a dropped key as it is. Moves inside
+ * the editor, files and thread references keep their own handling.
+ */
+export function handleComposerEditorDrop(
+  view: EditorView,
+  event: DragEvent,
+  droppedText: string,
+  moved: boolean,
+  getCallbacks: () => ComposerPasteCallbacks,
+): boolean {
+  const transfer = event.dataTransfer;
+  if (moved || !transfer || transfer.files.length > 0 || getCallbacks().disabled) return false;
+  const text = transfer.getData("text/plain") || droppedText;
+  if (!mightContainHighConfidenceSecret(evaluateLargePaste({ text, canAttach: false }).sanitizedText)) return false;
+  const position = view.posAtCoords({ left: event.clientX, top: event.clientY });
+  if (position) {
+    view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(position.pos))));
+  }
+  event.preventDefault();
+  if (!insertExternalText(view, event, text, getCallbacks, false)) dispatchPlainTextPaste(view, text);
+  return true;
+}
+
+function insertExternalText(
+  view: EditorView,
+  event: Event,
+  plainText: string,
+  getCallbacks: () => ComposerPasteCallbacks,
+  pasteAsPlainText: boolean,
+): boolean {
+  const cb = getCallbacks();
   if (plainText.length > 0) {
     const inCodeBlock = isSelectionInCodeBlock(view.state);
     const currentDraftChars = view.state.doc.textContent.length;
@@ -289,7 +347,8 @@ export function handleComposerEditorPaste(
           });
         },
         () => {
-          // If chunk loading failed unexpectedly, fail safe: never dump unverified secret candidates raw.
+          // Fail safe: text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
+          toastManager.add({ type: "error", title: webT("composer.secretCheckFailed") });
         },
       );
       return true;

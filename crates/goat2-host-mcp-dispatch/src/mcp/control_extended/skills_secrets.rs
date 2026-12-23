@@ -1,6 +1,14 @@
-//! `skill.list`, `skill.set_enabled` and `secret.list` host handlers.
+//! `skill.list`, `skill.set_enabled`, `secret.list` and `secret.fetch` host handlers.
 
 use super::*;
+
+use tokio::sync::broadcast;
+
+use crate::secrets::{
+    ManagedSecretsVault, ManagedSecretsVaultAdapter, SecretFetchError, SecretFetchRequest,
+    fetch_secret, system_clock,
+};
+use goat2_host_ports::mcp::outbound::WRITE_RECEIPT_HARD_MAX_BYTES;
 
 // ------------------------------------------------------------------ 4. skill.*
 
@@ -355,4 +363,238 @@ pub(super) async fn handle_secret_list(host: &Host, args: Value) -> SurfaceResul
     });
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
+}
+
+// ------------------------------------------------------------------ 6. secret.fetch
+
+/// Room for the status, the final URL and the reply envelope beside the headers and the body.
+const REPLY_ENVELOPE_BYTES: usize = 1024;
+
+/// Whether an agent may ask to use a saved secret at all.
+///
+/// Always `true` today, because the write gate asks a person for every request in every mode. The
+/// vault fence can refuse sessions here. Until it is in place, the gate must keep asking.
+fn automatic_vault_use_allowed(_host: &Host, _caller: &Caller) -> bool {
+    true
+}
+
+pub(super) fn personal_vaults_denied() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "capability_denied",
+        "This thread cannot access personal vaults.",
+        false,
+    )
+}
+
+// discipline-allow: suppression-reason the refusal goes back to the MCP caller unchanged, as in precheck_write
+#[allow(clippy::result_large_err)]
+fn check_vault_use(
+    host: &Host,
+    caller: &Caller,
+    vault_use_allowed: fn(&Host, &Caller) -> bool,
+) -> Result<(), SurfaceResult> {
+    if crate::auth::active_outside_client().is_some() || crate::auth::active_remote_mcp().is_some()
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "secret.fetch needs an agent running inside a GOAT thread on this machine.",
+            false,
+        ));
+    }
+    if !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+        .personal_vaults
+    {
+        return Err(personal_vaults_denied());
+    }
+    if !vault_use_allowed(host, caller) {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "vault_use_disabled",
+            "Agents cannot use saved secrets on their own right now.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Decodes a call and builds its gate target. A method or URL that has no target gets the code the
+/// request rules give it.
+// discipline-allow: suppression-reason the refusal goes back to the MCP caller unchanged, as in precheck_write
+#[allow(clippy::result_large_err)]
+fn decode_secret_fetch(args: Value) -> Result<(SecretFetchArgs, String), SurfaceResult> {
+    let args: SecretFetchArgs =
+        serde_json::from_value(args).map_err(|err| invalid_params(err.to_string()))?;
+    args.check().map_err(invalid_params)?;
+    if !args.method_allowed() {
+        return Err(secret_fetch_error(SecretFetchError::MethodNotAllowed));
+    }
+    let target = secret_fetch_gate_target(&args)
+        .ok_or_else(|| secret_fetch_error(SecretFetchError::InvalidUrl))?;
+    Ok((args, target))
+}
+
+/// Refuses before an approval card opens, so nobody is asked about a call that cannot run.
+// discipline-allow: suppression-reason the refusal goes back to the MCP caller unchanged, as in precheck_write
+#[allow(clippy::result_large_err)]
+pub(super) fn precheck_secret_fetch(
+    host: &Host,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
+    check_vault_use(host, caller, automatic_vault_use_allowed)?;
+    decode_secret_fetch(args.clone()).map(|_| ())
+}
+
+pub(super) async fn handle_secret_fetch(
+    host: &Host,
+    caller: &Caller,
+    args: Value,
+) -> SurfaceResult {
+    handle_secret_fetch_when(host, caller, args, automatic_vault_use_allowed).await
+}
+
+/// [handle_secret_fetch] with the vault rule passed in, so a test can turn it off.
+pub(crate) async fn handle_secret_fetch_when(
+    host: &Host,
+    caller: &Caller,
+    args: Value,
+    vault_use_allowed: fn(&Host, &Caller) -> bool,
+) -> SurfaceResult {
+    if let Err(refused) = check_vault_use(host, caller, vault_use_allowed) {
+        return refused;
+    }
+    let (args, target) = match decode_secret_fetch(args) {
+        Ok(decoded) => decoded,
+        Err(refused) => return refused,
+    };
+    // Subscribed before the fence, so a run that ends right after it is not missed.
+    let mut run_events = host.subscribe_secret_events();
+    let fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        "secret.fetch",
+        Some(&target),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(refused) => return refused,
+    };
+    // The wait for the fence can be long, and access can be taken away meanwhile.
+    if let Err(refused) = check_vault_use(host, caller, vault_use_allowed) {
+        return refused;
+    }
+    // Stop and the end of a run wait for this fence, and a request can take a minute. So the fence
+    // is released here, and [run_ended] cancels the request instead.
+    drop(fenced);
+
+    let dir = host.options().data_dir.join("secrets");
+    let opened =
+        tokio::task::spawn_blocking(move || ManagedSecretsVault::open(dir, system_clock())).await;
+    let Ok(Ok(vault)) = opened else {
+        return secret_fetch_error(SecretFetchError::VaultUnavailable);
+    };
+    let request = SecretFetchRequest {
+        secret: args.secret.clone(),
+        url: args.url.clone(),
+        method: args.method.clone(),
+        headers: args.headers.clone(),
+        username: args.username.clone(),
+        body: args.body.clone(),
+        timeout: std::time::Duration::from_millis(args.timeout_ms()),
+        max_bytes: usize::try_from(args.max_bytes()).unwrap_or(usize::MAX),
+    };
+    let adapter = ManagedSecretsVaultAdapter::new(&vault);
+    let fetched = tokio::select! {
+        biased;
+        () = run_ended(host, caller, &mut run_events) => {
+            return SurfaceResult::err(
+                ErrorCode::Cancelled,
+                "no_active_run",
+                "The calling run ended, so the request was cancelled. The site may already have received it.",
+                false,
+            );
+        }
+        fetched = fetch_secret(&adapter, request) => fetched,
+    };
+    let response = match fetched {
+        Ok(response) => response,
+        Err(error) => return secret_fetch_error(error),
+    };
+    let mut out = json!({
+        "status": response.status,
+        "headers": response.headers,
+        "finalUrl": response.final_url,
+        "body": response.body,
+        "truncated": response.truncated,
+    });
+    // The core removed this secret. This removes every other secret the host knows.
+    crate::control::redact_host_value(host, &mut out);
+    fit_secret_fetch_reply(&mut out);
+    SurfaceResult::ok(out)
+}
+
+/// Returns once the caller's run is no longer live. Every stop, run end and host shutdown wakes it.
+pub(crate) async fn run_ended(
+    host: &Host,
+    caller: &Caller,
+    events: &mut broadcast::Receiver<Option<goat2_contracts::ThreadId>>,
+) {
+    while host.caller_live(caller) {
+        if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
+            return;
+        }
+    }
+}
+
+/// Shortens the body until the reply fits the outbound limit. The router replaces a larger reply
+/// with a short preview, which would lose the HTTP status of a request that already ran.
+pub(crate) fn fit_secret_fetch_reply(out: &mut Value) {
+    let Value::String(body) = out["body"].take() else {
+        return;
+    };
+    let rest = out.to_string().len() + REPLY_ENVELOPE_BYTES;
+    let mut room = WRITE_RECEIPT_HARD_MAX_BYTES.saturating_sub(rest);
+    let mut keep = 0;
+    for ch in body.chars() {
+        // The size of the character in JSON text.
+        let size = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if size > room {
+            out["truncated"] = json!(true);
+            break;
+        }
+        room -= size;
+        keep += ch.len_utf8();
+    }
+    out["body"] = json!(&body[..keep]);
+}
+
+fn secret_fetch_error(error: SecretFetchError) -> SurfaceResult {
+    use SecretFetchError as E;
+    // retryable means the same call may be repeated. A request that failed on the way may have reached
+    // the site, so its id stays used.
+    let (code, retryable) = match error {
+        E::InvalidUrl
+        | E::PlaceholderRefused
+        | E::MethodNotAllowed
+        | E::HeaderRefused
+        | E::MissingPlaceholder => (ErrorCode::InvalidRequest, false),
+        E::HostNotAllowed | E::PrivateAddress => (ErrorCode::PermissionDenied, false),
+        E::SecretUnavailable => (ErrorCode::NotFound, false),
+        E::SecretTooShort
+        | E::RedirectRefused
+        | E::EncodingRefused
+        | E::UnsupportedResponse
+        | E::InvalidBody => (ErrorCode::FailedPrecondition, false),
+        E::DnsFailed | E::VaultUnavailable => (ErrorCode::Unavailable, true),
+        E::RequestFailed => (ErrorCode::Unavailable, false),
+        E::Timeout => (ErrorCode::Timeout, false),
+    };
+    SurfaceResult::err(code, error.code(), error.to_string(), retryable)
 }

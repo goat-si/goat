@@ -8,7 +8,7 @@ falls back to a plaintext file. This is PR 1 of the Secret Vault stack.
 
 ## Baseline & Audit Evidence
 
-- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532 and 79e44965b7.
+- Started from goat2 17c6ac7a24, later merged with goat2 4c2f216532, 79e44965b7 and bb37e4840f.
 - Observed at the baseline: managed secrets were plaintext `<dir>/<name>.bin` files, and so was the MCP OAuth seal key.
 - Plan audit by gpt-6.1-terra: go with fixes, 6 blockers. 4 were folded into the plan and 2 were answered with tests.
 
@@ -29,7 +29,7 @@ falls back to a plaintext file. This is PR 1 of the Secret Vault stack.
 - **Delivered files** live in `secret-files/<thread>/` for at most an hour, also by the wall clock after sleep.
 - **Tests** get the in-memory backend from `goat2-host-testkit`. There is no `.cargo/config.toml`, so `cargo run` keeps the
   real behaviour (coordinator decision).
-- **CI.** `scripts/secret-access.tsv` pins the 44 places in production code that read secrets. `pnpm check:ratchets` fails
+- **CI.** `scripts/secret-access.tsv` pins the 45 places in production code that read secrets. `pnpm check:ratchets` fails
   when they change.
 
 ## Active Branches/SHAs
@@ -60,7 +60,7 @@ Observed on macOS, on the code of the commit that adds this entry:
   integration tests.
 - cargo clippy --all-targets -- -D warnings on goat2-contracts, goat2-host-secrets, goat2-host-mcp, goat2-host-media-gen,
   goat2-host-speech, goat2-host-testkit, goat2-host-diagnostics and goat2-host-screen -> clean
-- pnpm check:ratchets, node scripts/check-secret-access.ts (44 rows), scripts/check-layers.py --manifests -> passed
+- pnpm check:ratchets, node scripts/check-secret-access.ts (45 rows), scripts/check-layers.py --manifests -> passed
 - The login keychain code, against a throwaway keychain, on an earlier commit (before keys had their own ids) -> passed
 
 Observed in CI on 16b4e8bb75: Rust tests of the touched crates and workspace Clippy pass on Linux, where the 7 stdio pool

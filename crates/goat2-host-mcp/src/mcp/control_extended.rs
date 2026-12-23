@@ -1,5 +1,5 @@
 //! Router half of the extended control-plane MCP paths (`environment.settings_schema`, `bot.*`,
-//! `mcp_server.*`, `skill.*`, `secret.list`, `channel.*`): argument decoding, semantic
+//! `mcp_server.*`, `skill.*`, `secret.*`, `channel.*`): argument decoding, semantic
 //! pre-validation, the write-path list and gate targets, and dispatch into `McpHost::dispatch_extra`.
 //! The host-backed handlers and `precheck_write` stay in goat2-host `mcp/control_extended.rs` (PART_HOT
 //! Wave 2 W2-mcp), which re-exports this module.
@@ -16,13 +16,13 @@ pub use goat2_host_ports::mcp::control_extended::*;
 pub fn is_write_path(path: &str) -> bool {
     matches!(
         path,
-        "bot.create" | "bot.update" | "skill.set_enabled" | "workflow.run"
+        "bot.create" | "bot.update" | "skill.set_enabled" | "workflow.run" | "secret.fetch"
     )
 }
 
-/// Deterministic single-call gate target for extended control-plane write paths (`bot.create`
-/// and `bot.update`). Returns `None` for non-targeted paths (such as `skill.set_enabled`) or
-/// undecodable payloads.
+/// Deterministic single-call gate target for extended control-plane write paths (`bot.create`,
+/// `bot.update`, `workflow.run` and `secret.fetch`). Returns `None` for non-targeted paths (such as
+/// `skill.set_enabled`) or undecodable payloads.
 pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
     match path {
         "bot.create" => {
@@ -40,6 +40,10 @@ pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
             let decoded: WorkflowRunArgs = serde_json::from_value(args.clone()).ok()?;
             Some(goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target(&decoded))
         }
+        "secret.fetch" => {
+            let decoded: SecretFetchArgs = serde_json::from_value(args.clone()).ok()?;
+            secret_fetch_gate_target(&decoded)
+        }
         _ => None,
     }
 }
@@ -48,7 +52,7 @@ fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Err
     serde_json::from_value::<T>(args.clone()).map(|_| ())
 }
 
-/// Decodes arguments for each of the 12 extended control-plane paths.
+/// Decodes arguments for each of the extended control-plane paths.
 /// Returns `None` if `path` is not handled here.
 pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error>> {
     match path {
@@ -64,6 +68,7 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "skill.list" => Some(check_decode::<SkillListArgs>(args)),
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
+        "secret.fetch" => Some(check_decode::<SecretFetchArgs>(args)),
         "channel.list" => Some(check_decode::<ChannelListArgs>(args)),
         "channel.status" => Some(check_decode::<ChannelStatusArgs>(args)),
         _ => None,
@@ -430,6 +435,16 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
             }
             None
         }
+        "secret.fetch" => {
+            let decoded: SecretFetchArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            decoded
+                .check()
+                .err()
+                .map(|message| super::invalid(entry, message.into()))
+        }
         "channel.list" => {
             let decoded: ChannelListArgs = match serde_json::from_value(args.clone()) {
                 Ok(v) => v,
@@ -573,5 +588,37 @@ mod tests {
             None
         );
         assert_eq!(write_gate_target("bot.list", &json!({})), None);
+    }
+
+    #[test]
+    fn secret_fetch_is_a_checked_write_with_its_own_target() {
+        let call = json!({
+            "secret": "SHOP_KEY",
+            "url": "https://api.example.com/v1",
+            "headers": {"Authorization": "Bearer {{secret}}"},
+            "clientRequestId": "fetch-1",
+        });
+        assert!(handles("secret.fetch") && is_write_path("secret.fetch"));
+        assert!(matches!(validate("secret.fetch", &call), Some(Ok(()))));
+        assert!(prevalidate("secret.fetch", &call, &json!({})).is_none());
+        assert!(write_gate_target("secret.fetch", &call).is_some());
+
+        for (field, value) in [("extra", json!(1)), ("host", json!("m2"))] {
+            let mut bad = call.clone();
+            bad[field] = value;
+            assert!(
+                matches!(validate("secret.fetch", &bad), Some(Err(_))),
+                "{field}"
+            );
+            assert_eq!(write_gate_target("secret.fetch", &bad), None, "{field}");
+        }
+        for (field, value) in [("timeoutMs", 60_001), ("maxBytes", 0)] {
+            let mut bad = call.clone();
+            bad[field] = json!(value);
+            assert!(
+                prevalidate("secret.fetch", &bad, &json!({})).is_some(),
+                "{field}"
+            );
+        }
     }
 }

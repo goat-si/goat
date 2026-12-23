@@ -6,20 +6,23 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/goat-si/goat2-releases/releases">Download Nightly</a></strong> ·
-  <a href="https://trygoat.ai">Join the Stable 1.0 waitlist</a> ·
+  <strong><a href="https://trygoat.ai/download/">Download Nightly</a></strong> ·
+  <a href="https://trygoat.ai/how-it-works/">How it works</a> ·
+  <a href="https://trygoat.ai/download/#waitlist">Get 1.0 news</a> ·
   <a href="#headless-server">Install a server</a> ·
   <a href="https://nightly.app.trygoat.ai">Web Nightly (restricted)</a> ·
   <a href="#architecture">Architecture</a>
 </p>
 
-**GOAT 2** is an open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
+**You sleep, GOAT works.** Claude Code, Codex and your other agents work on your own computers through the night and notify you when they need an answer or finish.
 
-Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each [runtime stamp](./packages/runtime-stamp) records the model, machine, permissions and workspace at the start of a run, plus the CLI version and account details when available.
+**GOAT 2** is a free, open-source, bot-first Agentic Development Environment (ADE). A standalone Rust host runs your coding agents on the machine you choose. You can start a task on your laptop, send the tests to a Linux server, and review the result from your phone.
+
+Stay in one conversation while your bot delegates work. Child threads fold under the parent and report back when they finish. Each thread's log keeps its model and permission settings, and every later change to them, on the machine that runs the thread.
 
 ## Start with Nightly
 
-Nightly builds are available now for macOS, Windows, and Linux. [Get the desktop app](https://github.com/goat-si/goat2-releases/releases) or [browse downloads](https://trygoat.ai/download/). [Join the Stable 1.0 waitlist](https://trygoat.ai) for release news.
+Nightly builds are available now for macOS, Windows, and Linux, with iPhone and Android betas beside them. The [download page](https://trygoat.ai/download/) picks the file for your device and lists every other one. All files are also on [GitHub](https://github.com/goat-si/goat2-releases/releases). [Sign up for 1.0 news](https://trygoat.ai/download/#waitlist) if you would rather wait.
 
 1. **Sign in to your agent.** Install a supported CLI such as Codex or Claude Code and sign in on the machine where you want it to work.
 2. **Open GOAT 2 (Nightly).** Give the [main bot](./docs/user-guides/bots-and-threads.md) a task in your project. Try “Find where we decide which requests to retry. Show me the tests before changing anything.”
@@ -68,7 +71,7 @@ Each machine runs [`goat2-host`](./crates/goat2-host) independently of the windo
   </picture>
 </p>
 
-The 64 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
+The 75 Rust crates in [`crates/`](./crates) form a directed acyclic graph across layers 0 through 9. The [layer checker](./scripts/check-layers.py) enforces dependency direction and explicit same-layer exceptions.
 
 | Client | What runs there |
 |---|---|
