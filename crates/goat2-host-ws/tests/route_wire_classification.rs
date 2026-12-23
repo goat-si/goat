@@ -53,6 +53,8 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
     ("/ws/device-stream", Wire::Stream),
+    // The Android companion app, on the local server and on the paired-phone router.
+    ("/android-bridge/v1", Wire::Stream),
     ("/api/device-hub/vendor/serve-emu/ws", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
