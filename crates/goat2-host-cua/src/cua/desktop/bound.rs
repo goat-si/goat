@@ -89,7 +89,7 @@ pub struct BoundWindow {
     pub frames_basis: Option<Rect>,
     pub screenshots: HashMap<String, ScreenshotBasis>,
     pub latest_screenshot: Option<ScreenshotBasis>,
-    /// The last picture was a cached zoom, or was not delivered: a point must name another one.
+    /// The last picture was a cached zoom: a point must name another one.
     pub latest_not_clickable: bool,
     pub window_bounds: Option<Rect>,
     /// True once a tree read on this window observed an `AXWebArea` (Chromium/Electron), used to

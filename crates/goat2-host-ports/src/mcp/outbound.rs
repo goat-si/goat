@@ -397,15 +397,16 @@ pub fn tool_result_with_policy(
     max_bytes: usize,
     is_write: bool,
 ) -> Result<CallToolResult, ErrorData> {
-    tool_result_saving(result, max_bytes, is_write, |_| None)
+    tool_result_saving(result, max_bytes, is_write, |_| {}, |_| None)
 }
 
-/// [tool_result_with_policy], giving a result over its cap to `save` (as indented JSON) and naming
-/// the file it answers with.
+/// [tool_result_with_policy] for a result over its cap: `redact` clears the complete value, then it
+/// is cut and given to `save` (as indented JSON), whose file the answer names.
 pub fn tool_result_saving(
     mut result: SurfaceResult,
     max_bytes: usize,
     is_write: bool,
+    redact: impl FnOnce(&mut Value),
     save: impl FnOnce(&str) -> Option<SavedOutput>,
 ) -> Result<CallToolResult, ErrorData> {
     let is_error = result.is_error();
@@ -430,6 +431,8 @@ pub fn tool_result_saving(
     let mut serialized = value.to_string();
     if serialized.len() > effective_max_bytes {
         let paging = collect_paging_metadata(&value, result_paging);
+        redact(&mut value);
+        serialized = value.to_string();
         let saved = serde_json::to_string_pretty(value.get("value").unwrap_or(&value))
             .ok()
             .and_then(|whole| save(&whole));
@@ -663,6 +666,7 @@ mod tests {
             result.clone(),
             DEFAULT_MCP_RESULT_MAX_BYTES,
             false,
+            |v| v["value"]["last"] = json!("[redacted]"),
             |text| {
                 whole.replace(text.to_owned());
                 Some(SavedOutput {
@@ -683,7 +687,8 @@ mod tests {
             v["preview"].as_str().unwrap(),
             v["previewTail"].as_str().unwrap(),
         );
-        assert!(head.contains("\"row\":0") || head.contains("the end"));
+        assert!(!text.contains("the end") && !whole.borrow().contains("the end"));
+        assert!(head.contains("\"row\":0") && tail.contains("[redacted]"));
         assert!(tail.contains("\"row\":3999"));
         assert_eq!(
             head.len() + tail.len() + v["omittedBytes"].as_u64().unwrap() as usize,
@@ -705,9 +710,13 @@ mod tests {
                 .unwrap()
                 .contains("fullOutput")
         );
-        tool_result_saving(SurfaceResult::ok(json!({"a": 1})), 1024, false, |_| {
-            panic!("saved")
-        })
+        tool_result_saving(
+            SurfaceResult::ok(json!({"a": 1})),
+            1024,
+            false,
+            |_| panic!("redacted"),
+            |_| panic!("saved"),
+        )
         .unwrap();
     }
 }

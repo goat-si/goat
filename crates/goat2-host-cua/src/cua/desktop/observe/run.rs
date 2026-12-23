@@ -430,7 +430,12 @@ pub async fn run_observe(
         };
         let truncated_state = state.get("truncated") == Some(&Value::Bool(true));
         // The driver sent the whole tree for a diff request: compare it here.
-        let host_diff = (fallback_reason.is_some() && !window_switched && !truncated_state)
+        let whole_tree = !interactive
+            && !truncated_state
+            && !raw.cut
+            && state.get("degraded") != Some(&Value::Bool(true))
+            && limit == READ_BOUNDS[0];
+        let host_diff = (fallback_reason.is_some() && !window_switched && whole_tree)
             .then(|| diff_against_shown(shown_tree.as_ref(), base_observation_id.as_deref(), &tree))
             .flatten();
         let is_diffed = is_diff || host_diff.is_some();

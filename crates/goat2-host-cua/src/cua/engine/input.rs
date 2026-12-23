@@ -44,7 +44,7 @@ impl CuaAppEngine {
         let empty = Map::new();
         let given = args.as_object().unwrap_or(&empty);
         let mapped = match inner.bound.get(&key) {
-            Some(bound) if bound.connection_generation == inner.generation => {
+            Some(bound) if [0, inner.generation].contains(&bound.connection_generation) => {
                 Some(capture_args(bound, given).map_err(|e| app_error(&e))?)
             }
             _ => None,

@@ -342,44 +342,70 @@ pub(super) fn map_call_points(
     Ok(mapped)
 }
 
-/// Remembers the scale a backend recorded with this capture, before the host may refuse the image.
-pub(super) fn record_capture(
-    tabs: &Mutex<Bindings>,
-    tab: &ScreenTabRef,
-    reply: &Value,
-    region: Option<&ScreenTabScreenshotRegion>,
-) {
-    let scale = match captured_size(reply, None) {
-        None => Some(TabScale::Unknown),
-        Some(size) => CaptureFrame::read(reply, region, size).tab_scale(tab.generation),
-    };
-    if let Some(scale) = scale {
-        let mut table = tabs.lock().unwrap_or_else(|e| e.into_inner());
-        table
-            .tab_scales
-            .insert(tab.tab_id.as_str().to_owned(), scale);
-    }
+/// A capture that was sent. Until its reply is read the backend may hold any scale, also when the
+/// call is dropped by a stop.
+pub(super) struct SentCapture {
+    tab_id: String,
+    generation: u64,
+    before: Option<TabScale>,
 }
 
-/// After a screenshot call that failed: only a refusal known to come before the capture leaves the
-/// backend's scale as the host remembers it.
-pub(super) fn record_failed_capture(tabs: &Mutex<Bindings>, tab: &ScreenTabRef, body: &Value) {
-    let before_capture = matches!(
-        body.pointer("/error/code").and_then(Value::as_str),
-        Some(
-            "user_in_control"
-                | "not_in_control"
-                | "params_not_allowed"
-                | "invalid_argument"
-                | "redaction_refused"
-                | "transient_frame_navigation"
-        )
-    );
-    if !before_capture {
+impl SentCapture {
+    pub(super) fn begin(tabs: &Mutex<Bindings>, tab: &ScreenTabRef) -> Self {
+        let tab_id = tab.tab_id.as_str().to_owned();
         let mut table = tabs.lock().unwrap_or_else(|e| e.into_inner());
-        table
-            .tab_scales
-            .insert(tab.tab_id.as_str().to_owned(), TabScale::Unknown);
+        let before = table.tab_scales.insert(tab_id.clone(), TabScale::Unknown);
+        Self {
+            tab_id,
+            generation: tab.generation,
+            before,
+        }
+    }
+
+    fn settle(self, tabs: &Mutex<Bindings>, scale: Option<TabScale>) {
+        let mut table = tabs.lock().unwrap_or_else(|e| e.into_inner());
+        match scale {
+            Some(scale) => table.tab_scales.insert(self.tab_id, scale),
+            None => table.tab_scales.remove(&self.tab_id),
+        };
+    }
+
+    /// Records the scale a reply says its backend holds now.
+    pub(super) fn replied(
+        self,
+        tabs: &Mutex<Bindings>,
+        reply: &Value,
+        region: Option<&ScreenTabScreenshotRegion>,
+    ) {
+        let scale = match captured_size(reply, None) {
+            None => Some(TabScale::Unknown),
+            // An older desktop app keeps its scale when it cuts a region.
+            Some(size) => CaptureFrame::read(reply, region, size)
+                .tab_scale(self.generation)
+                .or(self.before),
+        };
+        self.settle(tabs, scale);
+    }
+
+    /// Puts the scale back when the refusal says that nothing was captured.
+    pub(super) fn failed(self, tabs: &Mutex<Bindings>, body: &Value) {
+        let before_capture = matches!(
+            body.pointer("/error/code").and_then(Value::as_str),
+            Some(
+                "user_in_control"
+                    | "not_in_control"
+                    | "params_not_allowed"
+                    | "invalid_argument"
+                    | "redaction_refused"
+                    | "transient_frame_navigation"
+            )
+        );
+        let scale = if before_capture {
+            self.before
+        } else {
+            Some(TabScale::Unknown)
+        };
+        self.settle(tabs, scale);
     }
 }
 

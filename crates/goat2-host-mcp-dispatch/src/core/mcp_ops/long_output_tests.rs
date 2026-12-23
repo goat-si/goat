@@ -71,3 +71,11 @@ fn short_values_stay_and_only_named_reads_are_saved() {
     assert_eq!(cut[1]["at"], "observation obs_1");
     assert_eq!(cut[1]["lines"], 5_000);
 }
+
+#[test]
+fn a_console_kept_in_part_says_so() {
+    let mut frame = json!({"console": ["a"], "consoleAll": ["a", "b"], "consoleAllCut": true});
+    let (cut, _) = fit(&mut frame, Vec::new());
+    assert!(cut[0]["at"].as_str().unwrap().contains("first part"));
+    assert_eq!(frame, json!({"console": ["a"]}));
+}

@@ -50,7 +50,7 @@ fn crop_pixels(
     })
 }
 
-/// [deliver_screenshot] for a call. A picture that is not delivered leaves no clickable pixels.
+/// [deliver_screenshot] for a call. A capture that is not delivered is forgotten.
 pub(super) fn deliver(
     mut bound: Option<&mut BoundWindow>,
     value: &mut Value,
@@ -66,7 +66,10 @@ pub(super) fn deliver(
     if shown.is_err()
         && let Some(bound) = bound
     {
-        bound.latest_not_clickable = true;
+        // The agent has no picture of this capture, so nothing may count in it.
+        if let Some(shot) = bound.latest_screenshot.take() {
+            bound.screenshots.remove(&shot.region_id);
+        }
     }
     shown.map(Some)
 }

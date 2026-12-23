@@ -56,7 +56,7 @@ fn every_pointer_shape_counts_in_capture_pixels() {
             json!({"fromEnd": {"x": 10, "y": 20, "regionId": "whole"}, "toEnd": {"x": 30, "y": 40}}),
             json!({"fromEnd": {"x": 40, "y": 80, "regionId": "whole"}, "toEnd": {"x": 120, "y": 160}}),
         ),
-        // Window points, elements and pictures this window does not know are left alone.
+        // Window points and elements are left alone.
         (
             json!({"x": 100, "y": 50, "coordinate_space": "window_points"}),
             json!({"x": 100, "y": 50, "coordinate_space": "window_points"}),
@@ -64,10 +64,6 @@ fn every_pointer_shape_counts_in_capture_pixels() {
         (
             json!({"fromEnd": {"elementRef": {"id": "e"}}, "toEnd": {"x": 700, "y": 500, "coordinate_space": "window_points"}}),
             json!({"fromEnd": {"elementRef": {"id": "e"}}, "toEnd": {"x": 700, "y": 500, "coordinate_space": "window_points"}}),
-        ),
-        (
-            json!({"x": 100, "y": 50, "regionId": "gone"}),
-            json!({"x": 100, "y": 50, "regionId": "gone"}),
         ),
     ];
     for (given, wanted) in rows {
@@ -114,4 +110,27 @@ fn a_zoom_rectangle_is_cut_from_the_capture() {
         (600.0, 400.0, 1000.0, 600.0)
     );
     assert!(capture_rect(&crop, (300.0, 0.0, 400.0, 50.0)).is_err());
+}
+
+#[test]
+fn a_pixel_without_a_known_picture_is_refused() {
+    let unread = BoundWindow::new(json!({"id": "t"}), 42, 7, "com.example.App".into());
+    let read = bound(1.0, None);
+    for (bound, args) in [
+        (&unread, json!({"x": 640, "y": 400})),
+        (
+            &unread,
+            json!({"from_x": 1, "from_y": 1, "to_x": 2, "to_y": 2}),
+        ),
+        (
+            &unread,
+            json!({"fromEnd": {"x": 1, "y": 1}, "toEnd": {"x": 2, "y": 2}}),
+        ),
+        (&read, json!({"x": 100, "y": 50, "regionId": "gone"})),
+    ] {
+        let error = capture_args(bound, args.as_object().expect("object")).unwrap_err();
+        assert_eq!(error.code, "stale_reference", "{args}");
+    }
+    let points = json!({"x": 6, "y": 4, "coordinate_space": "window_points"});
+    assert!(capture_args(&unread, points.as_object().expect("object")).is_ok());
 }

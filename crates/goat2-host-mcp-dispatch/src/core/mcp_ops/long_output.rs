@@ -74,7 +74,15 @@ pub(super) fn fit_screen_frame(
         && let Some(lines) = whole.as_array()
     {
         let lines: Vec<&str> = lines.iter().filter_map(Value::as_str).collect();
-        note("console", &redact(&lines.join("\n")), None);
+        let part = frame
+            .as_object_mut()
+            .and_then(|f| f.remove("consoleAllCut"));
+        let at = if part.is_some() {
+            "console (its first part; later lines were too many to keep)"
+        } else {
+            "console"
+        };
+        note(at, &redact(&lines.join("\n")), None);
     }
     if let Some(value) = frame.get_mut("value") {
         for (id, whole) in reads {

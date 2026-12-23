@@ -79,9 +79,10 @@ impl Console {
         self.head.iter().cloned().chain(gap).chain(tail).collect()
     }
 
-    /// Every line, when some are not shown.
-    pub(super) fn all(&self) -> Option<&[String]> {
-        self.all.as_deref().filter(|_| self.truncated())
+    /// Every line, when some are not shown, and whether later ones did not fit here either.
+    pub(super) fn all(&self) -> Option<(&[String], bool)> {
+        let all = self.all.as_deref().filter(|_| self.truncated())?;
+        Some((all, self.all_bytes == ALL_BYTES))
     }
 }
 
@@ -107,7 +108,16 @@ mod tests {
         assert_eq!(shown[shown.len() - 1], "line 00099");
         assert_eq!(shown.len(), 21);
         assert_eq!(shown[10], "[... 80 lines, 800 bytes left out ...]");
-        assert_eq!(console.all().map(<[String]>::len), Some(100));
+        assert_eq!(
+            console.all().map(|(all, cut)| (all.len(), cut)),
+            Some((100, false))
+        );
+        (0..500).for_each(|_| console.push("y".repeat(1024)));
+        assert!(
+            console
+                .all()
+                .is_some_and(|(all, cut)| cut && all.len() < 600)
+        );
         // One line longer than the room is left out, never cut.
         let mut console = Console::new(50, 4, false);
         console.push("a".into());

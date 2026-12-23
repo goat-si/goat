@@ -159,7 +159,7 @@ pub(super) fn store_screenshot_image(
         let same = held.remove(at);
         meta["imageRef"] = json!(same.image_ref);
         held.push(same);
-        meta["unchanged"] = json!(true);
+        meta["sameAsBefore"] = json!(true);
         return Ok(StoredShot { meta, map });
     }
     let total: usize = held.iter().map(|i| i.bytes.len()).sum();

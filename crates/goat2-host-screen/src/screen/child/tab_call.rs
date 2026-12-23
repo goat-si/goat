@@ -400,8 +400,8 @@ impl CellState<'_> {
         drop(vault_permit);
         let mut body = reply_outcome.body;
         if let Some(value) = body.get_mut("result").and_then(|r| r.get_mut("v")) {
-            let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
             let mut held = images.lock().unwrap_or_else(|e| e.into_inner());
+            let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());
             table.settle_shot(
                 value,
                 &mut held,

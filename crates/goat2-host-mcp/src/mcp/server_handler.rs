@@ -503,11 +503,16 @@ impl ServerHandler for CircuitGuardedService {
                 goat2_host_ports::untrusted::neutralize_json_value(meta);
             }
         }
-        let mut output = outbound::tool_result_saving(result, max_bytes, is_write, |text| {
-            save_for
-                .as_ref()
-                .and_then(|thread| self.inner.host.save_long_output(thread, text))
-        })?;
+        let mut output = outbound::tool_result_saving(
+            result,
+            max_bytes,
+            is_write,
+            |value| self.inner.host.redact_untrusted_value(value),
+            |text| {
+                let thread = save_for.as_ref()?;
+                self.inner.host.save_long_output(thread, text)
+            },
+        )?;
         if frame && let Some((target, args)) = framing_target {
             output.structured_content = None;
             let mut hash = Sha256::new();

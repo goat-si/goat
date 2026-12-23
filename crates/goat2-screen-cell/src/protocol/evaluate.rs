@@ -822,8 +822,11 @@ pub(super) fn evaluate(
     result["unawaitedCallIds"] = json!(unawaited);
     result["console"] = json!(b.console.lines());
     result["consoleTruncated"] = json!(b.console.truncated());
-    if let Some(all) = b.console.all() {
+    if let Some((all, cut)) = b.console.all() {
         result["consoleAll"] = json!(all);
+        if cut {
+            result["consoleAllCut"] = json!(true);
+        }
     }
     if result.get("valueTruncated").is_none() {
         result["valueTruncated"] = json!(false);

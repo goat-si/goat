@@ -27,6 +27,8 @@ pub struct Delivered {
 
 const NOT_CLICKABLE: &str = "The pixels of the latest picture cannot be clicked; take a screenshot (crop gives a close-up you can click) and use its [x, y] pixels. Nothing was sent.";
 
+const NO_PICTURE: &str = "No screenshot of this window is current here, so [x, y] pixels have no place; take a new screenshot and use its [x, y] pixels, or an element number from observe(). Nothing was sent.";
+
 fn refused(code: &'static str, next_step: impl Into<String>) -> Box<ScreenRunError> {
     Box::new(fail(code, next_step))
 }
@@ -34,24 +36,25 @@ fn refused(code: &'static str, next_step: impl Into<String>) -> Box<ScreenRunErr
 fn shot_of<'a>(
     bound: &'a BoundWindow,
     region_id: Option<&str>,
-) -> Result<Option<&'a ScreenshotBasis>, Box<ScreenRunError>> {
+) -> Result<&'a ScreenshotBasis, Box<ScreenRunError>> {
     match region_id {
-        Some(id) => Ok(bound.screenshots.get(id)),
-        None if bound.latest_not_clickable => Err(refused("stale_reference", NOT_CLICKABLE)),
-        None => Ok(bound.latest_screenshot.as_ref()),
+        Some(id) => bound.screenshots.get(id),
+        None if bound.latest_not_clickable => {
+            return Err(refused("stale_reference", NOT_CLICKABLE));
+        }
+        None => bound.latest_screenshot.as_ref(),
     }
+    .ok_or_else(|| refused("stale_reference", NO_PICTURE))
 }
 
-/// A delivered pixel as a capture pixel. A point of no known picture is returned as given: the
-/// caller refuses it.
+/// A delivered pixel as a capture pixel. A point of no known picture is refused: its number may
+/// come from an earlier picture of any size.
 pub fn capture_point(
     bound: &BoundWindow,
     region_id: Option<&str>,
     (x, y): (f64, f64),
 ) -> Result<(f64, f64), Box<ScreenRunError>> {
-    let Some(shot) = shot_of(bound, region_id)? else {
-        return Ok((x, y));
-    };
+    let shot = shot_of(bound, region_id)?;
     let Some(shown) = shot.delivered else {
         return Ok((x, y));
     };

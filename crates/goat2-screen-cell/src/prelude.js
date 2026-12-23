@@ -1275,15 +1275,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
   const cssPt = (target) => tab && target !== null && typeof target === 'object' && !Array.isArray(target) &&
     !__handles.has(target) && Reflect.ownKeys(target).length === 2 && 'x' in target && 'y' in target;
   // Tab clicks keep their screenshot; any other tab input may scroll or change the page, so it retires it.
-  const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; };
+  const retire = () => { if (seen.image) seen.retired = true; seen.image = undefined; liveShots.clear(); };
+  // Pictures whose pixels still show the page: every one taken since the last input that could move it.
+  const liveShots = new Set();
+  const holdShot = (image) => {
+    seen.image = image; seen.replaced = false; seen.retired = false;
+    if (image && typeof image.regionId === 'string') liveShots.add(image.regionId);
+  };
   // Every point in screenshot pixels needs a current picture, whatever call carries it, and names
   // the picture it was read from: the host maps it back through that picture's size and crop.
   const pinShots = (value, depth = 0) => {
     if (!tab || value === null || typeof value !== 'object' || depth > 6 || __handles.has(value)) return value;
     let out = value;
-    if (!Array.isArray(value) && value.coordinateSpace === 'screenshot' && 'x' in value && 'y' in value) {
+    if (!Array.isArray(value) && 'x' in value && 'y' in value && (value.coordinateSpace === 'screenshot' || 'regionId' in value)) {
       const image = shot();
       if (value.regionId === undefined) out = { ...value, observationId: image.observationId, regionId: image.regionId };
+      else if (!liveShots.has(value.regionId))
+        throw new ScreenError('stale_reference', 'The page may have moved since that screenshot; take tab.screenshot() again.', true);
     }
     for (const key of Object.keys(value)) {
       if (key === 'targetRef') continue;
@@ -1303,6 +1311,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       observationDirty = true;
       if (method !== 'click' && method !== 'right_click') retire();
     }
+    if (method === 'tab_emulate') retire();
     const withRegion =
       !tab &&
       __pointerMethods.has(method) &&
@@ -1663,7 +1672,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       guestRef = __freeze(__guestValue(ref));
       __lowInputResolvers.set(ref, lowInput);
       __lowInputResolvers.set(guestRef, lowInput);
-      if (seen.image) { seen.image = undefined; seen.replaced = true; }
+      if (seen.image) { seen.image = undefined; seen.replaced = true; liveShots.clear(); }
       const sheetMatch = typeof observation.scope === 'string' ? /^sheet \d+ of window (\d+)/.exec(observation.scope) : null;
       if (sheetMatch) {
         currentWindowId = Number(sheetMatch[1]);
@@ -1735,7 +1744,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       __currentObservations.set(observationKey, resolved.observationId);
       __sharedObservations.set(observationKey, resolved);
     }
-    if (resolved && resolved.image) { seen.image = resolved.image; seen.replaced = false; seen.retired = false; }
+    if (resolved && resolved.image) holdShot(resolved.image);
     return resolved;
   };
   const runObserve = async (arg = {}, allowWindowReplace = true) => {
@@ -2536,9 +2545,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       seen.observation = undefined;
       observationScope = undefined;
       if (image && typeof image === 'object') {
-        seen.image = image;
-        seen.replaced = false;
-        seen.retired = false;
+        holdShot(image);
       }
       return __shownShot(image);
     },
@@ -2619,7 +2626,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       });
       try {
         const res = await __call('tab_batch', {
-          steps: normalized,
+          steps: pinShots(normalized),
           ...(checkedOpts.stopOnFailure === true ? { stopOnFailure: true } : {}),
           targetRef: ref,
         });
@@ -2873,7 +2880,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       hasWindow: { get: () => currentWindowId !== undefined && currentWindowId > 0, enumerable: true },
     } : {}),
   });
-  const lowSend = (name, value) => {
+  const lowSend = (name, given) => {
+    const value = pinShots(given);
     if (tab && __inputs.has(name)) {
       observationDirty = true;
       if (name !== 'click' && name !== 'right_click') retire();

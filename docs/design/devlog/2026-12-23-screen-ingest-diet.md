@@ -151,6 +151,14 @@ is what the backend handed over (and what an agent received before), delivered i
 Long output: long_output_tests.rs moves a secret across both cuts, byte by byte. A long result and console go through a
 real cell in handoff_tests.rs, with and without full access. Contact sheet and dedupe also run in real Chromium.
 
+**Independent review.** Round 1 on the final diff found 0 P0, 1 P1 and 7 P2, all fixed. The P1 was a wrong click on macOS:
+a new binding of a window has no picture, and a pixel read off an earlier, shrunk picture went to the driver as it was.
+Such a point is now refused as stale_reference on every system. Three older engine tests clicked a bare pixel that way
+and now take the screenshot first, as they already did on Linux and Windows. The other fixes: pictures from before the
+page could move are refused in batches and by explicit region id, a viewport change retires the picture, a capture that
+is not delivered is forgotten, a stopped capture leaves the scale unknown, only a whole tree is compared, results over
+the limit are redacted before they are cut, and a console kept in part says so.
+
 ## Open Gaps
 
 - NOT RUN: app windows against a real desktop driver (macOS, Linux or Windows). A scripted driver stands in.

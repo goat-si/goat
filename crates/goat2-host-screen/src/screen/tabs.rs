@@ -67,9 +67,7 @@ use self::request_input::input_request;
 use self::request_page::page_request;
 use self::secret_fill::*;
 pub(in crate::screen) use self::shot_map::TabScale;
-use self::shot_map::{
-    CaptureFrame, ShotMap, keep_delivered, map_call_points, record_capture, record_failed_capture,
-};
+use self::shot_map::{CaptureFrame, SentCapture, ShotMap, keep_delivered, map_call_points};
 use self::site_note_call::*;
 
 const DEFAULT_CURSOR_VIEWPORT: (f64, f64) = (1280.0, 800.0);
@@ -833,10 +831,6 @@ async fn call_single_step(
         _ => None,
     };
 
-    let captured_tab = target
-        .as_ref()
-        .filter(|_| method == TabMethod::Screenshot)
-        .map(|(_, tab_ref)| tab_ref.clone());
     if let TabClipboardPaste::Paste(engine) = delivery.clipboard_paste {
         let still_owned = match engine {
             Some(app) => app.cell_owns_clipboard(&thread, ctx.cell_id).await,
@@ -851,6 +845,10 @@ async fn call_single_step(
     }
     let effecting = method.effecting();
     let effective_upload_roots = staged_upload_roots.as_deref().unwrap_or(ctx.upload_roots);
+    let mut sent_capture = target
+        .as_ref()
+        .filter(|_| method == TabMethod::Screenshot)
+        .map(|(_, tab_ref)| SentCapture::begin(tabs, tab_ref));
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,
@@ -863,8 +861,8 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
-            if let Some(tab) = &captured_tab {
-                record_failed_capture(tabs, tab, &err.0);
+            if let Some(capture) = sent_capture.take() {
+                capture.failed(tabs, &err.0);
             }
             if let (Some(phases), Some(cursor_ref)) = (ctx.cursor_phases, cursor_target.as_ref()) {
                 match err
@@ -1095,6 +1093,7 @@ async fn call_single_step(
                         false,
                     );
                 }
+                let capture = SentCapture::begin(tabs, &tab);
                 let shot_reply = match send_and_unwrap(
                     port,
                     &thread,
@@ -1111,11 +1110,11 @@ async fn call_single_step(
                 {
                     Ok(reply) => reply,
                     Err(err) => {
-                        record_failed_capture(tabs, &tab, &err.0);
+                        capture.failed(tabs, &err.0);
                         return err;
                     }
                 };
-                record_capture(tabs, &tab, &shot_reply.value, region.as_ref());
+                capture.replied(tabs, &shot_reply.value, region.as_ref());
                 if region.is_none()
                     && let Some(id) = minted_id.as_deref()
                 {
@@ -1212,7 +1211,9 @@ async fn call_single_step(
         }
         TabMethod::Screenshot => {
             let (_, tab) = target.expect("screenshot resolved a tab");
-            record_capture(tabs, &tab, &ok.value, shot_options.region.as_ref());
+            if let Some(capture) = sent_capture.take() {
+                capture.replied(tabs, &ok.value, shot_options.region.as_ref());
+            }
             if shot_options.region.is_none()
                 && let Some(id) = minted_id.as_deref()
             {

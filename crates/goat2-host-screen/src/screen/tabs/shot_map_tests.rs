@@ -334,3 +334,28 @@ fn a_pinch_zoomed_page_maps_through_its_visual_viewport() {
         .unwrap();
     assert_eq!(landed(&mapped["point"], Some(&scale)), (360.0, 225.0));
 }
+
+#[test]
+fn a_capture_without_an_answer_leaves_the_scale_unknown() {
+    let tabs = Mutex::new(Bindings::default());
+    let tab = tab_ref();
+    let held = || {
+        let table = tabs.lock().expect("table");
+        table.tab_scales.get(tab.tab_id.as_str()).copied()
+    };
+    let whole = reply((1920.0, 1080.0), 2.0 / 3.0, None);
+    SentCapture::begin(&tabs, &tab).replied(&tabs, &whole, None);
+    let known = held();
+    assert!(matches!(known, Some(TabScale::Known { .. })));
+    // Refused before it was taken: nothing changed.
+    let refusal = json!({"error": {"code": "user_in_control"}});
+    SentCapture::begin(&tabs, &tab).failed(&tabs, &refusal);
+    assert_eq!(held(), known);
+    // Dropped by a stop, or failed later: the backend may have recorded another scale.
+    drop(SentCapture::begin(&tabs, &tab));
+    assert_eq!(held(), Some(TabScale::Unknown));
+    SentCapture::begin(&tabs, &tab).replied(&tabs, &whole, None);
+    let lost = json!({"error": {"code": "lost_channel"}});
+    SentCapture::begin(&tabs, &tab).failed(&tabs, &lost);
+    assert_eq!(held(), Some(TabScale::Unknown));
+}

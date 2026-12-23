@@ -1105,3 +1105,47 @@ fn a_long_console_ends_with_its_last_line_and_carries_every_line_for_the_host() 
     assert_eq!(out["consoleTruncated"], true);
     assert_eq!(out["consoleAll"].as_array().unwrap().len(), 200);
 }
+
+#[test]
+fn a_picture_from_before_the_page_could_move_is_refused_in_every_call_shape() {
+    let target: Value = serde_json::from_str(SHEET_TARGET).unwrap();
+    let mut p = Process::new();
+    p.cell(
+        "old",
+        "const tab = await screen.tab(); const code = async (send) => { try { await send(); return 'sent' } catch (e) { return e.code } }; \
+         const a = await tab.screenshot(); await tab.scroll({ x: 1, y: 1, deltaY: 50 }); const b = await tab.screenshot(); \
+         const old = { observationId: a.observationId, regionId: a.regionId, x: 5, y: 6 }; \
+         const out = [await code(() => tab.batch([{ method: 'click', args: { point: old } }])), \
+           await code(() => tab.click({ x: 5, y: 6, coordinateSpace: 'screenshot', regionId: a.regionId })), \
+           await code(() => tab.click({ x: 5, y: 6, coordinateSpace: 'screenshot', regionId: b.regionId }))]; \
+         await tab.setViewport(390, 844); out.push(await code(() => tab.click([5, 6]))); return out",
+        false,
+        deadline(5000),
+    );
+    answer(&mut p, "select_tab", json!({"targetRef": target}));
+    answer(
+        &mut p,
+        "screenshot",
+        json!({"imageRef": "i1", "observationId": "o1", "regionId": "r1"}),
+    );
+    answer(&mut p, "scroll", json!({}));
+    answer(
+        &mut p,
+        "screenshot",
+        json!({"imageRef": "i2", "observationId": "o2", "regionId": "r2"}),
+    );
+    let click = answer(&mut p, "click", json!({}));
+    assert!(click.to_string().contains("\"r2\""), "{click}");
+    answer(&mut p, "tab_emulate", json!({}));
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!([
+            "stale_reference",
+            "stale_reference",
+            "sent",
+            "stale_reference"
+        ])
+    );
+}
