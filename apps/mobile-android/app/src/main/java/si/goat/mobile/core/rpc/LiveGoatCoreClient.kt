@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.library.projects.signing.AndroidBiometricApprovalSigner
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
@@ -326,6 +327,7 @@ class LiveGoatCoreClient private constructor(
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher, clockMs = clockMs,
+            approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
         )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)

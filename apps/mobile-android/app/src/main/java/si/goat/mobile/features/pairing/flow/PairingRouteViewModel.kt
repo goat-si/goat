@@ -68,6 +68,7 @@ class PairingRouteViewModel(
     private var dismissedPenLinkKey: String? = null
     private var autoConnectedIdentity: List<String?>? = null
     private var pendingRemoval: CompletableDeferred<Boolean>? = null
+    private var pendingNewKeys: CompletableDeferred<Boolean>? = null
     private var cleared = false
     private var knowsPenMachines = false
 
@@ -82,6 +83,7 @@ class PairingRouteViewModel(
         isCleared = { cleared },
         clearHubAttempt = ::clearAttempt,
         completeHubPairing = ::completeHubPairing,
+        confirmNewKeys = ::askAboutNewKeys,
     )
 
     private val routePairingUrl: String get() = if (allowDevPrefill) params.pairingUrl?.trim().orEmpty() else ""
@@ -313,7 +315,7 @@ class PairingRouteViewModel(
                     emit(PairingEffect.RevealTop)
                 } else {
                     _state.update { it.copy(penLinkInput = classified.payload) }
-                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE })
+                    startPenPairing(classified.payload, pastedText = raw.takeIf { source == InputSource.PASTE }, scanned = source == InputSource.QR)
                 }
                 true
             }
@@ -454,13 +456,32 @@ class PairingRouteViewModel(
     }
 
     fun onDialogDismiss() {
-        if (_state.value.dialog is PairingDialog.RemoveOldHub) onConfirmRemoveOldHub(false) else _state.update { it.copy(dialog = null) }
+        when (_state.value.dialog) {
+            is PairingDialog.RemoveOldHub -> onConfirmRemoveOldHub(false)
+            is PairingDialog.ConfirmedMachineChanged -> onConfirmNewKeys(false)
+            else -> _state.update { it.copy(dialog = null) }
+        }
+    }
+
+    /** Without a clear yes the saved computer keeps its keys. */
+    private suspend fun askAboutNewKeys(machine: String): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        pendingNewKeys?.complete(false)
+        pendingNewKeys = answer
+        _state.update { it.copy(dialog = PairingDialog.ConfirmedMachineChanged(machine)) }
+        return answer.await()
+    }
+
+    fun onConfirmNewKeys(replace: Boolean) {
+        _state.update { it.copy(dialog = null) }
+        pendingNewKeys?.complete(replace)
+        pendingNewKeys = null
     }
 
     // Pen pairing card
 
-    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null) =
-        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine)
+    private fun startPenPairing(input: String, pastedText: String?, confirmedMachine: String? = null, scanned: Boolean = false) =
+        penFlow.start(input, resumeNodeId = null, pastedText = pastedText, confirmedMachine = confirmedMachine, scanned = scanned)
 
     private suspend fun cancelRunningPen() = penFlow.cancelRunning()
 

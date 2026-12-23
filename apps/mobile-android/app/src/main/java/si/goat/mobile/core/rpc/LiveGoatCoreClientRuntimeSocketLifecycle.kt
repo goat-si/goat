@@ -100,6 +100,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         val gen = rt.socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
         rt.managedHosts.add(host.environmentId)
+        rt.dialledKeysByEnv[host.environmentId] = LiveGoatCoreClientRuntime.DialledKeys(socketId, host.remoteNoisePubB64, identity.noisePubB64)
         val previousPending = rt.pendingSockets.put(host.environmentId, socketId)
         rt.pendingSocketOpenedAtMs[host.environmentId] = nowMs
         rt.closeCauseByEnv.remove(host.environmentId)

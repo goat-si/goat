@@ -317,5 +317,6 @@ fun PairingRouteScreen(
             PairingPlatform.openAppSettings(context)
         },
         onConfirmCancelPairing = vm::onConfirmCancelPairing,
+        onConfirmNewKeys = vm::onConfirmNewKeys,
     )
 }

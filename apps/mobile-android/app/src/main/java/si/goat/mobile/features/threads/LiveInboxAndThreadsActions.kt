@@ -37,6 +37,8 @@ import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.parseHandoffHumanFromJson
 import si.goat.mobile.features.threads.list.ThreadHostAccessSnapshot
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
+import si.goat.mobile.features.secrets.onePasswordProviders
+import si.goat.mobile.features.settings.secretproviders.OnePasswordAccounts
 
 /**
  * Live [InboxQueueClient], [ThreadsListActionsClient], and [ThreadControlOperationsClient]
@@ -139,10 +141,7 @@ internal class LiveInboxAndThreadsActions(
                 InboxDecisionOption(id = id, label = label, consequence = meta?.optionConsequences?.get(id))
             }
             val secretProviders = if (kind == InboxQueueKind.SECRET) {
-                extractOnePasswordSecretProviders(
-                    runtime.frames.hostSettingsFor(targetEnvId.orEmpty())
-                        ?: runtime.frames.hostSettingsFor(transportEnvId.orEmpty()),
-                )
+                onePasswordProviders(OnePasswordAccounts.of(targetEnvId.orEmpty()))
             } else {
                 emptyList()
             }
@@ -592,19 +591,5 @@ internal class LiveInboxAndThreadsActions(
         } else {
             CoreActionResult.Unavailable("Host is not connected.")
         }
-    }
-
-    private fun extractOnePasswordSecretProviders(settings: JSONObject?): List<InboxSecretProvider> {
-        val providersObj = settings?.optJSONObject("secretProviders") ?: return emptyList()
-        val result = ArrayList<InboxSecretProvider>()
-        val keys = providersObj.keys()
-        while (keys.hasNext()) {
-            val id = keys.next().trim()
-            if (id.isEmpty()) continue
-            val entry = providersObj.optJSONObject(id) ?: continue
-            if (!entry.optString("kind", "").equals("one_password", ignoreCase = true)) continue
-            result.add(InboxSecretProvider(id = id, label = entry.optString("label", "").trim().ifEmpty { id }))
-        }
-        return result
     }
 }
