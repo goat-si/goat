@@ -20,6 +20,7 @@ function faceWorker(): Worker {
   made.onmessage = ({ data }: MessageEvent<FromFaceWorker>) => {
     const face = faces.get(data.id);
     if (data.type === "shown") face?.show();
+    else if (data.type === "lost") face?.hide();
     else face?.fail(false);
   };
   made.onerror = (event) => {
@@ -66,9 +67,14 @@ export class LiveFace {
     this.watchZoom();
   }
 
-  /** The canvas has its first picture and takes over from the still one. */
+  /** The canvas has a picture and takes over from the still one. */
   show(): void {
     this.host.dataset.faceLive = "";
+  }
+
+  /** The canvas is empty: the still picture comes back until it has one again. */
+  hide(): void {
+    delete this.host.dataset.faceLive;
   }
 
   update(subject: FaceSubject): void {
@@ -107,7 +113,7 @@ export class LiveFace {
     this.zoom?.removeEventListener("change", this.onZoom);
     const { canvas, host } = this;
     const shown = host.dataset.faceLive !== undefined;
-    delete host.dataset.faceLive;
+    this.hide();
     if (!fade || !shown || typeof canvas.animate !== "function") canvas.remove();
     else canvas.animate({ opacity: [1, 0] }, { duration: HAND_BACK_MS, fill: "forwards" }).onfinish = () => canvas.remove();
   }

@@ -17,7 +17,7 @@
 
 ### 1.2 Seamless Contour & Matte Velvet Material (`FE-GRADIENT-02` Avatar Exemption)
 
-- **Single Union Contour (`GOAT_BOT_UNIFIED_CONTOUR`), still faces:** Merge the dome, left/right ears, and left/right horns into one continuous closed silhouette path on `viewBox="2 2 20 20"` (zero visible seam between ears and head, **0px outer border stroke**). Keep `GOAT_BOT_HEAD_PATH` exported for backward compatibility in Phase 13.
+- **Single Union Contour (`GOAT_BOT_UNIFIED_CONTOUR`), still faces:** Merge the dome, left/right ears, and left/right horns into one continuous closed silhouette path on `viewBox="2 2 20 20"` (zero visible seam between ears and head, **0px outer border stroke**).
 - **Pure Obsidian (Light) / Porcelain (Dark) Material — Zero CSS `filter`, Zero Muddy Blue-Gray:**
 
 | Layer / Size Tier | Light (Matte Obsidian) | Dark (Clean Porcelain) | Notes |
@@ -79,7 +79,7 @@ State timings (`FACE_HOLD_MS = 1.2s`, `FINISHED_MS = 4s`, `SLEEP_AFTER_MS = 2h`)
 1. **One moving face per screen.** `createFaceMotionArbiter()` ranks faces by state first (`faceMotionStatePriority(state) * 10 + FACE_MOTION_RANK`: `reading`/`working` 3, `waiting`/`finished` and a run that has just failed 2, `idle`/`sleeping` 1, an old failure 0. Place: `header` 2, `list` 1, `rail` 0. The guide of the welcome flow goes before every face behind its dialog), then by the most recent start. A face under the person's hand goes first until 3 s after the last input, then gives the slot back. The large previews in the bot picker and the new-bot dialog (`alwaysAnimate`) are the only exception. They stop off screen and with reduced motion like any other face.
 2. **When a face stops.** No frames and no timers off screen, in a hidden tab or background app, or with reduced motion (`prefers-reduced-motion: reduce` and `html[data-reduced-motion="true"]`). No frames while the engine rests between moves: one timer wakes it. With reduced motion every state shows its rest picture.
 3. **Still faces are plain SVG.** They never create an engine. On web the engine and its data load in their own worker chunk after the first paint, when a face first has to move. Until then, and whenever that fails, the still face is shown. The still sleeping face is generated from the engine (`apps/web/scripts/build-sleep-art.ts`), so nothing jumps when a face starts to move.
-4. **Off the main thread.** The moving face draws on a canvas in a worker (`apps/web/src/face/face.worker.ts`). It never re-renders React per frame, and a frame that would look the same is not drawn. This is the one place where motion may repaint instead of moving a compositor layer.
+4. **Off the main thread.** The moving face draws on a canvas in a worker (`apps/web/src/face/face.worker.ts`). It never re-renders React per frame, and a frame that would look the same is not drawn. When the browser loses the canvas, the still face shows until it is drawn again. This is the one place where motion may repaint instead of moving a compositor layer.
 5. **Budgets on web.** Main thread at most 8 ms per second above an empty page for a hero face and 5 ms for a list face, start-up at most 2 KB gzip, the engine chunk at most 25 KB gzip.
 6. **No spinner beside a face, no circle behind it, no CSS `filter` on it.** A working face is the activity signal.
 

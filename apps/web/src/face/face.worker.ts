@@ -14,7 +14,7 @@ self.onmessage = ({ data }: MessageEvent<ToFaceWorker>) => {
   };
   if (data.type === "start") {
     try {
-      motors.set(id, new FaceMotor(data.canvas, data.picture, data.inks, data.sheet, () => tell(id, "shown"), fail));
+      motors.set(id, new FaceMotor(data.canvas, data.picture, data.inks, data.sheet, () => tell(id, "shown"), () => tell(id, "lost"), fail));
     } catch {
       fail();
     }

@@ -199,8 +199,13 @@ export class FaceSeat {
     }
     const hero = subject.size >= HERO_MIN_PX;
     if (!hero) {
-      this.unwire?.();
-      this.unwire = null;
+      if (this.unwire !== null) {
+        this.unwire();
+        this.unwire = null;
+        // A face that shrinks under the person's hand hears of no release.
+        if (this.face !== null) this.face.held = false;
+        this.endTouch();
+      }
     } else if (live !== null && this.unwire === null && this.element !== null) this.unwire = live.wireTouch(this, this.element);
     // A face that has nothing left to play keeps the slot until another face wants it, so its pose does not jump.
     const quiet = subject.state === "connecting" || (subject.state === "failed" && !this.owesShake);

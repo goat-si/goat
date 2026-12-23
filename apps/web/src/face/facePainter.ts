@@ -56,6 +56,11 @@ export class FacePainter {
     this.sheet = sheet;
     this.paints = this.mix(picture, inks);
     this.grounded = faceSizeRule(picture.size).name === "hero";
+    this.forget();
+  }
+
+  /** The next draw is a full one, whatever the canvas showed. */
+  forget(): void {
     this.drawnLength = -1;
   }
 

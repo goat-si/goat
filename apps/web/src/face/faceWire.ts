@@ -39,10 +39,10 @@ export type ToFaceWorker = { readonly id: number } & (
   | { readonly type: "stop" }
 );
 
-/** shown: the first picture is on the canvas. */
+/** shown: the canvas has a picture. lost: the browser has emptied it, and may give it back. */
 export interface FromFaceWorker {
   readonly id: number;
-  readonly type: "shown" | "failed";
+  readonly type: "shown" | "lost" | "failed";
 }
 
 /** Room for the largest picture of this size, on whole device and CSS pixels, or the browser would stretch it. */

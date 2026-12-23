@@ -10,7 +10,14 @@ const HERO: FacePicture = { rig: "goat", color: null, seed: "motor", size: 140, 
 let motor: FaceMotor;
 let canvas: OffscreenCanvas;
 const asked = () => vi.mocked(globalThis.requestAnimationFrame).mock.calls.length;
-const pass = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const nextFrame = requestAnimationFrame.bind(globalThis);
+/** Waits for frames of the page, which come whether or not the face asks for any. */
+async function frames(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await new Promise(nextFrame);
+}
+/** The engine rests: a timer far away is all it waits for. */
+const rests = (timers: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }) =>
+  vi.waitFor(() => expect(timers.mock.calls.some(([, ms]) => Number(ms) > 60_000)).toBe(true), { timeout: 10_000 });
 beforeEach(() => {
   vi.spyOn(globalThis, "requestAnimationFrame");
 });
@@ -19,44 +26,74 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function start(picture: FacePicture, inks = INKS, failed = () => {}): Promise<void> {
+async function start(picture: FacePicture, inks = INKS, failed = () => {}, shown = () => {}, lost = () => {}): Promise<void> {
   const sheet = faceSheet(picture.size, 1);
   canvas = new OffscreenCanvas(sheet.width, sheet.height);
-  await new Promise<void>((shown) => {
-    motor = new FaceMotor(canvas, picture, inks, sheet, shown, failed);
+  await new Promise<void>((ready) => {
+    motor = new FaceMotor(canvas, picture, inks, sheet, () => { shown(); ready(); }, lost, failed);
   });
 }
-async function framesIn(ms: number): Promise<number> {
+/** What the face asks for while the page has this many frames. */
+async function askedIn(count: number): Promise<number> {
   const before = asked();
-  await pass(ms);
+  await frames(count);
   return asked() - before;
+}
+/** Frames per second over the next 30 that the face asks for. */
+async function rate(): Promise<number> {
+  const before = asked();
+  const from = performance.now();
+  await vi.waitFor(() => expect(asked() - before).toBeGreaterThanOrEqual(30), { timeout: 5000, interval: 5 });
+  return ((asked() - before) * 1000) / (performance.now() - from);
 }
 
 it("draws a list face at most 30 times a second and a hero face more often", async () => {
   await start({ ...HERO, size: 40 });
-  expect(await framesIn(1000)).toBeLessThan(34);
+  expect(await rate()).toBeLessThan(34);
   motor.stop();
   await start(HERO);
-  expect(await framesIn(1000)).toBeGreaterThan(36);
+  expect(await rate()).toBeGreaterThan(36);
 });
 
 it("asks for no frame while the engine rests, and wakes for an input", async () => {
+  const timers = vi.spyOn(globalThis, "setTimeout");
   await start({ ...HERO, state: "failed" });
-  await pass(3000);
-  expect(await framesIn(600)).toBe(0);
+  await rests(timers);
+  expect(await askedIn(30)).toBe(0);
   motor.input(["tap"]);
-  expect(await framesIn(300)).toBeGreaterThan(5);
+  expect(await askedIn(20)).toBeGreaterThan(5);
+});
+
+it("draws a resting face again when the browser gives its canvas back, and asks for no frame", async () => {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const shown = vi.fn();
+  const lost = vi.fn();
+  await start({ ...HERO, state: "failed" }, INKS, undefined, shown, lost);
+  await rests(timers);
+  const context = canvas.getContext("2d")!;
+  const ink = () => context.getImageData(0, 0, canvas.width, canvas.height).data.reduce((sum, value, i) => sum + (i % 4 === 3 ? value : 0), 0);
+  const before = ink();
+  shown.mockClear();
+  canvas.dispatchEvent(new Event("contextlost"));
+  expect(lost).toHaveBeenCalledOnce();
+  context.reset();
+  expect(ink()).toBe(0);
+  canvas.dispatchEvent(new Event("contextrestored"));
+  // Edges may round a little differently.
+  expect(Math.abs(ink() - before) / before).toBeLessThan(0.01);
+  expect(shown).toHaveBeenCalledOnce();
+  expect(await askedIn(10)).toBe(0);
 });
 
 it("asks for no frame while it is paused, not even for an input, and goes on after it", async () => {
   await start(HERO);
   motor.pause(true);
   motor.input(["tap"]);
-  expect(await framesIn(300)).toBe(0);
+  expect(await askedIn(20)).toBe(0);
   motor.pause(false);
-  expect(await framesIn(300)).toBeGreaterThan(5);
+  expect(await askedIn(20)).toBeGreaterThan(5);
   motor.stop();
-  expect(await framesIn(300)).toBe(0);
+  expect(await askedIn(20)).toBe(0);
 });
 
 it("does not draw a frame that looks like the last one", async () => {
@@ -66,7 +103,7 @@ it("does not draw a frame that looks like the last one", async () => {
   // Each ends the rest without a change to the picture.
   for (let i = 0; i < 5; i++) {
     motor.input(["setHover", false]);
-    await pass(40);
+    await frames(3);
   }
   expect(asked() - before).toBeGreaterThan(2);
   expect(drawn).not.toHaveBeenCalled();
@@ -88,5 +125,5 @@ it("tells when it cannot draw, and stops", async () => {
     throw new Error("context lost");
   });
   await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), { timeout: 3000 });
-  expect(await framesIn(200)).toBe(0);
+  expect(await askedIn(12)).toBe(0);
 });

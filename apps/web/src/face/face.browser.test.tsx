@@ -34,7 +34,10 @@ const draw = (...faces: readonly Drawing[]) =>
   flushSync(() => root.render(<>{faces.map((face, i) => <span key={face.seed ?? i} data-bot={face.seed}><BotFaceDrawing {...face} /></span>)}</>));
 const moving = () => [...host.querySelectorAll("[data-face-live]")].map((face) => face.closest("[data-bot]")?.getAttribute("data-bot"));
 const faceOf = (bot: string) => host.querySelector<HTMLElement>(`[data-bot="${bot}"] [data-bot-face]`)!;
-const pass = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits for frames of the page. A change of the moving face is over after one: the slot is settled in the same turn. */
+async function frames(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+}
 const moves = (...bots: string[]) => vi.waitFor(() => expect(moving()).toEqual(bots), { timeout: 5000 });
 const pointer = (target: EventTarget, type: string, at: { x: number; y: number }, extra: PointerEventInit = {}) =>
   target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: at.x, clientY: at.y, ...extra }));
@@ -83,7 +86,7 @@ it("keeps the guide of a dialog moving while bots behind it work or wait", async
   draw({ ...HERO, place: "guide" }, ...behind);
   await moves("hero");
   draw({ ...HERO, place: "guide", state: "connecting" }, ...behind);
-  await pass(200);
+  await frames(3);
   expect(moving()).toEqual(["hero"]);
 });
 
@@ -101,7 +104,7 @@ it("keeps the same canvas and bot while a running card logs new lines", async ()
   const canvas = host.querySelector("[data-face-live] canvas");
   for (let i = 1; i <= 3; i++) {
     cards(t0 + 2_000 * i, t0 + 1_000);
-    await pass(50);
+    await frames(3);
     expect(moving()).toEqual(["b"]);
   }
   expect(host.querySelector("[data-face-live] canvas")).toBe(canvas);
@@ -118,24 +121,29 @@ it("lets a face that fails shake its head once, then gives the slot to an idle f
 it("gives the slot back after the shake of a bot that failed while it was moving", async () => {
   draw({ ...ROW, state: "working" }, { ...ROW, seed: "other" });
   await moves("row");
+  const failed = performance.now();
   draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other" });
-  await pass(1500);
-  expect(moving()).toEqual(["row"]);
   await moves("other");
+  expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
 });
 
 it("lets a waiting bot in a list go before a header that failed a while ago", async () => {
   draw({ ...HERO, state: "working" }, ROW);
   await moves("hero");
+  const failed = performance.now();
   draw({ ...HERO, state: "failed" }, { ...ROW, state: "waiting" });
-  await pass(1500);
-  expect(moving()).toEqual(["hero"]);
   await moves("row");
+  expect(performance.now() - failed, "the shake was over").toBeGreaterThan(2000);
 });
 
 it("does not replay failures that were there before the list appeared", async () => {
+  // With the engine loaded, a face that wants to move starts in the frame that first sees it.
+  draw(HERO);
+  await moves("hero");
+  const sent = toWorker();
   draw({ ...ROW, state: "failed" }, { ...ROW, seed: "other", state: "failed" });
-  await pass(600);
+  await frames(10);
+  expect(sent.types()).toEqual(["stop"]);
   expect(moving()).toEqual([]);
 });
 
@@ -143,11 +151,11 @@ it("gives the slot to a hero face under the pointer until 3 s after the last inp
   draw(HERO, { ...ROW, state: "working" });
   await moves("row");
   await vi.waitFor(() => expect(faceOf("hero").dataset.faceTouch).toBe(""), { timeout: 5000 });
+  const touched = performance.now();
   pointer(document, "pointermove", middle(faceOf("hero")));
   await moves("hero");
-  await pass(2300);
-  expect(moving()).toEqual(["hero"]);
   await moves("row");
+  expect(performance.now() - touched).toBeGreaterThan(2900);
 });
 
 it("leaves the slot alone when something lies over the hero face", async () => {
@@ -159,7 +167,7 @@ it("leaves the slot alone when something lies over the hero face", async () => {
   document.body.append(cover);
   try {
     pointer(cover, "pointermove", middle(faceOf("hero")));
-    await pass(300);
+    await frames(3);
     expect(moving()).toEqual(["row"]);
   } finally {
     cover.remove();
@@ -187,12 +195,29 @@ it("keeps the slot while the head is held and turns it with a drag", async () =>
   await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
   const capture = vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
   const at = middle(hero);
+  const holds = vi.spyOn(window, "setTimeout");
   pointer(hero, "pointerdown", at);
   pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
   expect(capture).toHaveBeenCalledOnce();
-  await pass(3300);
+  // The 3 s run out once and start again, because the hand is still there.
+  await vi.waitFor(() => expect(holds.mock.calls.filter(([, ms]) => ms === 3000)).toHaveLength(2), { timeout: 5000 });
+  await frames(3);
   expect(moving()).toEqual(["hero"]);
   pointer(document, "pointerup", { x: at.x + 30, y: at.y });
+  await moves("row");
+});
+
+it("gives the slot back when a held hero face shrinks to a size without touch", async () => {
+  draw(HERO, { ...ROW, state: "working" });
+  await moves("row");
+  const hero = faceOf("hero");
+  await vi.waitFor(() => expect(hero.dataset.faceTouch).toBe(""), { timeout: 5000 });
+  vi.spyOn(hero, "setPointerCapture").mockImplementation(() => {});
+  const at = middle(hero);
+  pointer(hero, "pointerdown", at, { buttons: 1 });
+  pointer(document, "pointermove", { x: at.x + 30, y: at.y }, { buttons: 1 });
+  await moves("hero");
+  draw({ ...HERO, size: 40 }, { ...ROW, state: "working" });
   await moves("row");
 });
 
@@ -266,11 +291,11 @@ it("pauses in a hidden tab, and stops off screen and with reduced motion", async
   const sent = toWorker();
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
-  await pass(0);
+  await frames(1);
   expect(sent.types()).toEqual(["pause true"]);
   visibility.mockRestore();
   document.dispatchEvent(new Event("visibilitychange"));
-  await pass(0);
+  await frames(1);
   expect(sent.types()).toEqual(["pause true", "pause false"]);
 
   sent.forget();
@@ -293,6 +318,19 @@ it("hides the still face only once the canvas has its first picture", async () =
   const still = () => getComputedStyle(host.querySelector("[data-face]")!).visibility;
   expect(still()).toBe(moving().length === 0 ? "visible" : "hidden");
   await moves("hero");
+  expect(still()).toBe("hidden");
+});
+
+it("shows the still face while the browser has taken the canvas away", async () => {
+  const sent = vi.spyOn(Worker.prototype, "postMessage");
+  draw({ ...HERO, state: "sleeping" });
+  await moves("hero");
+  const worker = sent.mock.contexts[0] as Worker;
+  const { id } = sent.mock.calls[0]![0] as { id: number };
+  const still = () => getComputedStyle(host.querySelector("[data-face]")!).visibility;
+  worker.dispatchEvent(new MessageEvent("message", { data: { id, type: "lost" } }));
+  expect(still()).toBe("visible");
+  worker.dispatchEvent(new MessageEvent("message", { data: { id, type: "shown" } }));
   expect(still()).toBe("hidden");
 });
 

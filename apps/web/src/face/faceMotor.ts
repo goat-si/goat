@@ -16,12 +16,20 @@ export class FaceMotor {
   /** The clock stands until the first picture is on screen, so the face starts to move from its still picture. */
   private begun = false;
 
-  constructor(canvas: OffscreenCanvas, picture: FacePicture, inks: FaceInks, sheet: FaceSheet, shown: () => void, fail: () => void) {
+  constructor(canvas: OffscreenCanvas, picture: FacePicture, inks: FaceInks, sheet: FaceSheet, shown: () => void, lost: () => void, fail: () => void) {
     this.picture = picture;
     this.fail = fail;
     this.engine = createFaceEngine({ rig: picture.rig, seed: picture.seed, sizePx: picture.size, state: picture.state });
     this.painter = new FacePainter(FACE_RIG, canvas, picture, inks, sheet);
     this.painter.draw(this.engine.frame());
+    // The browser may empty the canvas at any time, for example when its GPU process restarts. A resting face draws nothing
+    // by itself, so it has to be told.
+    canvas.oncontextlost = lost;
+    canvas.oncontextrestored = () => {
+      this.painter.forget();
+      this.painter.draw(this.engine.frame());
+      shown();
+    };
     // The second frame after it, the first picture has reached the screen.
     this.frame = requestAnimationFrame(() => {
       this.frame = requestAnimationFrame(() => {

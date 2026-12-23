@@ -25,6 +25,7 @@ budgets than the baseline.
 | The welcome guide is GOAT and ranks above every face behind its dialog | Lane F3. The PRD names GOAT as the guide |
 | The Ready step asks for its spin after the hop | The engine skips its own spin when a full turn happened in the last 15 s |
 | The old 2D choreography, the z mark, the paired eye art and their helpers are removed from `packages/goat2-client` | The web face was their last user after goat2 retired the React Native app (#7118) |
+| The worker redraws when the browser gives a lost canvas back, and the still face shows in between | A resting face asks for no frame, so it stayed invisible after a restart of Chrome's GPU process. Swapping in the still face at every rest would jump: a failed, working or waiting face rests in another pose |
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |

@@ -33,7 +33,10 @@ afterEach(() => {
   window.removeEventListener("unhandledrejection", note);
   window.removeEventListener("error", note);
 });
-const pass = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Another attempt would start in the turn that learns of the failure, so a few frames show that there is none. */
+async function frames(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await new Promise(requestAnimationFrame);
+}
 const draw = (state: "idle" | "working") => flushSync(() => root.render(<BotFaceDrawing shape="goat" color="zinc" main size={100} place="header" state={state} />));
 
 class MissingFile extends RealWorker {
@@ -59,7 +62,7 @@ it.each([["its file is missing", MissingFile], ["the browser refuses it", Refuse
   await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 5000 });
   draw("working");
   playFace(document.body, "nod");
-  await pass(200);
+  await frames(10);
   const face = host.querySelector<HTMLElement>("[data-face]")!;
   expect(face.dataset.face).toBe("working");
   expect(getComputedStyle(face).visibility).toBe("visible");
@@ -76,7 +79,7 @@ it.each([["its file is missing", MissingFile], ["the browser refuses it", Refuse
   list();
   await vi.waitFor(() => expect(made).toBe(1), { timeout: 5000 });
   await vi.waitFor(() => expect(host.querySelector("canvas")).toBeNull(), { timeout: 10_000 });
-  await pass(500);
+  await frames(10);
   expect(made).toBe(1);
 });
 
