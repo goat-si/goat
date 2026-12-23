@@ -1,9 +1,8 @@
 // Pure HTTP client helpers for GOAT 2 local host `/api/account/*` routes (Bearer ui_token).
 import type { FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
+import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import {
   asNullableNumber,
-  asRecord,
-  asString,
   parseCloudAccountStatus,
   parseEarlyAccessInfo,
   type CloudAccountStatusPayload,

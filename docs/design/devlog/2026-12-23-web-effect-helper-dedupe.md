@@ -1,0 +1,62 @@
+# Web effect and helper dedupe (foundation lane, react-effect-hooks 139 -> 125)
+
+## Goal
+Cut duplicated helper logic and unjustified `useEffect` hooks in `apps/web/src` with no visual or behavioral change,
+and lower the `react-effect-hooks` ratchet to the count actually reached.
+
+## Baseline & Audit Evidence
+- Baseline: `origin/goat2` at `612f3c7dc0` (2026-12-23). `react-effect-hooks` 139, `react-effect-hooks-justified` 395
+  (observed with `measureRepoRatchets` from `scripts/lib/ratchets.ts`).
+- Off limits (observed, `gh api repos/goat-si/goat/pulls/<n>/files`): every file of open PRs #7057, #7075, #7082, #7067
+  (in `apps/web` only #7075's, including `apps/web/src/surfaces.shell.ts` and `apps/web/v1-lift-manifest.json`), and
+  every file the sibling Bloat-1 lane's ratchets flag (`manual-memo-hooks`, `deep-relative-package`,
+  `unwired-stub-placeholders`). 114 of the 139 effects sat in files this lane may touch.
+- Audit (inferred from reading each of the 114 effects): most are real external syncs (host `watch*` / `install*`
+  ports with cleanup, fetches with cancellation, timers, DOM measurement, focus restore, store publishes). Removing
+  them without a behavior change caps out near 15-20; reaching <= 100 would need generic "run while mounted" wrappers
+  that only rename `useEffect`.
+
+## Decisions
+- Ship only behavior-preserving removals and lower the ceiling to what is reached (origin thread approved 2026-12-23,
+  after the audit above). No generic effect wrapper hooks.
+- Listener effects move onto one hook, `apps/web/src/hooks/useGlobalListener.ts` (`useWindowListener`,
+  `useDocumentListener`), only where the old effect had empty or enabled-only dependencies or a handler that does not
+  call `preventDefault`/`stopImmediatePropagation`, so registration order among window listeners is unchanged.
+  Effects that re-registered on changing dependencies and stop propagation stay (composer stash drawer, expanded image
+  dialog, rail more popover, thread find, command palette guard).
+- Files #7075 owns are not edited. `apps/web/v1-lift-manifest.json` must keep naming real files
+  (`apps/web/scripts/check-web-flat.mjs`), so `forge/pullRequestAnchor.ts` and
+  `components/device/useDocumentVisible.ts` stay as one-line re-exports instead of being deleted.
+- `@goat2/client` exports `findPane` only internally, so the two `containsPane` copies stay (the package is not edited).
+
+## What changed (14 effects removed)
+| Change | Effects |
+|---|---|
+| Window/document listeners onto `useWindowListener` / `useDocumentListener` (V1ThreadTerminal, PersistentThreadTerminals, RightPanelEmptyState, projectScripts, ThreadMode x2, SettingsNav, ComposerTriggerMenu outside click, useSidebarListProps visibility), one effect kept in the hook | -9 +1 |
+| Keep-awake capability through `useHostCapability` (GeneralSettingsScreen) | -1 |
+| Steer handoff timer through `useDeadlinePassed` (host/steerHandoff.ts) | -1 |
+| Latest-props layout effect replaced by `useLatestRef` (sidebar/useSidebarListProps.ts) | -1 |
+| Same-dependency effects merged (sideChat/sideChatPort.ts `[client]`, app/Workspace.tsx `[setUi]` navigators) | -2 |
+| Two identical `registry.keep` layout effects into one local hook (components/PersistentThreadTerminals.tsx) | -1 |
+
+Helpers merged: `lib/records.ts` (`isRecord` x17, `asRecord` x14, `asNonEmptyString` x8), `lib/markdownScan.ts`
+(`isLineTerminator` x4, `isAsciiLetter` x2, `hasBefore` x2, `escapeHtml` x2), `lib/browserStorage.ts` (x5),
+`lib/cssEscape.ts` (x3), `lib/reducedMotion.ts` (x4), `host/commandResultKinds.ts` (x5), `fleet/fleetType.ts` (x8 text
+styles and fonts), `host/useProjectTitles.ts` (x2), `usePaceMark` (x2), `useDeadlinePassed` (x2), document visibility
+(x3), `defaultBrowserRandom`, `LaptopGlyph`, `splitsSurrogatePair`, pull request anchors (x2). The two hook merges also
+take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `refactor/foundation-web-dedup-effects-1` | foundation web lane | apps/web/src, scripts/ratchets.json | `9aac5d38ef` (2026-12-23) |
+
+## Verification Proofs
+- `pnpm check:ratchets` on `9aac5d38ef` -> exit 0; `react-effect-hooks 125 / 125`, `manual-memo-hooks 25 / 25`,
+  `deep-relative-package 13 / 13`, `unwired-stub-placeholders 12 / 16` (sibling ratchets unchanged).
+- `pnpm check:frontend` -> `check-frontend-layers: ok ... 0 new`.
+- `node scripts/check-discipline.ts 612f3c7dc0 HEAD` -> `discipline: 0 finding(s)`.
+- `pnpm lint:oxlint` -> exit 0.
+- `node apps/web/scripts/check-web-flat.mjs` -> exit 1 with the same two Tailwind findings on the base and the head
+  (`ComposerSecretChipStrip.tsx`, `deferredPreviewSessionStack.tsx`, files this change does not touch).
+- Diff `612f3c7dc0...9aac5d38ef`: 93 files, +431 / -905 (net -474 lines).
