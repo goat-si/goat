@@ -84,4 +84,5 @@ rusqlite.workspace = true
 zip.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower-service.workspace = true
 tracing-subscriber.workspace = true

@@ -68,7 +68,7 @@
         },
         {
           "const": "denied",
-          "description": "Request denied; the joining machine's signing key is blocked for 24 hours.",
+          "description": "Request denied; the joining machine's signing key is blocked for 15 minutes, then 2 hours and then 24 hours for\nfurther denials within a day.",
           "type": "string"
         },
         {

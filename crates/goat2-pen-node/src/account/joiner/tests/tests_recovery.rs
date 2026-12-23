@@ -360,11 +360,13 @@ async fn a_kept_sign_in_goes_when_its_assertion_expires() {
         !n.acct
             .hold_sign_in(j + 1, &live(&n, Vec::new()), "google", "u", None)
     );
+    // discipline-allow: test-fixed-sleep the clock is paused, so this moves it and waits for nothing
     tokio::time::sleep(Duration::from_secs(600)).await;
     assert!(
         n.acct.join_ctl().held.is_some(),
         "the allowed clock difference is not over"
     );
+    // discipline-allow: test-fixed-sleep the clock is paused, so this moves it and waits for nothing
     tokio::time::sleep(Duration::from_secs(62)).await;
     assert!(n.acct.join_ctl().held.is_none());
 }

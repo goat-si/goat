@@ -33,6 +33,8 @@ mod oauth_handoff;
 mod pending_http;
 #[path = "account_qr_http.rs"]
 mod qr_http;
+#[path = "account_recovery_http.rs"]
+mod recovery_http;
 #[path = "account_status_http.rs"]
 mod status_http;
 
@@ -55,6 +57,8 @@ const PEN_ANSWER_CAP: u64 = 64 * 1024;
 const PEN_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(15);
 const PEN_LOGIN_COMPLETE_TIMEOUT: Duration = Duration::from_secs(180);
+/// The one unavailability that proves Pen did nothing: it was never reached.
+const PEN_NOT_RUNNING: &str = "Pen daemon is not running.";
 
 static DATA_DIR_TEMP_WEB_SESSIONS: OnceLock<
     Mutex<HashMap<PathBuf, Weak<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>>,
@@ -144,10 +148,15 @@ impl AccountHttpEnv {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum PenAccountError {
     Unavailable(String),
     Refused(String),
+    /// A refusal with Pen's own code beside its text (`{"error", "code"}`).
+    Coded {
+        code: String,
+        message: String,
+    },
     Protocol(String),
 }
 
@@ -181,7 +190,7 @@ impl PenAccountClient for SocketPenAccountClient {
                 goat2_mesh::pen::ControlError::NoNode(_)
                 | goat2_mesh::pen::ControlError::Node(_)
                 | goat2_mesh::pen::ControlError::Unsupported => {
-                    PenAccountError::Unavailable("Pen daemon is not running.".to_owned())
+                    PenAccountError::Unavailable(PEN_NOT_RUNNING.to_owned())
                 }
                 goat2_mesh::pen::ControlError::Timeout => {
                     PenAccountError::Unavailable("Pen daemon timed out.".to_owned())
@@ -212,7 +221,13 @@ impl PenAccountClient for SocketPenAccountClient {
             if let Some(err) = val.get("error").and_then(Value::as_str)
                 && !val.get("steps").is_some_and(Value::is_array)
             {
-                return Err(PenAccountError::Refused(sanitize_pen_error(err)));
+                return Err(match clean_str(val.get("code"), 64) {
+                    Some(code) => PenAccountError::Coded {
+                        code,
+                        message: sanitize_pen_error(err),
+                    },
+                    None => PenAccountError::Refused(sanitize_pen_error(err)),
+                });
             }
             Ok(val)
         };
@@ -290,6 +305,9 @@ pub struct AccountStatusPayload {
     pub deletion_hold: bool,
     pub active_runs_count: Option<u32>,
     pub push_devices_count: u32,
+    /// Set while a fleet reset on another machine keeps this one off the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_reset_displaced: Option<goat2_contracts::FleetResetDisplaced>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +323,9 @@ pub struct AccountLoginStartPayload {
     pub interval_sec: u32,
     #[serde(rename = "directOAuthUrl", skip_serializing_if = "Option::is_none")]
     pub direct_oauth_url: Option<String>,
+    /// `fleet_reset` for a sign-in that only `POST /api/account/fleet/reset` can finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -322,6 +343,8 @@ struct LoginRequestBody {
     login_url: Option<String>,
     #[serde(default)]
     local_callback_origin: Option<String>,
+    #[serde(default)]
+    intent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -645,6 +668,18 @@ pub fn router_with_client_and_host(
             post(pending_http::post_phone_admit_deny).options(preflight_post),
         )
         .route(
+            "/api/account/denied",
+            get(recovery_http::get_denied).options(preflight_get),
+        )
+        .route(
+            "/api/account/denied/clear",
+            post(recovery_http::post_denied_clear).options(preflight_post),
+        )
+        .route(
+            "/api/account/fleet/reset",
+            post(recovery_http::post_fleet_reset).options(preflight_post),
+        )
+        .route(
             "/api/account/unbind",
             post(manage::post_unbind_local).options(preflight_post),
         )
@@ -772,6 +807,10 @@ mod manage_tests;
 #[cfg(test)]
 #[path = "account_qr_http_tests.rs"]
 mod qr_tests;
+
+#[cfg(test)]
+#[path = "account_recovery_http_tests.rs"]
+mod recovery_tests;
 
 #[cfg(test)]
 #[path = "account_http_tests.rs"]
