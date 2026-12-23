@@ -1,7 +1,6 @@
 // Part 13 P13-0 visit-only TypeScript AST scanners (no oxlint dependency), wired into scripts/lib/ratchets.ts:
 // store subscriptions that re-render on any change of a whole store or collection, strings built with += in a loop
-// (Hermes copies the whole string each time), Enter-key handlers in DOM code with no IME composition guard, and
-// import() of native mobile modules outside the reviewed lazy-load list (scripts/mobile-lazy-import-allowlist.json).
+// (some engines copy the whole string each time), and Enter-key handlers in DOM code with no IME composition guard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";

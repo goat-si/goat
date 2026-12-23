@@ -1,5 +1,5 @@
 // Runs with the Command Line Tools alone (no Xcode, no simulator):
-//   apps/mobile/modules/goat-terminal/scripts/test-ios-input-mirror.sh
+//   native/ios/tests/terminal-input/run.sh
 import Foundation
 
 private var failures = 0

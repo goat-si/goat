@@ -19,6 +19,7 @@ apps (`apps/mobile-ios`, `apps/mobile-android`), the Rust client core and the we
 | `native/ios/tests/{terminal-input,pen-shell,thread-feed}/` | tests of the shared Swift sources that ran from RN modules | run by hand |
 | `crates/goat2-client-core/tests/fixtures/row-batches.json` | feed reducer fixture | client core and FFI tests |
 | `apps/mobile-ios/Tests/Fixtures/rn-archive/` | frozen copies of the RN sources three iOS tests compare against | iOS tests |
+| `native/android/libs/goat-thread-feed-core` test `FeedCoreFixtureTest` | Kotlin half of the shared feed fixtures (URL allow rules, links, markdown, WebView limits, tail anchor) | Android unit tests with `-PgoatIncludeSharedNativeLibs=true` |
 | `native/licenses/` | Expo text editor MIT notice | license page |
 
 The crate `goat2-pen-rs` had no dependents and is gone. Its two tests without a twin moved: the secret bypass of Z1
@@ -47,11 +48,14 @@ with their tests. None was called by shipped web or desktop code. No open pull r
 name (observed 2026-12-23, by comparing each diff).
 
 Left for the client-runtime removal: session code that still writes state only the phone read (pool brain, git pull and
-text generation capability, the viewed environment).
+text generation capability, the viewed environment and the foreground resume stagger that reads it).
 
 ## Not carried over
 
 - The Expo TestFlight and Android APK scripts and their runbook. The native apps have no upload script yet.
+- Hand-run Swift view and layout tests of `goat-composer-editor`, `goat-review-diff`, `goat-bot-roster` and
+  `goat-thread-feed`, and the Kotlin geometry tests of `goat-review-diff`. Their sources stay in `GoatMobileKit` and
+  `native/android/libs`; the tests are in the archive tag. `apps/mobile-ios` does not link that package today.
 - The generator of `agent_activity_mark.xml`. The vector stays and is edited by hand.
 - `devCutoverDebug` no longer finds the RN debug keystore by itself. Set `GOAT_ANDROID_DEV_CUTOVER_KEYSTORE_FILE` to upgrade
   over an installed RN Dev app.

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Strictly test-only in-memory `FeedReducerBackend` for isolated UIKit layout tests (`tests/run-ios.sh`)
+/// Strictly test-only in-memory `FeedReducerBackend` for the feed core tests (`run.sh`)
 /// compiled without `GoatPenRs` / Rust. Real Rust↔Swift conformance is verified by `FeedReducerConformanceSmoke.swift`.
 final class TestFeedReducerBackend: FeedReducerBackend, @unchecked Sendable {
   private let lock = NSLock()
