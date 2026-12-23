@@ -46,7 +46,8 @@ Baseline `e23388f9f1` (2026-12-23). Everything here is from reading that commit 
    for a Google Workspace server (by address, catalog preset or connector id), before any draft lookup
    or approval. Only a short list of methods counts as free of content, so an unknown method marks. The
    thread actor marks when an engine starts or completes a tool item that names a Google Workspace
-   server, which also covers connectors the engine holds itself.
+   server, which also covers connectors the engine holds itself. Engines see a connector as
+   `<settings name>_goat`, so a renamed connector is matched under that name and its address decides.
 4. **It follows relayed content.** When a run ends, the thread counts as private if any thread linked
    to it over any number of links (parent, launcher, fork source, side chat owner) is marked. It then
    marks itself and the threads its report goes to. A message or attachment sent from a marked thread
@@ -105,7 +106,8 @@ Second round, on the fix delta (`afaba78b8e`): NEAR-PASS, no P0, one P1.
 | P2 `board.read` names members and not threads, so it never marked | Claim removed. Listed as a gap |
 | P2 `thread.send` marks the target before the permission checks | Kept. A message held for a person's approval is delivered later, and the early mark covers it. Only a marked thread can do this, and the target loses only automatic extraction of its answers |
 
-The repository allows two review rounds, so these last fixes were checked by tests and not reviewed again.
+The repository allows two review rounds. The round two fixes, and the later fix for renamed connectors
+(reported by another lane as the `_goat` suffix), are covered by tests and were not reviewed again.
 
 ## Active Branches/SHAs
 
@@ -115,7 +117,30 @@ The repository allows two review rounds, so these last fixes were checked by tes
 
 ## Verification Proofs
 
-Pending.
+On `6d3736e0d0`, the last commit with code, on Linux x86_64 with `RUST_TEST_THREADS=4`:
+
+| Command | Result |
+|---|---|
+| `cargo test` for `goat2-host-connectors`, `-mcp`, `-mcp-catalog`, `-mcp-dispatch`, `-core`, `-memory`, `-ports` | 2846 passed, 0 failed, 2 ignored (they need a herdr-core binary and GitHub sign-in) |
+| `cargo test -p goat2-host --test core_behaviour --test memory_injection --test memory_tools --test end_to_end` | 373 passed, 0 failed, 2 ignored (they need a signed-in Codex) |
+| `cargo clippy --all-targets -- -D warnings` for the same crates without `-memory`, plus `goat2-host` | clean |
+
+Failing first:
+
+- With the old gateway and log code put back, the three `oauth::tests::private_content` tests failed. The log
+  capture showed `reason=REASON_CANARY invites Dana to the offsite` on an INFO line.
+- With the mark ignored in the digest, the three memory tests in `core_behaviour/private_output.rs` failed
+  because the event text was in the episodic file.
+- `a_connector_is_known_by_the_name_engines_see` failed before the `_goat` name fix.
+- The relay test `content_moved_between_threads_moves_the_mark` was written with its fix and was not run without it.
+
+Build machine: `scripts/disk-preflight.sh` found enough disk but refused the machine, because kache and the
+OpenSSL headers are not installed. The builds ran without kache, with unpacked OpenSSL headers and a
+`libstdc++` link in the lane's scratch folder. No global config was changed.
+
+- NOT RUN: `cargo test --workspace`, macOS and Windows builds, the other `goat2-host` integration tests.
+- NOT RUN: a live Google account. The Google server is a local fake with the Google preset.
+- NOT RUN: tests on the merge with a newer `goat2`. `git merge-tree` with `bd137fffd7` had no conflicts.
 
 ## Open Gaps
 
