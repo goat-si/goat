@@ -110,6 +110,9 @@ it("hops for a machine that joins and nods for an agent that connects, not for o
   did();
   show({ stage: 2, machines: 2 });
   expect(did()).toEqual(["hop"]);
+  show({ stage: 2, machines: 1 });
+  show({ stage: 2, machines: 2 });
+  expect(did(), "the same machine is back").toEqual([]);
   show({ stage: 3, machines: 2, agents: null });
   pass(500);
   did();

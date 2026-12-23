@@ -48,6 +48,7 @@ export class Moment {
 export class WelcomeFace {
   private before: WelcomeProgress | null = null;
   private mostAgents = 0;
+  private mostMachines = 0;
   private readonly timers = new Set<number>();
 
   update(shell: HTMLElement | null, now: WelcomeProgress): void {
@@ -74,8 +75,9 @@ export class WelcomeFace {
       markMotionDelta();
       play(move);
     };
-    if (now.stage === 2 && before !== null && now.machines > before.machines) greet("hop");
-    // A check that runs again makes a connected agent look new for a moment, so only a new high counts.
+    // A machine that reconnects, or a check that runs again, looks new for a moment, so only a new high counts.
+    if (now.stage === 2 && before !== null && now.machines > this.mostMachines) greet("hop");
+    this.mostMachines = Math.max(this.mostMachines, now.machines);
     const agents = now.agents ?? 0;
     if (now.stage === 3 && before !== null && before.agents !== null && agents > this.mostAgents) greet("nod");
     this.mostAgents = Math.max(this.mostAgents, agents);

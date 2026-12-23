@@ -26,4 +26,5 @@ it("starts a working face with seeds that bring no full turn at first", () => {
   }
   expect(START_SEEDS).toHaveLength(17);
   expect(START_SEEDS, "the seeds the engine asks for now: " + found.join(" ")).toEqual(found);
-});
+  // It plays 8 s of motion for every seed it tries, 1 to 2 s of work that a busy machine stretches.
+}, 20_000);
