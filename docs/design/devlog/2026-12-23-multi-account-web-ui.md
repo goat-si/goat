@@ -53,7 +53,7 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - **Second review, of `290390c455`:** ready, the four P1 fixed, no new P0 or P1. Its four P3 (a finished add dialog that went
   stale, two places for an API key account in the order, focus after resuming a single account) are fixed after it with tests.
   NOT RUN: a review of those four small fixes.
-- `seamContracts.test.ts` failed since PR 1 split `phone_policy.rs` again. Its reader now follows linked files at any depth.
+- `seamContracts.test.ts` failed since PR 1 split `phone_policy.rs` again. PR 2 fixed its reader in `f2a9fa8903`.
 
 ## Known limits
 

@@ -22,9 +22,9 @@ const rustModuleSource = (path: string) => {
   const files = [file, ...(existsSync(dir) ? rustTree(dir).filter((f) => f !== file) : [])];
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
 };
-// A Rust file plus every sibling it loads with `#[path = "..."] mod x;` (`ws/phone.rs` keeps its policy in
-// `phone_policy.rs` since #5128), so a topic split keeps the phone policy in view, and so does a split
-// of that sibling (`phone_policy_channels.rs`).
+// A Rust file plus every file it loads with `#[path = "..."] mod x;`, at any depth (`ws/phone.rs` keeps its policy
+// in `phone_policy.rs`, which keeps the channel rules in `phone_policy_channels.rs`), so a topic split keeps the
+// phone policy in view.
 const rustPathModuleSource = (path: string): string => {
   const file = resolve(root, path);
   const text = readFileSync(file, "utf8");
