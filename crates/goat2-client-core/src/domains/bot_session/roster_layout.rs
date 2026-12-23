@@ -242,7 +242,13 @@ pub fn change_phone_pins(
     match (pinned, held) {
         (true, false) if sections.can_pin_more => {
             saved.push(key.to_owned());
-            saved.truncate(PHONE_MAX_PINNED);
+            // Hidden bots keep their pins only while there is space, so the new pin always shows.
+            while saved.len() > PHONE_MAX_PINNED {
+                let hidden = saved
+                    .iter()
+                    .position(|saved_key| sections.hidden_keys.contains(saved_key));
+                saved.remove(hidden.unwrap_or(0));
+            }
             Some(saved)
         }
         (false, true) => {

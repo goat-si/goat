@@ -22,7 +22,7 @@ export const COLOR_IDS = Object.keys(COLORS) as readonly FaceColorKey[];
 
 /** The main bot's color before the palette existed. It still means "no color chosen". */
 const LEGACY_MAIN_HEX = "#0169CC";
-const HEX_RE = /^#(?:[0-9A-F]{3}|[0-9A-F]{6})$/;
+const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
 /** A stored bot color as every client draws it. */
 export interface ResolvedBotColor {
@@ -41,7 +41,7 @@ export function resolveBotColor(color: string): ResolvedBotColor {
   const trimmed = color.trim();
   const name = trimmed.toLowerCase();
   const upper = trimmed.toUpperCase();
-  const custom = !HEX_RE.test(upper) ? null : upper.length === 4 ? upper.replace(/[0-9A-F]/g, "$&$&") : upper;
+  const custom = !HEX_RE.test(trimmed) ? null : upper.length === 4 ? upper.replace(/[0-9A-F]/g, "$&$&") : upper;
   const paletteId = COLOR_IDS.find((id) => id === name || COLORS[id].hex === custom) ?? null;
   const hex = paletteId ? COLORS[paletteId].hex : (custom ?? COLORS.zinc.hex);
   return {

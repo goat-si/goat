@@ -1,6 +1,6 @@
 // The bot sidebar's pure rules (PRD v3 A3, D3/D4): the pinned grid shows at most two rows before Show more, and the
 // roster lists bots only (no threads, no Now strip), each pinned bot once in the grid.
-import { layoutBotRoster, type BotRosterSections } from "@goat2/client/bot-roster";
+import { layoutDesktopRoster } from "@goat2/client/bot-roster";
 import type { BotRowData } from "../host/store.ts";
 
 /** Most tiles per row in the pinned grid (the default sidebar); a narrower sidebar wraps to fewer whole tiles (botHome.css). */
@@ -23,8 +23,7 @@ export function pinnedColumns(gridWidth: number): number {
 
 const ACTIVITY = { "needs-you": "needs_you", working: "working", idle: "idle" } as const;
 
-const layout = (rows: readonly BotRowData[], pinned: readonly string[], grid?: { readonly showAll: boolean; readonly pinnedLimit: number }): BotRosterSections =>
-  layoutBotRoster({ ...grid, style: "desktop", rows: rows.map((r) => ({ key: r.botId, isMain: r.role === "main", activity: ACTIVITY[r.state] })), pinnedKeys: pinned });
+const layoutRows = (rows: readonly BotRowData[]) => rows.map((r) => ({ key: r.botId, isMain: r.role === "main", activity: ACTIVITY[r.state] }));
 
 function rowsOf(rows: readonly BotRowData[], keys: readonly string[]): BotRowData[] {
   const byId = new Map(rows.map((r) => [r.botId, r]));
@@ -33,11 +32,11 @@ function rowsOf(rows: readonly BotRowData[], keys: readonly string[]): BotRowDat
 
 /** The pinned bots that still exist, in the person's order, and how many sit behind Show more (PINNED_ROWS rows of `columns`). */
 export function pinnedTiles(rows: readonly BotRowData[], pinned: readonly string[], expanded: boolean, columns: number = PINNED_COLUMNS): { readonly shown: BotRowData[]; readonly hidden: number } {
-  const { pinnedKeys, foldedPinnedCount } = layout(rows, pinned, { showAll: expanded, pinnedLimit: columns * PINNED_ROWS });
+  const { pinnedKeys, foldedPinnedCount } = layoutDesktopRoster(layoutRows(rows), pinned, expanded ? null : columns * PINNED_ROWS);
   return { shown: rowsOf(rows, pinnedKeys), hidden: foldedPinnedCount };
 }
 
 /** The roster: every bot not pinned, the main bot first, then bots that need the person, then working ones, else as listed. */
 export function rosterRows(rows: readonly BotRowData[], pinned: readonly string[]): BotRowData[] {
-  return rowsOf(rows, layout(rows, pinned).unpinnedKeys);
+  return rowsOf(rows, layoutDesktopRoster(layoutRows(rows), pinned).unpinnedKeys);
 }

@@ -138,11 +138,21 @@ fn the_view_counts_badges_without_hidden_bots_or_the_chat_on_screen() {
         environment_id: "mac".to_owned(),
         thread_id: "mac::ada-main".to_owned(),
     });
-    assert_eq!(badges(&store, &request), (2, 1, false));
+    assert_eq!(
+        badges(&store, &request),
+        (4, 1, false),
+        "nothing is unread in Ada's main chat"
+    );
+    card(&mut store, "mac", "ada-main", json!({ "unread": true }));
+    assert_eq!(
+        badges(&store, &request),
+        (4, 1, false),
+        "her open tab still counts"
+    );
     request.hidden_keys = vec!["bo".to_owned(), "goat".to_owned()];
     assert_eq!(
         badges(&store, &request),
-        (1, 0, false),
+        (3, 0, false),
         "the main bot cannot be hidden"
     );
 }
@@ -221,6 +231,39 @@ fn pin_changes_start_from_the_defaults_and_stop_at_six() {
         assert!(change(key, true).0);
     }
     assert_eq!(change("bo", true), (false, "goat b3 b4 b5 b6 b7".into()));
+
+    request.hidden_keys = vec!["b3".to_owned(), "b4".to_owned()];
+    let change = store.change_roster_pin(&request, "bo", true, NOW);
+    assert_eq!(
+        change.pinned_keys.join(" "),
+        "goat b4 b5 b6 b7 bo",
+        "a hidden bot gives its place up"
+    );
+}
+
+#[test]
+fn a_queued_chat_is_working_unless_its_workspace_failed() {
+    let mut store = mac();
+    for (id, preparation) in [("ada-main", "ready"), ("bo-main", "failed")] {
+        let fields = json!({ "status": "queued", "workspace": { "preparation": preparation } });
+        card(&mut store, "mac", id, fields);
+    }
+    let roster = store.project_roster("mac", NOW);
+    assert_eq!(entry(&roster, "ada").activity, BotActivity::Working);
+    assert_eq!(entry(&roster, "bo").activity, BotActivity::Idle);
+}
+
+#[test]
+fn a_repeated_tab_is_counted_once() {
+    let mut store = mac();
+    let tab = json!({ "id": "t1", "threadId": "ada-tab", "title": "Tab" });
+    let frame = json!({ "type": "bot_changed", "bot": {
+        "botId": "ada", "name": "ada", "role": "member", "sessionThreadId": "ada-main", "chatTabs": [tab, tab],
+    } });
+    ingest(&mut store, "mac", &frame);
+    card(&mut store, "mac", "ada-tab", json!({ "openAsks": 2 }));
+    let roster = store.project_roster("mac", NOW);
+    assert_eq!(entry(&roster, "ada").unread_count, 2);
 }
 
 #[test]

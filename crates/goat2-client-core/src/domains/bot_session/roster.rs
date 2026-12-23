@@ -243,6 +243,12 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    // A queued chat is about to work, unless its workspace could not be made (botStateOf in the web client).
+    let preparation_failed = obj
+        .get("workspace")
+        .and_then(|workspace| workspace.get("preparation"))
+        .and_then(Value::as_str)
+        == Some("failed");
     let has_active_run =
         non_empty_str(obj.get("activeRunId").or_else(|| obj.get("active_run_id"))).is_some();
     let is_running = has_active_run
@@ -252,7 +258,8 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
             .and_then(Value::as_bool)
             .unwrap_or(false)
         || status == "running"
-        || status == "working";
+        || status == "working"
+        || (status == "queued" && !preparation_failed);
 
     let needs_you_obj = obj
         .get("needsYou")

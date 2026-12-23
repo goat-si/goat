@@ -246,7 +246,7 @@ struct ApprovalsEnvelopePayload {
     approvals: Vec<goat2_client_core::domains::bot_session::BotApprovalCard>,
 }
 
-fn default_schema_version() -> i32 {
+pub(super) fn default_schema_version() -> i32 {
     BOT_SESSION_SCHEMA_VERSION
 }
 

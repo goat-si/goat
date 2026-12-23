@@ -33,7 +33,8 @@
       {"name":"eight digits","input":{"color":"#D6A23FFF"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
       {"name":"hex without its mark","input":{"color":"D6A23F"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
       {"name":"not hex digits","input":{"color":"#GGGGGG"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
-      {"name":"wide characters","input":{"color":"#가나"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}}
+      {"name":"wide characters","input":{"color":"#가나"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}},
+      {"name":"ligatures that upper-case to F","input":{"color":"#ﬀﬀﬀ"},"expect":{"paletteId":null,"hex":"#18181B","neutral":false,"source":"fallback"}}
     ],
     "derivedFace": [
       {"name":"bot id \"bot-1\"","input":{"botId":"bot-1"},"expect":{"shape":"drop","color":"dusk"}},

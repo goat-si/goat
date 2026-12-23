@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/src/botRooms.ts
 //! Shared rooms: thread boards that two or more different bots take part in.
 //!
 //! Hosts have no room of their own. A client passes the boards it already reads (`BoardSummary` and `BoardMembership`),
@@ -12,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::projections::parse_rfc3339_utc;
 use super::roster_layout::{BotActivity, count};
 use super::types::BotFaceSummary;
+use crate::indexes::js_trim;
 use crate::mobile_ui_contracts::{ResolvedBotColor, resolve_bot_color};
 
 /// Faces a room row overlaps when the client does not say.
@@ -24,6 +24,8 @@ pub const BOT_ROOM_MAX_FACES: usize = 8;
 #[serde(rename_all = "camelCase")]
 pub struct BotRoomBot {
     pub environment_id: String,
+    #[serde(default)]
+    pub machine_label: String,
     pub bot_id: String,
     pub name: String,
     #[serde(default)]
@@ -61,6 +63,7 @@ pub struct BotRoomMember {
     pub active: bool,
     #[serde(default)]
     pub joined_at_seq: i64,
+    /// The name of the machine the thread runs on. The host sends it for its own members too.
     #[serde(default)]
     pub host_name: Option<String>,
     /// The member's machine, when the client knows it. Not on the wire.
@@ -202,18 +205,35 @@ impl<'a> Directory<'a> {
         }
     }
 
-    /// The bot a member speaks for. A member of another machine whose id is unknown counts only when one machine has
-    /// its thread.
+    /// The bot a member speaks for. A thread that moved with its bot can exist on two machines, so the machine decides:
+    /// the one the client names, else the one whose label is the member's hostName, else the board's own. The host
+    /// fills hostName for its own members too, so a name alone does not mean another machine.
     fn bot_of(&self, board: &BotRoomBoard, member: &BotRoomMember) -> Option<usize> {
         let machines = self.owners.get(member.thread_key.as_str())?;
-        let named = member.environment_id.as_deref().filter(|id| !id.is_empty());
-        let remote = member.host_name.as_deref().is_some_and(|n| !n.is_empty());
-        match named {
-            Some(machine) => machines.get(machine).copied(),
-            None if remote => (machines.len() == 1)
-                .then(|| machines.values().next().copied())
-                .flatten(),
-            None => machines.get(board.environment_id.as_str()).copied(),
+        if let Some(machine) = member.environment_id.as_deref().filter(|id| !id.is_empty()) {
+            return machines.get(machine).copied();
+        }
+        let home = machines.get(board.environment_id.as_str()).copied();
+        let Some(host_name) = member
+            .host_name
+            .as_deref()
+            .map(js_trim)
+            .filter(|n| !n.is_empty())
+        else {
+            return home;
+        };
+        let mut labeled = machines.values().copied().filter(|index| {
+            self.bots
+                .get(*index)
+                .is_some_and(|bot| js_trim(&bot.machine_label).eq_ignore_ascii_case(host_name))
+        });
+        match (labeled.next(), labeled.next()) {
+            (Some(index), None) => Some(index),
+            _ => home.or_else(|| {
+                (machines.len() == 1)
+                    .then(|| machines.values().next().copied())
+                    .flatten()
+            }),
         }
     }
 }
@@ -331,7 +351,7 @@ fn project_room(
     let title = board
         .title
         .as_deref()
-        .map(str::trim)
+        .map(js_trim)
         .filter(|title| !title.is_empty())
         .map_or_else(
             || bot_names[..shown.len()].join(", "),

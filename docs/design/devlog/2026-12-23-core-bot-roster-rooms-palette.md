@@ -23,18 +23,22 @@ Baseline `8b5d929483`, 2026-12-23. Read from code at that commit.
 
 - A room is a thread board with two or more different bots among its active members (confirmed by the coordinator). The
   client passes the boards it reads. No frame or contract changed.
-- The repository has no WASM client. The TypeScript twins follow the existing pairs: `colors.ts` in `packages/bot-face`,
-  `botRoster.ts` and `botRooms.ts` in `packages/goat2-client`, held to Rust by `bot-colors.json` and `bot-roster.json`.
-  The two packages may not import each other, so the TypeScript room keeps the stored color and the face draws it.
+- The repository has no WASM client. The TypeScript twins follow the existing pairs: `colors.ts` in `packages/bot-face` with
+  `bot-colors.json`, and `botRoster.ts` in `packages/goat2-client` with `bot-roster.json`.
+- TypeScript holds only what the web draws: colors and the desktop roster. The web has no rooms screen and no phone layout.
+  A first version had TypeScript twins of both. The unwired seams ratchet refused the unused rooms, and the unused phone
+  layout was in the first frame's JavaScript, which has no room left. Rust answers both from `bot-roster-native.json`. Commit
+  `64be643e4f` has `botRooms.ts` for the day the web gets the screen.
 - The phone and desktop layouts stay different, because both shipped. They are two styles of one function.
 - A three digit hex now resolves to six digits. The color is the same.
 - Where the phones disagreed: a bot is working or waiting when any open chat is (iOS). A failed chat does not count as
-  waiting (Android, web). Unread adds up open chats (iOS) and skips the chat on screen (Android). Without a main bot,
-  nothing is fixed in the pinned row (Android). A pin is refused when the row is full (Android).
+  waiting (Android, web). Unread adds up open chats (iOS) and leaves out only the chat on screen; Android clears the whole
+  bot. Without a main bot, nothing is fixed in the pinned row (Android). A pin is refused when the row is full (Android).
+- Members are sorted by name (iOS). Android lists them in arrival order today, so its default pins can change.
+- A thread that moved with its bot can be on two machines. The member's machine is the one the client names, else the one
+  whose label is `hostName`, else the machine that keeps the board. The host sends `hostName` for its own members too.
 
 ## Known limits
 
-- The web has no rooms list yet, so `botRooms.ts` is used only by its tests.
-- A member on another machine is matched by its thread id when the client cannot name the machine. If two machines have
-  that thread, the member is left out.
+- When a machine was renamed on the device, its members on another machine's board are matched by thread id alone.
 - `VALID_BOT_COLORS` in `crates/goat2-host-ports` is still a separate list of the same 11 names.

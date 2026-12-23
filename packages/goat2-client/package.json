@@ -80,10 +80,6 @@
       "types": "./src/botRoster.ts",
       "import": "./src/botRoster.ts"
     },
-    "./bot-rooms": {
-      "types": "./src/botRooms.ts",
-      "import": "./src/botRooms.ts"
-    },
     "./bot-channels": {
       "types": "./src/appState/botChannels.ts",
       "import": "./src/appState/botChannels.ts"

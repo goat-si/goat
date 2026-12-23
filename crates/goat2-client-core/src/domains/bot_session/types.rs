@@ -100,18 +100,17 @@ pub struct BotProfileRecord {
 }
 
 impl BotProfileRecord {
-    /// The session thread, then every open chat tab.
+    /// The session thread, then every open chat tab, each thread once.
     pub(super) fn open_thread_ids(&self) -> impl Iterator<Item = &str> {
-        let session = self.session_thread_id.as_str();
+        let mut seen = std::collections::BTreeSet::new();
         let tabs = self
             .chat_tabs
             .iter()
             .filter(|tab| tab.closed_at.is_none())
-            .map(|tab| tab.thread_id.as_str())
-            .filter(move |thread_id| *thread_id != session);
-        std::iter::once(session)
+            .map(|tab| tab.thread_id.as_str());
+        std::iter::once(self.session_thread_id.as_str())
             .chain(tabs)
-            .filter(|thread_id| !thread_id.is_empty())
+            .filter(move |thread_id| !thread_id.is_empty() && seen.insert(*thread_id))
     }
 }
 

@@ -6,13 +6,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::bot_session::{
-    BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError, encode_envelope,
-    validate_schema_version,
+    BotSessionStoreHandle, FfiBotSessionEnvelope, FfiBotSessionError, default_schema_version,
+    encode_envelope, validate_schema_version,
 };
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VersionedRequest<T> {
+    #[serde(default = "default_schema_version")]
     schema_version: i32,
     #[serde(flatten)]
     request: T,
@@ -99,7 +100,7 @@ mod tests {
     #[test]
     fn roster_view_pins_and_rooms_cross_the_ffi_as_versioned_json() {
         let handle = store();
-        let request = json!({ "schemaVersion": 1, "pinnedKeys": [] }).to_string();
+        let request = json!({ "pinnedKeys": [] }).to_string();
         let view = payload(handle.project_roster_view(request.clone(), NOW));
         assert_eq!(
             view["roster"]["machines"],

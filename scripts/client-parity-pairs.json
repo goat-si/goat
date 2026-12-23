@@ -619,25 +619,14 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/src/botRooms.ts",
-      "rustPath": "crates/goat2-client-core/src/domains/bot_session/rooms.rs",
-      "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
-      "goldenSections": [
-        "rooms"
-      ],
-      "intentionalDiffs": [
-        "Rust also resolves each face's color; on the web the face component does that (packages/bot-face may not be imported by the client core)."
-      ]
-    },
-    {
       "tsPath": "packages/goat2-client/src/botRoster.ts",
       "rustPath": "crates/goat2-client-core/src/domains/bot_session/roster_layout.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/bot-roster.json",
       "goldenSections": [
-        "layout"
+        "desktop"
       ],
       "intentionalDiffs": [
-        "Rust also has change_phone_pins; the desktop sidebar pins by drag position in apps/web/src/ui-state/uiState.ts."
+        "Rust also has the phone layout, its pin changes and hidden bots, which only the native apps show (bot-roster-native.json)."
       ]
     }
   ],

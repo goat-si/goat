@@ -15,7 +15,7 @@ use super::roster_layout::{
 use super::store::BotSessionStore;
 use super::types::{BOT_SESSION_SCHEMA_VERSION, BotRosterSnapshot, ThreadCardSummary};
 
-/// A chat the person is looking at. Its bot shows no unread badge.
+/// A chat the person is looking at. Its unread marks are not counted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotOnScreenThread {
@@ -100,13 +100,21 @@ impl BotSessionStore {
         let mut roster = self.project_roster(&request.scope_key, now_ms);
         if let Some(open) = &request.on_screen {
             let thread_id = normalize_raw_thread_id(&open.thread_id);
+            let environment_id = open.environment_id.trim();
+            let seen = self
+                .env_states
+                .get(environment_id)
+                .and_then(|state| state.cards.get(&thread_id))
+                .filter(|card| !card.is_archived)
+                .map_or(0, |card| card.unread_count);
             for entry in &mut roster.entries {
-                if entry.environment_id == open.environment_id.trim()
+                if entry.environment_id == environment_id
+                    && !entry.from_cache
                     && self
-                        .open_thread_ids(&entry.environment_id, &entry.bot_id)
+                        .open_thread_ids(environment_id, &entry.bot_id)
                         .contains(&thread_id)
                 {
-                    entry.unread_count = 0;
+                    entry.unread_count = entry.unread_count.saturating_sub(seen);
                 }
             }
         }
@@ -166,6 +174,7 @@ impl BotSessionStore {
             .map(|entry| BotRoomBot {
                 thread_ids: self.all_thread_ids(&entry.environment_id, &entry.bot_id),
                 environment_id: entry.environment_id,
+                machine_label: entry.machine_label,
                 bot_id: entry.bot_id,
                 name: entry.name,
                 is_main: entry.is_main,
