@@ -542,6 +542,10 @@ fn an_over_budget_screenshot_keeps_the_size_its_budget_allows() {
     // A PNG over the budget whose JPEG fits stays at full size.
     let (copy, scale) = reencode_to_fit(&png, full).expect("fits");
     assert_eq!((copy.len(), scale), (full, 1.0));
+    // A little less room lowers the quality before the size.
+    let (copy, scale) = reencode_to_fit(&png, full * 9 / 10).expect("fits");
+    assert!(copy.len() <= full * 9 / 10);
+    assert_eq!(scale, 1.0);
     let mut last = 1.0;
     for share in [2, 3, 5, 8] {
         let limit = full / share;

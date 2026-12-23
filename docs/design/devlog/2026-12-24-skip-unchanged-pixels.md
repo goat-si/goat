@@ -40,13 +40,17 @@ Inferred from reading code at 3c7479401e unless marked observed.
    cell holds or an earlier cell of the turn attached, and passes that one reference on. A picture that was refused, left
    out of a result or lost with a failed cell is therefore never named, and nothing carries over to the next turn.
 5. **What clears a record.** Desktop: every privacy or stop refusal of the window under any target of the thread, a failed
-   delivery, a driver restart and the end of a turn. Phone: every refusal, pause, withheld screenshot, a new run of the
-   thread, and ten minutes. A masked password field on a phone is no refusal: its redacted picture is compared.
-6. **An older phone owner** refuses an observe that names the new keys. The call is then sent once more without them.
+   delivery, a driver restart and the end of the run. Phone: every refusal, pause, withheld screenshot, the end of the run
+   and ten minutes. The end of a run reaches both engines through Supervisor::finish_cursor_run, which the host calls
+   for every finished run. on_turn_ended clears too, but nothing in the product calls it. A run on another machine is
+   not announced here, so a timer drops the records of remote callers ten to eleven minutes after they were made. A masked password field on a phone is no refusal: its redacted picture is compared.
+6. **An older phone owner** refuses an observe that names the new keys. The call is then sent once more without them,
+   in the steps of a batch too.
 7. **Live browser frames** pass through when their JPEG header shows a width within the asked width and density, the
    bytes are within the limit and the file is complete.
 8. **Phone budget.** The size is calculated from the length of a full-size JPEG. A PNG source is encoded once at full size
-   first: calculating from the PNG's own length would shrink the copy far more than the budget asks for.
+   first: calculating from the PNG's own length would shrink the copy far more than the budget asks for. A budget of at
+   least 70% of that length is tried at full size with quality 60 before the picture is made smaller.
 
 ## Four-layer wiring
 
@@ -75,8 +79,21 @@ On macOS, on the working tree of the branch:
 
 NOT RUN: live Screen Recording of a real window, a real phone, Linux and Windows, the full workspace suite.
 
+## Review
+
+An independent review of 342abf9e2b found one P1: nothing in the product called the only code that cleared a record at
+the end of a turn. Fixed with the run-end path in decision 5, tested through the supervisor. Its notes on batches to an
+older phone owner, the full-size quality 60 try and the Shot type are fixed too.
+
 ## Open Gaps
 
-- A phone's record is not cleared at the moment a turn ends: the phone engine gets no turn-end call. It cannot be used by
-  a later turn (decision 4), and it goes with the next run of the thread or after ten minutes.
+- The records are kept per thread. A provider's own subagent that shares the thread may be told unchanged for a picture
+  the other agent received. The answer names the picture, and a call without skipUnchanged always sends one. The older
+  dedupe option behaves the same way.
+- A cell that returns only again.unchanged of a picture it took itself does not attach that picture. Returning the
+  screenshot object does. The result's note lists every picture that was left out.
+- In live view the cursor travels with a frame. Over a still window it now moves about once a second at the shortest
+  interval, before twice a second.
+- A live browser frame that passes through keeps the browser's quality of 90, also when the viewer asked for less. It
+  stays within the viewer's byte limit.
 - A viewer that asks for a frame every 750 ms or slower gains nothing from the helper's skip.

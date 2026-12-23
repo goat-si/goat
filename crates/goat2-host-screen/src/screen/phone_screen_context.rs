@@ -395,10 +395,13 @@ pub struct CachedPhoneScreenshot {
 
 /// How long a caller's last screenshot may still be named by `unchangedFromImageRef`.
 const LAST_SHOT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// How often records past that time are looked for.
+const LAST_SHOT_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The last screenshot a caller got of a device, for `phone.observe({ skipUnchanged: true })`: a
 /// fingerprint of the admitted, redacted picture and never the picture. In memory only, never
-/// logged, dropped on every privacy refusal and pause ([CallerScreenshotCache::evict_device]).
+/// logged, dropped on every privacy refusal and pause ([CallerScreenshotCache::evict_device]) and when the
+/// run ends ([CallerScreenshotCache::forget_run]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LastPhoneShot {
     pub hash: u64,
@@ -429,6 +432,10 @@ struct CacheInner {
     last_shots: BTreeMap<CacheKey, LastPhoneShot>,
     /// Counts the evictions that also dropped `last_shots` of a device.
     device_shot_gen: BTreeMap<String, u64>,
+    /// Counts the finished runs, so a capture still under way when its run ends leaves no record.
+    runs_finished: u64,
+    /// Whether the timer that drops records past their time runs.
+    shot_sweep: bool,
 }
 
 impl CacheInner {
@@ -441,7 +448,9 @@ impl CacheInner {
 
     fn shot_gen(&self, dev: &str) -> CacheEvictionGen {
         let dev_gen = self.device_shot_gen.get(dev).copied().unwrap_or(0);
-        (self.global_eviction_gen, dev_gen)
+        // Both only grow, so an equal sum means neither moved.
+        let global = self.global_eviction_gen.saturating_add(self.runs_finished);
+        (global, dev_gen)
     }
 
     /// Drops records past their time, and those of the same thread's other runs: their turn is over.
@@ -645,6 +654,54 @@ impl CallerScreenshotCache {
             let Some(oldest) = oldest else { break };
             guard.last_shots.remove(&oldest);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_shot_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_shots
+            .len()
+    }
+
+    /// Forgets the last screenshots of a finished run.
+    pub fn forget_run(&self, run_id: &str) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.runs_finished = guard.runs_finished.saturating_add(1);
+        guard.last_shots.retain(|k, _| k.caller.run_id != run_id);
+    }
+
+    /// Starts the one timer that drops records past [LAST_SHOT_TTL], unless it runs already or there
+    /// is nothing to drop. The end of a run on another machine is not announced here.
+    pub fn watch_shot_age(self: &std::sync::Arc<Self>) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shot_sweep || guard.last_shots.is_empty() {
+                return;
+            }
+            guard.shot_sweep = true;
+        }
+        let cache = std::sync::Arc::downgrade(self);
+        rt.spawn(async move {
+            loop {
+                tokio::time::sleep(LAST_SHOT_SWEEP).await;
+                let Some(cache) = cache.upgrade() else {
+                    return;
+                };
+                let mut guard = cache.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .last_shots
+                    .retain(|_, shot| shot.taken_at.elapsed() < LAST_SHOT_TTL);
+                if guard.last_shots.is_empty() {
+                    guard.shot_sweep = false;
+                    return;
+                }
+            }
+        });
     }
 
     /// Evicts cached entries for `device_id` whose foreground bundle does not match `current_fg`.

@@ -965,6 +965,7 @@ impl CuaAppEngine {
                     .map_err(|e| *e)?;
                 if !ephemeral {
                     inner.keep_newest_screenshot(&key);
+                    self.watch_remote_screenshots(inner, &ctx.thread);
                 }
                 if image.is_none()
                     && let Some(map) = value.as_object_mut()

@@ -37,6 +37,9 @@ const JPEG_SIGNATURE: &[u8; 2] = &[0xFF, 0xD8];
 const REENCODE_FULL_QUALITY: u8 = 80;
 /// JPEG quality of a screenshot that also had to be made smaller.
 const REENCODE_SCALED_QUALITY: u8 = 60;
+/// A budget of at least this percent of the full-size JPEG gets a full-size try at
+/// [REENCODE_SCALED_QUALITY]: the lower quality alone often saves that much, and text stays sharp.
+const REENCODE_FULL_AGAIN_PERCENT: usize = 70;
 /// The smallest copy tried: (each side scaled to this percent, JPEG quality).
 const REENCODE_SMALLEST: (u32, u8) = (25, 40);
 /// Scaled copies tried before the smallest one: the calculated size, and one correction.
@@ -347,8 +350,9 @@ fn fitting_percent(limit: usize, len: usize) -> f64 {
 ///
 /// The size is calculated from the length of a full-size JPEG: the source itself when it is one, else
 /// one encode at full size, which is returned when it already fits. A PNG's own length says little
-/// about its JPEG and would make the copy far smaller than the budget allows. So most screenshots
-/// take one or two encodes, and a hopeless budget at most four.
+/// about its JPEG and would make the copy far smaller than the budget allows. A budget just under that
+/// length is first tried at full size with a lower quality. So most screenshots take one or two
+/// encodes, and one that only the smallest copy can fit at most five.
 fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
     if limit == 0 {
         return None;
@@ -377,7 +381,7 @@ fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
             .ok()?;
         Some(out)
     };
-    let full_len = if bytes.starts_with(JPEG_SIGNATURE) {
+    let mut full_len = if bytes.starts_with(JPEG_SIGNATURE) {
         bytes.len()
     } else {
         let full = encode(100, REENCODE_FULL_QUALITY)?;
@@ -386,6 +390,13 @@ fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
         }
         full.len()
     };
+    if limit.saturating_mul(100) >= full_len.saturating_mul(REENCODE_FULL_AGAIN_PERCENT) {
+        let full = encode(100, REENCODE_SCALED_QUALITY)?;
+        if full.len() <= limit {
+            return Some((full, 1.0));
+        }
+        full_len = full.len();
+    }
     let (smallest, smallest_quality) = REENCODE_SMALLEST;
     let mut percent = fitting_percent(limit, full_len);
     for _ in 0..REENCODE_SCALED_TRIES {

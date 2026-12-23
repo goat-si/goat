@@ -107,6 +107,10 @@ pub(super) fn deliver(
         bound.as_deref_mut()
     };
     let shown = deliver_screenshot(kept, value, image, shot, remote);
+    if let (Ok(Some(_)), false, Some(bound)) = (&shown, ephemeral, bound.as_deref_mut()) {
+        bound.last_screenshot_by =
+            Some((ctx.run_id.as_str().to_owned(), std::time::Instant::now()));
+    }
     if shown.is_err()
         && let Some(bound) = bound
     {
@@ -361,6 +365,48 @@ fn describe(
     }
 }
 
+/// How long the record of another machine's screenshot is kept. That machine does not tell this one
+/// when its run ends.
+const REMOTE_SHOT_TTL: Duration = Duration::from_secs(600);
+/// How often records past that time are looked for.
+const REMOTE_SHOT_SWEEP: Duration = Duration::from_secs(60);
+
+impl CuaAppEngine {
+    /// Forgets the pictures of a finished run, after a capture that is still under way.
+    pub(super) fn forget_run_screenshots(&self, run_id: &str) {
+        if let Ok(mut inner) = self.inner.try_lock() {
+            inner.forget_run_screenshots(run_id);
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let (inner, run_id) = (self.inner.clone(), run_id.to_owned());
+            rt.spawn(async move { inner.lock().await.forget_run_screenshots(&run_id) });
+        }
+    }
+
+    /// Starts the one timer that forgets old records of other machines, unless it runs already.
+    pub(super) fn watch_remote_screenshots(&self, inner: &mut Inner, thread: &ThreadId) {
+        if inner.remote_shot_sweep || !goat2_contracts::is_remote_app_thread(thread) {
+            return;
+        }
+        inner.remote_shot_sweep = true;
+        let engine = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(REMOTE_SHOT_SWEEP).await;
+                let Some(inner) = engine.upgrade() else {
+                    return;
+                };
+                let mut inner = inner.lock().await;
+                if !inner.expire_remote_screenshots() {
+                    inner.remote_shot_sweep = false;
+                    return;
+                }
+            }
+        });
+    }
+}
+
 impl Inner {
     /// Forgets the last picture of a window under every target of the thread bound to it.
     pub(super) fn forget_window_screenshots(
@@ -374,6 +420,35 @@ impl Inner {
                 bound.forget_last_screenshot();
             }
         }
+    }
+
+    /// Forgets the last pictures a finished run took.
+    pub(super) fn forget_run_screenshots(&mut self, run_id: &str) {
+        for bound in self.bound.values_mut() {
+            if bound
+                .last_screenshot_by
+                .as_ref()
+                .is_some_and(|(run, _)| run == run_id)
+            {
+                bound.forget_last_screenshot();
+            }
+        }
+    }
+
+    /// Forgets the pictures other machines took longer than [REMOTE_SHOT_TTL] ago, and says whether
+    /// newer ones are left.
+    pub(super) fn expire_remote_screenshots(&mut self) -> bool {
+        let mut left = false;
+        for ((owner, _), bound) in &mut self.bound {
+            if !goat2_contracts::is_remote_app_thread(owner) {
+                continue;
+            }
+            match bound.last_screenshot_by {
+                Some((_, at)) if at.elapsed() < REMOTE_SHOT_TTL => left = true,
+                _ => bound.forget_last_screenshot(),
+            }
+        }
+        left
     }
 
     /// Forgets the last picture of every window of a thread whose turn ended.
@@ -416,6 +491,9 @@ impl Inner {
                 .last_screenshot_hash
                 .clone_from(&last.last_screenshot_hash);
             bound.last_screenshot_plan = last.last_screenshot_plan;
+            bound
+                .last_screenshot_by
+                .clone_from(&last.last_screenshot_by);
         }
     }
 }

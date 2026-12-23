@@ -584,8 +584,10 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
     });
 
     let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
-    let engine =
-        Goat2PhoneEngine::with_access_policy(Arc::clone(&adapter), Arc::new(AllowAllPhonePolicy));
+    let engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::clone(&adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
     let make_ctx = |image_bytes: u32| PhoneCallCtx {
         thread: goat2_contracts::ThreadId::new("t-obs-img"),
         run_id: goat2_contracts::RunId::new("run-obs-img"),
@@ -677,6 +679,15 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         .await
         .expect_err("skipUnchanged is a boolean");
     assert_eq!(wrong.code(), "invalid_argument");
+
+    // 2c. The end of the run reaches the engine the way the host sends it, and forgets the picture.
+    let routed = crate::screen::phone_port::RoutingPhoneEngine::new(Some(engine.clone()));
+    let supervisor = Supervisor::new(std::path::PathBuf::from("unused"))
+        .with_phone_engine(Some(Arc::new(routed)));
+    supervisor.finish_cursor_run("another-run");
+    assert_eq!(engine.screenshot_cache().last_shot_count(), 1);
+    supervisor.finish_cursor_run("run-obs-img");
+    assert_eq!(engine.screenshot_cache().last_shot_count(), 0);
 
     // 3. Fail-closed on locked device: withholds PNG even when screenshot: true.
     mode.store(1, std::sync::atomic::Ordering::Release);

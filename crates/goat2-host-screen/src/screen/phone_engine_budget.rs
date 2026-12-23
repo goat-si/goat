@@ -108,6 +108,10 @@ fn scoped<'a, F: std::future::Future + Send + 'a>(
 
 #[async_trait]
 impl PhoneEngine for Goat2PhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        self.screenshot_cache.forget_run(run_id);
+    }
+
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
         self.access_policy().check_readiness(thread).await
     }

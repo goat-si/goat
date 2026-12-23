@@ -292,3 +292,80 @@ async fn an_unchanged_window_sends_no_second_picture_and_a_refusal_or_turn_end_f
     assert_eq!(refused.code(), "invalid_argument");
     assert!(refused.nothing_sent());
 }
+
+/// The end of a run reaches the engine the way the host sends it, through the supervisor.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_end_of_a_run_forgets_the_screenshots_it_took() {
+    let (engine, _dir) = shot_points_fixture().await;
+    let engine = Arc::new(engine);
+    let supervisor = crate::screen::supervisor::Supervisor::with_app_engine(
+        std::path::PathBuf::from("unused"),
+        Some(engine.clone()),
+    );
+    let run = bound_ctx().run_id.as_str().to_owned();
+    let shoot = async || {
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::Screenshot,
+                json!({"skipUnchanged": true}),
+            )
+            .await
+            .expect("screenshot")
+    };
+    let records = async || {
+        let inner = engine.inner.lock().await;
+        inner
+            .bound
+            .values()
+            .filter(|b| b.last_screenshot_hash.is_some())
+            .count()
+    };
+    assert!(shoot().await.image.is_some());
+    assert!(shoot().await.image.is_none());
+    supervisor.finish_cursor_run("another-run");
+    assert_eq!(records().await, 1);
+    supervisor.finish_cursor_run(&run);
+    assert_eq!(records().await, 0);
+
+    // A run that ends while the engine is busy is forgotten when the engine is free again.
+    assert!(shoot().await.image.is_some());
+    let busy = engine.inner.lock().await;
+    supervisor.finish_cursor_run(&run);
+    drop(busy);
+    tokio::task::yield_now().await;
+    assert_eq!(records().await, 0);
+}
+
+/// Another machine does not say when its run ends: its records go by age, this machine's do not.
+#[cfg(unix)]
+#[tokio::test]
+async fn old_screenshot_records_of_other_machines_are_dropped() {
+    let (engine, _dir) = shot_points_fixture().await;
+    engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect("screenshot");
+    let mut inner = engine.inner.lock().await;
+    let mut taken = inner
+        .bound
+        .values()
+        .find(|b| b.last_screenshot_hash.is_some())
+        .expect("a record")
+        .clone();
+    let Some(long_ago) = std::time::Instant::now().checked_sub(Duration::from_secs(601)) else {
+        return;
+    };
+    let remote = (ThreadId::new("remote_app:node-a:thr"), "t9".to_owned());
+    inner.bound.insert(remote.clone(), taken.clone());
+    assert!(inner.expire_remote_screenshots(), "a new record stays");
+    assert!(inner.bound[&remote].last_screenshot_hash.is_some());
+    taken.last_screenshot_by = Some(("run".into(), long_ago));
+    inner.bound.insert(remote.clone(), taken.clone());
+    let local = (ThreadId::new("thread-local"), "t9".to_owned());
+    inner.bound.insert(local.clone(), taken);
+    assert!(!inner.expire_remote_screenshots());
+    assert!(inner.bound[&remote].last_screenshot_hash.is_none());
+    assert!(inner.bound[&local].last_screenshot_hash.is_some());
+}

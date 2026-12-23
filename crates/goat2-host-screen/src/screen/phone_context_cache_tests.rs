@@ -712,3 +712,41 @@ fn a_last_screenshot_belongs_to_one_caller_and_run_and_a_refusal_drops_it() {
         assert_eq!(named(&a, "phone-1"), None);
     }
 }
+
+#[test]
+fn the_end_of_a_run_drops_its_last_screenshots_and_those_still_being_taken() {
+    let cache = CallerScreenshotCache::new();
+    let key = |thread: &str, run: &str| {
+        ScreenshotCallerKey::from_ids(&ThreadId::new(thread), &RunId::new(run))
+    };
+    let (ending, other) = (key("t-a", "r-1"), key("t-b", "r-2"));
+    for caller in [&ending, &other] {
+        let now = cache.shot_generation("phone-1");
+        cache.note_shot(caller, "phone-1", now, last_shot("img"));
+    }
+    let under_way = cache.shot_generation("phone-1");
+    cache.forget_run("r-1");
+    assert!(cache.last_shot(&ending, "phone-1").is_none());
+    assert!(cache.last_shot(&other, "phone-1").is_some());
+    cache.note_shot(&ending, "phone-1", under_way, last_shot("img-late"));
+    assert!(cache.last_shot(&ending, "phone-1").is_none());
+}
+
+/// A caller that never comes back, like a run on another machine, leaves nothing behind.
+#[tokio::test(start_paused = true)]
+async fn an_old_last_screenshot_is_dropped_without_another_call() {
+    let Some(taken_at) = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(601))
+    else {
+        return;
+    };
+    let cache = std::sync::Arc::new(CallerScreenshotCache::new());
+    let caller = ScreenshotCallerKey::from_ids(&ThreadId::new("t"), &RunId::new("remote-phone:n"));
+    let mut old = last_shot("img-old");
+    old.taken_at = taken_at;
+    let now = cache.shot_generation("phone-1");
+    cache.note_shot(&caller, "phone-1", now, old);
+    assert_eq!(cache.last_shot_count(), 1);
+    cache.watch_shot_age();
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+    assert_eq!(cache.last_shot_count(), 0);
+}

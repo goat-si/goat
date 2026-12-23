@@ -1119,6 +1119,29 @@ async fn an_older_owner_is_asked_again_without_skip_unchanged() {
             json!({"screenshot": true})
         );
     }
+    // A batch names the wish inside its step.
+    let old_batch = FakeTransport::answering(move |req| {
+        if req.args["steps"][0]["args"].get("skipUnchanged").is_some() {
+            return Ok(refuse("remote_phone_unknown_arg"));
+        }
+        Ok(RemotePhoneOutcome::Ok {
+            value: json!({"ok": true}),
+            effect: RemotePhoneEffect::NotSent,
+            image: None,
+        })
+    });
+    router(None, Some(old_batch.clone()))
+        .call(
+            ctx(Some(remote_binding())),
+            PhoneMethod::PhoneBatch,
+            json!({"steps": [{"method": "observe", "args": asked.clone()}]}),
+        )
+        .await
+        .expect("a batch");
+    assert_eq!(
+        Value::Object(old_batch.sent.lock().unwrap()[1].2.args.clone()),
+        json!({"steps": [{"method": "observe", "args": {"screenshot": true}}]})
+    );
 
     let transport = FakeTransport::answering(move |_| Ok(refuse("live_access_off")));
     let engine = router(None, Some(transport.clone()));

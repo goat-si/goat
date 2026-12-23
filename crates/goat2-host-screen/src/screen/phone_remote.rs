@@ -171,16 +171,11 @@ impl RoutingPhoneEngine {
         }
         // An owner older than skipUnchanged refuses the call for naming it, before running anything.
         // It is only a wish for less data, so ask again without it.
-        let plain = SKIP_UNCHANGED_KEYS
-            .iter()
-            .any(|key| request.args.contains_key(*key))
-            .then(|| {
-                let mut plain = request.clone();
-                for key in SKIP_UNCHANGED_KEYS {
-                    plain.args.remove(key);
-                }
-                plain
-            });
+        let mut plain_args = request.args.clone();
+        let plain = drop_skip_unchanged(&mut plain_args).then(|| RemotePhoneRequest {
+            args: plain_args,
+            ..request.clone()
+        });
         let mut outcome = transport
             .call(peer, &ctx.thread, request, ctx.deadline)
             .await
@@ -219,8 +214,29 @@ impl RoutingPhoneEngine {
     }
 }
 
+/// Takes the skipUnchanged wish out of a call and out of the steps of a batch. True when there was one.
+fn drop_skip_unchanged(args: &mut serde_json::Map<String, Value>) -> bool {
+    let mut found = false;
+    for key in SKIP_UNCHANGED_KEYS {
+        found |= args.remove(key).is_some();
+    }
+    let steps = args.get_mut("steps").and_then(Value::as_array_mut);
+    for step in steps.into_iter().flatten() {
+        if let Some(step) = step.get_mut("args").and_then(Value::as_object_mut) {
+            found |= drop_skip_unchanged(step);
+        }
+    }
+    found
+}
+
 #[async_trait]
 impl PhoneEngine for RoutingPhoneEngine {
+    fn finish_run(&self, run_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.finish_run(run_id);
+        }
+    }
+
     /// This host's readiness gates the cell only while it has no remote route: with one, every
     /// local call checks it again ([Self::call_local]) and a remote call is the owner's to admit.
     async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {

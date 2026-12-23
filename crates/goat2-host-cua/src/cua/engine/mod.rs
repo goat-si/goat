@@ -519,6 +519,8 @@ struct Inner {
     ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
     active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
     silent_freeze: crate::cua::desktop::silent_freeze::SilentFreezeTracker,
+    /// Whether the timer that forgets old screenshots of other machines runs.
+    remote_shot_sweep: bool,
 }
 
 impl Inner {

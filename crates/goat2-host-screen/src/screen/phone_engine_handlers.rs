@@ -375,7 +375,8 @@ impl Goat2PhoneEngine {
         match shot {
             Some(shot) => {
                 self.screenshot_cache
-                    .note_shot(&caller, &binding.device_id, shot_gen_before, shot)
+                    .note_shot(&caller, &binding.device_id, shot_gen_before, shot);
+                self.screenshot_cache.watch_shot_age();
             }
             // A withheld screenshot is a refusal: nothing seen before it is compared with later.
             None if include_image => self.screenshot_cache.evict_device(&binding.device_id),
