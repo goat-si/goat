@@ -156,6 +156,37 @@ class BotFaceComposeTest {
         assertEquals("frame", engines.live.single().calls.first())
     }
 
+    private fun drawing(): Bitmap = Bitmap.createBitmap(120, 120, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+
+    /** The engine of the test moves the head to the right for as long as it runs. */
+    private fun assertStopsInTheStillPicture(stop: () -> Unit) {
+        val atRest = drawing()
+        frames(400)
+        assertFalse("the face is in the middle of a move", drawing().sameAs(atRest))
+        stop()
+        frames(3)
+        assertTrue(engines.live.isEmpty())
+        assertTrue("the still picture is back", drawing().sameAs(atRest))
+    }
+
+    @Test fun aFaceDoesNotFreezeInTheMiddleOfAMoveInTheBackground() {
+        val pane = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        pane.lifecycle.currentState = Lifecycle.State.RESUMED
+        show { CompositionLocalProvider(LocalLifecycleOwner provides pane) { Face(state = BotFaceState.WORKING) } }
+        assertStopsInTheStillPicture { pane.lifecycle.currentState = Lifecycle.State.STARTED }
+    }
+
+    @Test fun aFaceDoesNotFreezeInTheMiddleOfAMoveWhenAnimationsAreSwitchedOff() {
+        val resolver = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>().contentResolver
+        show { Face(state = BotFaceState.WORKING) }
+        assertStopsInTheStillPicture {
+            Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+            resolver.notifyChange(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), null)
+        }
+    }
+
     @Test fun aFaceThatScrollsAwayStops() {
         val scroll = ScrollState(0)
         show {
