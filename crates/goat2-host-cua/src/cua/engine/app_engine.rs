@@ -20,6 +20,17 @@ impl AppEngine for CuaAppEngine {
             .await
     }
 
+    async fn note_cell_shown(&self, thread: &ThreadId, value: &Value) {
+        let mut inner = self.inner.lock().await;
+        for (key, bound) in inner.bound.iter_mut() {
+            if key.0 == *thread
+                && let Some(tree) = bound.shown_tree.as_mut()
+            {
+                tree.note_shown(value);
+            }
+        }
+    }
+
     async fn call(
         &self,
         ctx: AppCallCtx,
