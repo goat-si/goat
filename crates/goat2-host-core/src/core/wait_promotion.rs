@@ -142,6 +142,7 @@ impl Host {
         target: &ThreadId,
         result: serde_json::Value,
     ) {
+        self.carry_private_output(target, caller);
         let input = super::actor::NewInput {
             caller_run: None,
             from: goat2_contracts::InputSource::System,

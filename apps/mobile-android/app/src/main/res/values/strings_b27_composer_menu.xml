@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Headings of the menus that "/", "@", "$" and "#" open in a message field. -->
+<resources>
+    <string name="b27_menu_capabilities">Capabilities</string>
+    <string name="b27_menu_skills">Skills</string>
+    <string name="b27_menu_apps">Apps</string>
+    <string name="b27_menu_files_and_folders">Files &amp; folders</string>
+    <string name="b27_menu_models">Models</string>
+    <string name="b27_menu_commands">Commands</string>
+    <string name="b27_menu_categories">Categories</string>
+    <string name="b27_menu_mentions">Mentions</string>
+</resources>

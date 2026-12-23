@@ -176,9 +176,11 @@ pub fn new_task_record(
         gate_script,
         gate_timeout_ms,
         timing,
+        expires_at_ms: req.expires_at_ms,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
+    super::expiry::check_expiry(&record, now_ms)?;
 
     Ok(record)
 }
@@ -419,6 +421,8 @@ pub fn updated_task_record(
     }
 
     let schedule_changed = schedule_replaced && next_schedule != existing.schedule;
+    let sets_end = req.expires_at_ms.is_some();
+    let turned_on = req.enabled == Some(true);
     let next_run_at_ms = if !next_enabled || is_webhook {
         None
     } else if !existing.enabled || schedule_changed || existing.next_run_at_ms.is_none() {
@@ -455,9 +459,13 @@ pub fn updated_task_record(
         creator_runtime_mode: next_creator_runtime_mode,
         gate_script: next_gate_script,
         gate_timeout_ms: next_gate_timeout_ms,
+        expires_at_ms: req.expires_at_ms.unwrap_or(existing.expires_at_ms),
         updated_at_ms: now_ms,
         ..existing
     };
+    if sets_end || turned_on {
+        super::expiry::check_expiry(&updated, now_ms)?;
+    }
 
     Ok(updated)
 }

@@ -55,3 +55,4 @@ export {
   serializeMuxLayout,
   type MuxDeserializeOptions,
 } from "../muxLayoutCodec.ts";
+export { adjacentPaneId, type MuxPaneDirection } from "../muxLayoutNeighbors.ts";

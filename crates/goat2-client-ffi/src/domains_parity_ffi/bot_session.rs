@@ -246,18 +246,20 @@ struct ApprovalsEnvelopePayload {
     approvals: Vec<goat2_client_core::domains::bot_session::BotApprovalCard>,
 }
 
-fn default_schema_version() -> i32 {
+pub(super) fn default_schema_version() -> i32 {
     BOT_SESSION_SCHEMA_VERSION
 }
 
-fn validate_schema_version(version: i32) -> Result<(), FfiBotSessionError> {
+pub(super) fn validate_schema_version(version: i32) -> Result<(), FfiBotSessionError> {
     if version != BOT_SESSION_SCHEMA_VERSION {
         return Err(FfiBotSessionError::UnsupportedSchemaVersion { version });
     }
     Ok(())
 }
 
-fn encode_envelope<T: Serialize>(value: &T) -> Result<FfiBotSessionEnvelope, FfiBotSessionError> {
+pub(super) fn encode_envelope<T: Serialize>(
+    value: &T,
+) -> Result<FfiBotSessionEnvelope, FfiBotSessionError> {
     let payload_json =
         serde_json::to_string(value).map_err(|e| FfiBotSessionError::InvalidJson {
             reason: e.to_string(),
@@ -299,7 +301,7 @@ impl BotSessionStoreHandle {
         self.outbox.lock().map_err(|_| FfiBotOutboxError::Poisoned)
     }
 
-    fn lock_state(&self) -> Result<MutexGuard<'_, BotSessionStore>, FfiBotSessionError> {
+    pub(super) fn lock_state(&self) -> Result<MutexGuard<'_, BotSessionStore>, FfiBotSessionError> {
         self.state.lock().map_err(|_| FfiBotSessionError::Poisoned)
     }
 }

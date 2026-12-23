@@ -5,7 +5,7 @@ import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { goatBotRowReadingUntil } from "@goat2/client/runtime/goatBot/face";
 import { FACE_MOTION_RANK } from "@goat2/client/bot-face-motion";
 import { GOAT_BOT_HEAD_VIEWBOX, goatBotFaceLabel } from "@goat2/client/bot-face-head";
-import { isNeutralMainFaceColor, normalizeBotAvatarCrop, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
+import { normalizeBotAvatarCrop, resolveBotColor, SHAPES } from "@goat2/bot-face";
 import { memo, useState, useSyncExternalStore } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
@@ -47,8 +47,7 @@ export const StillBotFace = memo(function StillBotFace(props: {
   const image = useBotAvatarSrc(imageUrl, props.machineId);
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const goatHead = shape === "goat" || (props.main && !Object.hasOwn(SHAPES, shape));
-  const neutral = isNeutralMainFaceColor(color) && resolveFaceColorKey(color) !== "goat";
-  const hex = resolveFaceColorHex(color);
+  const { hex, neutral } = resolveBotColor(color);
   return (
     <span
       aria-hidden
@@ -88,7 +87,7 @@ interface FaceLook {
   readonly place: BotFacePlace;
   /** The bot's name, said with what the face shows. */
   readonly title?: string | undefined;
-  /** The bot's id. It decides the order and timing of moves, so two bots do not move together. */
+  /** The bot's id. A face that shows another bot starts anew. */
   readonly seed?: string | null | undefined;
   /** A large preview: it moves whenever it is seen, beside the page's one moving face. */
   readonly alwaysAnimate?: boolean | undefined;
@@ -132,9 +131,8 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
   const showCustomImage = resolvedImage !== null && failedImage !== resolvedImage;
   const said = goatBotFaceLabel(state);
   const label = props.title ? (said ? `${props.title}, ${said}` : props.title) : said;
-  const hex = resolveFaceColorHex(props.color);
+  const { hex, neutral: isNeutralMain } = resolveBotColor(props.color);
   const drawGoatHead = props.shape === "goat" || (props.main && !Object.hasOwn(SHAPES, props.shape));
-  const isNeutralMain = isNeutralMainFaceColor(props.color) && resolveFaceColorKey(props.color) !== "goat";
   const goatColor = drawGoatHead ? (isNeutralMain ? undefined : hex) : undefined;
   const seat = useFaceSeat(
     showCustomImage || props.size <= FLAT_MAX_PX

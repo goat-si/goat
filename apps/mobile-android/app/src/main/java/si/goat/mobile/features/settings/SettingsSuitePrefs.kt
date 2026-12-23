@@ -324,7 +324,16 @@ data class SettingsConnector(
     val signedIn: Boolean = false,
     /** False when the computer did not say what the selected bot may do, so no level is shown as chosen. */
     val accessKnown: Boolean = true,
-)
+    /** Its sign-in needs a clear yes first and, until GOAT has its own Google client, the person's own client. */
+    val googleWorkspace: Boolean = false,
+    /** Nobody can sign in to it yet, so the page offers no way to. */
+    val unavailable: Boolean = false,
+    /** Signing out deletes its data on the computer, and this app cannot say so first (ConnectAppsInput.googleDisconnectNeedsComputer). */
+    val signOutOnComputer: Boolean = false,
+) {
+    /** The release gate for Google apps is shut on this computer: it can be turned off and signed out, never turned on or allowed more. */
+    val isGoogleShut: Boolean get() = googleWorkspace && unavailable
+}
 
 data class SettingsConnectorApproval(
     val id: String,
@@ -356,6 +365,8 @@ data class SettingsConnectorApproval(
     val heldReason: String = "",
     val allowedScopes: Set<SettingsApprovalScope> = emptySet(),
     val expiresAtMs: Long? = null,
+    /** False for a request to add a Google app that cannot be connected yet. It can still be refused. */
+    val canApprove: Boolean = true,
 )
 
 data class SettingsScheduledTask(val id: String, val title: String, val scheduleLabel: String, val enabled: Boolean)

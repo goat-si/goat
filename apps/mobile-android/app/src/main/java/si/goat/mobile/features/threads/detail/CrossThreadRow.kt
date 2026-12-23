@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,10 +62,13 @@ internal fun CrossThreadRow(
     machine: String? = null,
     /** Neutral words at the end of the row, such as "Needs you". */
     status: String? = null,
+    /** Find leads to a word in the message, so it opens. */
+    isFound: Boolean = false,
     body: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
     var expanded by rememberSaveable(key) { mutableStateOf(false) }
+    LaunchedEffect(isFound) { if (isFound) expanded = true }
     val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
     val openLabel = stringResource(R.string.b23t_open_thread, bot.name)
     val spoken = listOfNotNull(title, machine, preview.takeIf { it.isNotBlank() }, status).joinToString(", ")

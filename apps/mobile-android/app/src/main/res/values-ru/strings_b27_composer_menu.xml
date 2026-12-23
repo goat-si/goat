@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_menu_capabilities">Возможности</string>
+    <string name="b27_menu_skills">Навыки</string>
+    <string name="b27_menu_apps">Приложения</string>
+    <string name="b27_menu_files_and_folders">Файлы и папки</string>
+    <string name="b27_menu_models">Модели</string>
+    <string name="b27_menu_commands">Команды</string>
+    <string name="b27_menu_categories">Категории</string>
+    <string name="b27_menu_mentions">Упоминания</string>
+</resources>

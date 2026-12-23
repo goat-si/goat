@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use super::bound::BoundWindow;
 use super::observations::ScreenObservations;
 use super::observe::{
-    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver, run_observe,
+    CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT, ObserveCall, ObserveDeps, ObserveDriver,
+    note_event_quiet, run_observe,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 use crate::cua::screen_error::ScreenRunError;
@@ -975,6 +976,8 @@ async fn chromium_ax_web_area_surfaces_background_paint_freeze_hint_when_occlude
     bound.input_driven_at = Some(input_at);
     bound.last_input_at = Some(input_at);
     bound.pending_paint_freeze_check = true;
+    // The input's own settle leaves nothing behind that the third shot could take for a new input.
+    note_event_quiet(&mut bound, 90);
     let shot2 = observe(
         &fake,
         &mut observations,
@@ -1476,4 +1479,32 @@ async fn a_whole_tree_for_a_diff_request_is_compared_with_the_tree_the_agent_saw
     returned(&mut bound, &fourth);
     // diff: false always reads whole.
     assert_eq!(read(&mut bound, false).await["mode"], "full");
+}
+
+/// A read right after an input waits out the rest of the fixed 60 ms, unless the window's own events
+/// already showed it quiet for 80 ms.
+#[tokio::test]
+async fn event_quiet_stands_in_for_the_wait_after_an_input() {
+    for (quiet, waited) in [(None, 60), (Some(79), 60), (Some(80), 0)] {
+        let fake = Fake::new(vec![state(7, json!({}))]);
+        let (mut observations, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+        let before = fake.now_ms();
+        bound.needs_settle_before_capture = true;
+        bound.input_driven_at = Some(before);
+        if let Some(quiet) = quiet {
+            note_event_quiet(&mut bound, quiet);
+        }
+        observe(
+            &fake,
+            &mut observations,
+            &mut bound,
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .expect("read");
+        assert_eq!(fake.now_ms() - before, waited, "observed quiet {quiet:?}");
+        assert!(!bound.needs_settle_before_capture);
+    }
 }

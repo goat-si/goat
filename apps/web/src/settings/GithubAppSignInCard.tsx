@@ -3,6 +3,7 @@
 // shows the code, polls the host's status while a sign-in is pending, and signs out.
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
 import { registerSignInReconciler } from "../auth/signInReconcile.ts";
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus, MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
@@ -72,7 +73,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyHost, setBusyHost] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const [copyResult, setCopyResult] = useState<{ readonly code: string; readonly ok: boolean } | null>(null);
+  const copyAttemptRef = useRef(0);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   const scopeRef = useRef<{ readonly client: typeof client; readonly blocked: boolean; readonly nodeId: string | undefined } | null>(null);
@@ -126,7 +128,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
       setStatus(null);
       setError(null);
       setBusyHost(null);
-      setCopied(null);
+      copyAttemptRef.current += 1;
+      setCopyResult(null);
       if (blocked) {
         needsReloadRef.current = false;
         setLoading(false);
@@ -164,12 +167,12 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
   }, [pending, status, statusReads, blocked]);
 
   const copy = (code: string) => {
-    void navigator.clipboard
-      ?.writeText(code)
-      .then(() => {
-        if (mountedRef.current) setCopied(code);
-      })
-      .catch(() => {});
+    const attempt = ++copyAttemptRef.current;
+    const settle = (ok: boolean) => {
+      if (mountedRef.current && attempt === copyAttemptRef.current) setCopyResult({ code, ok });
+    };
+    setCopyResult(null);
+    writeClipboardText(code).then(() => settle(true), () => settle(false));
   };
 
   const timeFormat = (ms: number) => {
@@ -235,6 +238,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
             const pill = hostPill(host);
             const prompt = host.prompt;
             const busy = busyHost === host.host;
+            const copyState = prompt && copyResult?.code === prompt.userCode ? copyResult : null;
             const verification = sanitizeExternalUrl(host.prompt?.verificationUri ?? null);
             const reviewUrl = sanitizeExternalUrl("https://" + host.host + "/settings/apps/authorizations");
             const failed =
@@ -266,8 +270,8 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
                       <div style={ACTIONS}>
                         <button type="button" onClick={() => copy(prompt.userCode)} style={SECONDARY_BUTTON}>
                           <span style={INLINE}>
-                            {copied === prompt.userCode ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
-                            {copied === prompt.userCode
+                            {copyState?.ok ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                            {copyState?.ok
                               ? webT("settings.sourceControl.githubApp.copied")
                               : webT("settings.sourceControl.githubApp.copyCode")}
                           </span>
@@ -287,6 +291,11 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget =
                         ) : null}
                       </div>
                     </div>
+                    {copyState && !copyState.ok ? (
+                      <div role="alert" data-github-app-copy-failed="" style={text(12, DANGER)}>
+                        {webT("settings.sourceControl.githubApp.copyFailed")}
+                      </div>
+                    ) : null}
                     <div style={text(12, FAINT)}>
                       {webT("settings.sourceControl.githubApp.codeExpires", { time: timeFormat(prompt.expiresAt) })}
                     </div>
