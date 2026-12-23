@@ -73,14 +73,27 @@ public enum GoatDeepLink: Equatable, Sendable {
     }
 
     /// The Rust parser refuses every encoded slash as a climb out of its segment. A GitLab repository in a pull request link
-    /// needs them (`group%2Fapp`), so that one segment is checked here and Rust checks the link without its slashes.
+    /// (`group%2Fapp`) and a note in a folder need them, so that one segment is checked here and Rust checks the link without its
+    /// slashes. A computer name this app cannot read is left out as well: such a link opens the Threads tab.
     static func urlForCoreCheck(_ url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false), components.host?.lowercased() == "pull-requests" else { return url }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         var segments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard segments.count == 5, let repository = segments[3].removingPercentEncoding, repository.contains("/"),
-              !repository.split(separator: "/", omittingEmptySubsequences: false).contains(where: { ["", ".", ".."].contains($0) })
+        let index: Int
+        switch components.host?.lowercased() {
+        case "threads":
+            let items = components.percentEncodedQueryItems ?? []
+            let readable = items.filter { $0.name != "machine" || machineName($0.value?.removingPercentEncoding) != nil }
+            guard readable.count < items.count else { return url }
+            components.percentEncodedQueryItems = readable.isEmpty ? nil : readable
+            return components.url ?? url
+        case "pull-requests" where segments.count == 5: index = 3
+        case "notes" where segments.count == 3: index = 2
+        default: return url
+        }
+        guard let place = segments[index].removingPercentEncoding, place.contains("/"),
+              !place.split(separator: "/", omittingEmptySubsequences: false).contains(where: { ["", ".", ".."].contains($0) })
         else { return url }
-        segments[3] = segments[3].replacingOccurrences(of: "%2F", with: "-", options: .caseInsensitive)
+        segments[index] = segments[index].replacingOccurrences(of: "%2F", with: "-", options: .caseInsensitive)
         components.percentEncodedPath = segments.joined(separator: "/")
         return components.url ?? url
     }
