@@ -356,13 +356,26 @@ extension LiveGoatCoreClient {
         }
 
         let isSingleProjectQuery = queryPlans.count == 1
+        let requestCursor = request.cursor.flatMap { $0.isEmpty ? nil : $0 }
+        let projectCursors = PullRequestProjectCursors(raw: requestCursor)
+        if requestCursor != nil {
+            // The first page already said which computers cannot be listed.
+            errors = []
+        }
+        if let projectCursors {
+            queryPlans = queryPlans.filter {
+                projectCursors[PullRequestProjectCursors.key(environmentID: $0.panel.logicalEnvironmentID, projectID: $0.projectID)] != nil
+            }
+        }
         struct PlanOutcome: Sendable {
+            let key: String
             let items: [PullRequestListEntry]
             let nextCursor: String?
             let error: String?
         }
         let planOutcomes: [PlanOutcome] = await Self.runBounded(queryPlans) { [weak self] plan in
-            guard let self else { return PlanOutcome(items: [], nextCursor: nil, error: nil) }
+            let key = PullRequestProjectCursors.key(environmentID: plan.panel.logicalEnvironmentID, projectID: plan.projectID)
+            guard let self else { return PlanOutcome(key: key, items: [], nextCursor: nil, error: nil) }
             var payload: [String: Any] = [
                 "cwd": plan.cwd,
                 "state": request.controls.state.rawValue,
@@ -378,7 +391,7 @@ extension LiveGoatCoreClient {
             let labels = request.controls.filters.selectedLabels
             if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
             if request.refresh { payload["refresh"] = true }
-            if isSingleProjectQuery, let cursor = request.cursor, !cursor.isEmpty,
+            if let cursor = projectCursors?[key] ?? (isSingleProjectQuery ? requestCursor : nil),
                let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
                 payload["cursor"] = cursorObj
             }
@@ -390,27 +403,31 @@ extension LiveGoatCoreClient {
                     environmentLabel: self.resolvedEnvironmentLabel(for: plan.panel),
                     defaultProjectID: plan.projectID, defaultProjectName: plan.projectName
                 )
-                return PlanOutcome(items: parsed.items, nextCursor: parsed.nextCursor, error: nil)
+                return PlanOutcome(key: key, items: parsed.items, nextCursor: parsed.nextCursor, error: nil)
             } catch {
-                return PlanOutcome(items: [], nextCursor: nil, error: error.localizedDescription)
+                return PlanOutcome(key: key, items: [], nextCursor: nil, error: error.localizedDescription)
             }
         }
 
         var items: [PullRequestListEntry] = []
         var seenEntryIDs = Set<String>()
-        var nextCursor: String?
+        if requestCursor != nil, !planOutcomes.isEmpty, planOutcomes.allSatisfy({ $0.error != nil }) {
+            throw GoatCoreError.rpcFailure(message: planOutcomes.compactMap(\.error).first ?? "")
+        }
+        var nextCursors = PullRequestProjectCursors()
         for outcome in planOutcomes {
             if let err = outcome.error {
                 errors.append(err)
+                // Load more asks this project again from the same place.
+                nextCursors[outcome.key] = projectCursors?[outcome.key]
                 continue
             }
             for item in outcome.items where seenEntryIDs.insert(item.id).inserted {
                 items.append(item)
             }
-            if isSingleProjectQuery && nextCursor == nil {
-                nextCursor = outcome.nextCursor
-            }
+            nextCursors[outcome.key] = outcome.nextCursor
         }
+        let nextCursor = isSingleProjectQuery ? nextCursors.byProject.values.first : nextCursors.encoded
         let labelFacets = Dictionary(grouping: items.flatMap(\.labels), by: \.name).values.compactMap(\.first)
         let authorFacets = Array(Set(items.compactMap(\.author?.login))).sorted()
         let page = PullRequestListPage(

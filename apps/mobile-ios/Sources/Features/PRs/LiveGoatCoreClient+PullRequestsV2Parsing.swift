@@ -222,7 +222,14 @@ extension LiveGoatCoreClient {
             behindBy: (detailObj["behindBy"] as? Int) ?? 0,
             reactions: reactions,
             capabilities: parsedCaps.capabilities,
-            isConnected: true
+            isConnected: true,
+            mergeQueue: (detailObj["mergeQueue"] as? [String: Any]).map { queue in
+                PullRequestMergeQueueState(
+                    enabled: (queue["enabled"] as? Bool) ?? false,
+                    autoMergeAllowed: (queue["autoMergeAllowed"] as? Bool) ?? false,
+                    entryState: (queue["entryState"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                )
+            }
         )
     }
 

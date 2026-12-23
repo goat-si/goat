@@ -71,7 +71,8 @@ public struct PullRequestStackExpectedHead: Sendable, Equatable, Hashable, Codab
 }
 
 public enum PullRequestMutationAction: Sendable, Equatable, Hashable {
-    case merge(method: PrMergeMethod)
+    /// headSha is the commit the person looked at. The host refuses the merge when the pull request has moved on.
+    case merge(method: PrMergeMethod, headSha: String? = nil)
     case mergeStack(stackNumber: Int, method: PrMergeMethod, expectedHeads: [PullRequestStackExpectedHead])
     case enableAutoMerge(method: PrMergeMethod)
     case disableAutoMerge
@@ -220,6 +221,20 @@ public struct PullRequestReviewerInput: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+/// The merge queue of the base branch (PullRequestMergeQueue in forge.rs). entryState is nil while the pull request
+/// is not in the queue.
+public struct PullRequestMergeQueueState: Sendable, Equatable, Hashable {
+    public let enabled: Bool
+    public let autoMergeAllowed: Bool
+    public let entryState: String?
+
+    public init(enabled: Bool, autoMergeAllowed: Bool = false, entryState: String? = nil) {
+        self.enabled = enabled
+        self.autoMergeAllowed = autoMergeAllowed
+        self.entryState = entryState
+    }
+}
+
 public struct PullRequestDetailRecord: Sendable, Equatable {
     public let entry: PullRequestListEntry
     public let body: String
@@ -233,6 +248,7 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
     public let reactions: [PullRequestReactionSummary]
     public let capabilities: PullRequestCapabilities
     public let isConnected: Bool
+    public let mergeQueue: PullRequestMergeQueueState?
 
     public init(
         entry: PullRequestListEntry,
@@ -246,7 +262,8 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
         behindBy: Int = 0,
         reactions: [PullRequestReactionSummary] = [],
         capabilities: PullRequestCapabilities = PullRequestCapabilities(),
-        isConnected: Bool = true
+        isConnected: Bool = true,
+        mergeQueue: PullRequestMergeQueueState? = nil
     ) {
         self.entry = entry
         self.body = body
@@ -260,6 +277,7 @@ public struct PullRequestDetailRecord: Sendable, Equatable {
         self.reactions = reactions
         self.capabilities = capabilities
         self.isConnected = isConnected
+        self.mergeQueue = mergeQueue
     }
 }
 

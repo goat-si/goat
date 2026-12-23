@@ -10,10 +10,11 @@ extension LiveGoatCoreClient {
         action: PullRequestMutationAction
     ) async throws -> PullRequestDetailRecord {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
-        let input: [String: Any]
+        var input: [String: Any]
         switch action {
-        case .merge(let method):
+        case .merge(let method, let headSha):
             input = ["action": "merge", "mergeMethod": Self.wireMergeMethod(method)]
+            if let head = headSha?.trimmingCharacters(in: .whitespacesAndNewlines), !head.isEmpty { input["headSha"] = head }
         case .mergeStack:
             throw GoatCoreError.rpcFailure(message: "Stack merge is not supported over mobile WebSocket.")
         case .enableAutoMerge(let method):

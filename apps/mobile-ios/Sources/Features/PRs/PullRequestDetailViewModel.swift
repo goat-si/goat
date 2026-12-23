@@ -342,7 +342,7 @@ public final class PullRequestDetailViewModel {
             reviewers: latest.reviewers, maintainerCanModify: latest.maintainerCanModify,
             autoMergeMethod: latest.autoMergeMethod, mergeBlockedReason: latest.mergeBlockedReason,
             behindBy: latest.behindBy, reactions: latest.reactions, capabilities: latest.capabilities,
-            isConnected: latest.isConnected
+            isConnected: latest.isConnected, mergeQueue: latest.mergeQueue
         )
     }
 
@@ -454,11 +454,20 @@ public final class PullRequestDetailViewModel {
 
     // MARK: - Mutations & Confirmation
 
-    public func requestConfirmation(for action: PullRequestMutationAction) {
+    /// Ties a merge to the commit on screen. A merge queue picks the commit itself and the host refuses a head there,
+    /// as it does for auto-merge.
+    private func tiedToHead(_ action: PullRequestMutationAction) -> PullRequestMutationAction {
+        guard case .merge(let method, nil) = action, let detail, detail.mergeQueue?.enabled != true,
+              !detail.entry.headSha.isEmpty else { return action }
+        return .merge(method: method, headSha: detail.entry.headSha)
+    }
+
+    public func requestConfirmation(for requested: PullRequestMutationAction) {
+        let action = tiedToHead(requested)
         let singular = detail?.entry.changeRequestSingular ?? "pull request"
         let num = "#\(target.number)"
         switch action {
-        case .merge(let method):
+        case .merge(let method, _):
             pendingConfirmation = PullRequestActionConfirmation(
                 title: "Merge \(num)?", message: "Merge this \(singular) using \(method.rawValue.lowercased()).",
                 confirmTitle: "Merge (\(method.rawValue))", isDestructive: false, action: action
@@ -526,8 +535,9 @@ public final class PullRequestDetailViewModel {
         await runAction(pending.action)
     }
 
-    public func runAction(_ action: PullRequestMutationAction) async {
+    public func runAction(_ requested: PullRequestMutationAction) async {
         guard !isPerformingAction else { return }
+        let action = tiedToHead(requested)
         if case .mergeStack = action, !supportsStackActions {
             showFeedback("This environment can display stacks but cannot merge them.", isError: true)
             return
@@ -543,8 +553,10 @@ public final class PullRequestDetailViewModel {
             showFeedback(Self.actionSuccessMessage(for: action, singular: singular), isError: false)
         } catch {
             showFeedback(Self.errorMessage(error, fallback: "The provider couldn't complete this action."), isError: true)
-            if case .mergeStack = action {
-                await loadAll()
+            // The usual reason is a newer commit, so show it before the person decides again.
+            switch action {
+            case .merge, .mergeStack: await loadAll()
+            default: break
             }
         }
     }
@@ -607,7 +619,7 @@ public final class PullRequestDetailViewModel {
                 reviewers: current.reviewers, maintainerCanModify: current.maintainerCanModify,
                 autoMergeMethod: current.autoMergeMethod, mergeBlockedReason: current.mergeBlockedReason,
                 behindBy: current.behindBy, reactions: Self.toggledReactions(current.reactions, content: content, reacted: reacted),
-                capabilities: current.capabilities, isConnected: current.isConnected
+                capabilities: current.capabilities, isConnected: current.isConnected, mergeQueue: current.mergeQueue
             )
         } else if let subjectID, let currentActivity = activity {
             let nextComments = currentActivity.comments.map { comment -> PullRequestActivityComment in
