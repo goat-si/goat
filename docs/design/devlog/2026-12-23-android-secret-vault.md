@@ -55,6 +55,8 @@ Results on the final commit are in the pull request.
   the number types in an offer and when an offer counts for remembering a computer. Two are not taken over: the answer may still use the
   checked connection when another one becomes available, and a reconnect does not start a new check. The value reaches only the computer and
   the hub the person agreed to in both cases. There was no third round.
+- Found after 217df52c17, while comparing with iOS: editing a queued message showed `[secret:NAME]` in the field and kept a pasted key as text. It
+  now works like "Edit & resend", with a test on the real strip. No reviewer has looked at it.
 - NOT RUN: emulator or device, TalkBack, real keyboards and password managers, and any host with `open_secret_intake`. No such host exists on
   the baseline.
 
@@ -63,5 +65,5 @@ Results on the final commit are in the pull request.
    settled before it is connected. A computer added through the GOAT account has its node id from the account service, which can also replace
    the connection key of a saved computer, and the pairing record does not tell that apart from a scanned code. And pairing a computer again replaces its saved id without a warning.
 2. The 6-digit comparison has a screen, but nothing supplies the number yet. The card says so and stays locked.
-3. The composer for a new task, the bot chat and the typed answer to a question do not take pasted keys out.
+3. The composer for a new task, the bot chat, the typed answer to a question and the feedback on a plan do not take pasted keys out.
 4. Taking over and handing back a browser from the sheet is hidden until a caller exists.

@@ -50,6 +50,7 @@ import si.goat.mobile.features.secrets.ComposerAddSecretSheet
 import si.goat.mobile.features.secrets.ComposerPasteRoute
 import si.goat.mobile.features.secrets.ComposerSecretChipDetails
 import si.goat.mobile.features.secrets.ComposerSecretChipStrip
+import si.goat.mobile.features.secrets.ComposerSecretReferences
 import si.goat.mobile.features.secrets.DirectHostSasPinSheet
 import si.goat.mobile.features.secrets.DirectSasVerificationState
 import si.goat.mobile.features.secrets.InboxSecretRequest
@@ -69,10 +70,13 @@ import si.goat.mobile.features.secrets.SecretVaultContext
 import si.goat.mobile.features.secrets.SecretVaultSkipReason
 import si.goat.mobile.features.secrets.VaultChoiceItem
 import si.goat.mobile.features.secrets.rememberHeldSecretRequest
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.threads.detail.ThreadPendingSecretRequest
+import si.goat.mobile.features.threads.detail.ThreadQueueStrip
 import si.goat.mobile.features.threads.detail.ThreadSecretRequestCard
 import si.goat.mobile.features.threads.detail.ThreadUserMessageFooter
 import si.goat.mobile.features.threads.detail.ThreadUserMessageRow
@@ -165,6 +169,7 @@ class SecretVaultGalleryTest {
             safetyNumber(dark)
         }
         aPastedKeyStaysOutOfTheField()
+        aQueuedMessageIsEditedWithoutMarkup()
         assertFalse(ShadowLog.getLogs().any { log -> log.msg?.contains(typed) == true })
     }
 
@@ -349,5 +354,29 @@ class SecretVaultGalleryTest {
         assertEquals("Deploy with", draft.trim())
         assertFalse(key in shownText())
         assertEquals(1, store.unsentNames(thread).size)
+    }
+
+    private fun aQueuedMessageIsEditedWithoutMarkup() {
+        val key = "sk-" + "c3D4".repeat(10)
+        val saved = mutableListOf<String>()
+        val queued = OutboxMessageItem("inp-1", "thr", "Deploy it [secret:DEPLOY_TOKEN]", status = OutboxStatus.QUEUED)
+        show(dark = true) {
+            ThreadQueueStrip(
+                queuedItems = listOf(queued), threadKey = thread, initialExpanded = true,
+                onEdit = { _, text -> saved += text }, onMoveUp = {}, onMoveDown = {}, onPromoteToSteer = {}, onCancel = {},
+            )
+        }
+        ui.settle()
+        ui.click("Edit queued message")
+        assertEquals("Deploy it", ui.editableText())
+        ui.assertShows("DEPLOY_TOKEN")
+        ui.typeInto("Deploy it", "Deploy it $key")
+        assertEquals("Deploy it", ui.editableText().trim())
+        assertFalse(key in shownText() || "[secret:" in shownText())
+        ui.click("Save")
+        val message = ComposerSecretReferences.strip(saved.single())
+        assertEquals("Deploy it", message.text)
+        assertEquals(2, message.names.size)
+        assertTrue("DEPLOY_TOKEN" in message.names && key !in saved.single())
     }
 }
