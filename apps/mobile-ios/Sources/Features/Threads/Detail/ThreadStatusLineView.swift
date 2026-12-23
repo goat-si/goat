@@ -66,7 +66,7 @@ struct ThreadStatusLineView: View {
     @ViewBuilder
     private var words: some View {
         if typeSize.isAccessibilitySize {
-            label(ThreadStatusLine.steps).lineLimit(2)
+            label(ThreadStatusLine.steps).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         } else {
             ViewThatFits(in: .horizontal) {
                 ForEach(0...ThreadStatusLine.steps, id: \.self) { label($0).lineLimit(1) }

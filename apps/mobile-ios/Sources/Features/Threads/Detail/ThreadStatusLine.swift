@@ -147,7 +147,7 @@ struct ThreadStatusCopy {
     }
 
     func running(_ name: String) -> String { text("task_running", "Running: %@", name) }
-    func tasks(_ count: Int) -> String { text("tasks", "In the background: %lld", count) }
+    func tasks(_ count: Int) -> String { text("tasks", "Tasks: %lld", count) }
     func persistence(_ state: ThreadStatusLine.Persistence) -> String {
         "\(persistenceTitle): \(state == .paused ? text("paused", "Paused") : text("running", "Running"))"
     }

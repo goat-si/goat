@@ -84983,25 +84983,25 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Im Hintergrund: %lld"
+            "value" : "Aufgaben: %lld"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In the background: %lld"
+            "value" : "Tasks: %lld"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En segundo plano: %lld"
+            "value" : "Tareas: %lld"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "En arrière-plan : %lld"
+            "value" : "Tâches : %lld"
           }
         },
         "ja" : {
@@ -85019,13 +85019,13 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Em segundo plano: %lld"
+            "value" : "Tarefas: %lld"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "В фоне: %lld"
+            "value" : "Задачи: %lld"
           }
         },
         "zh" : {

@@ -51,7 +51,7 @@ final class Build27StatusLineTests: XCTestCase {
             (.init(goal: goal("budget_limited", seconds: nil)), "Goal reached its token budget · 433k"),
             (.init(goal: goal("paused"), agents: agents, tasks: task), "Agents 1/3 · Running: pnpm test · Goal paused"),
             (.init(goal: goal("active"), agents: agents), "Agents 1/3 · Goal set"),
-            (.init(tasks: task + task), "In the background: 2"),
+            (.init(tasks: task + task), "Tasks: 2"),
             (.init(agents: .init(live: 0, total: 4)), "Agents done: 4"),
             (.init(goal: goal("complete")), nil),
             (.init(goal: goal("complete"), showsFinishedGoal: true), "Goal complete"),
@@ -65,7 +65,7 @@ final class Build27StatusLineTests: XCTestCase {
         let facts = Line.Facts(goal: goal("active"), isWorking: true, agents: .init(live: 1, total: 3), tasks: [.init(label: "pnpm test")])
         XCTAssertEqual((0...Line.steps).map { text(facts, step: $0) }, [
             "Pursuing goal · 433k · 36m · Agents 1/3 · Running: pnpm test", "Pursuing goal · 433k · Agents 1/3 · Running: pnpm test",
-            "Pursuing goal · Agents 1/3 · Running: pnpm test", "Pursuing goal · Agents 1/3 · In the background: 1",
+            "Pursuing goal · Agents 1/3 · Running: pnpm test", "Pursuing goal · Agents 1/3 · Tasks: 1",
         ])
     }
 
@@ -111,6 +111,14 @@ final class Build27StatusLineTests: XCTestCase {
                 XCTAssertEqual(height(ThreadStatusLineView(line: line, onOpen: {}, onStop: {}), width: width), 52, accuracy: 1, "\(name) \(width)")
             }
         }
+    }
+
+    func testTheLargestTextSizesTakeTwoLines() throws {
+        let facts = Line.Facts(goal: goal("active"), isWorking: true, agents: .init(live: 2, total: 2), stop: .agents)
+        let line = try XCTUnwrap(Line.resolve(facts, locale: Self.ko)), view = ThreadStatusLineView(line: line, onOpen: {}, onStop: {})
+        let one = height(ThreadStatusLineView(line: try XCTUnwrap(Line.resolve(.init(goal: goal("active")), locale: Self.ko)), onOpen: {}, onStop: {})
+            .environment(\.dynamicTypeSize, .accessibility3))
+        XCTAssertGreaterThan(height(view.environment(\.dynamicTypeSize, .accessibility3)), one + 20, "the agents stay readable")
     }
 
     // MARK: Stop
