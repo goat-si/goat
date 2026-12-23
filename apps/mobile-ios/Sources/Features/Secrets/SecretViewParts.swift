@@ -3,11 +3,14 @@ import SwiftUI
 /// One line about the connection, with the action that fits its state.
 struct SecretRouteRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     let state: SecretRouteState
     let machine: String
     var showsDetail = true
+    var way: SecretPrivateWay?
     let onRetry: () -> Void
     let onTrustHub: () -> Void
+    var onWay: (SecretPrivateWay) -> Void = { _ in }
 
     var body: some View {
         let copy = SecretVaultL10n.route(state, machine: machine)
@@ -18,8 +21,9 @@ struct SecretRouteRow: View {
                     .accessibilityHidden(true)
                 Text(copy.badge)
                     .goatScaledFont(size: 13, weight: .medium)
-                    .lineLimit(showsDetail ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: showsDetail)
+                    // Large text needs more lines to say who can read the value.
+                    .lineLimit(showsDetail || typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: showsDetail || typeSize.isAccessibilitySize)
             }
             .foregroundStyle(ink)
             if showsDetail, let detail = copy.detail {
@@ -36,9 +40,16 @@ struct SecretRouteRow: View {
 
     @ViewBuilder private var action: some View {
         switch state {
-        case .hubUnconfirmed(_, _, false):
-            SecretTextButton(title: SecretVaultL10n.trustHub(), action: onTrustHub)
+        case .hubUnconfirmed(_, _, let trusted):
+            if !trusted {
+                if let way { wayButton(way) }
+                SecretTextButton(title: SecretVaultL10n.trustHub(), action: onTrustHub)
+            }
+        case .offerRefused:
+            if let way { wayButton(way) }
+            SecretTextButton(title: SecretVaultL10n.pick("다시 확인", "Check again"), action: onRetry)
         case .failed, .reported:
+            if state.tier == .directUnpinnedSas, let way { wayButton(way) }
             if state == .failed || state.tier == .unverified {
                 SecretTextButton(title: SecretVaultL10n.pick("다시 확인", "Check again"), action: onRetry)
             }
@@ -47,11 +58,15 @@ struct SecretRouteRow: View {
         }
     }
 
+    private func wayButton(_ way: SecretPrivateWay) -> some View {
+        SecretTextButton(title: SecretVaultL10n.way(way)) { onWay(way) }
+    }
+
     private var ink: Color {
         switch state {
-        case .checking, .notReported: palette.foregroundMuted.color
+        case .checking, .notReported, .sealed: palette.foregroundMuted.color
         case .hubUnconfirmed: palette.warning.color
-        case .failed, .originMismatch: palette.danger.color
+        case .failed, .originMismatch, .offerRefused: palette.danger.color
         case .reported(let intake):
             switch intake.route.tier.tone {
             case .neutral: palette.foregroundMuted.color

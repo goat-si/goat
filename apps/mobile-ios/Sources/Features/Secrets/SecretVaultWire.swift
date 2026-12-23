@@ -1,5 +1,19 @@
 import Foundation
 
+/// A reference to a 1Password item. It names a value and is not one.
+enum OnePasswordReference {
+    /// `isOnePasswordReference` (packages/contracts/src/secretReference.ts).
+    static func isValid(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf16.count <= 1024 else { return false }
+        let name = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
+        return text.range(of: "^op://\(name)(?:/\(name)){2,3}(?:\\?[a-z-]+=[A-Za-z0-9_-]+)?$", options: .regularExpression) != nil
+    }
+
+    /// Also a damaged one, which must not pass as a plain value.
+    static func looksLikeOne(_ raw: String) -> Bool { raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("op://") }
+}
+
 extension SecretVaultDetails {
     static let maxChoices = 20
     static let maxPreviewCharacters = 2_800_000

@@ -91,6 +91,7 @@ extension GoatRouteName {
         case .settingsEnvironmentSourceControl: return "Source control"
         case .settingsEnvironmentAgentBehavior: return "Agent behavior"
         case .settingsProviderAccounts: return "Provider accounts"
+        case .settingsSecretProviders: return SecretVaultL10n.pick("1Password 계정", "1Password accounts", locale)
         case .settingsEnvironmentMaintenance: return "Maintenance"
         case .settingsNotifications: return GoatL10n.string(.notificationsTitle, locale: locale)
         case .settingsThreads: return "Thread behavior"
@@ -177,6 +178,7 @@ extension GoatRouteName {
         case .settingsEnvironmentSourceControl: return "settings/source-control"
         case .settingsEnvironmentAgentBehavior: return "settings/agent-behavior"
         case .settingsProviderAccounts: return "settings/provider-accounts"
+        case .settingsSecretProviders: return "settings/secret-providers"
         case .settingsEnvironmentMaintenance: return "settings/maintenance"
         case .settingsNotifications: return "settings/notifications"
         case .settingsThreads: return "settings/thread-preferences"

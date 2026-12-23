@@ -9,7 +9,8 @@ extension PairingViewModel {
 
     /// Starts one Pen attempt. A newer attempt, Scan again, Cancel or leaving the screen makes this one stale,
     /// and a stale attempt never changes what the screen shows.
-    func startPenPairing(_ input: PenInput, confirmedMachine machine: String? = nil) {
+    /// Only a scan with this page's camera counts as one. A link from the system camera or the clipboard may come from anywhere.
+    func startPenPairing(_ input: PenInput, confirmedMachine machine: String? = nil, source: InputSource = .paste) {
         let invite: String
         var input = input
         switch input {
@@ -50,9 +51,10 @@ extension PairingViewModel {
         // RN starts the cancel of the running attempt here, before the new attempt waits for it (:409-411), so a
         // queued older attempt can never cancel a newer one.
         cancelRunningPen(discardPending: !resumingPen)
+        answerReplacement(replace: false)
 
         activePenTask = Task { [weak self] in
-            await self?.runPenAttempt(input, attempt: current)
+            await self?.runPenAttempt(input, source: source, attempt: current)
         }
     }
 
@@ -66,20 +68,31 @@ extension PairingViewModel {
     private func routeRefusal(_ input: PenInput) async -> String? {
         guard let target = route.routeFor else { return nil }
         await refreshPairedMachines()
-        let nodeID: String
+        let nodeID: String, noisePub: String?
         switch input {
-        case .resume(let node): nodeID = node
+        // A saved attempt is listed by its row id. It dials the saved record, so there are no scanned keys to compare.
+        case .resume(let node):
+            let row = pairedMachines.first { $0.nodeId == node }
+            (nodeID, noisePub) = (row?.penNodeID ?? node, row?.noisePubB64.flatMap(MachineKeys.canonicalKey))
         case .payload(let payload):
+            noisePub = services.inviteNoisePub(payload)
             do { nodeID = try services.inviteNodeID(payload) } catch {
                 return PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? PairingFailureReason.codeDamaged.message()))
             }
         }
         return PairingRouteCheck.refusal(
-            target: target, inviteNodeID: nodeID, paired: pairedMachines, label: pairedMachines.first { $0.environmentId == target }?.label
+            target: target, inviteNodeID: nodeID, inviteNoisePub: noisePub, paired: pairedMachines, label: pairedMachines.first { $0.environmentId == target }?.label
         )
     }
 
-    private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
+    private func pairingContext(_ source: InputSource, attempt: UInt64) -> PenPairingContext {
+        PenPairingContext(source: source == .qr ? .camera : .link) { [weak self] replacement in
+            guard let self, await self.isCurrentPen(attempt) else { return false }
+            return await self.askReplacement(replacement)
+        }
+    }
+
+    private func runPenAttempt(_ input: PenInput, source: InputSource, attempt: UInt64) async {
         let pen = services.pen
         await pendingPenCancel?.value
         guard isCurrentPen(attempt) else { return }
@@ -110,7 +123,7 @@ extension PairingViewModel {
         let finalView: PenPairingView?
         do {
             switch input {
-            case .payload(let payload): finalView = try await pen.pair(payload: payload, onView: onView)
+            case .payload(let payload): finalView = try await pen.pair(payload: payload, context: pairingContext(source, attempt: attempt), onView: onView)
             case .resume(let node): finalView = try await pen.resume(nodeId: node, onView: onView)
             }
         } catch {
@@ -218,6 +231,7 @@ extension PairingViewModel {
         }()
         approvalParked = false
         penAttempt &+= 1
+        answerReplacement(replace: false)
         penHeldInvite = nil
         penView = nil
         penError = nil

@@ -13,6 +13,10 @@ enum SecretRouteState: Sendable, Equatable {
     case failed
     /// The host named two different sites for one request.
     case originMismatch
+    /// The hub passes the answer on and cannot read it. Only a checked machine with a checked offer gets here.
+    case sealed(SealedMachine)
+    /// The machine is checked, and what came through the hub does not match it.
+    case offerRefused
 
     var tier: SecretRouteTrustTier? {
         if case .reported(let intake) = self { return intake.route.tier }
@@ -21,16 +25,21 @@ enum SecretRouteState: Sendable, Equatable {
 
     var locksInput: Bool {
         switch self {
-        case .checking, .failed, .originMismatch: true
-        case .notReported: false
+        case .checking, .failed, .originMismatch, .offerRefused: true
+        case .notReported, .sealed: false
         case .hubUnconfirmed(_, _, let trusted): !trusted
-        // Nothing is sealed yet, so "only the target can open it" is never true for a value this phone sends.
+        // A report alone never makes a route sealed. That takes the `sealed` state.
         case .reported(let intake): [.unverified, .directUnpinnedSas, .hubForwardedSealed].contains(intake.route.tier)
         }
     }
 
-    /// Nobody between this phone and the machine can read the value, as far as the host reported.
-    var isProtected: Bool { tier.map { $0.tone == .neutral && $0 != .hubForwardedSealed } ?? false }
+    var isSealed: Bool {
+        if case .sealed = self { return true }
+        return false
+    }
+
+    /// Nobody between this phone and the machine can read the value: checked here when sealed, reported by the host otherwise.
+    var isProtected: Bool { isSealed || tier.map { $0.tone == .neutral && $0 != .hubForwardedSealed } == true }
 
     var allowsPhoneVaultSave: Bool {
         if case .reported(let intake) = self { return intake.allowsPhoneVaultSave }
@@ -46,6 +55,11 @@ final class SecretRouteStore {
 
     private var states: [String: SecretRouteState] = [:]
     private var machineNames: [String: String] = [:]
+    private var ways: [String: SecretPrivateWay] = [:]
+    private var saved: [String: SavedItems] = [:]
+    /// Hubs that already have this phone's key. For them a missing offer means an older machine.
+    private var hubsWithKey: Set<String> = []
+    private struct SavedItems: Equatable { let choices: [VaultChoiceItem]?, skip: SecretVaultSkipReason? }
     private struct Answer { let choice: String?, fileTtlSeconds: Int?, isProtected: Bool, machine: String? }
     private var answered: [String: Answer] = [:]
     @ObservationIgnored private var trustedHubs: Set<String> = []
@@ -56,6 +70,24 @@ final class SecretRouteStore {
     /// The name from this phone's pairing record, once a check found a direct connection.
     func machineName(_ key: String) -> String? { machineNames[key] }
     func setMachineName(_ name: String?, for key: String) { if machineNames[key] != name { machineNames[key] = name } }
+
+    /// How the person can stop depending on the hub. Nil when there is nothing to offer.
+    func way(_ key: String) -> SecretPrivateWay? {
+        if case .setUp(let hubID)? = ways[key], hubsWithKey.contains(hubID) { return nil }
+        return ways[key]
+    }
+    func setWay(_ way: SecretPrivateWay?, for key: String) { if ways[key] != way { ways[key] = way } }
+    func noteHubHasKey(_ hubID: String) { hubsWithKey.insert(hubID) }
+
+    /// The request's vault fields with the saved items of the last check.
+    func details(_ key: String, of details: SecretVaultDetails?) -> SecretVaultDetails? {
+        guard let items = saved[key] else { return details }
+        return (details ?? SecretVaultDetails()).replacingSaved(choices: items.choices, skip: items.skip)
+    }
+    func setSaved(choices: [VaultChoiceItem]?, skip: SecretVaultSkipReason?, for key: String) {
+        let next = choices == nil && skip == nil ? nil : SavedItems(choices: choices, skip: skip)
+        if saved[key] != next { saved[key] = next }
+    }
 
     /// "Trust hub and unlock", for this request and this hub only.
     func trustHub(_ key: String) {
@@ -99,6 +131,11 @@ final class SecretRouteStore {
             case .hubUnconfirmed(let hub, let id, let origin):
                 offeredOrigin = origin
                 next = .hubUnconfirmed(hub: hub, id: id, trusted: trustedHubs.contains("\(key)\n\(id)"))
+            case .sealed(let machine):
+                offeredOrigin = machine.origin.flatMap(SecretVaultDetails.canonicalOrigin)
+                next = .sealed(machine)
+            case .offerRefused:
+                next = .offerRefused
             case .notReported, nil:
                 if let route = details?.route {
                     next = .reported(SecretIntakeCapability.deliverable(SecretIntake(
@@ -115,7 +152,10 @@ final class SecretRouteStore {
         // lock already covers it.
         if let own = details?.route, next != .failed {
             var isBehindHub = false
-            if case .hubUnconfirmed = next { isBehindHub = true }
+            switch next {
+            case .hubUnconfirmed, .sealed, .offerRefused: isBehindHub = true
+            default: break
+            }
             let locks = [.unverified, .directUnpinnedSas].contains(own.tier) || (own.tier == .hubForwardedSealed && !isBehindHub)
             if locks || (own.tier == .hubWebRelayed && !isBehindHub && !next.locksInput) {
                 let strict = SecretIntake(route: own, allowsPhoneVaultSave: false, fileTtlSeconds: details?.fileTtlSeconds)
@@ -139,6 +179,8 @@ final class SecretRouteStore {
     func forget(_ key: String) {
         states[key] = nil
         machineNames[key] = nil
+        ways[key] = nil
+        saved[key] = nil
         generations[key] = nil
         trustedHubs = trustedHubs.filter { !$0.hasPrefix("\(key)\n") }
     }
