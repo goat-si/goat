@@ -44,5 +44,7 @@
 - `node scripts/check-native-mobile-ratchets.ts`: 0 / 0. `node scripts/check-discipline.ts`: 0 findings.
 - C-Gate round 1 (Sonnet 5.6, high) on `20f0b90658`: FAIL. P1: the studio routing never ran with the client of the app. P2: unsaved text lost on
   navigation, four timeline phrases left in English, messages of the computer rewritten by short patterns. All four are fixed, with tests.
-- NOT RUN yet: the final full suite and C-Gate round 2.
+- C-Gate round 2 (Sonnet 5.6, high) on `bbaa27e658`: PASS, no P0 or P1. Its four P3 findings are fixed in `d36b15ad6a`, which no reviewer has read.
+- Full previewDebug suite on `d36b15ad6a`: 658 Compose tests (1 skipped) and 4,041 unit tests (13 skipped), 0 failures.
+- The changed screens were rendered headless and looked at. No images are committed.
 - NOT RUN: emulator, live computer, signed APK, `scripts/check-ratchets.ts` (needs `node_modules`, no TypeScript changed).
