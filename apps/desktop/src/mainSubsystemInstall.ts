@@ -569,7 +569,7 @@ export function buildLateDesktopSubsystems(
         return null;
       }
     },
-    reclaimMainHeap: (reason) => idleHeapReclaim.reclaimNow(reason),
+    reclaimMainHeap: (reason) => idleHeapReclaim.reclaimUnderPressure(reason),
     reclaimRenderers: deps.reclaimRenderersOnPressure,
     publishEvent: (event) => {
       desktopMemtrace.recordEvent(`watchdog:${event.severity}`, event.reason);

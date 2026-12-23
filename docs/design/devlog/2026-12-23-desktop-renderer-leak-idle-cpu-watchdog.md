@@ -84,3 +84,16 @@ Independent review of the plan, round 1: GO-WITH-FIXES, 5 blockers, all folded i
 - Lines loaded by scrolling back are released only after the reader left the thread at its live end.
 - Dropped: eviction of board stores, terminals and project logos (they hold drafts or live state), the file-change output tail
   (a shared vector keeps it whole on purpose), and the voice panel (not mounted at idle).
+
+## Fix 1: watchdog and reclaim (causes 4 and 5)
+- The watchdog now uses reclaimUnderPressure, which keeps the 300 s backoff and the 96 MiB heap threshold. Only the explicit
+  memory.reclaimNow request is still forced.
+- While the same pressure lasts, triggers follow 30, 60, 120, 240 and then 300 s. A new critical reason or a quarter more
+  memory acts at once. Pressure has to be gone for 300 s before the series starts over.
+- Critical pressure runs a window's full reclaim within that window's cooldown. Typing holds it back for at most 60 s, and a
+  request that has to wait stays pending. A warning clears the web cache only when at least 4 MiB can be given back.
+- Failing first, with the new entry still pointing at the forced path: "GC gap 30 s" in the 300 s test and forced GCs on a
+  17 MiB heap. After: 0 GCs in 30 simulated minutes at 17 MiB, and no gap under 300 s at 140 MiB.
+- Desktop suite: 2,265 pass, 5 fail, 8 skipped. The 5 are in the updater and login shell suites. One expects Linux file names
+  and fails on macOS without this change too. The other four wait on real processes: one also failed without this change, and
+  all four pass when their files run alone.

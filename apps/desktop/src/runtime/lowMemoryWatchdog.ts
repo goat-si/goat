@@ -3,8 +3,10 @@
 //     * macOS: NEVER reads os.freemem() (file cache fills free RAM on healthy Macs); monitors RSS, V8 heap, and Electron working set.
 //     * Linux: reads MemAvailable from /proc/meminfo (never os.freemem()) + RSS + V8 heap + Electron working set.
 //     * Windows: reads os.freemem() (ullAvailPhys) + RSS + V8 heap + Electron working set.
-// - On warning/critical: runs main V8 idle_heap_reclaim, triggers renderer pressure reclaim, and broadcasts
-//   "memory:watchdog" over MessagePort RPC so web reclaimers shed caches immediately.
+// - On warning/critical: runs main V8 idle_heap_reclaim (within its own cooldown and heap threshold), triggers renderer
+//   pressure reclaim, and broadcasts "memory:watchdog" over MessagePort RPC so web reclaimers shed caches immediately.
+// - Backs off while the same pressure lasts (30 s, 60 s, ... up to 300 s): main RSS and the app's working set often stay
+//   above a threshold for as long as the app runs, whatever a reclaim gives back. Worse pressure is acted on at once.
 import { readFileSync } from "node:fs";
 import { freemem } from "node:os";
 import * as v8 from "node:v8";
@@ -30,6 +32,8 @@ export interface LowMemoryWatchdogThresholds {
   readonly workingSetCriticalBytes: number;
   readonly warningCooldownMs: number;
   readonly criticalCooldownMs: number;
+  /** The longest wait between two triggers for the same lasting pressure. */
+  readonly maxCooldownMs: number;
 }
 
 export const DEFAULT_WATCHDOG_THRESHOLDS: LowMemoryWatchdogThresholds = Object.freeze({
@@ -41,7 +45,21 @@ export const DEFAULT_WATCHDOG_THRESHOLDS: LowMemoryWatchdogThresholds = Object.f
   workingSetCriticalBytes: 3_072 * 1024 * 1024,
   warningCooldownMs: 30_000,
   criticalCooldownMs: 15_000,
+  maxCooldownMs: 300_000,
 });
+
+/** Memory growth since the last trigger that counts as worse pressure. */
+const WORSE_GROWTH_RATIO = 1.25;
+
+/** The triggers of one severity while its pressure lasts. */
+interface TriggerSeries {
+  count: number;
+  lastAt: number;
+  lastSeenAt: number;
+  reason: string;
+  rssBytes: number;
+  workingSetBytes: number | null;
+}
 
 export interface LowMemoryWatchdogOptions {
   readonly enabled: boolean;
@@ -106,7 +124,7 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
   let inProgress = false;
   let lastSeverity: DesktopMemoryWatchdogSeverity = "normal";
   let lastTriggerAt: number | null = null;
-  let lastTriggerSeverity: "warning" | "critical" | null = null;
+  const series: { warning: TriggerSeries | null; critical: TriggerSeries | null } = { warning: null, critical: null };
   let lastReason: string | null = null;
   let triggerCount = 0;
 
@@ -155,14 +173,44 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     return { severity: "normal", reason: "ok" };
   };
 
-  const shouldTriggerReclaim = (severity: "warning" | "critical", nowMs: number): boolean => {
-    if (lastTriggerAt === null || lastTriggerSeverity === null) return true;
-    // Escalating warning -> critical always fires immediately.
-    if (severity === "critical" && lastTriggerSeverity === "warning") return true;
-    const elapsed = nowMs - lastTriggerAt;
-    if (elapsed < 0) return true;
-    const cooldown = severity === "critical" ? thresholds.criticalCooldownMs : thresholds.warningCooldownMs;
-    return elapsed >= cooldown;
+  /** Pressure got worse since the last trigger: a reason it did not have, or a quarter more memory. */
+  const gotWorse = (held: TriggerSeries, reason: string, rssBytes: number, workingSetBytes: number | null): boolean => {
+    const known = held.reason.split(",");
+    return (
+      reason.split(",").some((part) => !known.includes(part)) ||
+      rssBytes >= held.rssBytes * WORSE_GROWTH_RATIO ||
+      (workingSetBytes !== null && held.workingSetBytes !== null && workingSetBytes >= held.workingSetBytes * WORSE_GROWTH_RATIO)
+    );
+  };
+
+  /** Whether this evaluation reclaims; records it in its severity's series when it does. */
+  const takeTrigger = (
+    severity: "warning" | "critical",
+    reason: string,
+    nowMs: number,
+    rssBytes: number,
+    workingSetBytes: number | null,
+  ): boolean => {
+    let held = series[severity];
+    // Pressure that was gone for a full back-off window starts over. Shorter gaps are a value hovering around its
+    // threshold and keep the back-off. A wall clock stepped back never holds a trigger.
+    if (held !== null && (nowMs < held.lastAt || nowMs - held.lastSeenAt >= thresholds.maxCooldownMs)) held = null;
+    if (held !== null) held.lastSeenAt = nowMs;
+    const base = severity === "critical" ? thresholds.criticalCooldownMs : thresholds.warningCooldownMs;
+    // A warning right after a critical trigger has nothing new to give back.
+    const critical = series.critical;
+    if (severity === "warning" && critical !== null && nowMs >= critical.lastAt && nowMs - critical.lastAt < base) return false;
+    let count = 1;
+    if (held !== null) {
+      const elapsed = nowMs - held.lastAt;
+      if (elapsed < base) return false;
+      if (!gotWorse(held, reason, rssBytes, workingSetBytes)) {
+        if (elapsed < Math.min(thresholds.maxCooldownMs, base * 2 ** (held.count - 1))) return false;
+        count = held.count + 1;
+      }
+    }
+    series[severity] = { count, lastAt: nowMs, lastSeenAt: nowMs, reason, rssBytes, workingSetBytes };
+    return true;
   };
 
   const evaluateNow = async (trigger: string): Promise<DesktopMemoryWatchdogEvent> => {
@@ -177,13 +225,12 @@ export function createLowMemoryWatchdog(options: LowMemoryWatchdogOptions): LowM
     if (!options.enabled || disposed || severity === "normal") {
       return { severity, reason, ts, rssBytes, heapUsedBytes, availableMemoryBytes, reclaimed: false };
     }
-    if (inProgress || !shouldTriggerReclaim(severity, ts)) {
+    if (inProgress || !takeTrigger(severity, reason, ts, rssBytes, workingSetBytes)) {
       return { severity, reason, ts, rssBytes, heapUsedBytes, availableMemoryBytes, reclaimed: false };
     }
 
     inProgress = true;
     lastTriggerAt = ts;
-    lastTriggerSeverity = severity;
     lastReason = reason;
     triggerCount += 1;
 
