@@ -117,6 +117,7 @@ internal class ThreadContextUsageSource(
     }
 
     suspend fun loadStored() {
+        ThreadSyncStore.awaitFirstPage(threadKey, coreClient)
         val rpc = coreClient as? LiveViewHostRpc ?: return
         val scoped = HostScopedThreadId.parse(threadKey)
         if (scoped.threadId.isBlank()) return

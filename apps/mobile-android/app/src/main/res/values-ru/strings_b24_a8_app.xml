@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b24_voice_needs_webrtc">Голосовая связь этого компьютера использует вход в ChatGPT или ключ OpenAI. Для таких звонков нужен WebRTC, который это приложение пока не поддерживает. Чтобы звонить с этого телефона, настройте на компьютере Gemini, Grok или локальную речь.</string>
+    <string name="b24_notes_unavailable_title">Заметки недоступны</string>
+    <string name="b24_notes_unavailable_message">Ни один из ваших компьютеров не предоставляет заметки. Заметки, сохранённые на этом телефоне, остаются.</string>
+</resources>

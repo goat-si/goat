@@ -23,6 +23,7 @@ const DEFAULT_MAX_AUTO_SAVE_BYTES = 100 * 1024 * 1024;
 const MAX_FILENAME_UTF8_BYTES = 200;
 const MAX_PRESERVED_EXT_UTF8_BYTES = 24;
 const MAX_COLLISION_ATTEMPTS = 1_000;
+const MAX_REFUSED_DOWNLOADS = 64;
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 /** The `data:` header (media type and parameters) must end with its comma within this many characters. */
 const MAX_DATA_URI_HEADER_CHARS = 512;
@@ -174,6 +175,8 @@ export interface BrowserDownloadManagerDeps {
 export interface BrowserDownloadManager {
   readonly installOnSession: (session: DownloadSessionLike) => void;
   readonly listDownloads: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
+  /** The latest downloads refused before they started (a limit, a policy, a blocked type), as cancelled records. */
+  readonly listRefusedDownloads: () => ReadonlyArray<DesktopPreviewDownloadRecord>;
   readonly getDownload: (id: string) => DesktopPreviewDownloadRecord | undefined;
   readonly cancelDownload: (id: string) => boolean;
   readonly onUpdate: (listener: (record: DesktopPreviewDownloadRecord) => void) => () => void;
@@ -340,6 +343,11 @@ export const validateDataUriDownload = (
   return { ok: true, mimeType, base64, decodedBytes };
 };
 
+/** Why a download was refused before it started. */
+type DownloadRefusal =
+  | "download_limit" | "policy" | "program_blocked" | "too_large" | "save_folder_unavailable"
+  | Extract<DataUriDownloadVerdict, { readonly ok: false }>["reason"];
+
 interface ActiveDownloadEntry {
   readonly item: DownloadItemLike;
   readonly savePath: string;
@@ -470,6 +478,8 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
   const records = new Map<string, DesktopPreviewDownloadRecord>();
   const activeDownloads = new Map<string, ActiveDownloadEntry>();
   const reservedPaths = new Set<string>();
+  /** Downloads refused before they started, oldest first; kept apart so a page cannot push out the person's history. */
+  const refused: DesktopPreviewDownloadRecord[] = [];
   const recentStartsByContents = new Map<number, Array<number>>();
   const listeners = new Set<(record: DesktopPreviewDownloadRecord) => void>();
 
@@ -572,24 +582,32 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
       if (typeof item.getState === "function" && item.getState() !== "progressing") return;
       const webContentsId = typeof webContents?.id === "number" ? webContents.id : null;
       const startedAt = now();
-      const limitReason = checkAndRecordRateLimit(webContentsId, startedAt);
-      if (limitReason !== null) {
-        deps.log?.(`download refused (${limitReason}): ${sanitizeDownloadFilename(item.getFilename())}`);
-        item.cancel();
-        return;
-      }
-
       const id = randomUUID();
       const filename = sanitizeDownloadFilename(item.getFilename());
       const rawUrl = item.getURL();
       const url = sanitizeDownloadUrl(rawUrl);
+      /** Cancels before anything is written and keeps a record, so whoever waits for this download learns its end. */
+      const refuse = (refusedReason: DownloadRefusal, line: string): void => {
+        deps.log?.(line);
+        refused.push({
+          id, url, filename, mimeType: item.getMimeType(), savePath: "", totalBytes: item.getTotalBytes(), receivedBytes: 0,
+          state: "cancelled", startedAt, completedAt: startedAt, webContentsId, refusedReason,
+        });
+        item.cancel();
+        if (refused.length > MAX_REFUSED_DOWNLOADS) refused.shift();
+      };
+      const limitReason = checkAndRecordRateLimit(webContentsId, startedAt);
+      if (limitReason !== null) {
+        refuse("download_limit", `download refused (${limitReason}): ${filename}`);
+        return;
+      }
+
       // Part 4-2 2.9d: a data: download is checked on its raw URL, also when Electron already has a save path.
       let dataUriBytes = 0;
       if (url === "data:") {
         const verdict = validateDataUriDownload(rawUrl.replace(/^[\u0000-\u0020]+/, ""), item.getFilename(), item.getMimeType(), maxDataUriBytes);
         if (!verdict.ok) {
-          deps.log?.(`download cancelled (${verdict.reason}): ${filename}`);
-          item.cancel();
+          refuse(verdict.reason, `download cancelled (${verdict.reason}): ${filename}`);
           return;
         }
         dataUriBytes = verdict.decodedBytes;
@@ -602,35 +620,30 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         deps.isAgentOrBackground?.(webContents) === true &&
         (isBlockedAutoSaveExecutable(filename) || isBlockedAutoSaveExecutable(savePath))
       ) {
-        deps.log?.(`download cancelled: auto-save never writes a program (${filename})`);
-        item.cancel();
+        refuse("program_blocked", `download cancelled: auto-save never writes a program (${filename})`);
         return;
       }
       if (savePath.length === 0) {
         const decision = resolveSaveTarget({ webContents, filename, url });
         if (decision.mode === "cancel") {
-          deps.log?.(`download cancelled by policy (${decision.reason}): ${filename}`);
-          item.cancel();
+          refuse("policy", `download cancelled by policy (${decision.reason}): ${filename}`);
           return;
         }
         if (decision.mode === "auto") {
           isAutoSave = true;
           if (isBlockedAutoSaveExecutable(filename)) {
-            deps.log?.(`download cancelled: auto-save never writes a program (${filename})`);
-            item.cancel();
+            refuse("program_blocked", `download cancelled: auto-save never writes a program (${filename})`);
             return;
           }
           const expectedBytes = Math.max(item.getTotalBytes(), dataUriBytes);
           if (expectedBytes > maxAutoSaveBytes) {
-            deps.log?.(`download cancelled: size (${expectedBytes}) exceeds auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
-            item.cancel();
+            refuse("too_large", `download cancelled: size (${expectedBytes}) exceeds auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
             return;
           }
           const rawTargetDir = decision.dir || deps.getDownloadsDir?.() || "";
           const targetDir = prepareAutoSaveDir(rawTargetDir);
           if (targetDir === null) {
-            deps.log?.(`download cancelled: unsafe or unavailable auto-save directory for ${filename}`);
-            item.cancel();
+            refuse("save_folder_unavailable", `download cancelled: unsafe or unavailable auto-save directory for ${filename}`);
             return;
           }
           const candidatePath = resolveUniqueSavePath(
@@ -647,8 +660,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
             relLeaf.includes("\\") ||
             isSymlink?.(candidatePath) === true
           ) {
-            deps.log?.(`download cancelled: resolved path escaped auto-save directory for ${filename}`);
-            item.cancel();
+            refuse("save_folder_unavailable", `download cancelled: resolved path escaped auto-save directory for ${filename}`);
             return;
           }
           savePath = candidatePath;
@@ -769,6 +781,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     }
     activeDownloads.clear();
     reservedPaths.clear();
+    refused.length = 0;
     recentStartsByContents.clear();
     listeners.clear();
   };
@@ -776,6 +789,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
   return {
     installOnSession,
     listDownloads: () => [...records.values()],
+    listRefusedDownloads: () => [...refused],
     getDownload: (id) => records.get(id),
     cancelDownload,
     onUpdate,

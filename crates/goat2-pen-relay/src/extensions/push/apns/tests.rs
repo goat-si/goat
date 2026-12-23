@@ -783,3 +783,58 @@ fn p3d_apns_config_debug_never_shows_the_key() {
     let text = String::from_utf8(key).unwrap();
     assert_no_secret(&shown, &[text.lines().nth(1).unwrap()]);
 }
+
+fn sealed(op: &str, badge: Option<i64>) -> PushMessage {
+    PushMessage {
+        event_id: "evt-1".into(),
+        badge,
+        ttl: Duration::from_secs(3600),
+        collapse_id: "0123456789abcdef0123456789abcdef".into(),
+        sealed: Some(crate::extensions::push::sealed::SealedEnvelope {
+            device_id: "dev-1".into(),
+            v: 1,
+            kid: "AAECAwQFBgcICQoLDA0ODw".into(),
+            ep: 1,
+            seq: 42,
+            op: op.into(),
+            collapse_token: "0123456789abcdef0123456789abcdef".into(),
+            ct: "A".repeat(2752),
+        }),
+        ..PushMessage::default()
+    }
+}
+
+#[tokio::test]
+async fn sealed_push_apns_alert_is_neutral_and_mutable() {
+    let fx = Fixture::ok().await;
+    let m = sealed("alert", None);
+    assert_eq!(fx.send(PUSH_ENV_PRODUCTION, &m).await, Delivery::Delivered);
+    let r = &fx.gw.seen()[0];
+    for (k, v) in [
+        ("apns-push-type", "alert"),
+        ("apns-priority", "10"),
+        ("apns-collapse-id", "0123456789abcdef0123456789abcdef"),
+    ] {
+        assert_eq!(r.header(k), v, "header {k}");
+    }
+    assert_eq!(
+        r.json(),
+        json!({
+            "aps": {"alert": {"title": "GOAT", "body": "New notification"}, "mutable-content": 1, "sound": "default"},
+            "goat_seal": {"v": 1, "kid": "AAECAwQFBgcICQoLDA0ODw", "ep": 1, "seq": 42, "op": "alert",
+                "c": "0123456789abcdef0123456789abcdef", "ct": "A".repeat(2752)},
+        })
+    );
+}
+
+#[tokio::test]
+async fn sealed_push_apns_clear_shows_nothing_sets_the_badge_and_wakes_the_app() {
+    let fx = Fixture::ok().await;
+    let m = sealed("clear", Some(2));
+    assert_eq!(fx.send(PUSH_ENV_PRODUCTION, &m).await, Delivery::Delivered);
+    let r = &fx.gw.seen()[0];
+    assert_eq!(r.header("apns-push-type"), "alert");
+    assert_eq!(r.header("apns-priority"), "5");
+    assert_eq!(r.json()["aps"], json!({"badge": 2, "content-available": 1}));
+    assert_eq!(r.json()["goat_seal"]["op"], "clear");
+}

@@ -17,7 +17,7 @@ use goat2_contracts::{ChannelConnectionMode, ChannelPlatform, ThreadId};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::bridge_client::BridgeError;
+use crate::bridge_client::{BridgeError, never_sent};
 use crate::discord::config_store::DiscordOutboxEnqueueRequest;
 use crate::discord::format::{DISCORD_MAX_MESSAGE_CHARS, format_and_chunk_discord_message};
 use crate::slack_native::error::SlackError;
@@ -130,7 +130,7 @@ pub(super) enum Replies<'a> {
 }
 
 impl Replies<'_> {
-    async fn read(
+    pub(super) async fn read(
         &self,
         tid: &ThreadId,
         conn: &str,
@@ -174,6 +174,7 @@ pub(super) async fn dispatch_outbound_for_thread(
             return;
         };
         if replies.is_empty() {
+            deps.live.outbox_read(tid, last);
             return;
         }
         let conn_cfg = deps
@@ -235,6 +236,7 @@ pub(super) async fn dispatch_outbound_for_thread(
             }
             if all_ok {
                 let _ = deps.discord.store().advance_notified_seq(tid_str, last);
+                deps.live.outbox_read(tid, last);
             }
             deps.managed_outbox_notify.notify_one();
         } else if let Some(lease_seq) = ensure_discord_lease(deps, &conv.connection_id) {
@@ -272,6 +274,7 @@ pub(super) async fn dispatch_outbound_for_thread(
             }
             if all_ok {
                 let _ = deps.discord.store().advance_notified_seq(tid_str, last);
+                deps.live.outbox_read(tid, last);
             }
             deps.outbox_notify.notify_waiters();
         }
@@ -384,50 +387,7 @@ pub(super) async fn dispatch_outbound_for_thread(
         return;
     }
 
-    let Some(conv) = deps.managed_slack_convs.get(tid_str) else {
-        return;
-    };
-    let Ok((replies, last)) = source
-        .read(
-            tid,
-            &conv.connection_id,
-            tid_str,
-            Some(&conv.reply_address),
-            conv.notified_seq,
-        )
-        .await
-    else {
-        return;
-    };
-    if replies.is_empty() {
-        return;
-    }
-    let Some(lease_seq) = ensure_slack_lease(deps, &conv.connection_id) else {
-        return;
-    };
-    let (now, mut all_ok) = (now_ms(), true);
-    for (seq, text) in replies {
-        if deps
-            .slack
-            .enqueue_reply(
-                &conv.connection_id,
-                &deps.holder_id,
-                lease_seq,
-                format!("reply:{tid_str}:{seq}"),
-                conv.reply_address.clone(),
-                text,
-                now,
-            )
-            .is_err()
-        {
-            all_ok = false;
-            break;
-        }
-    }
-    if all_ok {
-        deps.managed_slack_convs.advance(tid_str, last);
-    }
-    deps.managed_outbox_notify.notify_one();
+    super::unified_slack_live::dispatch(deps, source, tid).await;
 }
 
 fn renew_managed_leases(deps: &RuntimeDeps) {
@@ -476,10 +436,10 @@ fn renew_managed_leases(deps: &RuntimeDeps) {
 
 async fn flush_all_managed_outboxes(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
     if let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) {
-        flush_managed_discord(deps, &jwt, &nid).await;
+        flush_managed_discord(deps, sink, &jwt, &nid).await;
         flush_managed_telegram(deps, sink, &jwt, &nid).await;
     }
-    flush_managed_slack(deps).await;
+    flush_managed_slack(deps, sink).await;
 }
 
 async fn flush_managed_telegram(
@@ -630,7 +590,7 @@ async fn flush_managed_telegram(
     }
 }
 
-async fn flush_managed_slack(deps: &RuntimeDeps) {
+async fn flush_managed_slack(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
     let conns = deps.slack.list_connections(now_ms()).unwrap_or_default();
     for c in conns.into_iter().filter(|c| c.enabled && !c.has_app_token) {
         let Some((_, bundle)) = super::managed_slack::workspace(deps, &c.connection_id) else {
@@ -639,6 +599,7 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
         let Some(lease_seq) = ensure_slack_lease(deps, &c.connection_id) else {
             continue;
         };
+        super::unified_slack_live::slack_live(deps, sink).sweep(&c.connection_id);
         let Ok(http) = SlackHttp::new(&deps.slack_api_base) else {
             continue;
         };
@@ -793,7 +754,7 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
                             message,
                             ..
                         } if slack_error == "network_error" => {
-                            if is_pre_connect_transport_error(message) || !started {
+                            if never_sent(message) || !started {
                                 let delay =
                                     retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
                                 let _ = deps.slack.outbox().mark_retryable_failure(
@@ -902,12 +863,10 @@ pub(super) fn classify_bridge_result(
                 BridgeError::HttpStatus { status, .. } if (400..500).contains(&status) => {
                     BridgeOutcome::Permanent { message: redacted }
                 }
-                BridgeError::Transport(ref raw) if is_pre_connect_transport_error(raw) => {
-                    BridgeOutcome::Retryable {
-                        message: redacted,
-                        retry_after_ms: None,
-                    }
-                }
+                BridgeError::Transport(ref raw) if never_sent(raw) => BridgeOutcome::Retryable {
+                    message: redacted,
+                    retry_after_ms: None,
+                },
                 BridgeError::InvalidRequest(_) | BridgeError::InvalidConfig(_) => {
                     BridgeOutcome::Permanent { message: redacted }
                 }
@@ -915,19 +874,6 @@ pub(super) fn classify_bridge_result(
             }
         }
     }
-}
-
-fn is_pre_connect_transport_error(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    if lower.contains("timed out") || lower.contains("timeout") {
-        return false;
-    }
-    lower.contains("connect error")
-        || lower.contains("error trying to connect")
-        || lower.contains("client error (connect)")
-        || lower.contains("connection refused")
-        || lower.contains("dns error")
-        || lower.contains("failed to lookup address")
 }
 
 pub(super) fn retry_backoff_ms(flush_interval: Duration, attempts: u32) -> u64 {
@@ -938,7 +884,22 @@ pub(super) fn retry_backoff_ms(flush_interval: Duration, attempts: u32) -> u64 {
 
 #[cfg(test)]
 mod managed_discord {
-    use super::{BridgeError, BridgeOutcome, classify_bridge_result};
+    use super::{BridgeError, BridgeOutcome, ChannelPlatform, classify_bridge_result};
+    use crate::bridge_client::{BridgeClientConfig, BridgeHttpClient};
+
+    /// Nothing listens there, so nothing was sent: the answer may be sent again.
+    #[tokio::test]
+    async fn an_unreachable_bridge_leaves_the_answer_to_a_retry() {
+        let config = BridgeClientConfig::from_base_url("http://127.0.0.1:1").unwrap();
+        let sent = BridgeHttpClient::new(config)
+            .unwrap()
+            .send_managed_outbound("jwt", "node", ChannelPlatform::Discord, Default::default())
+            .await;
+        assert!(matches!(
+            classify_bridge_result(sent, &[]),
+            BridgeOutcome::Retryable { .. }
+        ));
+    }
 
     #[test]
     fn dm_limit_40003_retries_only_explicit_bridge_refusals() {

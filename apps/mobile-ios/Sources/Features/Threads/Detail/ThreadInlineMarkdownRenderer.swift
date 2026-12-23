@@ -95,6 +95,7 @@ public enum ThreadInlineMarkdownRenderer {
         attributedCache.trimMemory()
         RustRichMarkdownBridge.trimMemory()
         ThreadMarkdownLinkIcons.trimMemory()
+        NativeInlineMath.trimMemory()
     }
 
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
@@ -197,6 +198,7 @@ public enum ThreadInlineMarkdownRenderer {
                 result.append(part)
 
             case .inlineMath(let value):
+                // SwiftUI draws no images from an attributed string, so this is the source. text(from:) sets the formula.
                 var part = AttributedString("\u{00A0}\(value)\u{00A0}")
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
@@ -254,6 +256,61 @@ public enum ThreadInlineMarkdownRenderer {
 
         return result
     }
+
+    /// The spans as SwiftUI text with their formulas set. A formula that cannot be set shows its source.
+    static func text(
+        from spans: [MarkdownInlineSpan],
+        palette: GoatColorPalette,
+        baseFont: Font,
+        baseSize: CGFloat,
+        baseColor: Color,
+        inlineCodeBackground: Color? = nil,
+        maximumWidth: CGFloat = NativeInlineMath.defaultMaximumWidth,
+        canOpenFeedFile: Bool = true,
+        canOpenFeedMedia: Bool = false
+    ) -> Text {
+        var result = Text(verbatim: "")
+        var pending: [MarkdownInlineSpan] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            result = result + Text(attributedString(
+                from: pending, palette: palette, baseFont: baseFont, baseColor: baseColor, inlineCodeBackground: inlineCodeBackground,
+                canOpenFeedFile: canOpenFeedFile, canOpenFeedMedia: canOpenFeedMedia
+            ))
+            pending.removeAll()
+        }
+        for span in spans {
+            if case .inlineMath(let latex) = span,
+               let formula = NativeInlineMath.text(latex, size: baseSize, color: baseColor, maximumWidth: maximumWidth) {
+                flush()
+                result = result + formula
+            } else {
+                pending.append(span)
+            }
+        }
+        flush()
+        return result
+    }
+
+    /// The size and weight of a system font, which SwiftUI does not tell. Any other font counts as body text.
+    static func systemFontSpec(of font: Font) -> ThreadSelectableFontSpec {
+        systemFontSpecs[font] ?? ThreadSelectableFontSpec(size: ThreadRNFeedStyle.bodyFontSize, bold: false)
+    }
+
+    /// Every half point the feed can use (GoatDynamicTypeMetrics.pointSize).
+    private static let systemFontSpecs: [Font: ThreadSelectableFontSpec] = {
+        var specs: [Font: ThreadSelectableFontSpec] = [:]
+        for half in 16...160 {
+            let size = CGFloat(half) / 2
+            specs[.system(size: size)] = ThreadSelectableFontSpec(size: size, bold: false)
+            for weight in [Font.Weight.regular, .medium, .semibold, .bold] {
+                let spec = ThreadSelectableFontSpec(size: size, bold: weight == .bold, isSemibold: weight == .semibold)
+                specs[.system(size: size, weight: weight)] = spec
+                specs[.system(size: size, weight: weight, design: .default)] = spec
+            }
+        }
+        return specs
+    }()
 
     /// Extracts a target thread identifier from an internal `goat-thread://` URL
     /// (e.g. `goat-thread://v1/thr_abc` -> `"thr_abc"`, `goat-thread://thr_abc` -> `"thr_abc"`).
@@ -446,16 +503,19 @@ struct ThreadInlineProseView: View {
             }
         } else if let selectable = selectableProse(spans) {
             selectable
+        } else if let formulas = formulaProse(spans) {
+            formulas
         } else if ThreadMarkdownInlineAttachments.spansRequireInlineSwiftUIIcons(
             spans,
             canOpenFeedFile: openFeedFile != nil,
             canOpenFeedMedia: workspaceMediaLoader != nil
         ) {
-            // Mixed prose + inline thread ref / source-control link / file chip icons
+            // Mixed prose + formula / inline thread ref / source-control link / file chip icons
             ThreadMarkdownInlineAttachments.buildSwiftUIInlineTextWithIcons(
                 from: spans,
                 palette: palette,
                 baseFont: baseFont,
+                baseSize: ThreadInlineMarkdownRenderer.systemFontSpec(of: baseFont).size,
                 baseColor: baseColor,
                 inlineCodeBackground: resolvedInlineCodeBackground,
                 chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color,
@@ -529,6 +589,19 @@ struct ThreadInlineProseView: View {
             menuOnlyLinks: menuOnlyLinks,
             open: { url in openFromTextView(url) },
             perform: performLinkAction
+        ))
+        #else
+        return nil
+        #endif
+    }
+
+    /// Text with formulas and no links, such as a fold's summary. It takes no touches, so the button around it still works.
+    private func formulaProse(_ spans: [MarkdownInlineSpan]) -> AnyView? {
+        #if canImport(UIKit)
+        guard !staticRendering, NativeInlineMath.isSet(in: spans), !spans.contains(where: \.isLink) else { return nil }
+        return AnyView(NativeInlineMathProse(
+            spans: spans, font: ThreadInlineMarkdownRenderer.systemFontSpec(of: baseFont), baseColor: baseColor,
+            inlineCodeBackground: resolvedInlineCodeBackground, lineSpacing: lineSpacing, canOpenFeedFile: false, takesTouches: false
         ))
         #else
         return nil
@@ -645,5 +718,14 @@ private struct ThreadProseMediaPreview: ViewModifier {
             isPresented: Binding(get: { item != nil }, set: { if !$0 { item = nil } }),
             items: item.map { [$0] } ?? [], index: 0, loader: loader
         )
+    }
+}
+
+private extension MarkdownInlineSpan {
+    var isLink: Bool {
+        switch self {
+        case .link, .boldLink, .threadReference: true
+        default: false
+        }
     }
 }

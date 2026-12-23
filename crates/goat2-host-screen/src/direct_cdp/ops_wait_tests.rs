@@ -1,6 +1,5 @@
 use super::*;
 use crate::direct_cdp::test_support::*;
-use goat2_contracts::screen_relay::ScreenTabOutcome;
 use std::sync::Arc;
 
 #[test]
@@ -76,14 +75,24 @@ async fn waits_and_verifies_against_a_real_page() {
         refusal(send(&port, json!({"op": "wait_for", "tabRef": tab, "condition": {"target": {"kind": "selector", "selector": "[data-token^=\"a\"]"}}})).await),
         "params_not_allowed"
     );
-    let unsupported = send(
-        &port,
-        json!({"op": "wait_for_function", "tabRef": tab, "expression": "true"}),
-    )
+    port.shutdown().await;
+}
+
+/// A sandboxed frame of the page's own origin runs in a process of its own, and the tab's session never
+/// hears its document finish.
+#[tokio::test]
+async fn network_idle_is_met_on_a_page_with_a_sandboxed_frame_of_its_own_origin() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path| {
+        let body = match path {
+            "/" => r#"<p>outer</p><iframe sandbox="allow-scripts" src="/inner"></iframe>"#,
+            _ => "<p>inner</p>",
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
     .await;
-    assert!(
-        matches!(unsupported, ScreenTabOutcome::Refused { .. }),
-        "{unsupported:?}"
-    );
+    let tab = open(&port, &server.url("/")).await;
+    let idle = json!({"op": "wait_for", "tabRef": tab, "condition": {"loadState": "networkIdle"}, "timeoutMs": 8000});
+    assert_eq!(ok_parts(send(&port, idle).await).1.unwrap()["met"], true);
     port.shutdown().await;
 }

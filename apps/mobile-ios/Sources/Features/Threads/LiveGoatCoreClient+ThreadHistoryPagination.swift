@@ -245,7 +245,11 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             && !rawThreadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !rawThreadID.contains("\0")
     }
 
-    func mergeLatestPageParsedWithHistoryCache(scoped: String, pageJSON: String?) -> ThreadParsedPage {
+    /// `requestedLimit` is the size the page was asked with. A short page is saved with the lines already held before it, so
+    /// refreshing a thread never shrinks what an offline open shows.
+    func mergeLatestPageParsedWithHistoryCache(
+        scoped: String, pageJSON: String?, requestedLimit: Int = ThreadHistoryPageMerger.defaultPageLimit
+    ) -> ThreadParsedPage {
         let envID = HostScopedThreadID.environmentID(from: scoped)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: scoped)
         let validScope = Self.isValidBaselineScope(envID: envID, rawThreadID: rawThreadID)
@@ -260,16 +264,13 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
                 return parsed
             }
             if validScope, let envID, !parsed.lines.isEmpty {
-                let seq = parsed.newestSeq ?? 0, byteCount = pageJSON.utf8.count
-                if historyPages.shouldPersistBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount) {
-                    let work: @Sendable () -> Void = { [weak self] in
-                        guard let self else { return }
-                        do {
-                            try self.savePersistedThreadBaseline(environmentID: envID, threadID: rawThreadID, seq: seq, payloadJSON: pageJSON, essential: false)
-                            self.historyPages.recordPersistedBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount)
-                        } catch { GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)") }
-                    }
-                    if Thread.isMainThread { Self.baselinePersistQueue.async(execute: work) } else { work() }
+                let now = Date(), seq = parsed.newestSeq ?? 0, byteCount = pageJSON.utf8.count
+                threadOpens.noteSaved(scoped, at: now)
+                if historyPages.shouldPersistBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount)
+                    || threadOpens.persistedPageIsOld(scoped, now: now) {
+                    let holdsMore = requestedLimit < ThreadHistoryPageMerger.defaultPageLimit && parsed.lines.count > requestedLimit
+                    let merged = holdsMore ? Self.savablePageJSON(parsed, threadID: rawThreadID) : nil
+                    persistPage(merged ?? pageJSON, scoped: scoped, environmentID: envID, threadID: rawThreadID, seq: seq, signature: byteCount, at: now)
                 }
             }
             return parsed
@@ -285,11 +286,64 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         if validScope, let envID {
             do {
                 if let persisted = try loadPersistedThreadBaseline(environmentID: envID, threadID: rawThreadID), !persisted.payloadJSON.isEmpty {
+                    threadOpens.noteSaved(scoped, at: Self.savedDate(ofPage: persisted.payloadJSON))
                     return historyPages.mergeLatestPageParsed(scopedThreadID: scoped, pageJSON: persisted.payloadJSON)
                 }
             } catch { GoatCoreLog.warning("ConversationCache.loadThreadBaseline failed for \(scoped): \(error)") }
         }
         return .empty
+    }
+
+    private func persistPage(
+        _ pageJSON: String, scoped: String, environmentID: String, threadID: String, seq: UInt64, signature: Int, at date: Date
+    ) {
+        let work: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            do {
+                try self.savePersistedThreadBaseline(
+                    environmentID: environmentID, threadID: threadID, seq: seq, payloadJSON: Self.stamped(pageJSON, at: date), essential: false
+                )
+                self.historyPages.recordPersistedBaseline(scopedThreadID: scoped, seq: seq, byteCount: signature)
+                self.threadOpens.notePersisted(scoped, at: date)
+            } catch { GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)") }
+        }
+        if Thread.isMainThread { Self.baselinePersistQueue.async(execute: work) } else { work() }
+    }
+
+    /// Saves the lines held for a thread after older ones were read, up to one default page.
+    func persistMergedPage(_ page: ThreadParsedPage, scoped: String) {
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: scoped)
+        guard let envID = HostScopedThreadID.environmentID(from: scoped), Self.isValidBaselineScope(envID: envID, rawThreadID: rawThreadID),
+              let pageJSON = Self.savablePageJSON(page, threadID: rawThreadID) else { return }
+        // The time stays the newest page's: reading older lines says nothing about how current the thread is.
+        persistPage(
+            pageJSON, scoped: scoped, environmentID: envID, threadID: rawThreadID, seq: page.newestSeq ?? 0,
+            signature: threadOpens.replyBytes(scoped: scoped), at: threadOpens.savedAt(scoped) ?? Date()
+        )
+    }
+
+    private static func savablePageJSON(_ page: ThreadParsedPage, threadID: String) -> String? {
+        let lines = Array(page.lines.suffix(ThreadHistoryPageMerger.defaultPageLimit))
+        // Inherited messages sit above the thread's first line, so they go when that line does.
+        let isWhole = lines.count == page.lines.count
+        return ThreadHistoryPageMerger.encodeMergedPageJSON(
+            lines: lines, hasMore: isWhole ? page.hasMore : true, threadID: threadID, foldedTurns: page.foldedTurns,
+            inheritedSegments: isWhole ? page.inheritedSegments : [], inheritedNextCursor: isWhole ? page.inheritedNextCursor : nil,
+            inheritedStatus: isWhole ? page.inheritedStatus : nil
+        )
+    }
+
+    private static let savedAtPrefix = #"{"savedAtMs":"#
+
+    /// The store keeps no time with a page, so the page carries it as its first field.
+    static func stamped(_ pageJSON: String, at date: Date) -> String {
+        guard pageJSON.first == "{", pageJSON.dropFirst().first(where: { !$0.isWhitespace }) == "\"" else { return pageJSON }
+        return "\(savedAtPrefix)\(Int64(date.timeIntervalSince1970 * 1_000)),\(pageJSON.dropFirst())"
+    }
+
+    static func savedDate(ofPage pageJSON: String) -> Date? {
+        guard pageJSON.hasPrefix(savedAtPrefix) else { return nil }
+        return Double(pageJSON.dropFirst(savedAtPrefix.count).prefix { $0.isASCII && $0.isNumber }).map { Date(timeIntervalSince1970: $0 / 1_000) }
     }
 
     func mergeLatestPageWithHistoryCache(scoped: String, rawThreadID: String, pageJSON: String?) -> (mergedPageJSON: String?, hasMoreHistory: Bool, oldestSeq: UInt64?) {

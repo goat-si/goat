@@ -7,6 +7,8 @@ struct GoatBotBriefingCardView: View {
     let briefing: GoatBotBriefing
     let viewModel: GoatBotFullViewModel
 
+    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+
     private var visibleItems: [GoatBotBriefingItem] {
         viewModel.briefingShowsAllItems ? briefing.items : Array(briefing.items.prefix(GoatBotBriefing.collapsedItemCount))
     }
@@ -17,17 +19,17 @@ struct GoatBotBriefingCardView: View {
                 Circle()
                     .fill(palette.foreground.color)
                     .frame(width: 8, height: 8)
-                Text(briefing.kind.label)
+                Text(kindLabel)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 8)
-                Button("Dismiss") { Task { await viewModel.dismissBriefing() } }
+                Button(BotL10n.dismiss(copyLocale)) { Task { await viewModel.dismissBriefing() } }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .buttonStyle(.plain)
                     .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
                     .disabled(viewModel.briefingBusy)
-                    .accessibilityLabel("Dismiss briefing")
+                    .accessibilityLabel(BotL10n.dismissBriefing(copyLocale))
             }
             Text(briefing.title)
                 .font(.subheadline.weight(.semibold))
@@ -42,7 +44,7 @@ struct GoatBotBriefingCardView: View {
             }
             let hidden = briefing.items.count - visibleItems.count
             if hidden > 0 {
-                Button("Show \(hidden) more") { viewModel.briefingShowsAllItems = true }
+                Button(BotL10n.showHidden(hidden, copyLocale)) { viewModel.briefingShowsAllItems = true }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)
@@ -74,12 +76,12 @@ struct GoatBotBriefingCardView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer(minLength: 8)
-                Button("Why this fired") { viewModel.toggleWhy(item.causeKey) }
+                Button(BotL10n.whyThisFired(copyLocale)) { viewModel.toggleWhy(item.causeKey) }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .buttonStyle(.plain)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .accessibilityValue(whyOpen ? "Expanded" : "Collapsed")
+                    .accessibilityValue(whyOpen ? BotL10n.expanded(copyLocale) : BotL10n.collapsed(copyLocale))
             }
             Text(item.title)
                 .font(.subheadline.weight(.medium))
@@ -92,23 +94,23 @@ struct GoatBotBriefingCardView: View {
             if whyOpen { whyView(item) }
             GoatBotWrapLayout(spacing: 8) {
                 if item.threadID != nil {
-                    actionButton("Open thread") { viewModel.openBriefingThread(item) }
+                    actionButton(BotL10n.openThread(copyLocale)) { viewModel.openBriefingThread(item) }
                 }
                 if item.externalURL != nil {
-                    actionButton("Open PR") { viewModel.openBriefingPR(item) }
+                    actionButton(BotL10n.openPR(copyLocale)) { viewModel.openBriefingPR(item) }
                 }
                 if viewModel.offersDraftReply(item) {
-                    actionButton(GoatBotParityCopy(GoatL10n.effectiveTypographyLocale(environmentLocale: locale)).draftReply) {
+                    actionButton(GoatBotParityCopy(copyLocale).draftReply) {
                         Task { await viewModel.openDraftReply(item) }
                     }
                 }
-                actionButton("Snooze") { viewModel.toggleSnooze(item.causeKey) }
-                actionButton("Mute") { Task { await viewModel.mute(item) } }
+                actionButton(BotL10n.snooze(copyLocale)) { viewModel.toggleSnooze(item.causeKey) }
+                actionButton(BotL10n.mute(copyLocale)) { Task { await viewModel.mute(item) } }
             }
             if viewModel.snoozeOpenKey == item.causeKey {
                 HStack(spacing: 8) {
                     ForEach(GoatBotSnoozeDuration.allCases, id: \.self) { duration in
-                        actionButton(duration.label) { Task { await viewModel.snooze(item, for: duration) } }
+                        actionButton(durationLabel(duration)) { Task { await viewModel.snooze(item, for: duration) } }
                     }
                 }
             }
@@ -127,16 +129,16 @@ struct GoatBotBriefingCardView: View {
             Text(item.whySurfaced)
                 .font(.caption)
                 .foregroundStyle(palette.foreground.color)
-            Text("Trigger: \(briefing.trigger.label)")
+            Text(BotL10n.trigger(triggerLabel, copyLocale))
                 .font(.caption)
                 .foregroundStyle(palette.foregroundMuted.color)
             if !briefing.sourcesScanned.isEmpty {
-                Text("Sources: \(briefing.sourcesScanned.joined(separator: ", "))")
+                Text(BotL10n.sources(briefing.sourcesScanned.joined(separator: ", "), copyLocale))
                     .font(.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             if !briefing.incompleteSources.isEmpty {
-                Text("Incomplete: \(briefing.incompleteSources.joined(separator: ", "))")
+                Text(BotL10n.incomplete(briefing.incompleteSources.joined(separator: ", "), copyLocale))
                     .font(.caption)
                     .foregroundStyle(palette.warning.color)
             }
@@ -149,6 +151,29 @@ struct GoatBotBriefingCardView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
         )
+    }
+
+    private var kindLabel: String {
+        switch briefing.kind {
+        case .morningBriefing: BotL10n.morningBriefing(copyLocale)
+        case .contextualNudge: BotL10n.contextualNudge(copyLocale)
+        }
+    }
+
+    private var triggerLabel: String {
+        switch briefing.trigger {
+        case .schedule: BotL10n.triggerScheduled(copyLocale)
+        case .event: BotL10n.triggerEvent(copyLocale)
+        case .manual: BotL10n.triggerManual(copyLocale)
+        }
+    }
+
+    private func durationLabel(_ duration: GoatBotSnoozeDuration) -> String {
+        switch duration {
+        case .oneHour: BotL10n.oneHour(copyLocale)
+        case .fourHours: BotL10n.fourHours(copyLocale)
+        case .tomorrowMorning: BotL10n.tomorrowMorning(copyLocale)
+        }
     }
 
     private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {

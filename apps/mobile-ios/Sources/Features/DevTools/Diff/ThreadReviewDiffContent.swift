@@ -191,6 +191,8 @@ private struct ReviewDiffFileSection: View {
     @State private var collapsedHunkIDs: Set<String> = []
     @State private var copiedTargetID: String?
     @State private var copyResetTask: Task<Void, Never>?
+    /// Rows drawn while lines do not wrap.
+    @State private var rowLimit = ReviewDiffWindow.firstRows
 
     private var hunkGroups: [ReviewDiffHunkGroup] {
         ThreadReviewDiffSectionHelper.hunkGroups(for: file)
@@ -412,41 +414,36 @@ private struct ReviewDiffFileSection: View {
 
     private func rowsStack(wrapped: Bool) -> some View {
         let fontSize = max(GoatTypography.minimumPointSize, codeFontSize)
-        let groups = hunkGroups
-        return VStack(alignment: .leading, spacing: 0) {
+        let entries = ReviewDiffEntry.entries(of: hunkGroups, collapsed: collapsedHunkIDs, gaps: Set(contextGaps.map(\.id)))
+        let shown = ReviewDiffWindow.shown(entries.count, limit: rowLimit, wrapped: wrapped)
+        return LazyVStack(alignment: .leading, spacing: 0) {
             if let contextError {
                 Text(contextError)
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.danger.color)
                     .padding(12)
             }
-            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                let isCollapsed = group.hunk.map { collapsedHunkIDs.contains($0.id) } ?? false
-                contextGapView(index, wrapped: wrapped, fontSize: fontSize)
-                if let hunk = group.hunk {
-                    hunkRowView(
-                        hunk,
-                        lines: group.lines.map(\.line),
-                        isCollapsed: isCollapsed,
-                        wrapped: wrapped,
-                        fontSize: fontSize
-                    )
-                }
-                if !isCollapsed {
-                    ForEach(group.lines) { entry in
-                        lineRowView(
-                            entry.line,
-                            lineIndex: entry.lineIndex,
-                            wrapped: wrapped,
-                            fontSize: fontSize
-                        )
-                        ForEach(savedComments.byLineIndex[entry.lineIndex] ?? []) {
-                            ReviewSavedCommentCard(comment: $0, locale: effectiveLocale, fillsScrollView: !wrapped)
-                        }
-                    }
-                }
+            ForEach(entries.prefix(shown)) { entryView($0, wrapped: wrapped, fontSize: fontSize) }
+            if shown < entries.count {
+                ReviewDiffMoreRow(remaining: entries.count - shown, locale: effectiveLocale) { rowLimit += ReviewDiffWindow.step }
             }
-            contextGapView(groups.count, wrapped: wrapped, fontSize: fontSize)
+        }
+    }
+
+    @ViewBuilder
+    private func entryView(_ entry: ReviewDiffEntry, wrapped: Bool, fontSize: CGFloat) -> some View {
+        switch entry {
+        case .gap(let index):
+            contextGapView(index, wrapped: wrapped, fontSize: fontSize)
+        case .hunk(let group, let isCollapsed):
+            if let hunk = group.hunk {
+                hunkRowView(hunk, lines: group.lines, isCollapsed: isCollapsed, wrapped: wrapped, fontSize: fontSize)
+            }
+        case .line(let entry):
+            lineRowView(entry.line, lineIndex: entry.lineIndex, wrapped: wrapped, fontSize: fontSize)
+            ForEach(savedComments.byLineIndex[entry.lineIndex] ?? []) {
+                ReviewSavedCommentCard(comment: $0, locale: effectiveLocale, fillsScrollView: !wrapped)
+            }
         }
     }
 
@@ -476,7 +473,7 @@ private struct ReviewDiffFileSection: View {
 
     private func hunkRowView(
         _ hunk: ReviewRenderableHunkRow,
-        lines: [ReviewRenderableLineRow],
+        lines: [ReviewDiffIndexedLine],
         isCollapsed: Bool,
         wrapped: Bool,
         fontSize: CGFloat
@@ -520,7 +517,7 @@ private struct ReviewDiffFileSection: View {
             .accessibilityValue(isCollapsed ? (isKorean ? "접힘" : "Collapsed") : (isKorean ? "펼쳐짐" : "Expanded"))
 
             Button {
-                copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines), targetID: hunkCopyID)
+                copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines.map(\.line)), targetID: hunkCopyID)
             } label: {
                 Image(systemName: hunkCopied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 13, weight: .medium))

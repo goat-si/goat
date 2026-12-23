@@ -2292,7 +2292,9 @@ async fn wait_turns_settled(env: &TestEnv, thread: &ThreadId, prompt: &str, turn
 async fn fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_session() {
     let dir = tempfile::tempdir().unwrap();
     let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
-    let env = TestEnv::start(dir.path(), clock, true).await;
+    // Keep auto_finish off while the caller thread issues MCP calls so FakeScript's 50 ms
+    // auto-finish timer cannot end the calling run before schedule.create/update complete.
+    let env = TestEnv::start(dir.path(), clock, false).await;
     let tid = start_thread(&env.host, "sched-fresh", Some(RuntimeMode::FullAccess)).await;
     let token = live_token(&env.host, &env.fake, &tid).await;
 
@@ -2324,6 +2326,12 @@ async fn fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_sessio
         assert_eq!(updated["status"], "ok", "schedule.update: {updated}");
         assert_eq!(updated["value"]["freshSession"], fresh);
     }
+
+    assert!(env.fake.finish_turn(&tid, "done"));
+    env.fake.set_script(FakeScript {
+        auto_finish: true,
+        ..FakeScript::default()
+    });
 
     let ws = env
         .host

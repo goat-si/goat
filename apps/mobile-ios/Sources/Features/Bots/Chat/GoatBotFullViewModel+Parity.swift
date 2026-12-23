@@ -418,6 +418,6 @@ extension GoatBotFullViewModel {
 
     /// Nil for a cancelled call, which is not a failure to report.
     static func parityMessage(_ error: any Error) -> String? {
-        error is CancellationError ? nil : GoatCoreError.userFacingMessage(for: error, fallback: message(for: error))
+        error is CancellationError ? nil : translated(error) ?? GoatCoreError.userFacingMessage(for: error, fallback: message(for: error))
     }
 }

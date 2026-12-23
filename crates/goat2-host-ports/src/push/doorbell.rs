@@ -2,10 +2,8 @@ use super::{
     credentials::{self, CredError, PushCredentials},
     phone_alerts::{PhoneAlert, PhoneAlertHub, phone_alert_kind},
     preview::redact_alert_preview,
-    sign::{
-        NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
-        random_event_id,
-    },
+    send::{Sender, Sent},
+    sign::{PushKind, random_event_id},
     wake::RunWakes,
 };
 use futures_util::future::BoxFuture;
@@ -23,7 +21,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -49,7 +47,7 @@ pub struct DoorbellEvent {
     /// Chosen when the doorbell admits the alert: the phone alert and its push carry the same id.
     pub event_id: Option<String>,
     /// The first line of the reply, answer or ask ([super::preview::alert_preview]). Goes only to the phone's own
-    /// socket ([PhoneAlert::preview]); the push relay never receives it.
+    /// socket ([PhoneAlert::preview]) and, sealed, into its own push; the push relay never reads it.
     pub preview: Option<String>,
 }
 impl DoorbellEvent {
@@ -67,6 +65,10 @@ impl DoorbellEvent {
             preview: None,
         }
     }
+    /// One ask of a thread with others still open was answered: only phones with a key can drop its alert alone.
+    pub(super) fn is_request_clear(&self) -> bool {
+        self.kind == PushKind::Dismiss && self.request_id.is_some()
+    }
 }
 pub trait OutputGate: Send + Sync {
     fn allowed<'a>(&'a self, thread: &'a ThreadId) -> BoxFuture<'a, bool>;
@@ -75,6 +77,10 @@ pub trait OutputGate: Send + Sync {
     }
     fn notification_settings(&self) -> HostNotificationSettings {
         HostNotificationSettings::default()
+    }
+    /// The thread's title, for a sealed push only.
+    fn thread_title(&self, _thread: &ThreadId) -> Option<String> {
+        None
     }
     fn bot_alerts_enabled(&self) -> bool {
         true
@@ -127,12 +133,17 @@ impl Default for Timeouts {
 }
 const TOMBSTONE_TTL: Duration = Duration::from_secs(300);
 const TOMBSTONE_MAX: usize = 512;
+/// Bot replies to phones with keys go out at most this often, the newest one last (the relay merges the others itself,
+/// but it cannot tell a sealed reply from an ask).
+const REPLY_WINDOW: Duration = Duration::from_secs(3);
 
 struct State {
     queue: VecDeque<DoorbellEvent>,
     held: HeldQueue<DoorbellEvent>,
     run_started_at: HashMap<ThreadId, Instant>,
     cancelled_requests: HashMap<(String, String), Instant>,
+    /// Asks whose alert went out, so the answer to one of several can clear it.
+    alerted_requests: HashMap<(String, String), Instant>,
     thread_read_at: HashMap<String, Instant>,
     phone: PhoneThreads,
     stats: DoorbellStats,
@@ -145,6 +156,15 @@ impl State {
             if self.cancelled_requests.len() >= TOMBSTONE_MAX {
                 self.cancelled_requests.clear();
             }
+        }
+        if self.alerted_requests.len() >= TOMBSTONE_MAX
+            && let Some(oldest) = self
+                .alerted_requests
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(k, _)| k.clone())
+        {
+            self.alerted_requests.remove(&oldest);
         }
         if self.thread_read_at.len() >= TOMBSTONE_MAX {
             self.thread_read_at
@@ -176,16 +196,6 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     notify: Arc<Notify>,
-}
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
-    Duration::from_secs(
-        headers
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(1)
-            .min(5),
-    )
 }
 pub struct Doorbell {
     shared: Option<Arc<Shared>>,
@@ -285,6 +295,7 @@ impl Doorbell {
                 held: HeldQueue::new(),
                 run_started_at: HashMap::new(),
                 cancelled_requests: HashMap::new(),
+                alerted_requests: HashMap::new(),
                 thread_read_at: HashMap::new(),
                 phone: PhoneThreads::default(),
                 stats: DoorbellStats::default(),
@@ -348,7 +359,8 @@ impl Doorbell {
         let mut removed = state.held.cancel_request(thread_id.as_str(), request_id);
         let before = state.queue.len();
         state.queue.retain(|e| {
-            !(e.thread_id == *thread_id && e.request_id.as_deref() == Some(request_id))
+            e.kind == PushKind::Dismiss
+                || !(e.thread_id == *thread_id && e.request_id.as_deref() == Some(request_id))
         });
         removed += before - state.queue.len();
         state.prune_tombstones(now);
@@ -356,6 +368,20 @@ impl Doorbell {
             .cancelled_requests
             .insert((thread_id.as_str().to_owned(), request_id.to_owned()), now);
         state.stats.held_cancelled += removed as u64;
+    }
+    /// One ask was answered while others of its thread stay open: phones with a key drop its alert, if one went out.
+    pub fn clear_request(&self, thread_id: &ThreadId, request_id: &str) {
+        let Some(shared) = &self.shared else { return };
+        let mut state = lock(&shared.state);
+        let key = (thread_id.as_str().to_owned(), request_id.to_owned());
+        if state.alerted_requests.remove(&key).is_none() {
+            return;
+        }
+        let mut ev = DoorbellEvent::new(PushKind::Dismiss, thread_id.clone(), None);
+        ev.request_id = Some(key.1);
+        state.queue.push_back(ev);
+        drop(state);
+        shared.notify.notify_one();
     }
     pub fn cancel_thread_read(&self, thread_id: &ThreadId) {
         let Some(shared) = &self.shared else { return };
@@ -484,7 +510,10 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
         Duration::from_secs(goat2_host_kit::presence::DESKTOP_ACTIVE_SUPPRESS_SECS),
         |r| r.cfg.suppress_window,
     );
+    let mut replies = Replies::default();
     while let Some(s) = shared.upgrade() {
+        // An admitted reply whose window ended goes before the queue; everything that can stop it is checked again.
+        let waited = replies.due();
         let (ev, next_deadline) = {
             let mut state = lock(&s.state);
             let due = state.held.drain_due(Instant::now());
@@ -495,17 +524,20 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                     state.queue.push_back(item);
                 }
             }
-            let ev = match state
+            let ask = state
                 .queue
                 .iter()
-                .position(|e| e.kind == PushKind::NeedsYou)
-            {
-                Some(i) => state.queue.remove(i),
-                None => state.queue.pop_front(),
+                .position(|e| e.kind == PushKind::NeedsYou);
+            let ev = match (&waited, ask) {
+                (Some(_), _) => None,
+                (None, Some(i)) => state.queue.remove(i),
+                (None, None) => state.queue.pop_front(),
             };
-            (ev, state.held.next_deadline())
+            let deadline = [state.held.next_deadline(), replies.deadline()];
+            (ev, deadline.into_iter().flatten().min())
         };
-        let Some(ev) = ev else {
+        let admitted = waited.is_some();
+        let Some(ev) = waited.or(ev) else {
             drop(s);
             if let Some(deadline) = next_deadline {
                 tokio::select! {
@@ -517,7 +549,15 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
             }
             continue;
         };
-        let ev = if ev.kind == PushKind::Dismiss {
+        let ev = if admitted {
+            let mut state = lock(&s.state);
+            if state.is_cancelled(&ev, Instant::now()) {
+                state.stats.held_cancelled += 1;
+                finish_send(&mut state, &ev, false);
+                continue;
+            }
+            ev
+        } else if ev.kind == PushKind::Dismiss {
             // A silent dismiss only exists for the relay; the phone socket gets notification_dismissed instead.
             if relay.is_none() {
                 continue;
@@ -557,73 +597,28 @@ async fn worker(shared: Weak<Shared>, notify: Arc<Notify>, ctx: WorkerCtx) {
                 continue;
             }
         };
-        let mut event_id = ev.event_id.clone().unwrap_or_else(random_event_id);
-        let routing = NotifyRouting {
-            thread_id: Some(ev.thread_id.as_str().to_owned()),
-            bot_id: ev.bot_id.clone(),
-            environment_id: Some(node_id(&credentials.signer.public_key())),
+        let sender = Sender {
+            client: &client,
+            cfg,
+            credentials: &credentials,
+            gate: gate.as_ref(),
+            timeouts,
+            seal: alerts.as_ref().and_then(PhoneAlertHub::seal_store),
         };
-        let badge = gate.badge_hint(ev.kind);
-        let mut success = false;
-        // Whether the relay's whole PushNotifyResult shows every registered device took it.
-        let mut delivered_everywhere = false;
-        for attempt in 1..=3 {
-            if ev.kind != PushKind::Dismiss && !gate.allowed(&ev.thread_id).await {
-                break;
+        let merge = ev.kind == PushKind::BotReply && sender.seals();
+        if merge && replies.closed() {
+            // The newest reply waits for the window's end; the one it replaces is done.
+            if let Some(older) = replies.waiting.replace(ev) {
+                finish_send(&mut lock(&s.state), &older, false);
             }
-            // A dismiss retry gets a new event id: the relay may have marked a device seen without queueing it.
-            if attempt > 1 && ev.kind == PushKind::Dismiss {
-                event_id = random_event_id();
-            }
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .min(i64::MAX as u128) as i64;
-            let body = build_notify_with_routing(
-                &credentials.signer,
-                &credentials.account_id,
-                ev.kind,
-                &event_id,
-                NotifyOptions {
-                    ttl_sec: None,
-                    badge_hint: badge,
-                    ts_ms: now,
-                },
-                &routing,
-            );
-            let result = client
-                .post(format!("{}/v1/push/notify", cfg.base_url))
-                .bearer_auth(&credentials.token)
-                .json(&body)
-                .send()
-                .await;
-            let delay = match result {
-                Ok(response) if response.status().is_success() => {
-                    let counts = all_devices_accepted(response).await;
-                    // A dismiss needs no device missed; an alert also needs a device that got it.
-                    let none_missed = counts.as_ref().is_some_and(|c| c.missed == 0);
-                    if ev.kind != PushKind::Dismiss || none_missed {
-                        success = true;
-                        delivered_everywhere = none_missed && counts.is_some_and(|c| c.reached > 0);
-                        None
-                    } else {
-                        Some(timeouts.backoff_base * (1 << (attempt - 1)))
-                    }
-                }
-                Ok(response) if response.status().as_u16() == 429 => {
-                    Some(retry_after(response.headers()))
-                }
-                Ok(response) if response.status().is_server_error() => {
-                    Some(timeouts.backoff_base * (1 << (attempt - 1)))
-                }
-                Ok(_) => None,
-                Err(_) => Some(timeouts.backoff_base * (1 << (attempt - 1))),
-            };
-            let Some(delay) = delay.filter(|_| attempt < 3) else {
-                break;
-            };
-            tokio::time::sleep(delay).await;
+            continue;
+        }
+        let Sent {
+            ok: success,
+            everywhere: delivered_everywhere,
+        } = sender.send(&ev).await;
+        if merge {
+            replies.until = Some(Instant::now() + REPLY_WINDOW);
         }
         let allowed = ev.kind == PushKind::Dismiss || gate.allowed(&ev.thread_id).await;
         let hide_previews = gate.notification_settings().hide_previews;
@@ -667,6 +662,9 @@ fn dismiss_event(thread_id: &ThreadId, generation: u64) -> DoorbellEvent {
 /// Records how a send ended in the phone-thread table; true when it queued a dismiss.
 fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
     let thread = ev.thread_id.as_str();
+    if ev.is_request_clear() {
+        return false;
+    }
     if ev.kind == PushKind::Dismiss {
         state
             .phone
@@ -683,31 +681,26 @@ fn finish_send(state: &mut State, ev: &DoorbellEvent, success: bool) -> bool {
         DismissAction::None => false,
     }
 }
-/// A relay 2xx answer counts for a dismiss only when its whole `PushNotifyResult` shows no rate-limited
-/// or unavailable device.
-async fn all_devices_accepted(response: reqwest::Response) -> Option<RelayCounts> {
-    // Every counter must be there (a relay that serves dismiss always answers the whole result); anything else is
-    // not proof the push reached every device.
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Result {
-        accepted: u64,
-        coalesced: u64,
-        duplicate: u64,
-        rate_limited: u64,
-        unavailable: u64,
-    }
-    let body = response.bytes().await.ok()?;
-    let r = serde_json::from_slice::<Result>(&body).ok()?;
-    Some(RelayCounts {
-        reached: r.accepted + r.coalesced + r.duplicate,
-        missed: r.rate_limited + r.unavailable,
-    })
+/// The bot reply waiting for the end of the merge window.
+#[derive(Default)]
+struct Replies {
+    until: Option<Instant>,
+    waiting: Option<DoorbellEvent>,
 }
-/// The relay's answer for one push: devices it reached and devices it could not reach now.
-struct RelayCounts {
-    reached: u64,
-    missed: u64,
+impl Replies {
+    fn closed(&self) -> bool {
+        self.until.is_some_and(|until| Instant::now() < until)
+    }
+    /// The waiting reply once its window ended.
+    fn due(&mut self) -> Option<DoorbellEvent> {
+        if self.closed() {
+            return None;
+        }
+        self.waiting.take()
+    }
+    fn deadline(&self) -> Option<Instant> {
+        self.until.filter(|_| self.waiting.is_some())
+    }
 }
 /// Where an admitted alert goes besides the relay: the away window and the phone alert feed.
 struct Routes<'a> {
@@ -822,9 +815,14 @@ async fn admit(
         return None;
     }
     // A new alert supersedes a dismiss still queued for its thread.
-    state
-        .queue
-        .retain(|e| !(e.kind == PushKind::Dismiss && e.thread_id == ev.thread_id));
+    state.queue.retain(|e| {
+        e.is_request_clear() || !(e.kind == PushKind::Dismiss && e.thread_id == ev.thread_id)
+    });
+    if let (PushKind::NeedsYou, Some(request)) = (ev.kind, &ev.request_id) {
+        let key = (ev.thread_id.as_str().to_owned(), request.clone());
+        state.prune_tombstones(now);
+        state.alerted_requests.insert(key, now);
+    }
     let event_id = ev.event_id.get_or_insert_with(random_event_id).clone();
     // Re-read hide_previews after any async presence/gate await so enabling privacy redacts immediately.
     let hide_previews = gate.notification_settings().hide_previews;

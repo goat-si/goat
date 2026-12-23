@@ -8,6 +8,7 @@ import si.goat.mobile.core.media.LiveAttachmentUpload
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 import java.io.File
 
@@ -26,14 +27,15 @@ internal object OutboxAttachmentUploadHelper {
 
     /**
      * Separates already-uploaded wire attachments from local picker attachments (`uriString != null`)
-     * so offline sends can persist into the Rust outbox and upload lazily once the host reconnects.
+     * so offline sends can persist into the Rust outbox and upload lazily once the host reconnects. A file another app
+     * lent is copied first: its address ends with this process.
      */
-    fun encodeOfflineAttachments(
+    suspend fun encodeOfflineAttachments(
         attachments: List<ComposerAttachment>,
     ): CoreValueResult<EncodedOfflineAttachments> {
         val uploaded = JSONArray()
         val pending = JSONArray()
-        for (att in attachments) {
+        for (att in DurableAttachmentCopies.forOutbox(attachments)) {
             val uri = att.uriString?.trim()?.takeIf { it.isNotEmpty() }
             if (uri != null) {
                 val parsedUri = runCatching { Uri.parse(uri) }.getOrNull()

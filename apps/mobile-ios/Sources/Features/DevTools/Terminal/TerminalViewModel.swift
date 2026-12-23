@@ -364,6 +364,22 @@ public final class TerminalViewModel {
         return bannerMessage == nil
     }
 
+    /// Sends the terminal's own answer to a program's query. Unlike typing it never waits for a reconnect or a restart: by then
+    /// the program that asked may be gone and the shell would read the answer as a command.
+    func sendQueryReply(_ reply: String, forSessionID id: String) {
+        guard let asked = activeSession, asked.sessionID == id, takesQueryReplies(asked) else { return }
+        enqueueInput { [weak self] in
+            guard let self, let now = self.activeSession, now.sessionID == id,
+                  now.reconnectGeneration == asked.reconnectGeneration, self.takesQueryReplies(now) else { return }
+            await self.enqueueSessionOperation(sessionID: id, kind: .input(payload: reply))
+        }
+    }
+
+    private func takesQueryReplies(_ session: TerminalSessionItem) -> Bool {
+        access.canOperate && session.status == .running && reconnectingSessionID != session.sessionID
+            && (reconnectingInputs[session.sessionID]?.isEmpty ?? true)
+    }
+
     /// RN TerminalHeader.tsx:71-88 adjusts the persistent size in half-point steps. The sum runs inside the update,
     /// which loads the saved size first when the app has only just started.
     public func adjustTextSize(_ amount: Double) {

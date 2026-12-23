@@ -4,6 +4,28 @@
 use super::*;
 
 impl Providers {
+    /// The latest published list (`None` before the first probes finished), copied.
+    pub fn current(&self) -> ProviderList {
+        #[cfg(any(test, feature = "test-support"))]
+        self.list_copies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.list.borrow().clone()
+    }
+
+    /// Reads the latest published list in place. [Self::publish] writes the list while it holds the
+    /// providers state, so `read` must not call back into these providers: it would wait for that
+    /// state while the publish waits for `read`.
+    pub fn with_current<R>(&self, read: impl FnOnce(Option<&[ServerProviderEntry]>) -> R) -> R {
+        read(self.list.borrow().as_deref())
+    }
+
+    /// How often the list was copied since the last call.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_list_copies(&self) -> usize {
+        self.list_copies
+            .swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Rebuild the list and push it when it changed. Built and sent under the state lock, so
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.

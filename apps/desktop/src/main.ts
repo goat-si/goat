@@ -806,7 +806,7 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
     reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
     getAvailableEditors: () => externalLauncher.getAvailableEditors(),
-    dataDir: DATA_DIR,
+    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"),
   };
 }
 

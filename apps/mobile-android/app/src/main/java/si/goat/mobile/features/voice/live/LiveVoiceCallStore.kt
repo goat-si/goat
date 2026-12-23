@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -84,6 +86,7 @@ class LiveVoiceCallStore(
     internal val viewed: StateFlow<LiveVoiceCallEntry?> = _viewed.asStateFlow()
 
     private var callScope: CoroutineScope? = null
+    private var pairingScope: CoroutineScope? = null
 
     /**
      * Shows the call for [target]. A call that is still running elsewhere is shown instead, so a second
@@ -116,6 +119,7 @@ class LiveVoiceCallStore(
         _call.value = opened
         appLifecycle().addObserver(this)
         scope.launch { followSession(opened.controller) }
+        followPairing(entry)
         return opened
     }
 
@@ -157,13 +161,14 @@ class LiveVoiceCallStore(
     /** Ends the call and leaves nothing behind. */
     @MainThread
     fun end() {
-        _ended.value = null
+        closeSummary()
         val current = _call.value ?: return
         _call.value = null
         appLifecycle().removeObserver(this)
         current.controller.dispose()
         callScope?.cancel()
         callScope = null
+        stopFollowingPairing()
     }
 
     /** Ends the call and keeps its words on screen. A call that never connected has none (RN `endLiveCall(true)`). */
@@ -186,11 +191,13 @@ class LiveVoiceCallStore(
         )
         end()
         _ended.value = summary
+        if (summary != null) followPairing(summary.entry)
     }
 
     @MainThread
     fun closeSummary() {
         _ended.value = null
+        if (_call.value == null) stopFollowingPairing()
     }
 
     @MainThread
@@ -244,6 +251,23 @@ class LiveVoiceCallStore(
     /** The microphone never stays open in the background. */
     override fun onStop(owner: LifecycleOwner) {
         _call.value?.controller?.stop()
+    }
+
+    /** A computer removed from this phone takes its call and the call's words along. One that is only offline keeps them. */
+    private fun followPairing(entry: LiveVoiceCallEntry) {
+        stopFollowingPairing()
+        val isPaired = entry.isPaired ?: return
+        pairingScope = newScope().also { scope ->
+            scope.launch {
+                isPaired.dropWhile { !it }.first { !it }
+                end()
+            }
+        }
+    }
+
+    private fun stopFollowingPairing() {
+        pairingScope?.cancel()
+        pairingScope = null
     }
 
     private suspend fun followSession(controller: LiveVoiceSessionController) {

@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
+import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -219,6 +221,10 @@ fun ThreadProposedPlanCard(
     planKey: String = markdown,
     onOpenThreadLink: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    /** False for a plan that was approved, revised or replaced. It can still be read, copied and saved. */
+    isActionable: Boolean = true,
+    /** The answer the thread keeps for this plan, so it outlives this card. */
+    decision: ThreadPlanDecision? = null,
 ) {
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
@@ -240,7 +246,10 @@ fun ThreadProposedPlanCard(
     var saveDialogError by remember(planKey) { mutableStateOf<String?>(null) }
     var decided by remember(planKey) { mutableStateOf(false) }
 
-    val actionsEnabled = canOperateThread && !isStreaming && !saving && !submittingDecision
+    val isSending = submittingDecision || decision == ThreadPlanDecision.SENDING
+    val isAnswered = decided || (decision != null && decision != ThreadPlanDecision.SENDING)
+    val canDecide = isActionable && !isAnswered
+    val actionsEnabled = canOperateThread && !isStreaming && !saving && !isSending
     val canSave = actionsEnabled && !workspaceRoot.isNullOrBlank()
     val visibleMarkdown = if (canCollapse && !expanded) {
         bodyMarkdown.lineSequence().take(10).joinToString("\n")
@@ -318,13 +327,9 @@ fun ThreadProposedPlanCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                GoatPrimaryButton(
-                    text = when {
-                        submittingDecision -> "Sending…"
-                        decided -> "Approved"
-                        else -> "Approve & Proceed"
-                    },
-                    enabled = actionsEnabled && !decided,
+                if (canDecide) GoatPrimaryButton(
+                    text = if (isSending) "Sending…" else "Approve & Proceed",
+                    enabled = actionsEnabled,
                     onClick = {
                         if (submittingDecision || decided) return@GoatPrimaryButton
                         submittingDecision = true
@@ -351,7 +356,7 @@ fun ThreadProposedPlanCard(
                         }
                     },
                 )
-                GoatPillButton(
+                if (canDecide) GoatPillButton(
                     text = "Revise / Reject",
                     enabled = actionsEnabled,
                     onClick = {
@@ -370,7 +375,7 @@ fun ThreadProposedPlanCard(
                 )
             }
 
-            if (showReviseEditor) {
+            if (showReviseEditor && canDecide) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GoatTextField(
                         value = revisionFeedback,
@@ -423,7 +428,13 @@ fun ThreadProposedPlanCard(
                 }
             }
 
-            actionStatus?.let { status ->
+            val answer = when {
+                decision == ThreadPlanDecision.APPROVED || (decided && actionStatus == null) -> stringResource(R.string.b24f_plan_approved)
+                decision == ThreadPlanDecision.REVISED -> stringResource(R.string.b24f_plan_revision_sent)
+                decision == ThreadPlanDecision.REJECTED -> stringResource(R.string.b24f_plan_rejected)
+                else -> null
+            }
+            (actionStatus ?: answer)?.let { status ->
                 Text(
                     text = status,
                     style = PendingNoteStyle,

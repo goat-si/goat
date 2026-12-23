@@ -115,6 +115,10 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 },
             );
         }
+        ClientFrame::PushSealKey { req_id, account_id, device_id, known_kid, disable } => {
+            let store = app.options.phone_alerts.as_ref().and_then(|hub| hub.seal_store());
+            push_seal::answer(tx, store, phone.as_ref(), push_seal::Ask { req_id, account_id, device_id, known_kid, disable }).await;
+        }
         ClientFrame::SubscribeThread {
             sub_id,
             thread_id,
@@ -239,7 +243,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 }
             });
         }
-        ClientFrame::Pong { .. } => {}
+        ClientFrame::Pong { .. } | ClientFrame::ClientPing { .. } => {}
         // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
         ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
             let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); return; };

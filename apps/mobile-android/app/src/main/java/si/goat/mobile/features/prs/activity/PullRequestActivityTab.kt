@@ -39,12 +39,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PullRequestComment
 import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestEnvironment
 import si.goat.mobile.features.prs.data.PullRequestPermissions
 import si.goat.mobile.features.prs.data.PullRequestReaction
 import si.goat.mobile.features.prs.data.PullRequestReactionContent
 import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.detail.forgeLocale
 import si.goat.mobile.features.prs.ui.PullRequestMenu
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -85,6 +87,7 @@ fun PullRequestActivityTab(
 
     val state by holder.uiState.collectAsStateWithLifecycle()
     val permissions = holder.permissions
+    val locale = forgeLocale()
     val terminology = remember(detail.provider) { ChangeRequestTerminology.forProvider(detail.provider) }
 
     PullRequestActivityTabContent(
@@ -96,6 +99,7 @@ fun PullRequestActivityTab(
         displayedReactions = holder::displayedReactions,
         onToggleReaction = holder::toggleReaction,
         onDismissReactionError = holder::dismissReactionError,
+        onDismissReview = { id, reason -> holder.dismissReview(id, reason, locale) },
         modifier = modifier,
         header = header,
     )
@@ -113,7 +117,19 @@ internal fun PullRequestActivityTabContent(
     onDismissReactionError: () -> Unit,
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = {},
+    onDismissReview: (String, String) -> Unit = { _, _ -> },
 ) {
+    var dismissing by remember(target) { mutableStateOf<PullRequestComment?>(null) }
+    dismissing?.let { review ->
+        DismissReviewDialog(
+            author = review.author?.login.orEmpty(),
+            onConfirm = { reason ->
+                dismissing = null
+                onDismissReview(review.id, reason)
+            },
+            onDismiss = { dismissing = null },
+        )
+    }
     PullRequestReactionErrorDialog(
         title = state.reactionErrorTitle,
         detail = state.reactionErrorDetail,
@@ -151,6 +167,11 @@ internal fun PullRequestActivityTabContent(
                     reactions = displayedReactions(row.comment.id, row.comment.reactions),
                     permissions = permissions,
                     onToggleReaction = { content, reacted -> onToggleReaction(row.comment.id, content, reacted) },
+                    onDismissReview = if (state.dismissingReviewId == null && permissions.canDismissReview(row.comment)) {
+                        { dismissing = row.comment }
+                    } else {
+                        null
+                    },
                 )
                 is TimelineRowItem.Discussion -> TimelineDiscussionRow(
                     target = target,

@@ -17,6 +17,7 @@ use goat2_contracts::{ReplyAddress, SlackOutboxEntry, SlackOutboxStatus};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::redact_slack_error;
+use crate::live_progress::ReplyState;
 
 /// Default maximum delivery attempts before transitioning to `dead_letter`.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 5;
@@ -598,6 +599,44 @@ impl SlackOutboxLedger {
             entries.push(row_to_entry(row)?);
         }
         Ok(entries)
+    }
+
+    /// Where the answers of `thread_id` queued since `since_ms` are. Their keys are `notify:<thread>:<seq>` for a
+    /// personal bot and `reply:<thread>:<seq>` for one-click, with `#<part>` after the first part.
+    pub(crate) fn reply_state(
+        &self,
+        connection_id: &str,
+        thread_id: &str,
+        since_ms: u64,
+    ) -> Result<ReplyState, OutboxError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT DISTINCT status FROM slack_outbox
+             WHERE connection_id = ?1 AND created_at_ms >= ?2
+               AND ((idempotency_key >= ?3 AND idempotency_key < ?4)
+                 OR (idempotency_key >= ?5 AND idempotency_key < ?6))",
+        )?;
+        let mut rows = stmt.query(params![
+            connection_id,
+            u64_to_i64(since_ms),
+            format!("notify:{thread_id}:"),
+            format!("notify:{thread_id};"),
+            format!("reply:{thread_id}:"),
+            format!("reply:{thread_id};"),
+        ])?;
+        let mut state = ReplyState::None;
+        while let Some(row) = rows.next()? {
+            match row.get::<_, String>(0)?.as_str() {
+                "pending" | "in_flight" => return Ok(ReplyState::Pending),
+                "delivered" if state == ReplyState::None => state = ReplyState::Delivered,
+                "delivered" => {}
+                _ => state = ReplyState::Unconfirmed,
+            }
+        }
+        Ok(state)
     }
 
     /// Returns true if any `pending` or `in_flight` row exists in the Slack outbox.

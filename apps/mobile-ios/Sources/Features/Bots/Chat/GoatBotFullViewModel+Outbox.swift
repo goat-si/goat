@@ -13,6 +13,7 @@ extension GoatBotFullViewModel {
         guard let bot, let chatID else { return }
         let serviceBotID = canonicalServiceBotID(for: bot)
         let startedModelSwitchSeq = currentModelSwitchSeq
+        recovery.cancelWait()
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
@@ -23,6 +24,7 @@ extension GoatBotFullViewModel {
                 snapshotLastVisitedAt: snapshot.lastVisitedAt,
                 snapshotHasUnread: snapshot.hasUnreadAtOpen
             )
+            noteChatRecovered()
             subscribe(generation: captured)
         } catch {
             guard captured == generation, !(error is CancellationError), !Task.isCancelled else { return }
@@ -32,8 +34,9 @@ extension GoatBotFullViewModel {
                 restoreOutboxRows()
                 if !rows.isEmpty { loadPhase = .loaded }
             } else {
-                banner = Self.message(for: error)
+                showRecoveryBanner(error)
             }
+            recoverChat(after: error, generation: captured)
         }
     }
 
@@ -66,7 +69,7 @@ extension GoatBotFullViewModel {
         do {
             try outbox.submit(record, attachments: sent)
         } catch {
-            alert = GoatBotAlertMessage(title: GoatBotParityCopy(GoatL10n.activeLocale).couldNotKeepMessage, message: Self.message(for: error))
+            showNotKept(error)
             return false
         }
         if let target { GoatBotPendingSendTargetBridge.shared.register(target, clientKey: key) }
@@ -74,6 +77,10 @@ extension GoatBotFullViewModel {
         clearUnreadOnUserSend()
         pumpOutbox()
         return true
+    }
+
+    private func showNotKept(_ error: any Error) {
+        alert = GoatBotAlertMessage(title: GoatBotParityCopy(GoatL10n.activeLocale).couldNotKeepMessage, message: Self.message(for: error))
     }
 
     /// Sends what waits for this chat, now that the computer can take it.
@@ -141,14 +148,18 @@ extension GoatBotFullViewModel {
         default: return
         }
         let row = rows[index]
-        if !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {
-            let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID)
-            let record = GoatBotOutboxRecord(
-                clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
-                bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
-                addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
-            )
-            do { try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? []) } catch { return }
+        do {
+            if try !outbox.retry(clientKey: rowID, environmentID: outboxEnvironmentID) {
+                let target = GoatBotPendingSendTargetBridge.shared.peek(clientKey: rowID)
+                let record = GoatBotOutboxRecord(
+                    clientKey: rowID, text: row.text, createdAt: row.createdAt.ISO8601Format(),
+                    bot: .init(environmentId: outboxEnvironmentID, threadId: chatID), serviceBotID: bot.id, mode: sendMode(nil),
+                    addressedBot: target.map { .init(botID: $0.botID, name: $0.name) }
+                )
+                try outbox.submit(record, attachments: sentAttachmentsByKey[rowID] ?? [])
+            }
+        } catch {
+            return showNotKept(error)
         }
         rows[index].delivery = isBotOnline ? .sending : .waitingForConnection
         refreshFeedRow(at: index)
@@ -159,7 +170,7 @@ extension GoatBotFullViewModel {
     public func edit(rowID: String) {
         guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
               (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
-        composerText = row.text
+        composerText = row.draftText
         discard(rowID: rowID)
     }
 

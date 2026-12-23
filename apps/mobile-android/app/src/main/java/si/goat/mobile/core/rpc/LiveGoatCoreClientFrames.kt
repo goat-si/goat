@@ -109,6 +109,7 @@ internal class LiveGoatCoreClientFrames(
     internal val inboundJsonParseCount = AtomicLong(0L)
 
     val botRoster = LiveBotRosterFrames(workspaceFlow)
+    internal val coverage = LiveThreadCoverage()
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
     val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
     val terminalState = LiveTerminalFrameState(
@@ -130,7 +131,7 @@ internal class LiveGoatCoreClientFrames(
         isConnected, onThreadReset, { onThreadCursorUpdated }, ::recordThreadRequestTarget,
         ::recordAskQuestionId, ::recordAttachmentThread,
         { envId, scopedId, running, excerpt, ts ->
-            invalidateCardDigestScoped(scopedId)
+            cardDigests.invalidate(scopedId)
             cardsStore.updateCardFromThreadEvents(envId, scopedId, running, excerpt, ts)
         },
         clockMs,
@@ -188,14 +189,10 @@ internal class LiveGoatCoreClientFrames(
     private val pushTargetsByEnv = ConcurrentHashMap<String, PhonePushTargetRecord>()
     private val phoneIdsByEnv = ConcurrentHashMap<String, String>()
     private val localNodeIdToEnvId = ConcurrentHashMap<String, String>()
-    private val cardDigestsByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, Pair<Long, Long>>>()
-    private val cardDigestIndexByScopedId = ConcurrentHashMap<String, Pair<String, String>>()
+    private val cardDigests = LiveGoatCoreClientCardDigests(::localNodeIdToEnvironmentIdSnapshot)
+    internal val cardRoutes = LiveGoatCoreClientCardRoutes()
 
     private data class PendingInboxParts(val snapshotId: String, var nextIndex: Int, val items: MutableList<JSONObject>)
-
-    private fun invalidateCardDigestScoped(scopedId: String) {
-        cardDigestIndexByScopedId.remove(scopedId)?.let { (env, key) -> cardDigestsByEnv[env]?.remove(key) }
-    }
 
     internal fun localNodeIdToEnvironmentIdSnapshot(): Map<String, String> {
         val map = LinkedHashMap<String, String>(localNodeIdToEnvId.size + 8)
@@ -237,11 +234,11 @@ internal class LiveGoatCoreClientFrames(
     fun restorePersistedCardsBaseline(environmentId: String, baselineJson: String?): String? = cardsStore.restorePersistedBaseline(environmentId, baselineJson)
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> = cardsStore.cardPagesFor(environmentId, projectKey)
     fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
-        invalidateCardDigestScoped(scopedId)
+        cardDigests.invalidate(scopedId)
         cardsStore.markThreadVisitedLocally(scopedId, visitedAtEpochMs)
     }
     fun onEnvironmentDisconnected(environmentId: String) {
-        clearCardDigestsForEnv(environmentId)
+        cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId)
         val shouldRepublish = synchronized(inboxLock) {
             disconnectedInboxEnvs.add(environmentId)
@@ -375,7 +372,7 @@ internal class LiveGoatCoreClientFrames(
         PromptSuggestionFrameStore.clearEnvironment(environmentId)
         pushTargetsByEnv.remove(environmentId)
         phoneIdsByEnv.remove(environmentId)
-        clearCardDigestsForEnv(environmentId)
+        cardDigests.clearEnvironment(environmentId)
         localNodeIdToEnvId.entries.removeAll { it.value == environmentId }
         notifyPreviewEnvironmentDisconnected(environmentId)
         cardsStore.flushCardsNow(forceIfDirtyOnly = true)
@@ -412,7 +409,7 @@ internal class LiveGoatCoreClientFrames(
         when (type) {
             "phone_hello" -> { ThreadHostAccessStore.acceptFrame(environmentId, root); HostLiveFeatureFrameBus.dispatch(targetEnv, root); handlePhoneHello(environmentId, socketId, root) }
             "projects" -> {
-                clearCardDigestsForEnv(environmentId)
+                cardDigests.clearEnvironment(environmentId)
                 cardsStore.handleProjectsFrame(environmentId, root)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
@@ -429,17 +426,19 @@ internal class LiveGoatCoreClientFrames(
                 handleHostStatusFrame(environmentId, root)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
-            "cards_reset" -> { clearCardDigestsForEnv(environmentId); cardsStore.handleCardsReset(environmentId, root) }
+            "cards_reset" -> { cardDigests.clearEnvironment(environmentId); cardsStore.handleCardsReset(environmentId, root) }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
                 else collectJsonObjects(root.optJSONArray("cards") ?: return type)
-                filterChangedCards(environmentId, list).takeIf { it.isNotEmpty() }?.let { cardsStore.upsertCards(environmentId, it) }
+                cardRoutes.dispatch(list)
+                val changed = cardDigests.changed(environmentId, list, rawJson, if (type == "card_changed") "card" else "cards")
+                if (changed.isNotEmpty()) cardsStore.upsertSerializedCards(environmentId, changed)
             }
             "card_page" -> cardsStore.handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (threadId.isNotEmpty()) {
-                    invalidateCardDigestScoped(HostScopedThreadId.format(targetEnv, threadId))
+                    cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId))
                     cardsStore.removeCard(environmentId, targetEnv, threadId)
                 }
             }
@@ -474,16 +473,22 @@ internal class LiveGoatCoreClientFrames(
             "thread_find_matches" -> threadFrames.handleThreadFindMatches(targetEnv, root)
             "history_backfill" -> threadFrames.handleHistoryBackfill(environmentId, rawJson, root, targetEnv)
             "thread_reset" -> {
-                PromptSuggestionFrameStore.clearThread(targetEnv, routed?.threadId ?: root.optNullableString("threadId").orEmpty())
+                val resetId = routed?.threadId ?: root.optNullableString("threadId").orEmpty()
+                PromptSuggestionFrameStore.clearThread(targetEnv, resetId)
+                coverage.forget(HostScopedThreadId.format(targetEnv, resetId.trim()))
                 threadFrames.handleThreadReset(targetEnv, root)
             }
-            "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+            "thread_caught_up" -> {
+                coverage.caughtUp(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()))
+                threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv)
+            }
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type
                 val lines = if (type == "thread_event") listOfNotNull(root.optJSONObject("line"))
                 else collectJsonObjects(root.optJSONArray("lines") ?: return type)
-                if (lines.isNotEmpty()) threadFrames.applyThreadLines(targetEnv, rawThreadId, lines, false, environmentId)
+                val scopedId = HostScopedThreadId.format(targetEnv, rawThreadId)
+                coverage.accept(scopedId, lines, threadFlows[scopedId], clockMs()) { threadFrames.applyThreadLines(targetEnv, rawThreadId, it, false, environmentId) }
             }
             "item_started" -> threadFrames.handleItemStarted(environmentId, root)
             "text_append" -> threadFrames.handleTextAppend(environmentId, root)
@@ -539,13 +544,12 @@ internal class LiveGoatCoreClientFrames(
                 runCatching { onArtifactFrame?.invoke(targetEnv, root) ?: ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> {
+                terminalState.subscriptionErrors.accept(root)
                 val errReqId = routed?.reqId ?: root.optNullableString("reqId").orEmpty()
                 val errMsg = routed?.errorMessage ?: root.optString("message", "")
+                val errCode = routed?.errorCode ?: root.optString("code", "unknown")
                 if (errReqId.isNotBlank()) threadFrames.failBackfillWaiter(errReqId, errMsg)
-                GoatCoreLog.w(
-                    "Host error frame env=$environmentId code=${routed?.errorCode ?: root.optString("code", "unknown")} " +
-                        "reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg",
-                )
+                GoatCoreLog.w("Host error frame env=$environmentId code=$errCode reqId=$errReqId subId=${routed?.subId ?: root.optString("subId", "")} msg=$errMsg")
             }
         }
         return type
@@ -746,42 +750,18 @@ internal class LiveGoatCoreClientFrames(
         }
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
-        invalidateCardDigestScoped(scopedId)
+        cardDigests.invalidate(scopedId)
         cardsStore.applyNotificationDismissedToCard(environmentId, scopedId, reason, openAsks)
         if (reason == "thread_read") {
             threadFlows[scopedId]?.update { c -> if (c == null || c.unreadBelowCount == 0) c else c.copy(unreadBelowCount = 0) }
         }
     }
 
-    private fun clearCardDigestsForEnv(envId: String) {
-        cardDigestsByEnv.remove(envId)
-        cardDigestIndexByScopedId.entries.removeAll { it.value.first == envId }
-    }
-
-    private fun filterChangedCards(envId: String, cards: List<JSONObject>): List<JSONObject> {
-        if (cards.isEmpty()) return emptyList()
-        val envMap = cardDigestsByEnv.computeIfAbsent(envId) { ConcurrentHashMap() }
-        val localNodeMap = localNodeIdToEnvironmentIdSnapshot()
-        return cards.filter { card ->
-            val id = card.optNonNullString("id").trim()
-            if (id.isEmpty()) return@filter true
-            val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
-            val canonicalEnv = if (node.isEmpty()) envId else LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, localNodeMap) ?: envId
-            val raw = card.toString()
-            var h = -3750763034362895579L
-            for (i in 0 until raw.length) h = (h xor raw[i].code.toLong()) * 1099511628211L
-            val sig = h to ((raw.length.toLong() shl 32) or (raw.hashCode().toLong() and 0xFFFFFFFFL))
-            val key = "$node\u0000$id"
-            cardDigestIndexByScopedId[HostScopedThreadId.format(canonicalEnv, id)] = envId to key
-            envMap.put(key, sig) != sig
-        }
-    }
-
     companion object {
         const val DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS: Long = 250L
-        private val SKIPPED_NON_SUBSCRIPTION_FRAME_TYPES: Set<String> = setOf("command_result", "pong", "ping")
+        private val SKIPPED_NON_SUBSCRIPTION_FRAME_TYPES: Set<String> = setOf("command_result", "pong", "ping", "client_pong")
         private val NON_SUBSCRIPTION_HOST_FRAMES: Set<String> = setOf(
-            "command_result", "ping", "mesh_hello", "page", "phone_alert", "vcs_commits", "vcs_diff", "vcs_patch",
+            "command_result", "ping", "client_pong", "mesh_hello", "page", "phone_alert", "push_seal_key", "vcs_commits", "vcs_diff", "vcs_patch",
             "vcs_diff_file_contents", "checkpoint_restore", "checkpoint_redo", "screen_tab_request",
             "screen_browser_policy", "screen_tab_cancel", "show_permission_guide", "close_permission_guide",
         )
@@ -789,11 +769,11 @@ internal class LiveGoatCoreClientFrames(
             "terminal_opened", "terminal_closed", "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "artifact_changed",
         )
 
-        /** Returns all 85 canonical `snake_case` `HostFrame` wire types from Rust R-19C (or headless fallback). */
+        /** Returns all canonical `snake_case` `HostFrame` wire types from Rust R-19C (or headless fallback). */
         fun knownHostFrameWireTypes(): List<String> =
-            DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_85_HOST_FRAME_WIRE_TYPES
+            DirectWave19RoutingAndDeliveryUniFfi.knownHostFrameWireTypes()?.takeIf { it.isNotEmpty() } ?: ALL_HOST_FRAME_WIRE_TYPES
 
         internal val HANDLED_FRAME_TYPES: Set<String> =
-            (ALL_85_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES
+            (ALL_HOST_FRAME_WIRE_TYPES - NON_SUBSCRIPTION_HOST_FRAMES).toSet() + LEGACY_FRAME_ALIASES
     }
 }

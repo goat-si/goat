@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Terminal menu, shares that wait behind an open draft, links with no computer to ask -->
+    <string name="b23_terminal_line_wrap">Перенос строк</string>
+    <string name="b23_share_waiting_title">Есть материалы, которыми вы поделились</string>
+    <string name="b23_share_waiting_detail">Они откроются в новой задаче, когда вы выйдете из этой.</string>
+    <string name="b23_share_add_here">Добавить сюда</string>
+    <string name="b23_share_discard">Удалить</string>
+    <string name="b23_share_files_lost">Некоторые файлы не удалось сохранить.</string>
+    <string name="b23_share_no_room">В эту задачу больше нельзя добавить вложения.</string>
+    <string name="b23_link_no_machine_title">Нет подключённых компьютеров</string>
+    <string name="b23_link_no_machine_detail">Ссылка откроется, как только подключится один из ваших компьютеров.</string>
+</resources>

@@ -19,6 +19,8 @@ import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
 import si.goat.mobile.features.settings.machines.EnvironmentUpdateReport
 import si.goat.mobile.features.settings.machines.HostLanConnectionsStore
 import si.goat.mobile.features.settings.machines.PhoneNetworkProbe
+import si.goat.mobile.features.settings.machines.PhonePermission
+import si.goat.mobile.features.settings.machines.PhonePermissionStore
 import si.goat.mobile.features.settings.machines.WorktreeCleanupSettings
 import si.goat.mobile.features.settings.machines.diagnoseDirect
 import si.goat.mobile.features.settings.machines.directFailureOf
@@ -66,6 +68,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             worktreeCleanupPreview = cleanupJson.optBoolean("worktreeCleanupPreview", true),
         )
     } else WorktreeCleanupSettings()
+    val permissions = PhonePermissionStore.current(environmentId)
     val persisted = pairedHostLookup(environmentId)
     val manualSet = persisted?.manualDirect?.mapTo(HashSet()) { it.lowercase(Locale.US) }.orEmpty()
     val savedAddresses = persisted?.direct.orEmpty().map { addr ->
@@ -95,6 +98,7 @@ internal fun LiveSettingsSuiteService.loadEnvironmentDetailImpl(environmentId: S
             // phone_policy.rs:34 allows local fleet_update_check (`orchestration:read`), while
             // worktree_cleanup, update_provider, and fleet_update_apply remain strictly LocalUiOnly.
             canMaintain = connected, canManageProviders = false, canUpdateSettings = false,
+            canRead = permissions == null || PhonePermission.READ in permissions, permissions = permissions,
             memoryReachable = memoryReachable, serverVersion = serverVersion,
             capabilities = EnvironmentCapabilities(false, "desktop-managed", false, false),
             worktreeCleanup = worktreeCleanup, providers = providers,

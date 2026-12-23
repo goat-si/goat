@@ -6,103 +6,13 @@ import Foundation
 extension LiveGoatCoreClient {
     // MARK: - Path 3 & 4: Thread Detail, Streaming Feed & Send-First Outbox
 
+    /// A whole thread for callers that read it once. Thread screens open through `ThreadOpenClient`.
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
-        let envID = target.transportEnvironmentID
-        let logicalEnvID = target.logicalEnvironmentID
-        let scoped = target.cacheScopedID
-
-        // A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread,
-        // sets its own surface only while no screen claimed one. Read and published under the lock a claim takes.
-        surfaceLock.withLock {
-            let surface = focusedThreadSurface ?? NativeClientSurface.thread(environmentID: logicalEnvID, threadID: target.wireThreadID)
-            bridge.setActiveSurface(surface)
-            suspensionParticipant.recordForegroundSurface(surface)
+        do {
+            return try await loadThread(threadID: threadID, machineID: machineID, limit: ThreadHistoryPageMerger.defaultPageLimit).detail
+        } catch let refusal as LiveStructuredRPCError {
+            throw GoatCoreError.rpcFailure(message: refusal.message)
         }
-
-        let isOffline = lock.withLock { socketIDByEnv[envID] == nil }
-        var pageJSON: String?
-        if !isOffline {
-            ensureThreadSubscribed(
-                environmentID: envID,
-                rawThreadID: target.wireThreadID,
-                remoteMachineWire: target.remoteMachineWire
-            )
-            if let remoteNodeID = target.remoteMachineNodeID {
-                if frames.threadList.lifecycleRecord(forScopedID: scoped) == nil {
-                    frames.seedProvisionalLifecycle(
-                        LiveThreadCardLifecycleRecord(
-                            transportEnvironmentID: envID,
-                            rawThreadID: target.wireThreadID,
-                            appliedSeq: 0,
-                            settled: false,
-                            snoozedUntil: nil,
-                            snoozedAtMs: nil,
-                            wokeAt: nil,
-                            wokeAtMs: nil,
-                            unread: false,
-                            openAsks: 0,
-                            isWorking: false,
-                            isWaiting: false,
-                            needsInput: false,
-                            hasOpenApprovalOrOtherRequest: false,
-                            hasChildAttention: false,
-                            isQueuedOnHost: false,
-                            needsYouAtMs: nil,
-                            latestFailedAtMs: nil,
-                            latestUserMessageAtMs: nil,
-                            latestRunCompletedAtMs: nil,
-                            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0),
-                            branch: nil,
-                            remoteMachineNodeID: remoteNodeID,
-                            remoteMachineName: target.remoteMachineName ?? remoteNodeID,
-                            autoSettleDisabled: false,
-                            providerInstanceID: nil
-                        ),
-                        forScopedID: scoped
-                    )
-                }
-            }
-            let params = buildReadPageParamsJSON(
-                target: target,
-                before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
-                limit: ThreadHistoryPageMerger.defaultPageLimit
-            )
-            if let remoteNodeID = target.remoteMachineNodeID,
-               (frames.catalog.liveModelsByEnvironment()[logicalEnvID]?.models.isEmpty ?? true) {
-                async let hydrateTask: Void = ensureRemoteProvidersHydrated(
-                    transportEnvironmentID: envID,
-                    remoteNodeID: remoteNodeID,
-                    remoteMachineName: target.remoteMachineName
-                )
-                pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
-                await hydrateTask
-            } else {
-                pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
-            }
-        }
-
-        let parsedPage = mergeLatestPageParsedWithHistoryCache(
-            scoped: scoped,
-            pageJSON: pageJSON
-        )
-        let summaryMachineIDOverride: String? = (
-            machineID == envID
-                && target.remoteMachineNodeID != nil
-                && Self.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: threadID)) != nil
-        ) ? envID : nil
-        return try await buildThreadDetailSnapshot(
-            environmentID: logicalEnvID,
-            transportEnvironmentID: envID,
-            remoteMachineNodeID: target.remoteMachineNodeID,
-            remoteMachineName: target.remoteMachineName,
-            summaryMachineIDOverride: summaryMachineIDOverride,
-            rawThreadID: target.wireThreadID,
-            wireThreadID: target.wireThreadID,
-            scoped: scoped,
-            isOffline: isOffline,
-            parsedPage: parsedPage
-        )
     }
 
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
@@ -137,6 +47,7 @@ extension LiveGoatCoreClient {
             }
             return ThreadMergeBackTarget(targetThreadID: parentID, runID: nil)
         }()
+        let menus = threadChromeMenus(route: route, projectID: resolvedProjectID)
         return ThreadChromeSnapshot(
             threadID: HostScopedThreadID.format(environmentID: logicalEnvID, threadID: rawThreadID),
             projectId: resolvedProjectID,
@@ -147,10 +58,14 @@ extension LiveGoatCoreClient {
             canOpenFiles: workspaceAvailable,
             canOpenTerminal: workspaceAvailable,
             canOperateTerminal: workspaceAvailable,
+            projectScripts: menus.projectScripts,
+            terminalSessions: menus.terminalSessions,
             mergeBackAvailable: mergeBackTarget != nil,
             mergeBackTarget: mergeBackTarget,
             isRemoteMachineThread: isRemote,
-            sideChat: sideChatRole
+            sideChat: sideChatRole,
+            canReadComputerUseHistory: true,
+            parentThread: threadParentLink(of: summary, on: logicalEnvID)
         )
     }
 
@@ -236,8 +151,24 @@ extension LiveGoatCoreClient {
 
         var uploadedWire: [[String: Any]] = []
         var optimisticAttachments: [ThreadMessageAttachment] = []
+        let journal = UploadingSendJournal.shared
+        defer { if !attachments.isEmpty { journal.finish(entryID) } }
         if !attachments.isEmpty {
             try Self.prevalidateAttachmentsForInput(attachments)
+            // On disk before the upload, which can take minutes. The text stays as written: the outbox prepares it for the
+            // host. Like any message that waited, it is sent as a follow-up, because the turn it was meant for may be over.
+            var waiting: [String: Any] = ["threadId": rawThreadID, "text": trimmed, "mode": "followup"]
+            if let machine = target.remoteMachineWire { waiting["machine"] = machine }
+            do {
+                try journal.begin(
+                    entryID: entryID, clientRequestID: clientRequestID, environmentID: envID, scopeID: rawThreadID,
+                    payload: waiting, attachments: attachments
+                )
+                // The composer was cleared. Saved now, so that a restart does not show the message there as well.
+                ComposerDraftStore.live.flushIfPending()
+            } catch {
+                GoatCoreLog.warning("Sending without a saved copy of the message: \(error)")
+            }
             uploadedWire.reserveCapacity(attachments.count)
             optimisticAttachments.reserveCapacity(attachments.count)
             let uploadThreadID: String? = target.remoteMachineWire == nil ? rawThreadID : nil
@@ -312,6 +243,7 @@ extension LiveGoatCoreClient {
             payloadJSON: payloadJSON,
             attachmentPaths: attachmentPaths
         )
+        if !attachments.isEmpty { journal.finish(entryID) }
         Self.recordLocalOutboxAttachmentPaths(attachmentPaths, for: entryID)
         lock.withLock {
             outboxEmptyConfirmedEnvs.remove(envID)

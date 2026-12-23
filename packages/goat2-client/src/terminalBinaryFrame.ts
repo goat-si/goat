@@ -12,11 +12,15 @@ declare const TextDecoder:
   | undefined;
 
 export const TERMINAL_WS_BINARY_CAP = "terminal_ws.binary/1" as const;
+/** `seq` on terminal output and `finalSeq` on its end (crates/goat2-contracts/src/connection_caps.rs). */
+export const TERMINAL_SEQ_CAP = "terminal_seq/1" as const;
 export const TERMINAL_WS_BINARY_MAGIC_0 = 0x54; // 'T'
 export const TERMINAL_WS_BINARY_MAGIC_1 = 0x31; // '1'
 export const TERMINAL_WS_BINARY_VERSION = 0x01;
 export const TERMINAL_WS_BINARY_FLAG_GAP = 0x01;
 export const TERMINAL_WS_BINARY_FLAG_RESET = 0x02;
+/** An 8-byte big-endian `seq` follows the fixed header (only with TERMINAL_SEQ_CAP). */
+export const TERMINAL_WS_BINARY_FLAG_SEQ = 0x04;
 export const TERMINAL_WS_BINARY_HEADER_LEN = 28;
 
 export interface BinaryTerminalOutputFrame {
@@ -29,6 +33,7 @@ export interface BinaryTerminalOutputFrame {
   readonly bytes: Uint8Array;
   readonly gap?: true;
   readonly reset?: true;
+  readonly seq?: number;
 }
 
 export type TerminalBinaryDecodeError =
@@ -149,12 +154,16 @@ export function decodeTerminalBinaryFrame(
     return { ok: false, reason: "invalid_header" };
   }
   const flags = bytes[3] ?? 0;
-  if ((flags & ~(TERMINAL_WS_BINARY_FLAG_GAP | TERMINAL_WS_BINARY_FLAG_RESET)) !== 0) {
+  if ((flags & ~(TERMINAL_WS_BINARY_FLAG_GAP | TERMINAL_WS_BINARY_FLAG_RESET | TERMINAL_WS_BINARY_FLAG_SEQ)) !== 0) {
     return { ok: false, reason: "invalid_header" };
   }
+  const hasSeq = (flags & TERMINAL_WS_BINARY_FLAG_SEQ) !== 0;
+  const headerLen = TERMINAL_WS_BINARY_HEADER_LEN + (hasSeq ? 8 : 0);
+  if (bytes.byteLength < headerLen) return { ok: false, reason: "truncated" };
   const epoch = readSafeUint64BE(bytes, 4);
   const position = readSafeUint64BE(bytes, 12);
-  if (epoch === null || position === null) {
+  const seq = hasSeq ? readSafeUint64BE(bytes, TERMINAL_WS_BINARY_HEADER_LEN) : undefined;
+  if (epoch === null || position === null || seq === null) {
     return { ok: false, reason: "unsafe_cursor" };
   }
   const subLen = ((bytes[20] ?? 0) << 8) | (bytes[21] ?? 0);
@@ -168,12 +177,12 @@ export function decodeTerminalBinaryFrame(
   if (subLen === 0 || termLen === 0) {
     return { ok: false, reason: "invalid_id" };
   }
-  const expectedLen = TERMINAL_WS_BINARY_HEADER_LEN + subLen + termLen + dataLen;
+  const expectedLen = headerLen + subLen + termLen + dataLen;
   if (expectedLen !== bytes.byteLength) {
     return { ok: false, reason: "length_mismatch" };
   }
 
-  const subStart = TERMINAL_WS_BINARY_HEADER_LEN;
+  const subStart = headerLen;
   const termStart = subStart + subLen;
   const dataStart = termStart + termLen;
   const subId = decodeUtf8Strict(bytes.subarray(subStart, termStart));
@@ -195,6 +204,7 @@ export function decodeTerminalBinaryFrame(
       bytes: bytes.subarray(dataStart),
       ...(gap ? { gap: true } : {}),
       ...(reset ? { reset: true } : {}),
+      ...(seq !== undefined ? { seq } : {}),
     },
   };
 }

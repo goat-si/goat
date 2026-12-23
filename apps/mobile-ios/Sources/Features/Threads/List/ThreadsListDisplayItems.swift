@@ -33,6 +33,14 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
 /// Combines partitioned thread items and visible Unsent rows into the flat list `ThreadsTabView` renders,
 /// guaranteeing no empty Priority, Threads, Unsent, or shelf header is ever drawn.
 enum ThreadsListDisplayItems {
+    /// The rows with a hairline under them: only those another thread row follows (RN `showTrailingDivider`,
+    /// `threadListV2ListItems.ts:396-404`). A row over its own launch fold, a header or the end has none.
+    static func dividedRowIDs(_ items: [ThreadsListDisplayItem]) -> Set<String> {
+        Set(zip(items, items.dropFirst()).compactMap { item, next in
+            if case .row(let row) = item, case .row = next { row.id } else { nil }
+        })
+    }
+
     private enum Section { case none, priority, active, shelf }
 
     /// `pendingError` is a failed pending-creations listing, shown under Unsent with a retry.

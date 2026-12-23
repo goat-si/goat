@@ -6,7 +6,6 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
-import { createBackgroundTabLifecycle } from "./backgroundTabLifecycle.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
@@ -28,6 +27,7 @@ import {
 import { createManagedPopupRegistry } from "./PopupLifecycle.ts";
 import { isSensitiveSubframeUrl } from "./CaptureRedaction.ts";
 import { SNAPSHOT_STYLES, type AxNode, type DomSnapshot, type FrameTreeNode } from "./automation/ObservationDraftBuilder.ts";
+import { rootScrollOf, snapshotInCssPixels, snapshotScaleOf } from "./automation/snapshotGeometry.ts";
 import {
   attempt,
   CapturePageTimeoutError,
@@ -97,6 +97,7 @@ export const createPreviewManager = (
   options?: {
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
+    readonly popupPreload?: string;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     /** #5783: the person's Leave/Cancel answer to a person-owned tab's beforeunload. */
     readonly onBeforeUnload?: BeforeUnloadPrompt;
@@ -236,6 +237,7 @@ export const createPreviewManager = (
     input,
     screencast,
     mainWindow: () => currentMainWindow,
+    popupPreload: options?.popupPreload,
     popupRegistry: createManagedPopupRegistry({
       onRegister: (record) => recordPopupWebContents(record.openerTabId, record.webContents.id),
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
@@ -454,11 +456,14 @@ export const createPreviewManager = (
           method,
           params,
           admit,
+          (frameMethod, frameParams, frameId) =>
+            oopifRouter.sendForFrame(tabId, found.session.debugger as unknown as FlattenedDebugger, frameMethod, frameParams, frameId),
         );
       },
       answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),
       hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
       waitForDialogOpen: (tabId) => tabs.waitForDialogOpen(tabId),
+      waitForDialogClosed: (tabId) => tabs.waitForDialogClosed(tabId),
       observedDialog: (tabId) => tabs.observedDialog(tabId),
       recentAlerts: (tabId) => tabs.recentAlerts(tabId),
       readCookies: async (tabId) => {
@@ -607,7 +612,10 @@ export const createPreviewManager = (
           devtoolsOpen: () => wc.isDestroyed() || wc.isDevToolsOpened(),
           send: (method, params, frameId) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
           onEvent: (listener) => {
-            const onMessage = (_event: Electron.Event, method: string, params: unknown) => listener(method, params);
+            const onMessage = (_event: Electron.Event, method: string, params: unknown, sessionId?: string) => {
+              // An iframe's own target reports its loads and dialogs as Page events too: they are not the tab's.
+              if (!sessionId || !method.startsWith("Page.")) listener(method, params);
+            };
             debuggerOf.on("message", onMessage);
             return () => debuggerOf.off("message", onMessage);
           },
@@ -635,7 +643,7 @@ export const createPreviewManager = (
           const nodeCount = metrics.metrics?.find((metric) => metric.name === "Nodes")?.value ?? 0;
           if (nodeCount > MAX_OBSERVE_NODES) return "unavailable";
           const topUrl = wc.getURL();
-          const [snapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
+          const [rawSnapshot, ax, frames, topCookies, layoutMetrics] = await Promise.all([
             send("DOMSnapshot.captureSnapshot", {
               computedStyles: [...SNAPSHOT_STYLES],
               includePaintOrder: true,
@@ -647,6 +655,8 @@ export const createPreviewManager = (
             readObservationCookies(send, topUrl),
             send("Page.getLayoutMetrics").catch(() => null),
           ]);
+          const scale = snapshotScaleOf(layoutMetrics);
+          const snapshot = snapshotInCssPixels(rawSnapshot as DomSnapshot, scale);
           const cssVp = (layoutMetrics as {
             cssLayoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
             layoutViewport?: { clientWidth?: unknown; clientHeight?: unknown };
@@ -664,15 +674,15 @@ export const createPreviewManager = (
           const mainAxNodes: AxNode[] = (((ax as { nodes?: ReadonlyArray<AxNode> } | null)?.nodes) ?? []).map((node) =>
             rootFrameId ? { ...node, frameId: rootFrameId } : node,
           );
-          const extraFrameUrls = collectSafeInProcessFrameUrls(snapshot as DomSnapshot, frameTree).filter((u) => u !== topUrl);
+          const extraFrameUrls = collectSafeInProcessFrameUrls(snapshot, frameTree).filter((u) => u !== topUrl);
           const [childAxNodes, extraCookies] = await Promise.all([
-            collectChildFrameAxNodes(send, snapshot as DomSnapshot, frameTree),
+            collectChildFrameAxNodes(send, snapshot, frameTree),
             extraFrameUrls.length > 0 ? readObservationCookies(send, extraFrameUrls) : Promise.resolve(null),
           ]);
           const mergedCookies = extraCookies ? [...topCookies.cookies, ...extraCookies.cookies] : topCookies.cookies;
           const cookiesComplete = topCookies.cookiesComplete && (extraCookies ? extraCookies.cookiesComplete : true);
-          oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot as DomSnapshot, frameTree));
-          const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot as DomSnapshot, frameTree);
+          oopifRouter.setInProcessFrames(tabId, collectSafeInProcessFrameIds(snapshot, frameTree));
+          const hasOopifs = frameTree !== undefined && hasOutOfProcessFrames(snapshot, frameTree);
           if (!hasOopifs) oopifRouter.setTabRoutes(tabId, []);
           const flattened = session.debugger as unknown as FlattenedDebugger;
           return {
@@ -684,7 +694,7 @@ export const createPreviewManager = (
             cookiesComplete,
             metadataSourcesComplete: hasCompleteMetadataSources(snapshot, ax, frames, metrics),
             ...(viewport !== undefined ? { viewport } : {}),
-            ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree) } : {}),
+            ...(hasOopifs && frameTree ? { stitchOopifs: oopifRouter.createOopifStitcher(tabId, flattened, frameTree, { scroll: rootScrollOf(snapshot), scale }) } : {}),
           } as Awaited<ReturnType<Parameters<typeof createAutomationPorts>[0]["tabs"]["observeSources"]>>;
         } catch {
           return wc.isDestroyed() ? null : "unavailable";
@@ -779,20 +789,23 @@ export const createPreviewManager = (
     recordings.clearListeners();
   };
 
-  const setTabHiddenIfLive = (tabId: string, hidden: boolean): void => {
-    const id = store.get().get(tabId)?.webContentsId;
-    const wc = id == null ? null : port.fromId(id);
-    if (wc && !wc.isDestroyed()) void control.setTabHidden(tabId, wc, hidden);
+  /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
+  const isAgentControlledWebContents = (webContentsId: number): boolean => {
+    const tabId = store.tabIdForWebContents(webContentsId);
+    const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
+    const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
+    if (owners === null) return true;
+    const controllerOf = (id: string) => store.get().get(id)?.controller;
+    if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
+    return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
   };
-  const backgroundLifecycle = createBackgroundTabLifecycle({
-    onFreeze: (tabId) => setTabHiddenIfLive(tabId, true),
-    onResume: (tabId) => setTabHiddenIfLive(tabId, false),
-    onUnload: (tabId) => setTabHiddenIfLive(tabId, true),
-    onIdleClose: async (tabId) => { await tabs.closeTab(tabId); },
-    onApplyAudioMuted: (tabId, muted) => { void tabs.setAudioMuted(tabId, muted).catch(() => undefined); },
-    onStrictClose: async (tabId) => { await closeTab(tabId); },
-  });
-
+  /** Whether an agent controls a tab or popup that shows this origin; with no origin, any tab or popup. */
+  const isAgentControlledOrigin = (origin: string | null): boolean => {
+    const guests = [...store.get().values()].flatMap((tab) => (tab.webContentsId === null ? [] : [port.fromId(tab.webContentsId)]));
+    return [...guests, ...tabs.listPopups().map((popup) => popup.webContents)].some(
+      (wc) => wc && !wc.isDestroyed() && isAgentControlledWebContents(wc.id) && (origin === null || URL.parse(wc.getURL())?.origin === origin),
+    );
+  };
   return {
     setMainWindow,
     /** The page that may drive the manager (ipc.ts refuses every other sender). */
@@ -903,16 +916,8 @@ export const createPreviewManager = (
       }
       return false;
     },
-    /** True while an agent, and no person, controls the guest. Contents that are neither a tab nor a popup count as agent-controlled. */
-    isAgentControlledWebContents: (webContentsId: number): boolean => {
-      const tabId = store.tabIdForWebContents(webContentsId);
-      const popup = tabId === null ? tabs.listPopups().find((entry) => entry.webContents.id === webContentsId) : undefined;
-      const owners = tabId !== null ? [tabId] : popup ? [popup.tabId, popup.openerTabId] : null;
-      if (owners === null) return true;
-      const controllerOf = (id: string) => store.get().get(id)?.controller;
-      if (owners.some((id) => input.isHumanControlling(id) || input.isExplicitHumanTakeover(id) || controllerOf(id) === "human")) return false;
-      return owners.some((id) => automation.isAgentTab(id) || controllerOf(id) === "agent");
-    },
+    isAgentControlledWebContents,
+    isAgentControlledOrigin,
     agentDownloadThreadId: (webContentsId: number): string | null => {
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId !== null) {
@@ -971,7 +976,6 @@ export const createPreviewManager = (
     screencast,
     /** Test access to the recordings. */
     recording: recordings,
-    backgroundLifecycle,
     destroy,
   };
 };

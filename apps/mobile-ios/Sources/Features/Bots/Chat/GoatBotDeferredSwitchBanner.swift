@@ -199,19 +199,15 @@ struct GoatBotDeferredSwitchBanner: View {
     let onSwitchNow: () -> Void
 
     static func statusText(provider: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatBotHomeL10n.isKorean(locale)
-            ? "다음 턴에 \(provider)(으)로 전환"
-            : "Switching to \(provider) next turn"
+        BotL10n.chatSwitchStatus(provider, locale)
     }
 
     static func switchNowLabel(locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatBotHomeL10n.isKorean(locale) ? "지금 전환" : "Switch now"
+        BotL10n.chatSwitchNow(locale)
     }
 
     static func switchNowAccessibilityLabel(provider: String, locale: Locale = GoatL10n.activeLocale) -> String {
-        GoatBotHomeL10n.isKorean(locale)
-            ? "현재 턴을 중지하고 지금 \(provider)(으)로 전환"
-            : "Stop the current turn and switch to \(provider) now"
+        BotL10n.chatSwitchNowHint(provider, locale)
     }
 
     var body: some View {

@@ -337,7 +337,7 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
 ## Domain features and completion
 
 New domain features start in pure-logic crates, with host and app integration at the boundary.
-Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
+Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive, and do not mechanically split existing ~1,000-line files just to lower line-count ratchets. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
 
 ## Design philosophy & UI invariants
 

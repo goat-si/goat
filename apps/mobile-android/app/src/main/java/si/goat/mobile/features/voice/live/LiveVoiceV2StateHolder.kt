@@ -59,6 +59,10 @@ class LiveVoiceV2StateHolder(
                 if (playsAloud && !_state.value.isSpeakerMuted) toggleSpeaker()
                 _state.update { it.copy(headsetLost = true) }
             }
+
+            override fun onAudioTaken() {
+                if (_state.value.isActive) setMuted(true)
+            }
         })
     }
 
@@ -129,8 +133,6 @@ class LiveVoiceV2StateHolder(
     }
 
     fun setMuted(muted: Boolean) {
-        audioBridge.setCaptureMuted(muted)
-        runCatching { voiceSession.setMuted(muted) }
         _state.update {
             it.copy(
                 isMuted = muted,
@@ -138,6 +140,9 @@ class LiveVoiceV2StateHolder(
                 inputLevel = if (muted) 0f else it.inputLevel,
             )
         }
+        runCatching { voiceSession.setMuted(muted) }
+        // Last, because a refused unmute mutes the call again from another thread.
+        audioBridge.setCaptureMuted(muted)
     }
 
     override fun toggleSpeaker() {
@@ -304,7 +309,10 @@ class LiveVoiceV2StateHolder(
         _state.update { it.copy(capabilities = capabilities) }
 
         val negotiatedOffer = negotiateLiveVoiceV2Offer(params.offer, capabilities) ?: run {
-            failSession(LiveVoiceV2Error(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, recoverable = false))
+            // Only WebRTC transports are left when none of ours matches. Trying again must ask the computer again, because
+            // the person may have set up another voice provider there.
+            _state.update { it.copy(capabilities = null) }
+            failSession(LiveVoiceV2Error(LiveV2ErrorCode.TRANSPORT_UNAVAILABLE, recoverable = false, needsWebRtc = true))
             return
         }
         val captureSampleRateHz: Int? = when (negotiatedOffer) {

@@ -5,7 +5,7 @@ import type { HostFrame } from "@goat2/contracts-rs";
 import { HostClient } from "./client.ts";
 import { HostStatusFeed } from "./hostStatus.ts";
 import { memoryStorage } from "./outbox.ts";
-import { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "./pullRequestRefreshes.ts";
+import { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "@goat2/client";
 import type { ClientFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 

@@ -11,10 +11,14 @@ extension LiveGoatCoreClient {
         let environmentID = target.transportEnvironmentID
         if let socketID = liveSocketID(environmentID) {
             let params = buildReadPageParamsJSON(target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: 1)
+            let probeStartedNs = DispatchTime.now().uptimeNanoseconds
             let answered = await ThreadRefreshRace.finishes(within: probeTimeout) { [weak self] in
                 _ = try? await self?.performCanonicalRPC(environmentID: environmentID, method: "read_page", paramsJSON: params)
             }
             if answered, liveSocketID(environmentID) != nil { return true }
+            // Still delivering, only slower than the probe: a new dial would throw away what is on its way.
+            if liveSocketID(environmentID) == socketID,
+               connectionRecovery.heard(environmentID: environmentID, socketID: socketID, sinceNs: probeStartedNs) { return true }
             // Requests on the dead socket never finish by themselves.
             if liveSocketID(environmentID) == socketID {
                 frames.rpcSession.onSocketClosed(environmentID: environmentID, socketID: socketID, closeCode: 1006)

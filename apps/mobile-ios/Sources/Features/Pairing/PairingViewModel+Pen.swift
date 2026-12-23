@@ -286,6 +286,7 @@ extension PairingViewModel {
     /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
     func inspectIncomingLink() async {
         guard let link = route.penDeepLink else { return }
+        incomingLinkProblem = nil
         guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
@@ -294,6 +295,7 @@ extension PairingViewModel {
         do {
             incomingLink = .ready(machine: try await services.pen.inspectInvite(payload: payload))
         } catch {
+            incomingLinkProblem = error as? PairingFailureReason
             incomingLink = .invalid
         }
     }

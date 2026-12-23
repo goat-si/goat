@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -52,11 +51,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Calendar
-import java.util.Locale
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.settings.localizedSettingsText
 
 /**
  * RN ScheduledTaskContextSections.tsx fixedRunContext (R14-B10): on a GOAT 2 host the routine runs with its bound
@@ -72,19 +71,17 @@ internal fun ScheduledTaskFixedContext(
 ) {
     val colors = GoatTheme.colors
     val projects = state.availableProjects
-    val activeLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
-    val isKo = activeLocale.language.equals("ko", ignoreCase = true)
     val matchedProject = projects.firstOrNull { it.id == draft.projectId }?.title
     val createProjectTitle = matchedProject
-        ?: if (projects.isNotEmpty()) "Choose project" else "No projects available"
-    TaskSectionCard("Context") {
+        ?: localizedSettingsText(if (projects.isNotEmpty()) "Choose project" else "No projects available")
+    TaskSectionCard(localizedSettingsText("Context")) {
         if (draft.task != null) {
             val savedProjectLabel = matchedProject
                 ?: draft.projectId?.takeIf { it.isNotBlank() }
-                ?: if (isKo) "연결된 스레드 · 기본값" else "Bound thread / default"
+                ?: localizedSettingsText("Bound thread / default")
             ScheduledTaskLockedProjectRow(
                 value = savedProjectLabel,
-                lockedBadge = if (isKo) "고정됨" else "Locked",
+                lockedBadge = localizedSettingsText("Locked"),
             )
         } else {
             TaskSelectRow(
@@ -115,16 +112,17 @@ private fun ScheduledTaskLockedProjectRow(
     lockedBadge: String,
 ) {
     val colors = GoatTheme.colors
+    val projectWord = localizedSettingsText("Project")
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics(mergeDescendants = true) { contentDescription = "Project, $value, $lockedBadge" }
+            .semantics(mergeDescendants = true) { contentDescription = "$projectWord, $value, $lockedBadge" }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Project", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+        Text(projectWord, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
         Text(
             text = value,
             modifier = Modifier.weight(1f),
@@ -195,7 +193,7 @@ internal fun WebhookSecretOnceSheet(secret: String, onClose: () -> Unit) {
                 onClick = onClose,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                 modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
-            ) { Text("Done") }
+            ) { Text(localizedSettingsText("Done")) }
         }
     }
 }
@@ -244,17 +242,18 @@ internal fun ScheduledTaskTimeRow(
     val is24Hour = DateFormat.is24HourFormat(context)
     val shown = scheduledTaskTimeLabel(timeOfDay, is24Hour) + if (timeZone.isNullOrBlank()) "" else " $timeZone"
     var open by remember { mutableStateOf(false) }
+    val timeWord = localizedSettingsText("Time")
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
             .clickable(enabled = enabled, role = Role.Button) { open = true }
-            .semantics { contentDescription = "Time, $shown" }
+            .semantics { contentDescription = "$timeWord, $shown" }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Time", style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+        Text(timeWord, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
         Text(
             shown,
             modifier = Modifier.weight(1f),
@@ -274,9 +273,9 @@ internal fun ScheduledTaskTimeRow(
                 TextButton(onClick = {
                     open = false
                     onTimeChange(String.format(java.util.Locale.ROOT, "%02d:%02d", pickerState.hour, pickerState.minute))
-                }) { Text("OK") }
+                }) { Text(localizedSettingsText("OK")) }
             },
-            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { open = false }) { Text(localizedSettingsText("Cancel")) } },
             containerColor = colors.card,
         )
     }

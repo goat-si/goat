@@ -5,6 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 VENDOR_DIR="${MODULE_DIR}/../../../../native/libghostty-vt"
+SHARED_PATCH_DIR="${VENDOR_DIR}/patches"
 PATCH_DIR="${SCRIPT_DIR}/libghostty-android-patches"
 
 GHOSTTY_REVISION="${GHOSTTY_REVISION:-3ff6d08fad56f2d6b81420a27bdc56ee707b453e}"
@@ -81,19 +82,23 @@ ensure_ghostty_source() {
     die "expected Ghostty ${GHOSTTY_REVISION}, found ${actual_revision}"
 }
 
+# The patches build on each other, so the files they touch go back to the pin first and all of them are applied again.
 apply_ghostty_patches() {
-  [[ -d "${PATCH_DIR}" ]] || return
-
-  local patch_file patch_name
-  for patch_file in "${PATCH_DIR}"/*.patch; do
+  local patch_file touched
+  local patches=("${SHARED_PATCH_DIR}"/*.patch "${PATCH_DIR}"/*.patch)
+  for patch_file in "${patches[@]}"; do
     [[ -e "${patch_file}" ]] || continue
-    patch_name="$(basename "${patch_file}")"
-    if git -C "${GHOSTTY_SOURCE_DIR}" apply --reverse --check "${patch_file}" >/dev/null 2>&1; then
-      log "patch already applied: ${patch_name}"
-      continue
-    fi
-    log "applying patch: ${patch_name}"
-    git -C "${GHOSTTY_SOURCE_DIR}" apply --check "${patch_file}"
+    while IFS= read -r touched; do
+      if git -C "${GHOSTTY_SOURCE_DIR}" cat-file -e "${GHOSTTY_REVISION}:${touched}" 2>/dev/null; then
+        git -C "${GHOSTTY_SOURCE_DIR}" checkout -q "${GHOSTTY_REVISION}" -- "${touched}"
+      else
+        rm -f "${GHOSTTY_SOURCE_DIR}/${touched}"
+      fi
+    done < <(git -C "${GHOSTTY_SOURCE_DIR}" apply --numstat "${patch_file}" | cut -f3)
+  done
+  for patch_file in "${patches[@]}"; do
+    [[ -e "${patch_file}" ]] || continue
+    log "applying patch: $(basename "${patch_file}")"
     git -C "${GHOSTTY_SOURCE_DIR}" apply "${patch_file}"
   done
 }

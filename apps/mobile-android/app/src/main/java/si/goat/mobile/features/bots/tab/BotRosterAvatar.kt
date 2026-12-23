@@ -90,10 +90,9 @@ internal fun BotRosterAvatar(
         key1 = avatarCacheKey,
         key2 = retryAttempt,
     ) {
-        if (cachedOnMount != null) {
-            value = cachedOnMount
-            return@produceState
-        }
+        // The state outlives a change of picture, so the one before must go first: the bot may have none now.
+        value = cachedOnMount
+        if (cachedOnMount != null) return@produceState
         val url = bot.avatarImageUrl?.takeIf { it.isNotBlank() } ?: return@produceState
         val env = environmentId ?: return@produceState
         val key = avatarCacheKey ?: return@produceState

@@ -3,9 +3,14 @@
 //! A CSS-selector or text condition waits inside the page (MutationObserver + animation frame in the
 //! isolated world) instead of polling observe(); role selectors, refs, points and state checks keep the
 //! observe() poll. A text needle that overlaps a value the masking knows (a cookie, a masked field)
-//! never gets an in-page answer: it stays on observe()'s masked path. wait_for_function is not served
-//! by the headless helper either (unsupported_op).
+//! never gets an in-page answer: it stays on observe()'s masked path. networkIdle means a loaded page
+//! whose main frame and own origin had no open request for half a second (network_record.rs).
+//! wait_for_function lives in ops_wait_function.rs.
 
+#[path = "ops_wait_function.rs"]
+mod function;
+
+use super::dynamic_secrets::DynamicSecrets;
 use super::ops_input::{
     RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
     parse_target,
@@ -294,6 +299,13 @@ async fn status_of(handle: &TabHandle) -> Option<(String, String, String)> {
     Some((url, title, phase))
 }
 
+/// Whether a networkIdle condition holds now; every other condition has nothing to ask here.
+fn network_idle_met(handle: &TabHandle, condition: &Condition) -> bool {
+    condition.load_state.as_deref() != Some("networkIdle")
+        || handle.with_tab(|t| t.nav_phase == "loaded" && t.network.is_quiet(Instant::now()))
+            == Some(true)
+}
+
 async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
     let (url, title, phase) = status_of(handle).await?;
     let status_only = Condition {
@@ -302,12 +314,9 @@ async fn status_check(handle: &TabHandle, condition: &Condition) -> Option<Check
         url_glob: condition.url_glob.clone(),
         ..Default::default()
     };
-    Some(evaluate_condition(
-        (&url, &title, &phase),
-        &status_only,
-        None,
-        None,
-    ))
+    let mut checked = evaluate_condition((&url, &title, &phase), &status_only, None, None);
+    checked.met = checked.met && network_idle_met(handle, condition);
+    Some(checked)
 }
 
 async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked> {
@@ -335,10 +344,15 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
     }
     let scaled_condition = match &condition.target {
         Some(Target::ScreenshotPoint(x, y)) => {
-            let (sx, sy, ox, oy) = handle
-                .with_tab(|t| t.screenshot_scale)
-                .flatten()
-                .unwrap_or((1.0, 1.0, 0.0, 0.0));
+            // The page moved on since the screenshot: its pixels name nothing on this one.
+            let Some((sx, sy, ox, oy)) = handle.with_tab(|t| t.screenshot_scale).flatten() else {
+                return Some(Checked {
+                    met: false,
+                    url,
+                    title,
+                    nav_phase: phase,
+                });
+            };
             let mut next = condition.clone();
             next.target = Some(Target::Point(
                 (*x * sx + ox).round(),
@@ -348,12 +362,14 @@ async fn check_full(handle: &TabHandle, condition: &Condition) -> Option<Checked
         }
         _ => None,
     };
-    Some(evaluate_condition(
+    let mut checked = evaluate_condition(
         (&url, &title, &phase),
         scaled_condition.as_ref().unwrap_or(condition),
         observation.as_ref(),
         selector_node,
-    ))
+    );
+    checked.met = checked.met && network_idle_met(handle, condition);
+    Some(checked)
 }
 
 fn in_page_args(condition: &Condition) -> Option<PageWaitArgs> {
@@ -417,7 +433,8 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
         return refused("params_not_allowed");
     }
     let args = in_page_args(condition);
-    let text_fenced = |known: Option<Vec<String>>| {
+    let text_fenced = |known: Option<DynamicSecrets>| {
+        let known = known.map(|k| k.secret_values());
         args.as_ref()
             .and_then(|a| a.text.as_deref())
             .is_some_and(|t| text_overlaps_secret(t, known.as_deref()))
@@ -520,13 +537,35 @@ async fn wait_for(handle: &TabHandle, condition: &Condition, timeout_ms: Option<
     }
 }
 
+/// Whether the condition names a screenshot pixel although the tab has no current screenshot.
+fn names_stale_screenshot(handle: &TabHandle, condition: &Condition) -> bool {
+    matches!(condition.target, Some(Target::ScreenshotPoint(..)))
+        && handle.with_tab(|t| t.screenshot_scale.is_none()) == Some(true)
+}
+
 /// Runs one wait op.
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    let asked = Instant::now();
+    // Without its requests a tab would always look idle. A busy page may take the whole wait to answer.
+    if request
+        .get("condition")
+        .is_some_and(|c| c["loadState"] == "networkIdle")
+    {
+        let wait = request.get("timeoutMs").and_then(Value::as_u64);
+        let wait = Duration::from_millis(wait.unwrap_or(0).min(scripts::MAX_PAGE_WAIT_MS));
+        let budget = wait.max(super::ops_network::RECORD_BUDGET);
+        if let Err(refusal) = super::ops_network::ensure_recording(handle, budget).await {
+            return refusal;
+        }
+    }
     match op {
         "verify_state" => {
             let Some(condition) = parse_condition(request.get("condition")) else {
                 return refused("params_not_allowed");
             };
+            if names_stale_screenshot(handle, &condition) {
+                return refused("stale_reference");
+            }
             match check_full(handle, &condition).await {
                 Some(c) => ok_value(
                     json!({"met": c.met, "url": c.url, "title": c.title, "navPhase": c.nav_phase}),
@@ -547,8 +586,15 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             if Instant::now() >= handle.deadline {
                 return refused("expired");
             }
-            wait_for(handle, &condition, timeout).await
+            if names_stale_screenshot(handle, &condition) {
+                return refused("stale_reference");
+            }
+            // Asking counts as waiting.
+            let spent = asked.elapsed().as_millis() as u64;
+            let left = timeout.unwrap_or(scripts::DEFAULT_WAIT_FOR_MS);
+            wait_for(handle, &condition, Some(left.saturating_sub(spent))).await
         }
+        "wait_for_function" => function::run(handle, request).await,
         _ => refused("unsupported_op"),
     }
 }

@@ -44,6 +44,8 @@ pub(crate) enum Closing {
     Stopped,
     AlreadyFinished,
     Unconfirmed,
+    /// Nothing updates the message any more, whatever became of the run.
+    Ended,
 }
 
 pub(crate) fn closing(kind: Closing, lang: Lang) -> &'static str {
@@ -56,6 +58,8 @@ pub(crate) fn closing(kind: Closing, lang: Lang) -> &'static str {
         (Closing::Unconfirmed, Lang::Ko) => {
             "답변이 전달되지 않았을 수 있어요. GOAT에서 확인해 주세요."
         }
+        (Closing::Ended, Lang::En) => "Live updates have ended. Open GOAT to see the conversation.",
+        (Closing::Ended, Lang::Ko) => "실시간 업데이트가 끝났어요. 대화는 GOAT에서 볼 수 있어요.",
     }
 }
 
@@ -111,6 +115,7 @@ fn label(phase: Phase, lang: Lang) -> &'static str {
             "Waiting for your answer in GOAT",
             "GOAT에서 답변을 기다리고 있어요",
         ),
+        Phase::WaitingHere => ("Waiting for your answer…", "답변을 기다리는 중…"),
     };
     match lang {
         Lang::En => en,

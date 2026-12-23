@@ -52,6 +52,9 @@ internal class LiveGoatCoreClientCardsStore(
     private val coalesceScope: CoroutineScope?,
     private val cardsPublishDebounceMs: Long,
     private val coalesceYieldOnly: Boolean,
+    /** Between two passes over all cards while no screen shows the list. A caller that sets its own pace keeps it. */
+    private val hiddenListIntervalMs: Long =
+        if (cardsPublishDebounceMs == LiveGoatCoreClientFrames.DEFAULT_CARDS_PUBLISH_DEBOUNCE_MS) HIDDEN_LIST_INTERVAL_MS else cardsPublishDebounceMs,
 ) {
     private val cardsLock = Any()
     private val cardsPublishLock = Any()
@@ -67,6 +70,15 @@ internal class LiveGoatCoreClientCardsStore(
     private var lastPublishedMetaGen = 0L
     private var lastPublishedPaginationGen = 0L
     private var cardsPublishJob: Job? = null
+
+    /** Cards that were published on their own, with the snapshot they came after. A pass that began earlier must not undo them. */
+    private val publishedAloneAtGen = HashMap<String, Long>()
+    private val waitingAlone = LinkedHashSet<String>()
+    private var publishAloneJob: Job? = null
+    private var lastPublishedAloneAtMs = NEVER
+    @Volatile private var lastPassAtMs = NEVER
+    private val listOrder = ThreadListOrder()
+    internal val listVisibility = ThreadListVisibility(::onListShown)
 
     private val cardsByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadSummary>>()
     private val metadataByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadListItemMetadata>>()
@@ -91,7 +103,7 @@ internal class LiveGoatCoreClientCardsStore(
     val projectsVersion: StateFlow<Long> = _projectsVersion
     @Volatile private var latestThreadsListMetadata: Map<String, ThreadListItemMetadata> = emptyMap()
     private val _threadsListMetadata = CoalescedSignalStateFlow { latestThreadsListMetadata }
-    val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = _threadsListMetadata
+    val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = listVisibility.counted(_threadsListMetadata)
 
     fun pinOrderKeyFor(scopedThreadId: String): String? = pinOrderKeyByScopedId[scopedThreadId]
     fun setPinOrderKey(scopedThreadId: String, orderKey: String) {
@@ -106,6 +118,8 @@ internal class LiveGoatCoreClientCardsStore(
         synchronized(cardsLock) { LiveGoatCoreClientCardsPolicy.filterCardPages(cardPagesByEnv, projectNamesByEnv, environmentId, projectKey) }
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
         synchronized(cardsLock) { projectsByEnv[environmentId].orEmpty() }
+    /** Whether the machine has sent its projects, also when it has none. */
+    fun hasReportedProjects(environmentId: String): Boolean = synchronized(cardsLock) { environmentId in projectsByEnv }
     fun allProjects(): List<Pair<String, LiveProjectRecord>> =
         synchronized(cardsLock) { projectsByEnv.flatMap { (envId, list) -> list.map { envId to it } } }
     fun allNewTaskProjects(): List<NewTaskProject> =
@@ -353,7 +367,8 @@ internal class LiveGoatCoreClientCardsStore(
         GoatCoreLog.i("Cards caught up env=$environmentId count=$count partial=$isPartial")
         when (action) {
             LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.COALESCE_PUBLISH -> schedulePublishCards()
-            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.FLUSH_NOW -> flushCardsNow(forceIfDirtyOnly = true, waitForInFlightPublish = true)
+            LiveGoatCoreClientCardsCatchupGuard.CaughtUpAction.FLUSH_NOW ->
+                if (hiddenListWaitMs() > 0L) schedulePublishCards() else flushCardsNow(forceIfDirtyOnly = true, waitForInFlightPublish = true)
             else -> Unit
         }
         if (invokeCaughtUpInline) onCardsCaughtUpProvider()?.invoke(environmentId)
@@ -380,7 +395,7 @@ internal class LiveGoatCoreClientCardsStore(
             cardsPublishJob?.isActive == true || environmentId in resettingCardEnvs
         }
         if (becamePartial) { cardsCursorByEnv.remove(environmentId); onCardsCursorUpdatedProvider()?.invoke(environmentId, null) }
-        if (defer) schedulePublishCards() else flushCardsNow(forceIfDirtyOnly = true)
+        if (defer || hiddenListWaitMs() > 0L) schedulePublishCards() else flushCardsNow(forceIfDirtyOnly = true)
         if (pages.any { !it.parentThreadId.isNullOrBlank() }) _threadsListMetadata.notifyChanged()
     }
 
@@ -448,13 +463,17 @@ internal class LiveGoatCoreClientCardsStore(
         schedulePublishCards()
     }
 
-    fun upsertCards(environmentId: String, cards: List<JSONObject>) {
+    fun upsertCards(environmentId: String, cards: List<JSONObject>) = upsertSerializedCards(environmentId, cards.map { SerializedCard(it, source = null) })
+
+    fun upsertSerializedCards(environmentId: String, cards: List<SerializedCard>) {
         val defaultEnvName = workspaceFlow.value.hosts.firstOrNull { it.id == environmentId }?.name
             ?: workspaceFlow.value.activeEnvironmentName ?: environmentId
         val nowMs = clockMs()
         var settledThreadIds: ArrayList<String>? = null
         var anyDirty = false
         var newlyOverflowed = false
+        var urgent: UrgentCards? = null
+        val listHidden = isListHidden()
         synchronized(cardsLock) {
             authoritativeCardEnvs.add(environmentId)
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
@@ -462,7 +481,8 @@ internal class LiveGoatCoreClientCardsStore(
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
             val projectRoots = projectRootsByEnv[environmentId].orEmpty()
             val localNodeMap = localNodeIdMapProvider()
-            for (card in cards) {
+            for (serialized in cards) {
+                val card = serialized.json
                 val parsed = LiveThreadCardParser.parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs, localNodeMap) ?: continue
                 val summary = parsed.first
                 if (summary.environmentId.isNotBlank() && summary.environmentId != environmentId) {
@@ -479,6 +499,7 @@ internal class LiveGoatCoreClientCardsStore(
                 if (!shadowedByDirect) {
                     if (prevCard != summary) { cardsDirty = true; anyDirty = true }
                     if (prevMeta != parsedMeta) { metadataDirty = true; anyDirty = true }
+                    if (listHidden && (prevCard != summary || prevMeta != parsedMeta)) urgent = (urgent ?: UrgentCards()).also { it.add(prevCard, summary) }
                     threadModels.card(summary.id, card)
                     parsed.second?.let { cardProjectIdByScopedId[summary.id] = it }
                     val pinKey = card.optNonNullString("pinOrderKey").trim().ifEmpty { card.optNonNullString("orderKey").trim() }
@@ -488,7 +509,7 @@ internal class LiveGoatCoreClientCardsStore(
                     }
                 }
                 if (environmentId !in partialCardEnvs && environmentId !in baselineOverflowEnvs) {
-                    if (!trackRawBaselineCardLocked(environmentId, summary.id, card.toString())) newlyOverflowed = true
+                    if (!trackRawBaselineCardLocked(environmentId, summary.id, serialized.text())) newlyOverflowed = true
                 }
                 val appliedSeq = card.optLong("appliedSeq", 0L)
                 if (appliedSeq > 0L) latestSeqByThread.merge(summary.id, appliedSeq, ::maxOf)
@@ -500,6 +521,7 @@ internal class LiveGoatCoreClientCardsStore(
             threadFlows[scopedId]?.update { LiveGoatCoreClientCardsPolicy.settleThreadDetailSnapshot(it, nowMs) }
             streamingDeltaFlows[scopedId]?.value = ""
         }
+        urgent?.let(::publishAlone)
         if (anyDirty) schedulePublishCards()
     }
 
@@ -535,6 +557,8 @@ internal class LiveGoatCoreClientCardsStore(
 
     private inline fun mutateScopedCards(scopedId: String, transform: (ThreadSummary) -> ThreadSummary) {
         var changed = false
+        var urgent: UrgentCards? = null
+        val listHidden = isListHidden()
         synchronized(cardsLock) {
             for ((bucketEnv, envCards) in cardsByEnv) {
                 val existing = envCards[scopedId] ?: continue
@@ -542,9 +566,11 @@ internal class LiveGoatCoreClientCardsStore(
                 if (updated != existing) {
                     envCards[scopedId] = updated; cardsDirty = true
                     catchupGuard.recordMutation(bucketEnv); changed = true
+                    if (listHidden) urgent = (urgent ?: UrgentCards()).also { it.add(existing, updated) }
                 }
             }
         }
+        urgent?.let(::publishAlone)
         if (changed) schedulePublishCards()
     }
 
@@ -570,7 +596,8 @@ internal class LiveGoatCoreClientCardsStore(
         }
         synchronized(cardsLock) {
             if (cardsPublishJob?.isActive == true) return
-            val delayMs = if (resettingCardEnvs.isNotEmpty()) maxOf(cardsPublishDebounceMs, RESET_BURST_PUBLISH_DEBOUNCE_MS) else cardsPublishDebounceMs
+            val paceMs = if (resettingCardEnvs.isNotEmpty()) maxOf(cardsPublishDebounceMs, RESET_BURST_PUBLISH_DEBOUNCE_MS) else cardsPublishDebounceMs
+            val delayMs = maxOf(paceMs, hiddenListWaitMs())
             cardsPublishJob = scope.launch {
                 if (coalesceYieldOnly) yield() else if (delayMs > 0L) delay(delayMs)
                 flushCardsNow(forceIfDirtyOnly = true)
@@ -578,10 +605,101 @@ internal class LiveGoatCoreClientCardsStore(
         }
     }
 
+    /** Without a scope, and in tests that only yield, every change is published right away as before. */
+    private fun isListHidden(): Boolean = coalesceScope != null && !coalesceYieldOnly && listVisibility.isHidden
+
+    /** How long the next pass over all cards waits while no screen shows the list; 0 when it may run. */
+    private fun hiddenListWaitMs(): Long {
+        val last = lastPassAtMs
+        if (last == NEVER || !isListHidden()) return 0L
+        return (hiddenListIntervalMs - (clockMs() - last)).coerceIn(0L, hiddenListIntervalMs)
+    }
+
+    /** The list came on screen: what waited for the longer interval is published now. */
+    private fun onListShown() {
+        val scope = coalesceScope?.takeIf { !coalesceYieldOnly } ?: return
+        synchronized(cardsLock) {
+            if (!cardsDirty && !metadataDirty && !paginationDirty) return
+            cardsPublishJob?.cancel()
+            cardsPublishJob = scope.launch { flushCardsNow(forceIfDirtyOnly = true) }
+        }
+    }
+
+    /** Changed cards that a person may be looking at, or that ask for an answer, while the list is hidden. */
+    private inner class UrgentCards {
+        val open = ArrayList<String>(1)
+        val asking = ArrayList<String>(1)
+
+        fun add(before: ThreadSummary?, after: ThreadSummary) {
+            if (after.needsAttention || before?.needsAttention == true) asking += after.id
+            else if ((threadFlows[after.id]?.subscriptionCount?.value ?: 0) > 0) open += after.id
+        }
+    }
+
+    /** Publishes single cards without a pass over all of them. The open thread's card keeps the normal pace; a request does not wait. */
+    private fun publishAlone(cards: UrgentCards) {
+        val scope = coalesceScope ?: return
+        if (lastPassAtMs == NEVER || (cards.open.isEmpty() && cards.asking.isEmpty())) return
+        synchronized(cardsLock) {
+            waitingAlone += cards.open
+            waitingAlone += cards.asking
+            val last = lastPublishedAloneAtMs
+            val waitMs = if (cards.asking.isNotEmpty() || last == NEVER) 0L else (cardsPublishDebounceMs - (clockMs() - last)).coerceIn(0L, cardsPublishDebounceMs)
+            if (waitMs > 0L) {
+                if (publishAloneJob?.isActive != true) publishAloneJob = scope.launch { delay(waitMs); publishWaitingAlone() }
+                return
+            }
+        }
+        publishWaitingAlone()
+    }
+
+    private fun publishWaitingAlone(): Unit = synchronized(cardsPublishLock) {
+        val current = synchronized(cardsLock) {
+            lastPublishedAloneAtMs = clockMs()
+            waitingAlone.mapNotNull { id -> publishedAloneAtGen[id] = cardsSnapshotGen; currentCardLocked(id) }.also { waitingAlone.clear() }
+        }
+        if (current.isEmpty()) return@synchronized
+        val metadata = withMetadata(latestThreadsListMetadata, current)
+        val metadataChanged = metadata !== latestThreadsListMetadata
+        if (metadataChanged) latestThreadsListMetadata = metadata
+        var threadsChanged = false
+        workspaceFlow.update { cur ->
+            val threads = ThreadListOrder.place(cur.threads, current.map { it.first })
+            threadsChanged = threads !== cur.threads
+            if (threadsChanged) cur.copy(threads = threads, cacheSummary = cur.cacheSummary.copy(cachedThreadsCount = threads.size)) else cur
+        }
+        if (metadataChanged && !threadsChanged) _threadsListMetadata.notifyChanged()
+    }
+
+    /** The copy of a card that counts, as [LiveGoatCoreClientCardsPolicy.dedupCardsAndMetadata] picks it. */
+    private fun currentCardLocked(scopedId: String): Pair<ThreadSummary, ThreadListItemMetadata?>? {
+        var best: Pair<ThreadSummary, ThreadListItemMetadata?>? = null
+        for ((transportEnv, envCards) in cardsByEnv) {
+            val card = envCards[scopedId] ?: continue
+            val found = card to metadataByEnv[transportEnv]?.get(scopedId)
+            if (card.environmentId == transportEnv) return found
+            if (best == null || card.updatedEpochMs > best.first.updatedEpochMs) best = found
+        }
+        return best
+    }
+
+    private fun withMetadata(
+        all: Map<String, ThreadListItemMetadata>, cards: List<Pair<ThreadSummary, ThreadListItemMetadata?>>,
+    ): Map<String, ThreadListItemMetadata> {
+        val changed = cards.filter { (card, metadata) -> metadata != null && all[card.id] != metadata }
+        return if (changed.isEmpty()) all else LinkedHashMap(all).apply { changed.forEach { (card, metadata) -> put(card.id, metadata!!) } }
+    }
+
+    /** Cards published alone after the pass [snapshotGen] took its copy. */
+    private fun publishedAloneSince(snapshotGen: Long): List<Pair<ThreadSummary, ThreadListItemMetadata?>> = synchronized(cardsLock) {
+        publishedAloneAtGen.values.removeAll { it < snapshotGen }
+        publishedAloneAtGen.keys.mapNotNull(::currentCardLocked)
+    }
+
     internal fun flushCardsNow(forceIfDirtyOnly: Boolean = true, waitForInFlightPublish: Boolean = false) {
         var doCards = false; var doMeta = false; var doPagination = false; var snapshotGen = 0L
         var rawCards: List<ThreadSummary> = emptyList()
-        var allMeta: LinkedHashMap<String, ThreadListItemMetadata>? = null
+        var allMeta: Map<String, ThreadListItemMetadata>? = null
         var nextPage: ProjectCardPageRecord? = null
         synchronized(cardsLock) {
             cardsPublishJob?.cancel(); cardsPublishJob = null
@@ -604,8 +722,12 @@ internal class LiveGoatCoreClientCardsStore(
         var published = false
         try {
             val nextCursor = ThreadPageCursor(nextPage?.before, nextPage != null)
-            val sorted = if (doCards) rawCards.sortedWith(compareByDescending<ThreadSummary> { it.isPinned }.thenByDescending { it.updatedEpochMs }) else null
+            val ordered = if (doCards) listOrder.order(rawCards) else null
             synchronized(cardsPublishLock) {
+                val newer = publishedAloneSince(snapshotGen)
+                val sorted = ordered?.let { list -> ThreadListOrder.place(list, newer.map { it.first }) }
+                allMeta = allMeta?.let { withMetadata(it, newer) }
+                if (sorted != null || (allMeta != null && lastPassAtMs != NEVER)) lastPassAtMs = clockMs()
                 if (sorted != null && snapshotGen >= lastPublishedCardsGen) {
                     lastPublishedCardsGen = snapshotGen; catchupGuard.recordPublish(clockMs()); publishCardsCount.incrementAndGet()
                     val applyPage = doPagination && snapshotGen >= lastPublishedPaginationGen
@@ -643,6 +765,9 @@ internal class LiveGoatCoreClientCardsStore(
 
     companion object {
         private const val RESET_BURST_PUBLISH_DEBOUNCE_MS: Long = 250L
+        private const val NEVER: Long = Long.MIN_VALUE
+
+        internal const val HIDDEN_LIST_INTERVAL_MS: Long = 1_000L
         private const val MAX_PERSISTED_BASELINE_CARDS: Int = 256
         private const val MAX_PERSISTED_BASELINE_BYTES_PER_ENV: Int = 256 * 1024
         private const val MAX_PERSISTED_BASELINE_BYTES_TOTAL: Int = 512 * 1024

@@ -23,7 +23,7 @@ const rustModuleSource = (path: string) => {
   return files.map((f) => readFileSync(f, "utf8")).join("\n");
 };
 // A Rust file plus every non-test file it loads with `#[path = "..."] mod x;`, and the files those load in turn
-// (`ws/phone.rs` -> `phone_policy.rs` -> `phone_policy_channels.rs`), so a topic split keeps the phone policy in view.
+// (`ws/phone.rs` -> `phone_policy.rs` -> `phone_policy_bot_channel.rs`), so a topic split keeps the phone policy in view.
 const rustPathModuleSource = (path: string) => {
   const seen = new Set<string>();
   const read = (file: string): string[] => {

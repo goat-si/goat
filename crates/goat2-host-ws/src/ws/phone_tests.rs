@@ -1821,6 +1821,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         temp_web_rev: temp_web.watch_revocations(),
         gate: gate.subscribe(),
         mobile_live_view: MobileLiveView::Off,
+        seal_target: None,
         _guard: None,
         _temp_guard: None,
     };

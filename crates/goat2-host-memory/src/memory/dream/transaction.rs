@@ -1,6 +1,7 @@
 //! The transactional dream run (`run_transactional_dream`).
 
 use super::*;
+use crate::memory::service::SyncOrigin;
 
 pub(super) mod agentic;
 use agentic::AgenticBatch;
@@ -142,7 +143,7 @@ impl MemoryDreamEngine {
             // Non-hub devices proactively sync with the elected Home / Pen Hub so local episodic
             // shards reach the leader and consolidated pages flow back without manual intervention.
             if !opts.dry_run && service.is_sync_enabled() {
-                service.request_sync_now(leader.leader_device.clone());
+                service.request_sync(leader.leader_device.clone(), SyncOrigin::Automatic);
             }
             return Ok(skip(
                 leader.raft_term.unwrap_or(0),

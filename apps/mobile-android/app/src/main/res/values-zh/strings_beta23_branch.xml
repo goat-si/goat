@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b23_branch_edit">编辑消息</string>
+    <string name="b23_branch_switch">切换分支</string>
+    <string name="b23_branch_fork">分叉</string>
+    <string name="b23_branch_fork_first">第一条消息无法分叉</string>
+    <string name="b23_branch_fork_not_loaded">请先加载更早的消息，再从这里分叉</string>
+    <string name="b23_branch_fork_failed">无法分叉对话</string>
+    <string name="b23_branch_placeholder">编辑您的消息…</string>
+    <string name="b23_branch_previous">上一个分支</string>
+    <string name="b23_branch_next">下一个分支</string>
+    <string name="b23_branch_position">分支 %1$d / %2$d</string>
+    <string name="b23_branch_rewound">已回溯到较早节点。发送消息即可开始新分支。</string>
+    <string name="b23_branch_not_loaded">所选分支位于更早处，尚未加载。当前显示的是另一个分支的消息。</string>
+    <string name="b23_branch_return">返回原分支</string>
+    <string name="b23_branch_notice">这会从此处开始新分支，当前分支会保留。文件和外部操作（git push、拉取请求、邮件、远程 API 调用）不会被撤销。</string>
+    <string name="b23_branch_notice_files">这会从此处开始新分支，当前分支会保留。外部操作（git push、拉取请求、邮件、远程 API 调用）不会被撤销。</string>
+    <string name="b23_branch_resend">重新发送</string>
+    <string name="b23_branch_restore_and_resend">恢复文件并重新发送</string>
+    <string name="b23_branch_sending">正在回溯…</string>
+    <string name="b23_branch_cancel">取消</string>
+    <string name="b23_branch_turn_running">请先停止当前这一轮，再重新发送。</string>
+    <string name="b23_branch_unavailable">这台电脑目前无法为对话创建分支。您的文字会保留在这里。</string>
+    <string name="b23_branch_restore_files">同时将已更改的文件恢复到此时的状态</string>
+    <string name="b23_branch_plan_loading">正在准备文件变更预览…</string>
+    <string name="b23_branch_plan_none">没有文件会变化：工作区已与此检查点一致。</string>
+    <string name="b23_branch_plan_summary">新增 %1$d · 修改 %2$d · 删除 %3$d</string>
+    <string name="b23_branch_plan_overwrites">在 GOAT 之外编辑、将被覆盖的文件：%1$d 个</string>
+    <string name="b23_branch_plan_renewed">预览后文件发生了变化，这是更新后的计划。</string>
+    <string name="b23_branch_plan_refused">无法恢复文件：%1$s 您仍可不恢复文件而重新发送。</string>
+    <string name="b23_branch_plan_failed">无法准备预览。</string>
+    <string name="b23_branch_rewind_failed">无法回溯对话</string>
+    <string name="b23_branch_switch_failed">无法切换分支</string>
+    <string name="b23_branch_already_replaced">这条消息已有更新的版本，无法从这里再次发送。请复制您的文字或关闭此窗口。</string>
+</resources>

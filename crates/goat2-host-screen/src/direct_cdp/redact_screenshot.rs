@@ -2,6 +2,7 @@
 
 use super::redact_observe::secret_needles;
 use super::{FieldDescriptor, contains_luhn_card_number, is_sensitive_field, redact_observed_text};
+use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
 use crate::direct_cdp::sensitive_redaction::contains_normalized_secret;
 
 #[derive(Clone, Debug, Default)]
@@ -41,8 +42,25 @@ pub(crate) struct FrameDecision {
     pub mask_all_text: bool,
 }
 
-pub(super) fn matches_secret(text: &str, secrets: &[String]) -> bool {
+/// What a text run is checked against: the field values as they are, and every form the redactor
+/// searches (field values and the cookies that count as secrets).
+pub(super) struct FrameSecrets<'a> {
+    values: &'a [String],
+    redactor: Option<DynamicSecretRedactor>,
+}
+
+impl<'a> FrameSecrets<'a> {
+    pub(super) fn new(secrets: &'a DynamicSecrets) -> Self {
+        Self {
+            values: &secrets.sensitive_values,
+            redactor: DynamicSecretRedactor::strict(secrets),
+        }
+    }
+}
+
+pub(super) fn matches_secret(text: &str, secrets: &FrameSecrets<'_>) -> bool {
     let direct = secrets
+        .values
         .iter()
         .filter(|s| !s.trim().is_empty())
         .flat_map(|s| secret_needles(s))
@@ -56,16 +74,22 @@ pub(super) fn matches_secret(text: &str, secrets: &[String]) -> bool {
                     )
             })
         });
-    direct || contains_normalized_secret(text, secrets)
+    direct
+        || contains_normalized_secret(text, secrets.values)
+        || secrets.redactor.as_ref().is_some_and(|r| r.contains(text))
 }
 
-fn unsafe_text(text: &str, secrets: &[String]) -> bool {
+fn unsafe_text(text: &str, secrets: &FrameSecrets<'_>) -> bool {
     redact_observed_text(text) != text
         || contains_luhn_card_number(text)
         || matches_secret(text, secrets)
 }
 
-pub(crate) fn decide_screenshot_frame(frame: &CollectedFrame, secrets: &[String]) -> FrameDecision {
+pub(crate) fn decide_screenshot_frame(
+    frame: &CollectedFrame,
+    secrets: &DynamicSecrets,
+) -> FrameDecision {
+    let secrets = &FrameSecrets::new(secrets);
     let show = frame
         .fields
         .iter()
@@ -114,7 +138,11 @@ pub(crate) fn decide_screenshot_frame(frame: &CollectedFrame, secrets: &[String]
 /// The unmasked runs in reading order on screen (row by row, left to right; runs whose boxes share
 /// a line are one row), joined and checked: fragments that render side by side but sit apart in
 /// the DOM are caught too. A run without a box cannot be placed: the check then fails closed.
-fn visual_order_unsafe(frame: &CollectedFrame, masked: &[usize], secrets: &[String]) -> bool {
+fn visual_order_unsafe(
+    frame: &CollectedFrame,
+    masked: &[usize],
+    secrets: &FrameSecrets<'_>,
+) -> bool {
     let mut placed: Vec<(f64, f64, f64, &str)> = Vec::new();
     for text in frame.texts.iter().filter(|t| !masked.contains(&t.index)) {
         let Some((x, y, h)) = text

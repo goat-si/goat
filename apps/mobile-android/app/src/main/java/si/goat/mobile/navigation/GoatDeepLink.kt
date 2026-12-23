@@ -525,7 +525,11 @@ private fun linkRoutes(link: GoatDeepLink): List<GoatRoute> = when (link) {
     is GoatDeepLink.Detail -> listOf(link.route); is GoatDeepLink.Draft -> listOfNotNull(GoatRoute.Thread(GoatThreadTarget.Draft(link.draft)), link.then); is GoatDeepLink.Route -> listOf(link.route)
 }
 
-fun GoatNavigator.open(url: String): Boolean = GoatDeepLink.parseAppLink(url)?.let(::open) ?: false
+fun GoatNavigator.open(url: String): Boolean {
+    val known = urlWithMachines(url, machineOf)
+    val link = GoatDeepLink.parseAppLink(known) ?: return false
+    return open(link).also { if (it) rememberLink(known, link.singleRoute()) }
+}
 
 private fun GoatNavigator.pairingFormLinkTarget(link: GoatDeepLink): GoatRoute? {
     if (stack.lastOrNull()?.route?.name !in GoatDeepLink.PAIRING_ROUTES) return null

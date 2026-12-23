@@ -61,6 +61,8 @@ internal data class ThreadsPartitionLocalState(
     val indexHasMore: Boolean? = null,
     val indexHiddenCount: Int = 0,
     val botsFoldExpanded: Boolean = false,
+    /** Counts the times a kept bot thread was due to leave the fold, which projects the list again. */
+    val botsFoldReleases: Int = 0,
 )
 
 /** Lightweight UI chrome state overlaid in O(1) without re-running thread partitioning. */
@@ -109,6 +111,7 @@ internal data class ThreadsFilterInputs(
     val tabFilter: ThreadsTabFilter,
     val hubId: String?,
     val shelves: ThreadsShelfPreferences,
+    val settings: ThreadListSettings = ThreadListSettings(),
 )
 
 internal data class ThreadsPartitionFilterInputs(
@@ -116,6 +119,7 @@ internal data class ThreadsPartitionFilterInputs(
     val projectKey: String?,
     val shelves: ThreadsShelfPreferences,
     val groupingMode: SettingsProjectGrouping = SettingsProjectGrouping.REPOSITORY,
+    val settings: ThreadListSettings = ThreadListSettings(),
 )
 
 internal data class ThreadsListSeamInputs(
@@ -155,6 +159,7 @@ internal data class ThreadsHeavyProjection(
     val selectedMachineId: String?,
     val selectedProjectKey: String?,
     val shelves: ThreadsShelfPreferences,
+    val settings: ThreadListSettings,
     val projectGrouping: ThreadProjectGrouping,
     val availableProjects: List<ThreadProjectOption>,
     val metadataByThreadId: Map<String, ThreadListItemMetadata>,
@@ -342,7 +347,8 @@ internal fun initialThreadsUiState(
         workingShelfExpanded = filters.shelves.workingShelfExpanded,
         snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
         settledShelfExpanded = filters.shelves.settledShelfExpanded,
-        workingShelfEnabled = filters.shelves.workingShelfEnabled,
+        workingShelfEnabled = filters.settings.workingSection,
+        showGoatBotThreads = filters.settings.showGoatBotThreads,
         hasPrioritySeam = hasPrioritySeam,
         availableActionCalls = availableActionCalls,
         metadataByThreadId = seamInputs.metadata,
@@ -365,6 +371,7 @@ internal fun computeThreadsHeavyProjection(
     holdTracker: ThreadsPriorityHoldTracker,
     wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
     liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
+    botsFoldHold: ThreadsBotsFoldHold = ThreadsBotsFoldHold(),
 ): ThreadsHeavyProjection {
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
         threads = workspace.threads,
@@ -416,7 +423,8 @@ internal fun computeThreadsHeavyProjection(
             messageMatchesByThreadId = localState.searchMatchesByThreadId,
             nowEpochMs = nowEpochMs,
             shelfPreferencesLoaded = filters.shelves.preferencesLoaded,
-            workingShelfEnabled = filters.shelves.workingShelfEnabled,
+            workingShelfEnabled = filters.settings.workingSection,
+            showGoatBotThreads = filters.settings.showGoatBotThreads,
             workingShelfExpanded = filters.shelves.workingShelfExpanded,
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
@@ -437,6 +445,7 @@ internal fun computeThreadsHeavyProjection(
             isDisjointScope = isDisjointScope,
             bots = effectiveWorkspace.bots,
             botsFoldExpanded = localState.botsFoldExpanded,
+            heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
         ),
     )
@@ -465,6 +474,7 @@ internal fun computeThreadsHeavyProjection(
         selectedMachineId = selectedMachineId,
         selectedProjectKey = projectKey,
         shelves = filters.shelves,
+        settings = filters.settings,
         projectGrouping = grouping,
         availableProjects = projectOptions,
         metadataByThreadId = reconciledMetadata,
@@ -543,7 +553,8 @@ internal fun combineHeavyProjectionWithChrome(
         workingShelfExpanded = heavy.shelves.workingShelfExpanded,
         snoozedShelfExpanded = heavy.shelves.snoozedShelfExpanded,
         settledShelfExpanded = heavy.shelves.settledShelfExpanded,
-        workingShelfEnabled = heavy.shelves.workingShelfEnabled,
+        workingShelfEnabled = heavy.settings.workingSection,
+        showGoatBotThreads = heavy.settings.showGoatBotThreads,
         hasPrioritySeam = heavy.hasPrioritySeam,
         availableActionCalls = heavy.availableActionCalls,
         metadataByThreadId = heavy.metadataByThreadId,
@@ -603,7 +614,8 @@ internal fun projectThreadsUiState(
             messageMatchesByThreadId = localState.searchMatchesByThreadId,
             nowEpochMs = nowEpochMs,
             shelfPreferencesLoaded = filters.shelves.preferencesLoaded,
-            workingShelfEnabled = filters.shelves.workingShelfEnabled,
+            workingShelfEnabled = filters.settings.workingSection,
+            showGoatBotThreads = filters.settings.showGoatBotThreads,
             workingShelfExpanded = filters.shelves.workingShelfExpanded,
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
@@ -672,7 +684,8 @@ internal fun projectThreadsUiState(
         workingShelfExpanded = filters.shelves.workingShelfExpanded,
         snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
         settledShelfExpanded = filters.shelves.settledShelfExpanded,
-        workingShelfEnabled = filters.shelves.workingShelfEnabled,
+        workingShelfEnabled = filters.settings.workingSection,
+        showGoatBotThreads = filters.settings.showGoatBotThreads,
         hasPrioritySeam = hasPrioritySeam,
         availableActionCalls = availableActionCalls,
         metadataByThreadId = reconciledMetadata,

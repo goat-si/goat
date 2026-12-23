@@ -55,6 +55,8 @@ import si.goat.mobile.core.push.ClientPresenceClient
 import si.goat.mobile.core.push.GoatPushMessageHandler
 import si.goat.mobile.core.push.LivePushGateway
 import si.goat.mobile.core.push.PhoneAlertPoster
+import si.goat.mobile.core.push.SealedPushProvisioner
+import si.goat.mobile.core.push.SealedPushStore
 import si.goat.mobile.core.push.PushRegistrationClient
 import si.goat.mobile.core.storage.AppPreferencesStore
 import si.goat.mobile.core.storage.SecureSecretStore
@@ -257,8 +259,9 @@ class LiveGoatCoreClient private constructor(
         cloudHttpTransportOverride, browserLauncherOverride, ioDispatcher, clockMs,
     )
 
+    private val sealedPush: SealedPushProvisioner? = secretStore?.let { SealedPushProvisioner(SealedPushStore(it)) }
     private val pushController = LiveGoatCoreClientHostConnector.createPushController(
-        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher,
+        bridge, runtime, { pairingController }, cloudAuthController, pushGatewayOverride, ioDispatcher, sealedPush,
     ) { pushRegisteredFlag = it }
 
     private val roster = LiveBotRoster(
@@ -306,7 +309,7 @@ class LiveGoatCoreClient private constructor(
     init {
         hostConnector = LiveGoatCoreClientHostConnector(
             bridge, runtime, _workspace, { pairingController }, pushController, botAvatarCache,
-            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs,
+            terminalsStore, missingKeyText, { visible }, { pushRegisteredFlag = it }, clockMs, sealedPush,
         )
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge, penChannel = penChannel, secretStore = secretStore,
@@ -330,6 +333,7 @@ class LiveGoatCoreClient private constructor(
         surfaces.media = LiveMediaHostCalls(penHttp); surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
         surfaces.richContent = LiveRichContentHost(runtime, penHttp); surfaces.terminals = terminalsStore
 
+        sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
         runtime.frames.onCardsCaughtUp = { envId -> terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }

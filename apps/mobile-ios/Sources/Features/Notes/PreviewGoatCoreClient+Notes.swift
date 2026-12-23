@@ -37,6 +37,8 @@ final class PreviewNotesBacking: @unchecked Sendable {
 }
 
 extension PreviewGoatCoreClient {
+    public var offersNotes: Bool { true }
+
     public var canEditNotes: Bool { true }
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {

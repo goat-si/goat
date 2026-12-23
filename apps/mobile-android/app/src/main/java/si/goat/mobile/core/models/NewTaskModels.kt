@@ -33,6 +33,8 @@ data class NewTaskCatalog(
     val lastProject: NewTaskProjectRef? = null,
     /** RN `useLastProjectForNewThreads`; false makes New thread ignore the current and last project. */
     val useLastProject: Boolean = true,
+    /** Where a new thread starts when no project decides it: the connected computer's "Default machine" setting. */
+    val defaultMachine: NewTaskDefaultMachine = NewTaskDefaultMachine.Unknown,
 ) {
     val connectedEnvironments: List<NewTaskEnvironment>
         get() = environments.filter { it.phase == NewTaskConnectionPhase.CONNECTED }
@@ -52,6 +54,18 @@ data class NewTaskCatalog(
     }
 }
 
+/** The "Default machine" of the connected computer, resolved to a machine of the catalog. */
+sealed interface NewTaskDefaultMachine {
+    /** The setting or the machine list has not arrived. */
+    data object Unknown : NewTaskDefaultMachine
+
+    /** [chosen] when the person named this machine or Hub; false for "Last used", which moves no project. */
+    data class Ready(val environmentId: String, val chosen: Boolean = false) : NewTaskDefaultMachine
+
+    /** The chosen machine is offline or gone; new work never moves to another machine by itself. */
+    data class Unavailable(val label: String) : NewTaskDefaultMachine
+}
+
 data class NewTaskProjectRef(val environmentId: String, val projectId: String)
 
 /** RN `EnvironmentProject`, the fields the new-task screens read. */
@@ -67,6 +81,8 @@ data class NewTaskProject(
     val isScratch: Boolean = false,
     val isArchived: Boolean = false,
     val isGitRepo: Boolean = true,
+    /** RN `defaultThreadEnvMode`: where the project's new threads start; null when the project does not say. */
+    val defaultWorkspaceMode: NewTaskWorkspaceMode? = null,
 ) {
     val ref: NewTaskProjectRef get() = NewTaskProjectRef(environmentId, id)
 }
@@ -98,6 +114,8 @@ data class NewTaskEnvironment(
     val canWriteSourceControl: Boolean = true,
     /** Set for a machine of a paired host's fleet, reached through that host (RN NewTaskFleetMachine). */
     val fleet: NewTaskFleetMachine? = null,
+    /** The computer's "Start from remote" setting (`newWorktreesStartFromOrigin`); null while it is not known. */
+    val worktreesStartFromRemote: Boolean? = null,
 )
 
 /** RN NewTaskFleetMachineStatus (lib/fleetLaunchMachines.ts:9-14). */

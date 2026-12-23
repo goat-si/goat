@@ -18,7 +18,7 @@ import si.goat.mobile.features.threads.ThreadListStatus
 /**
  * Pure OPT-19 (`PR #6404`) visibility gate: returns ONLY the entry keys that are currently
  * visible in the viewport AND actively ticking (running/waiting rows with a live run start
- * timestamp, or visible running bot-fold rows). Offscreen running rows NEVER tick.
+ * timestamp). Offscreen running rows NEVER tick.
  */
 fun resolveVisibleActiveTickKeys(
     visibleItemKeys: Set<String>,
@@ -32,11 +32,6 @@ fun resolveVisibleActiveTickKeys(
             is ThreadListV2Entry.ThreadRow -> {
                 val activeStatus = entry.status == ThreadListStatus.WORKING || entry.status == ThreadListStatus.WAITING
                 if (activeStatus && entry.thread.activeRunStartedAtMs != null) {
-                    ticking.add(entry.key)
-                }
-            }
-            is ThreadListV2Entry.BotsFoldRow -> {
-                if (entry.thread.isRunning && entry.thread.activeRunStartedAtMs != null) {
                     ticking.add(entry.key)
                 }
             }

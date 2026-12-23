@@ -419,7 +419,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     await until(() => sent.length > 0, "transport_negotiate offer");
     const offer = JSON.parse(sent[0] ?? "{}") as { type?: string; offer?: string[] };
     expect(offer.type).toBe("transport_negotiate");
-    expect(offer.offer).toEqual(["client_ws.zstd/1", `dict:${codec.dictHash}`, "terminal_ws.binary/1"]);
+    expect(offer.offer).toEqual(["client_ws.zstd/1", `dict:${codec.dictHash}`, "terminal_ws.binary/1", "client-ping/1", "terminal_seq/1"]);
 
     // Host grants client_ws.zstd/1 + dict hash; transport consumes it internally without emitting to frameCbs.
     socket.emitMessage(
@@ -474,7 +474,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
 
     expect(JSON.parse(sent[0] ?? "{}")).toEqual({
       type: "transport_negotiate",
-      offer: ["terminal_ws.binary/1"],
+      offer: ["terminal_ws.binary/1", "client-ping/1", "terminal_seq/1"],
     });
     socket.emitMessage(JSON.stringify({ type: "ping", at: "now" }));
     expect(frames).toEqual([{ type: "ping", at: "now" }]);
@@ -533,7 +533,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     await until(() => sent.length === 1, "single transport_negotiate offer");
     expect(JSON.parse(sent[0] ?? "{}")).toEqual({
       type: "transport_negotiate",
-      offer: ["terminal_ws.binary/1"],
+      offer: ["terminal_ws.binary/1", "client-ping/1", "terminal_seq/1"],
     });
 
     socket.emitMessage(

@@ -399,6 +399,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "cancel_phone_invite",
     "cancel_project_clone",
     "clean_worktree_build_artifacts",
+    "client_ping",
     "client_settings_get",
     "client_settings_update",
     "clone_project",
@@ -450,6 +451,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "pool_primary_set",
     "proactive_action",
     "purge_delete_receipt",
+    "push_seal_key",
     "read_appearance",
     "remove_phones",
     "replay_webhook_delivery",
@@ -530,6 +532,7 @@ pub const CLIENT_FRAME_SUBSCRIPTION_HEADERS: &[&str] = &[
 
 /// `ClientFrame` variants carrying neither `reqId` nor `subId`.
 pub const CLIENT_FRAME_BARE_HEADERS: &[&str] = &[
+    "client_ping",
     "permission_guide_reply",
     "pong",
     "screen_tab_event",
@@ -549,6 +552,7 @@ pub const CLIENT_FRAME_REQUEST_NO_CID_HEADERS: &[&str] = &[
     "find_in_thread",
     "history_backfill",
     "live_view_input",
+    "push_seal_key",
     "query_usage",
     "read_page",
     "subscribe_board",

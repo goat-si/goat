@@ -128,7 +128,7 @@ extension ThreadDetailViewModel {
         defer { isQueueMutating = false }
         do {
             let snap = try await ops.reorderQueuedMessages(
-                threadID: threadID,
+                threadID: actionThreadID,
                 inputIDs: inputIDs,
                 expectedQueueRevision: currentQueueRevision
             )
@@ -167,7 +167,7 @@ extension ThreadDetailViewModel {
             inFlightOutboxIDs.remove(id)
         }
         do {
-            let result = try await ops.promoteQueuedToSteer(threadID: threadID, inputID: id)
+            let result = try await ops.promoteQueuedToSteer(threadID: actionThreadID, inputID: id)
             silentRefreshGeneration &+= 1
             if let snap = result.queueState {
                 queueRevision = snap.queueRevision
@@ -203,7 +203,7 @@ extension ThreadDetailViewModel {
         isStoppingRun = true
         defer { isStoppingRun = false }
         do {
-            let outcome = try await ops.stopHeldTurn(threadID: threadID, nativeTurnID: trimmed)
+            let outcome = try await ops.stopHeldTurn(threadID: actionThreadID, nativeTurnID: trimmed)
             heldNativeTurnID = nil
             switch outcome {
             case .stopping:
@@ -248,7 +248,7 @@ extension ThreadDetailViewModel {
         defer { isRevertingCheckpoint = false }
         do {
             let result = try await ops.revertThreadCheckpoint(
-                threadID: threadID,
+                threadID: actionThreadID,
                 turn: turn,
                 restoreFiles: restoreFiles,
                 undo: undo
@@ -332,6 +332,23 @@ extension ThreadDetailViewModel {
             )
             return false
         }
+    }
+
+    /// The thread ID every action sends. A deep link opens a thread by its plain ID and names the machine beside it. The live
+    /// client sends a plain ID to the machine on screen, so the ID has to carry its own. The preview client stores threads by
+    /// their plain ID.
+    var actionThreadID: String {
+        guard HostScopedThreadID.environmentID(from: threadID) == nil, servesSeveralMachines else { return threadID }
+        var machine = machineID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if machine.isEmpty, case .loaded(let detail) = loadState { machine = detail.summary.machineID }
+        // A relayed ID already names its machine, and the client finds the way there by it.
+        if ComposerRemoteThreadIDParser.parse(threadID).remoteNodeID == machine { return threadID }
+        return Self.scopedThreadIDForSessionAction(threadID: threadID, machineID: machine)
+    }
+
+    private var servesSeveralMachines: Bool {
+        if Self.readyLiveClient(client) != nil { return true }
+        return (client as? any GoatCoreClientForwarding).map { $0.readyForwardingTarget == nil } ?? false
     }
 
     static func scopedThreadIDForSessionAction(threadID: String, machineID: String?) -> String {

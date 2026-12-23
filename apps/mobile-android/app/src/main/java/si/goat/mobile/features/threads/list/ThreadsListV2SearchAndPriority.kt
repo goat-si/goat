@@ -3,6 +3,8 @@ package si.goat.mobile.features.threads.list
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 
 /**
@@ -60,12 +62,33 @@ private fun searchMatchTier(thread: ThreadSummary, needle: String): Int? {
         title == needle -> 0
         title.startsWith(needle) -> 1
         title.contains(needle) -> 2
-        thread.projectName.lowercase().contains(needle) ||
-            thread.environmentName.lowercase().contains(needle) ||
-            thread.lastMessagePreview.lowercase().contains(needle) -> 3
+        matchesNameOrPlace(thread, needle) || thread.lastMessagePreview.lowercase().contains(needle) -> 3
         else -> null
     }
 }
+
+/** Whether the title, project or machine of [thread] has [needle], which is in lower case (RN threadSearch.ts:258-279). */
+internal fun matchesNameOrPlace(thread: ThreadSummary, needle: String): Boolean =
+    listOf(thread.title, thread.projectName, thread.environmentName).any { needle in it.lowercase() }
+
+/**
+ * The matches by the id their thread has in the list. A host names the thread by its own id, while a listed one also
+ * carries its machine.
+ */
+internal fun messageMatchesByListedId(
+    matches: Collection<ThreadMessageSearchMatch>,
+    listedIds: Set<String>,
+): Map<String, ThreadMessageSearchMatch> = buildMap {
+    for (match in matches) {
+        val named = HostScopedThreadId.parse(match.threadId, match.environmentId)
+        val id = listOf(match.threadId, HostScopedThreadId.format(named.environmentId, named.threadId)).firstOrNull { it in listedIds }
+        if (id != null) putIfAbsent(id, match)
+    }
+}
+
+/** The message to open the thread at, or null when the host named none: its reader then fills in "hit-" and a number. */
+internal fun matchedMessageId(match: ThreadMessageSearchMatch): String? =
+    match.messageId.takeUnless { it.isBlank() || it.startsWith("hit-") || match.source == "title" }
 
 internal fun resolveRawStatus(thread: ThreadSummary, meta: ThreadListItemMetadata?): ThreadListStatus =
     ThreadsLiveStatusReconciler.resolveLiveRawStatus(thread, meta)
@@ -89,12 +112,12 @@ internal fun isNeedsYouOrRunning(thread: ThreadSummary, meta: ThreadListItemMeta
         thread.isRunning
 }
 
-internal fun isListable(thread: ThreadSummary, meta: ThreadListItemMetadata?, searching: Boolean): Boolean {
+internal fun isListable(thread: ThreadSummary, meta: ThreadListItemMetadata?, showBotObservation: Boolean): Boolean {
     if (thread.isArchived) return false
     if (meta == null) return true
     if (meta.isSubagent && !meta.isCodingBotWork) return false
     if (meta.isSideChat) return false
-    if (!searching && meta.isHiddenBotObservation) return false
+    if (!showBotObservation && meta.isHiddenBotObservation) return false
     return true
 }
 

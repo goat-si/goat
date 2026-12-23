@@ -117,6 +117,8 @@ public struct MermaidPositionedParticipant: Identifiable, Sendable, Equatable {
     public let topRect: CGRect
     public let bottomRect: CGRect
     public let lifelineX: CGFloat
+    /// The box's text, wrapped to its width.
+    public var labelLines: [String] = []
 }
 
 public struct MermaidPositionedSequenceMessage: Identifiable, Sendable, Equatable {

@@ -69,6 +69,16 @@ internal class GoatBotScrollAnchor(private val list: LazyListState) {
             }
     }
 
+    /**
+     * Opens a folded row that grows by [grownPx]. The list keeps the lower end of a row in place, so the place moves with it
+     * in the same frame and the first line stays under the reader's eyes.
+     */
+    fun openKeepingTop(grownPx: Int, open: () -> Unit) {
+        followsNewest = false
+        list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset + grownPx)
+        open()
+    }
+
     /** A list that shows nothing while it has rows is put back on a row. */
     suspend fun recoverEmptyViewport() = snapshotFlow { showsNothing() }.distinctUntilChanged().collectLatest { empty ->
         if (!empty) return@collectLatest

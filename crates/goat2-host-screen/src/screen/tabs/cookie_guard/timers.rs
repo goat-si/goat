@@ -3,7 +3,7 @@
 
 use super::aliases::{
     Toks, find_matching_brace_end, find_matching_bracket_end, find_matching_paren_end, is_dot,
-    split_top_level_args,
+    is_type_tested, split_top_level_args,
 };
 use super::ident_at;
 use super::tokenizer::EvalTok;
@@ -145,10 +145,9 @@ pub(super) fn timer_runs_text(
     in_string: bool,
 ) -> bool {
     if tokens.get(at + 1) != Some(&EvalTok::LParen) {
-        let prev_word = at.checked_sub(1).and_then(|p| ident_at(tokens, p));
         return !in_string
             && tokens.get(at + 1) != Some(&EvalTok::Colon)
-            && prev_word != Some("typeof");
+            && !is_type_tested(tokens, at, at + 1);
     }
     let Some(args) = split_top_level_args(tokens, at + 1) else {
         return true;

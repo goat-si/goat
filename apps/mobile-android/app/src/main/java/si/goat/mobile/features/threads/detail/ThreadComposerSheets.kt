@@ -88,6 +88,8 @@ import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerModelTrait
+import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 
@@ -122,6 +124,8 @@ internal fun ComposerModelPickerSheet(
     onHiddenChanged: ((Set<String>) -> Unit)? = null,
     errorMessage: String? = null,
     onDismissError: (() -> Unit)? = null,
+    /** False where the caller only sends the effort and mode, so that no switch is shown that changes nothing. */
+    offersModelOptions: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
@@ -192,6 +196,7 @@ internal fun ComposerModelPickerSheet(
             modelId = picker.draft.modelId,
             providerInstanceId = picker.draft.providerInstanceId,
         ) ?: if (picker.draft.modelId.isBlank()) models.firstOrNull() else null
+        val shown = picker.forDisplay(activeModel)
         AnimatedContent(
             targetState = picker.stage,
             transitionSpec = { fadeIn(tween(durationMillis = 140)) togetherWith fadeOut(tween(durationMillis = 90)) },
@@ -200,18 +205,19 @@ internal fun ComposerModelPickerSheet(
             when (stage) {
                 ModelPickerStage.EFFORT -> PickerEffortStage(
                     model = activeModel,
-                    picker = picker,
+                    picker = shown,
                     onOpenModels = { picker = picker.openModelList() },
                     onEffort = { picker = picker.chooseEffort(it, activeModel) },
                     onMode = { picker = picker.chooseMode(it) },
                     onRuntimeMode = { picker = picker.chooseRuntimeMode(it) },
                     onTogglePersistent = { picker = picker.togglePersistent(activeModel) },
+                    onTrait = if (offersModelOptions) ({ trait, value -> picker = picker.chooseTrait(trait, value) }) else null,
                 )
 
                 ModelPickerStage.MODELS -> PickerModelStage(
                     models = models,
                     activeModel = activeModel,
-                    picker = picker,
+                    picker = shown,
                     onSelectTab = { tab: ModelPickerProviderTab -> picker = picker.selectTab(tab) },
                     onQueryChange = { picker = picker.updateQuery(it) },
                     onBack = { picker = picker.back() ?: picker },
@@ -258,10 +264,12 @@ internal fun PickerEffortStage(
     onMode: (String) -> Unit,
     onRuntimeMode: (String) -> Unit,
     onTogglePersistent: () -> Unit,
+    onTrait: ((ComposerModelTrait, ComposerOptionValue) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val draft = picker.draft
     val steps = ModelPickerState.effortSteps(model)
+    val traits = if (onTrait == null) emptyList() else model?.details?.traits.orEmpty()
     val effortHeading = picker.effortTitle(model)
     val showDefaultPill = picker.isDefaultEffort(model)
 
@@ -372,7 +380,7 @@ internal fun PickerEffortStage(
                 onEffort = onEffort,
                 onTogglePersistent = onTogglePersistent,
             )
-            if (steps.isEmpty()) {
+            if (steps.isEmpty() && traits.isEmpty()) {
                 Text(
                     text = picker.noReasoningCaption(model),
                     fontSize = 12.sp,
@@ -383,6 +391,8 @@ internal fun PickerEffortStage(
                 )
             }
         }
+
+        if (onTrait != null) PickerTraitRows(traits, draft, onTrait)
 
         PickerSettingsFooter(
             model = model,
@@ -599,6 +609,8 @@ private fun ModelListRow(
     val colors = GoatTheme.colors
     val rowColors = modelRowColors(marking, colors)
     val inert = option.isUnavailable || isHidden
+    val blockText = modelBlockText(option)
+    val detail = listOfNotNull(option.subtitle?.takeIf { it.isNotBlank() }, blockText).joinToString(" · ")
     val starTint = when {
         marking.selectedFill -> rowColors.content
         isFavorite -> colors.foreground
@@ -628,7 +640,7 @@ private fun ModelListRow(
                 .selectable(selected = marking.selectedFill, enabled = !inert, role = Role.RadioButton, onClick = onClick)
                 .semantics {
                     contentDescription = (
-                        listOfNotNull(option.label, option.subtitle, option.provider.takeIf { showProviderIcon }) + tags
+                        listOfNotNull(option.label, detail.ifEmpty { null }, option.provider.takeIf { showProviderIcon }) + tags
                     ).joinToString(", ")
                 },
         ) {
@@ -665,12 +677,12 @@ private fun ModelListRow(
                         )
                     }
                 }
-                if (!option.subtitle.isNullOrBlank()) {
+                if (detail.isNotEmpty()) {
                     Text(
-                        text = option.subtitle,
+                        text = detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = rowColors.secondaryContent,
-                        maxLines = 1,
+                        maxLines = if (blockText == null) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

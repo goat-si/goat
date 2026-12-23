@@ -35,7 +35,7 @@ struct ThreadDetailLiveStateModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Asked again after a reconnect: a thread opened while its socket was down got no answer.
+    /// Starts the watch again when the thread's machine or connection changes. The watch itself takes every later answer.
     private var branchSupportKey: String {
         "\(viewModel.loadTaskKey)|\(viewModel.isDetailLoaded)|\(viewModel.isMachineOffline)|\(viewModel.connection.phase)"
     }
@@ -54,7 +54,7 @@ struct ThreadDetailLiveStateModifier: ViewModifier {
                 await viewModel.refreshBranchProjection()
                 await viewModel.refreshContextUsage()
             }
-            .task(id: branchSupportKey) { await viewModel.refreshBranchSupport() }
+            .task(id: branchSupportKey) { await viewModel.refreshBranchSupport(keepsWatching: true) }
             .task(id: missingBranchKey) { await viewModel.loadActiveBranch() }
             .task(id: queueHoldKey) { await viewModel.refreshQueueHold() }
             .onChange(of: viewModel.loadState) { _, _ in

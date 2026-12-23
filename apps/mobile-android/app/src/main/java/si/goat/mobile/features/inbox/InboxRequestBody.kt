@@ -3,6 +3,7 @@ package si.goat.mobile.features.inbox
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -103,6 +104,9 @@ fun InboxRequestBody(
                 val canSubmit = canAnswer && (actions.answers(item) != null || onOpenSideChat != null && actions.opensSideChat(item))
                 GoatInboxActionPill(stringResource(if (busy) R.string.inbox_queue_waiting_update else R.string.inbox_queue_submit_answers),
                     primary = canSubmit, enabled = canSubmit, modifier = Modifier.fillMaxWidth()) { actions.submit(item, onOpenSideChat) }
+                if (item.isDismissibleQuestion()) TextButton({ actions.dismissQuestion(item) }, Modifier.fillMaxWidth(), enabled) {
+                    Text(stringResource(R.string.b23t_input_dismiss), color = colors.foreground.copy(alpha = if (enabled) 1f else .5f))
+                }
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_answer),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }

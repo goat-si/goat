@@ -112,8 +112,7 @@ public enum ComposerMentionSource {
             let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
             let rawID = parsed.rawThreadID
             guard !rawID.isEmpty, rawID != excludedRaw else { return nil }
-            let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayTitle = title.isEmpty ? rawID : title
+            let displayTitle = GoatThreadTitle.display(thread.title)
             let project = thread.projectLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let machine = thread.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle = [project, machine]

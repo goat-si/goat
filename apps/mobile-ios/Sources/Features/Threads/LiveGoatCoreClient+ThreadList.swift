@@ -13,6 +13,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         .rename,
         .delete,
         .markRead,
+        .markUnread,
         .autoSettle,
         .regenerateTitle,
         .move,
@@ -82,6 +83,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
             }
+            if hostCaps.remoteDeleteArchive { caps.insert(.remoteDeleteArchive) }
             capabilities[envID] = caps
             snoozePresets[envID] = presets(hostCaps)
             if let receipts = hostCaps.softDeleteReceipts {
@@ -96,6 +98,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             if hostCaps.remoteMoreThreadCommands {
                 caps.insert(.pinReorder)
             }
+            if hostCaps.remoteDeleteArchive { caps.insert(.remoteDeleteArchive) }
             capabilities[remoteNodeID] = caps
             snoozePresets[remoteNodeID] = presets(hostCaps)
             if let receipts = hostCaps.softDeleteReceipts {
@@ -204,11 +207,20 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     /// Marks a thread read on the host (`ClientFrame::MarkRead`) and advances the local `visitedAt`
     /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
+        // The unread mark lives on this phone, so it goes whatever the host answers.
+        let wasMarked = frames.threadList.facts.manualUnread.clear([threadID])
+        // A thread that is unread only on this phone leaves the host nothing to do, and an older host could refuse the call.
+        if wasMarked, let card = frames.threadList.lifecycleRecord(forScopedID: threadID), !card.unread,
+           !frames.threadList.buildThreadListLifecycle(forScopedID: threadID, hasLocalOutboxSend: false, isConnected: true, now: Date()).isWoke {
+            notifyWorkspaceChanged()
+            return
+        }
         let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMarkRead)
         let scoped = HostScopedThreadID.format(
             environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
             threadID: target.rawThreadID
         )
+        frames.threadList.facts.manualUnread.clear([scoped])
         let cardSeq = frames.threadList.lifecycleRecord(forScopedID: scoped)?.appliedSeq
             ?? frames.threadList.lifecycleRecord(forScopedID: threadID)?.appliedSeq
         let cachedMaxSeq = lock.withLock { maxSeqByScopedThread[scoped] ?? maxSeqByScopedThread[threadID] }
@@ -368,8 +380,10 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         )
     }
 
+    /// Keeps the mark on this phone (`ThreadManualUnreadMarks`): the host has no command for it.
     public func markThreadUnread(threadID: String) async throws {
-        throw GoatCoreError.rpcFailure(message: "Marking a thread unread is not supported on this host protocol.")
+        frames.threadList.facts.manualUnread.mark(threadID)
+        notifyWorkspaceChanged()
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {

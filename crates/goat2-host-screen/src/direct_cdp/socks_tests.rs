@@ -155,3 +155,37 @@ async fn rejects_unsupported_socks_requests() {
     }
     proxy.close().await;
 }
+
+/// A WebSocket's grant travels on another channel than its connection and may come second.
+#[tokio::test]
+async fn a_loopback_connection_waits_for_its_own_grant_and_no_other() {
+    let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let granted = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let (flag, seen) = (granted.clone(), asked.clone());
+    let proxy = EgressProxy::start(ProxyConfig {
+        allow_loopback: true,
+        authorize_loopback: Some(Arc::new(move |_: &str, asked_port: u16| {
+            seen.notify_one();
+            asked_port == port && flag.load(Ordering::SeqCst)
+        })),
+        policy: Arc::new(|| AgentPolicy {
+            agent_access: true,
+            blocked_hosts: vec![],
+        }),
+        lookup: None,
+    })
+    .await
+    .unwrap();
+    // Granted only after the proxy was asked and said no once.
+    let grant = async {
+        asked.notified().await;
+        granted.store(true, Ordering::SeqCst);
+    };
+    let ((_stream, code), ()) = tokio::join!(connect(proxy.addr, "127.0.0.1", port), grant);
+    assert_eq!(code, 0);
+    let other = if port == 1 { 2 } else { port - 1 };
+    let (_, code) = connect(proxy.addr, "127.0.0.1", other).await;
+    assert_eq!(code, 2);
+}

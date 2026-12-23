@@ -63,7 +63,32 @@ public final class ComposerDraftStore: @unchecked Sendable {
         if backgroundIO { ioQueue.async { [weak self] in self?.hydrateFromDisk(async: true) } } else { hydrateFromDisk(async: false) }
     }
 
-    public static func key(environmentID: String?, threadID: String) -> String { "\(environmentID ?? "default")::\(threadID)" }
+    /// One key per thread, whether it is named by its plain ID or with its machine (`<machine>::<id>`).
+    public static func key(environmentID: String?, threadID: String) -> String {
+        guard let environmentID, !environmentID.isEmpty else { return "default::\(threadID)" }
+        return "\(environmentID)::\(HostScopedThreadID.format(environmentID: environmentID, threadID: threadID))"
+    }
+
+    /// Moves drafts that earlier builds saved under the plain ID. Their files stay where they are. When both keys hold a
+    /// draft, they become one, the newer text first. The other one can hold review comments its thread never showed.
+    private static func canonicalized(_ stored: [String: ComposerDraftRecord]) -> [String: ComposerDraftRecord] {
+        var drafts: [String: ComposerDraftRecord] = [:]
+        for (name, record) in stored {
+            var name = name
+            if let parts = HostScopedThreadID.parse(name), parts.environmentID != "default" {
+                name = key(environmentID: parts.environmentID, threadID: parts.threadID)
+            }
+            guard let other = drafts[name] else { drafts[name] = record; continue }
+            let (newer, older) = other.updatedAt >= record.updatedAt ? (other, record) : (record, other)
+            let texts = [newer.text] + (newer.text.contains(older.text) ? [] : [older.text])
+            drafts[name] = ComposerDraftRecord(
+                text: texts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                attachments: newer.attachments + older.attachments.filter { file in !newer.attachments.contains { $0.id == file.id } },
+                updatedAt: newer.updatedAt
+            )
+        }
+        return drafts
+    }
 
     public struct ContainerRoots: Sendable, Equatable {
         public let documentsURI: String?
@@ -150,7 +175,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return [:] }
         let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601
         let roots = Self.ContainerRoots.current()
-        return try d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts.mapValues { rec in
+        return try Self.canonicalized(d.decode(FileShape.self, from: Data(contentsOf: fileURL)).drafts).mapValues { rec in
             ComposerDraftRecord(text: rec.text, attachments: rec.attachments.map { att in
                 let uri = Self.rebaseAttachmentPath(att.localURI, roots: roots)
                 return ComposerDraftRecord.Attachment(ComposerAttachmentItem(id: att.id, fileName: att.fileName, mimeType: att.mimeType, sizeLabel: att.sizeLabel, localURI: uri), localURI: uri)
@@ -213,6 +238,23 @@ public final class ComposerDraftStore: @unchecked Sendable {
     }
 
     public func draft(for key: String) -> ComposerDraftRecord? { lock.withLock { drafts[key] } }
+    fileprivate func draftKeysAfterReading() -> [String] {
+        if backgroundIO { ioQueue.sync { retryFailedHydration() } }
+        return lock.withLock { Array(drafts.keys) }
+    }
+    /// Deletes the files of a removed machine's drafts. A draft of an earlier build kept them in the folder of its old key.
+    fileprivate func removeAttachmentFolders(environmentID: String) {
+        let remove: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            let folder = self.fileURL.deletingLastPathComponent().appendingPathComponent("attachments", isDirectory: true)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                guard let key = name.removingPercentEncoding, Self.draftKey(key, belongsTo: environmentID) else { continue }
+                let keep = self.lock.withLock { Set((self.drafts[key]?.attachments ?? []).map(\.id)).union((self.pinnedAttachmentIDs[key] ?? [:]).keys) }
+                self.pruneDirectory(key: key, keepingEncoded: Set(keep.map(self.safeComponent)))
+            }
+        }
+        if backgroundIO { ioQueue.async(execute: remove) } else { remove() }
+    }
 
     public func setDraft(_ text: String, attachments: [ComposerAttachmentItem], for key: String, now: Date = Date(), pruneUnlisted: Bool = true) {
         let (shouldSchedule, pendingCopies, shouldPrune) = lock.withLock { () -> (Bool, [ComposerAttachmentItem], Bool) in
@@ -594,4 +636,28 @@ public final class ComposerDraftStore: @unchecked Sendable {
         return "\(base)/t3-composer-attachments/\(name)"
     }
     #endif
+}
+
+// MARK: - Removed machines
+
+extension ComposerDraftStore {
+    /// True when a draft key names this machine: "<machine>::<thread>", and "default::<machine>::<thread>" from a composer
+    /// that knew the machine only through its thread id.
+    static func draftKey(_ key: String, belongsTo environmentID: String) -> Bool {
+        guard !environmentID.isEmpty else { return false }
+        return key.hasPrefix("\(environmentID)::") || key.hasPrefix("default::\(environmentID)::")
+    }
+
+    /// Deletes every draft of a removed machine with its attachments. Waits for the first read of the file, so that no
+    /// draft can come back from it.
+    public func removeDrafts(environmentID: String) {
+        let keys = draftKeysAfterReading().filter { Self.draftKey($0, belongsTo: environmentID) }
+        defer { removeAttachmentFolders(environmentID: environmentID) }
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            setDraft("", attachments: [], for: key)
+            postDraftChange(for: key)
+        }
+        flush()
+    }
 }

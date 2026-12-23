@@ -37,6 +37,8 @@ pub(crate) struct Browser {
     _proxy: Option<EgressProxy>,
     pub(crate) state: Mutex<State>,
     pub(crate) fetch_fence: BrowserFetchFence,
+    /// Where each browser context saves its downloads (ops_download.rs).
+    pub(crate) downloads: super::ops_download::ContextDownloads,
     pub(crate) call_fences: CallFenceRegistry,
     pub(crate) reattaching_tabs: Mutex<HashSet<String>>,
     pub(crate) egress: EgressOptions,
@@ -114,6 +116,7 @@ impl Browser {
             _proxy: Some(proxy),
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
+            downloads: Default::default(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions {
@@ -159,6 +162,7 @@ impl Browser {
             _proxy: None,
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
+            downloads: Default::default(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions { allow_loopback },
@@ -271,10 +275,9 @@ impl Browser {
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
         let grants = LoopbackGrants::default();
-        let proxy_grants = grants.clone();
         let proxy = EgressProxy::start(ProxyConfig {
             allow_loopback: self.egress.allow_loopback,
-            authorize_loopback: Some(Arc::new(move |_host: &str, _port: u16| proxy_grants.any())),
+            authorize_loopback: Some(grants.proxy_authorizer()),
             policy: self.policy.clone(),
             lookup: None,
         })
@@ -297,6 +300,7 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or(OpenError::Unavailable)?
             .to_owned();
+        super::ops_download::enable(self, &id, deadline).await;
         let context = Arc::new(Context {
             id: id.clone(),
             thread_key: thread_key.to_owned(),
@@ -360,6 +364,7 @@ impl Browser {
                     deadline,
                 )
                 .await;
+            self.downloads.forget(&context.id);
         }
     }
 
@@ -567,6 +572,9 @@ impl Browser {
                     controller: Controller::Agent,
                     live: Default::default(),
                     logs: Default::default(),
+                    network: Default::default(),
+                    routes: Default::default(),
+                    downloads: Default::default(),
                     uploads: Default::default(),
                     popup,
                     seen_secrets: Vec::new(),

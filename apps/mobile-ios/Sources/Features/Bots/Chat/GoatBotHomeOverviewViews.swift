@@ -43,7 +43,7 @@ struct GoatBotHomeIdentityHeroCard: View {
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                         if viewModel.bot?.isHubHosted == true {
-                            Text(GoatBotHomeL10n.isKorean(effectiveLocale) ? "허브" : "Hub")
+                            Text(BotL10n.hub(effectiveLocale))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .padding(.horizontal, 6)
@@ -140,6 +140,7 @@ struct GoatBotHomeWorkSectionView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @State private var revealLimit = GoatBotHomeWorkPartition.revealStep
+    @State private var board: GoatBotBoardHandoffModel?
     let viewModel: GoatBotFullViewModel
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
@@ -218,6 +219,11 @@ struct GoatBotHomeWorkSectionView: View {
         .onChange(of: expanded) { _, isExpanded in
             if !isExpanded { revealLimit = GoatBotHomeWorkPartition.revealStep }
         }
+        .onChange(of: viewModel.bot?.id) { _, _ in board = nil }
+        .sheet(item: $board) { board in
+            GoatBotBoardHandoffSheet(model: board) { viewModel.navigation.openThread(board.workThreadID) }
+                .environment(\.goatPalette, palette)
+        }
     }
 
     private func foldButton(_ title: String, action: @escaping () -> Void) -> some View {
@@ -247,6 +253,20 @@ struct GoatBotHomeWorkSectionView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 workThreadButton(item.thread)
+                if viewModel.offersBoard {
+                    Button { board = viewModel.boardHandoff(for: item.thread, scopedID: scopedID(item.thread)) } label: {
+                        Text(BotL10n.board(effectiveLocale))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(palette.recessedTray.color, in: Capsule())
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(BotL10n.board(effectiveLocale)), \(item.thread.title)")
+                }
                 if item.hasExpandableDetails {
                     Button {
                         withAnimation(.snappy(duration: 0.18)) {
@@ -265,7 +285,7 @@ struct GoatBotHomeWorkSectionView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                    .accessibilityValue(expanded ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
                 }
             }
             if expanded {
@@ -300,7 +320,7 @@ struct GoatBotHomeWorkSectionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(viewModel.showSnoozedWork ? "Expanded" : "Collapsed")
+        .accessibilityValue(viewModel.showSnoozedWork ? BotL10n.expanded(effectiveLocale) : BotL10n.collapsed(effectiveLocale))
 
         if viewModel.showSnoozedWork {
             ForEach(snoozed) { item in
@@ -315,9 +335,7 @@ struct GoatBotHomeWorkSectionView: View {
         let dotColor: Color = isRunning
             ? palette.foreground.color
             : (GoatBotHomeWorkItem(thread: thread).isWaiting ? palette.warning.color : palette.iconMuted.color)
-        let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? MobileFeatureL10n.string(.threadsUntitled, locale: effectiveLocale)
-            : thread.title
+        let title = BotL10n.threadTitle(thread.title, effectiveLocale)
         return Button {
             openThread(thread)
         } label: {
@@ -351,12 +369,15 @@ struct GoatBotHomeWorkSectionView: View {
     }
 
     private func openThread(_ thread: ThreadSummary) {
-        let scopedTargetID: String = if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
+        viewModel.navigation.openThread(scopedID(thread))
+    }
+
+    private func scopedID(_ thread: ThreadSummary) -> String {
+        if HostScopedThreadID.parse(thread.id) == nil, !thread.machineID.isEmpty {
             HostScopedThreadID.format(environmentID: thread.machineID, threadID: thread.id)
         } else {
             thread.id
         }
-        viewModel.navigation.openThread(scopedTargetID)
     }
 }
 

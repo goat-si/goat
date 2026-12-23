@@ -869,3 +869,63 @@ fn retire_preview_matches_canonical_path_through_symlink() {
     let after = gate(dir.path(), std::slice::from_ref(&wt_canonical), t0 + 1_000).unwrap();
     assert!(after.holds(Path::new(&wt_canonical)));
 }
+
+// P0 background CPU (2026-12-22): a pass resolved the folder of every thread again for every
+// worktree it looked at, so a host with thousands of threads kept a core busy for minutes.
+#[tokio::test]
+async fn a_scan_resolves_each_thread_folder_once() {
+    use crate::worktree::inventory_core::{
+        BoundThread, InventoryContext, THREAD_PATH_READS, scan_with,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wts) = five_worktrees(dir.path(), false);
+    let held = wts.join("lonely");
+    let inside = held.join("crates");
+    std::fs::create_dir_all(&inside).unwrap();
+    let gone = wts.join("removed");
+    let thread = |id: &str, path: &Path| BoundThread {
+        thread_id: id.into(),
+        title: id.into(),
+        status: "idle".into(),
+        worktree_path: path.to_path_buf(),
+        archived: false,
+        busy: false,
+        unfinished: false,
+    };
+    let ctx = InventoryContext {
+        threads: vec![
+            thread("a", &held),
+            thread("b", &inside),
+            thread("c", &gone),
+            thread("d", &held),
+        ],
+        project_roots: vec![repo.clone()],
+        managed_roots: vec![wts.clone()],
+        managed_repos_root: None,
+        managed_records: vec![],
+    };
+    let facts = scan_with(&Git::default(), &ctx, None, false).await.unwrap();
+    last_used_times(&facts, &ctx, &[], 0).await;
+    let holders: Vec<(String, Vec<String>)> = facts
+        .iter()
+        .filter(|f| !f.entry.threads.is_empty())
+        .map(|f| {
+            let name = f.entry.path.file_name().unwrap().to_string_lossy();
+            let ids = f.entry.threads.iter().map(|t| t.thread_id.clone());
+            (name.into_owned(), ids.collect())
+        })
+        .collect();
+    assert_eq!(
+        holders,
+        [(
+            "lonely".to_owned(),
+            vec!["a".into(), "b".into(), "d".into()]
+        )]
+    );
+    let reads = THREAD_PATH_READS.lock().unwrap();
+    for path in [&held, &inside, &gone] {
+        let count = reads.get(path).copied().unwrap_or(0);
+        assert!(count <= 2, "{} was resolved {count} times", path.display());
+    }
+}

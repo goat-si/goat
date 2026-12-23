@@ -75,11 +75,13 @@ internal fun decisions(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): Set
             }
             if (envItems.isNotEmpty()) {
                 val rows = envItems.map { item ->
-                    info(
+                    SettingsControl.Info(
                         id = "decision." + item.id,
                         label = item.title,
                         value = SettingsDecisionsModel.statusLabel(item.state),
                         subtitle = SettingsDecisionsModel.rowSubtitle(item),
+                        labelIsName = true,
+                        quoted = item.context?.takeIf { it.isNotBlank() },
                     )
                 }
                 add(section(*rows.toTypedArray(), title = target.label))

@@ -39,3 +39,39 @@ it("loads the Ghostty assets and replies to the provider from the sign-in termin
   const fonts = Array.from(document.fonts, (face) => ({ family: face.family, status: face.status }));
   expect(fonts).toContainEqual({ family: '"Symbols Nerd Font Mono"', status: "loaded" });
 });
+
+it("keeps the sign-in terminal and its question open until a hazardous paste is answered", async ({ onTestFinished }) => {
+  const host = document.createElement("div");
+  host.style.width = "320px";
+  document.body.append(host);
+  const root = createRoot(host);
+  onTestFinished(() => {
+    root.unmount();
+    host.remove();
+  });
+  const sent: string[] = [];
+  root.render(
+    <V1Boundary>
+      <ProviderAuthTerminal output="Code: " onResponse={(response) => void sent.push(response.data)} />
+    </V1Boundary>,
+  );
+  const input = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Terminal input"]');
+  await expect.poll(input).not.toBeNull();
+  await expect.poll(() => host.querySelector("canvas")?.width ?? 0).toBeGreaterThan(1);
+  const opened = input();
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", "first\nsecond");
+  // The surface listens once its core has loaded, which the first reported size shows.
+  await expect.poll(() => sent.length).toBeGreaterThan(0);
+  opened!.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true, bubbles: true }));
+  const confirm = () =>
+    [...document.querySelectorAll<HTMLButtonElement>("[data-terminal-paste-confirm] button")].find(
+      (button) => button.textContent === "Paste anyway",
+    );
+  await expect.poll(confirm).toBeTruthy();
+  // A rebuilt terminal would have replaced its input in the render that opened the question.
+  expect(input()).toBe(opened);
+  expect(sent.join("")).toBe("");
+  confirm()!.click();
+  await expect.poll(() => sent.join("")).toMatch(/^first[\r\n]second$/);
+});

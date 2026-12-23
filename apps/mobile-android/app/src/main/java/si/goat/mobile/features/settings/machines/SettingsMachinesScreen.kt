@@ -35,6 +35,7 @@ import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.bot.SettingsGoatBotLogic
 import si.goat.mobile.features.settings.ensureLiveHostSettings
+import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.saveDefaultMachineImpl
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -73,7 +74,8 @@ import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsMachine
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.SettingsPullRequestRouting
-import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.snapshotFor
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.features.settings.account.machines
@@ -88,7 +90,7 @@ internal fun SettingsMachinesScreen(
     actions: SettingsActions,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return
+    val snapshot = state.snapshotFor(SettingsRoute.PAIRED_HOSTS) ?: return
     val colors = GoatTheme.colors
     val machines = snapshot.machines
     val hub = machines.firstOrNull { it.isHub }
@@ -335,7 +337,7 @@ internal fun DefaultMachineSection(snapshot: SettingsSuiteSnapshot, controller: 
         Text(stringResource(R.string.b21_machine_detail), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         controller.error?.let {
             Text(
-                it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+                localizedSettingsText(it), Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                 style = MaterialTheme.typography.bodyMedium, color = colors.danger,
             )
         }

@@ -5,6 +5,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
@@ -224,7 +225,7 @@ internal data class ModelPickerState(
     fun effortTitle(model: ComposerModelOption?): String {
         if (isPersistent(draft)) return "Persistent"
         val steps = effortSteps(model)
-        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.first()
+        if (steps.isNotEmpty()) return steps.firstOrNull { it == draft.effort } ?: steps.firstOrNull { it == model?.defaultEffort } ?: steps.first()
         return if (model != null || draft.modelLabel.isNotBlank()) "Standard" else "Reasoning"
     }
 
@@ -237,11 +238,14 @@ internal data class ModelPickerState(
         val steps = effortSteps(model)
         if (steps.isEmpty()) return false
         val current = steps.firstOrNull { it == draft.effort } ?: return false
+        // OpenCode has a level that is itself called Default.
+        if (current.equals("Default", ignoreCase = true)) return false
         return model.defaultEffort != null && current.equals(model.defaultEffort, ignoreCase = true)
     }
 
     /** Picking a model returns to Stage 1 and keeps the effort and mode when the model has them. */
     fun chooseModel(option: ComposerModelOption): ModelPickerState {
+        if (option.isUnavailable) return this
         val steps = effortSteps(option)
         return copy(
             draft = draft.copy(
@@ -249,6 +253,7 @@ internal data class ModelPickerState(
                 modelLabel = option.label,
                 providerInstanceId = option.providerInstanceId,
                 effort = option.efforts.firstOrNull { it.equals(draft.effort, ignoreCase = true) }
+                    ?: steps.firstOrNull { it.equals(option.defaultEffort, ignoreCase = true) }
                     ?: steps.firstOrNull { it.equals("High", ignoreCase = true) }
                     ?: steps.firstOrNull()
                     ?: "",
@@ -299,6 +304,28 @@ internal data class ModelPickerState(
         return copy(draft = draft.copy(runtimeMode = canonical))
     }
 
+    /** Sets one of the model's own options. Going back to an untouched default leaves nothing to send. */
+    fun chooseTrait(trait: ComposerModelTrait, value: ComposerOptionValue): ModelPickerState {
+        val next = if (trait.id !in original.optionSelections && value == trait.valueIn(emptyMap())) {
+            draft.optionSelections - trait.id
+        } else {
+            draft.optionSelections + (trait.id to value)
+        }
+        return copy(draft = draft.copy(optionSelections = next))
+    }
+
+    /** For drawing only: a thread's mode reads "Code" while its speed is an option, so the menus show that speed as the mode. */
+    fun forDisplay(model: ComposerModelOption?): ModelPickerState {
+        val speeds = speedModes(model)
+        if (speeds.isEmpty() || draft.mode in speeds || isPersistent(draft)) return this
+        val speed = when (val chosen = SPEED_OPTION_IDS.firstNotNullOfOrNull(draft.optionSelections::get)) {
+            is ComposerOptionValue.Flag -> speeds.firstOrNull { (ComposerModeSemantics.speedBolts(it) > 0) == chosen.value }
+            is ComposerOptionValue.Text -> speeds.firstOrNull { it.equals(chosen.value, ignoreCase = true) }
+            null -> speeds.first()
+        } ?: return this
+        return copy(draft = draft.copy(mode = speed))
+    }
+
     /** Turns Persistent on or off in the field the model uses for it. */
     fun togglePersistent(model: ComposerModelOption?): ModelPickerState {
         val on = isPersistent(draft)
@@ -346,6 +373,8 @@ internal data class ModelPickerState(
     fun committedSelection(): ComposerSelection? = draft.takeIf { it != original }
 
     companion object {
+        private val SPEED_OPTION_IDS = listOf("fastMode", "serviceTier", "speed")
+
         fun open(
             selection: ComposerSelection,
             favoriteModelIds: Set<String> = emptySet(),
@@ -388,11 +417,19 @@ internal data class ModelPickerState(
         private fun persistentLabel(values: List<String>?): String =
             values?.firstOrNull { ComposerModeSemantics.isPersistent(it) } ?: "Persistent"
 
+        /**
+         * The modes a menu may list. Plan is off on every host (iOS `ComposerPlanMode.isEnabled`), and Code is what a thread
+         * has anyway, so it shows only beside another mode.
+         */
+        private fun choosableModes(model: ComposerModelOption?): List<String> {
+            val modes = model?.modes.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) || it.equals("Plan", ignoreCase = true) }
+            val others = modes.filterNot { it.equals("Code", ignoreCase = true) }
+            return if (others.isEmpty() || others.any { ComposerModeSemantics.speedBolts(it) > 0 }) others else modes
+        }
+
         /** Options menu rows: the model's modes, then Persistent when the model offers it anywhere. */
         fun optionEntries(model: ComposerModelOption?): List<PickerOptionEntry> {
-            val modes = model?.modes.orEmpty()
-                .filterNot { ComposerModeSemantics.isPersistent(it) }
-                .map { PickerOptionEntry(label = it, persistent = false) }
+            val modes = choosableModes(model).map { PickerOptionEntry(label = it, persistent = false) }
             val persistent = if (persistenceSource(model) != PersistenceSource.NONE) {
                 listOf(PickerOptionEntry(label = "Persistent", persistent = true))
             } else {
@@ -403,7 +440,7 @@ internal data class ModelPickerState(
 
         /** Speed-only modes (Standard / Fast / Ultrafast) for the Speed corner / footer trigger. */
         fun speedModes(model: ComposerModelOption?): List<String> {
-            val modes = model?.modes.orEmpty().filterNot { ComposerModeSemantics.isPersistent(it) }
+            val modes = choosableModes(model)
             return if (modes.any { ComposerModeSemantics.speedBolts(it) > 0 }) modes else emptyList()
         }
 
