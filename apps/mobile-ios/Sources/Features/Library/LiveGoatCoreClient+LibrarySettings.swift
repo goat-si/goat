@@ -199,6 +199,7 @@ extension LiveGoatCoreClient {
 
     public func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode {
         lock.withLock { notificationPrivacy = mode }
+        sealedPush.setPrivacy(mode)
         return mode
     }
 

@@ -35,6 +35,7 @@ pub mod phone;
 mod preview;
 mod project_pages;
 mod push;
+mod push_seal;
 pub mod remote_app;
 mod remote_artifacts;
 mod remote_board;

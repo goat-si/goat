@@ -939,6 +939,21 @@ macro_rules! host_frame_status {
                 preview: Option<String>,
                 via_push: bool,
             },
+            /// The answer to a paired phone's push_seal_key, on its own end-to-end encrypted socket only. confirmed
+            /// is true once the host seals with this key; pushSealKey (32 bytes, base64url) is there only while the
+            /// phone still has to confirm it. After a disable keyEpoch is 0 and kid is empty.
+            PushSealKey {
+                req_id: String,
+                environment_id: String,
+                account_id: String,
+                device_id: String,
+                key_epoch: u32,
+                kid: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                push_seal_key: Option<crate::PushSealKeyMaterial>,
+                confirmed: bool,
+            },
         }
     };
 }

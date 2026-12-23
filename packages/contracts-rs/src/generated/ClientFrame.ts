@@ -596,7 +596,23 @@ voiceActive: boolean,
 /**
  * Whether OS banners are deliverable on this connection (permission granted and enabled).
  */
-bannersDeliverable: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+bannersDeliverable: boolean, } | { "type": "push_seal_key", reqId: string,
+/**
+ * The account of the push relay registration (phone_hello.push.accountId).
+ */
+accountId: string,
+/**
+ * The device id this phone registered at the push relay.
+ */
+deviceId: string,
+/**
+ * The key id the phone holds together with its replay ledger.
+ */
+knownKid?: string,
+/**
+ * The phone cannot open sealed pushes any more: forget its key and ring it as before.
+ */
+disable?: boolean, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
 /**
  * Add or change this MCP server on another Pen-linked machine (only sent when
  * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel

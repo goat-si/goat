@@ -613,6 +613,29 @@ macro_rules! client_frame_host_settings {
                 #[serde(default)]
                 banners_deliverable: bool,
             },
+            /// A paired phone asks for the key this host seals its pushes with (capability push_seal/1), confirms it,
+            /// or turns sealing off. Answered by the push_seal_key host frame. The host seals nothing for a key until
+            /// the phone names it here in knownKid; a request without one means the phone has lost its key.
+            PushSealKey {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                /// The account of the push relay registration (phone_hello.push.accountId).
+                #[schemars(length(min = 1, max = 128))]
+                account_id: String,
+                /// The device id this phone registered at the push relay.
+                #[schemars(length(min = 1, max = 128))]
+                device_id: String,
+                /// The key id the phone holds together with its replay ledger.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 64))]
+                known_kid: Option<String>,
+                /// The phone cannot open sealed pushes any more: forget its key and ring it as before.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(optional, as = "Option<bool>")]
+                disable: bool,
+            },
             /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
             /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
             /// `settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,

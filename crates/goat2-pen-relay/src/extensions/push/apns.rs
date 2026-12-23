@@ -30,6 +30,7 @@ use super::provider::{
     PushProvider, PushProviderError, PushTarget,
 };
 use crate::clock::{Clock, SystemClock};
+use crate::extensions::push::sealed::{PUSH_SEALED_BODY, PUSH_SEALED_TITLE, SealedEnvelope};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -249,7 +250,8 @@ impl ApnsProvider {
             &self.production_url
         };
         let endpoint = format!("{base}/3/device/{}", target.token);
-        let dismiss = m.kind == PUSH_KIND_DISMISS;
+        let dismiss = m.sealed.is_none() && m.kind == PUSH_KIND_DISMISS;
+        let clear = m.sealed.as_ref().is_some_and(SealedEnvelope::is_clear);
 
         let mut attempt = 0;
         loop {
@@ -271,7 +273,7 @@ impl ApnsProvider {
                 headers.push(("apns-collapse-id", "goat-badge"));
             } else {
                 expiration = unix_seconds_after(self.clock.now(), m.ttl).to_string();
-                headers.push(("apns-priority", "10"));
+                headers.push(("apns-priority", if clear { "5" } else { "10" }));
                 headers.push(("apns-expiration", &expiration));
                 if !m.collapse_id.is_empty() {
                     headers.push(("apns-collapse-id", &m.collapse_id));
@@ -401,6 +403,66 @@ struct Aps<'a> {
     interruption_level: &'a str,
 }
 
+#[derive(Serialize)]
+struct SealedAps<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alert: Option<Alert<'a>>,
+    #[serde(rename = "mutable-content", skip_serializing_if = "Option::is_none")]
+    mutable_content: Option<u8>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    sound: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    badge: Option<i64>,
+    #[serde(rename = "content-available", skip_serializing_if = "Option::is_none")]
+    content_available: Option<u8>,
+}
+
+#[derive(Serialize)]
+struct Seal<'a> {
+    v: i64,
+    kid: &'a str,
+    ep: i64,
+    seq: i64,
+    op: &'a str,
+    c: &'a str,
+    ct: &'a str,
+}
+
+#[derive(Serialize)]
+struct SealedPayload<'a> {
+    aps: SealedAps<'a>,
+    goat_seal: Seal<'a>,
+}
+
+/// `apnsSealedPayload`. An alert shows the neutral copy until the app's notification service extension replaces it
+/// (mutable-content). A clear has no alert, so iOS shows nothing: it sets the badge itself and wakes the app
+/// (content-available) to drop the delivered alerts. An extension cannot hide an alert, so a clear never has one.
+fn sealed_payload(m: &PushMessage, e: &SealedEnvelope) -> Result<Vec<u8>, ()> {
+    let clear = e.is_clear();
+    go_json(&SealedPayload {
+        aps: SealedAps {
+            alert: (!clear).then_some(Alert {
+                title: PUSH_SEALED_TITLE,
+                body: PUSH_SEALED_BODY,
+            }),
+            mutable_content: (!clear).then_some(1),
+            sound: if clear { "" } else { "default" },
+            badge: m.badge.filter(|_| clear),
+            content_available: clear.then_some(1),
+        },
+        goat_seal: Seal {
+            v: e.v,
+            kid: &e.kid,
+            ep: e.ep,
+            seq: e.seq,
+            op: &e.op,
+            c: &e.collapse_token,
+            ct: &e.ct,
+        },
+    })
+    .map_err(|_| ())
+}
+
 /// `apnsPayload`.
 #[derive(Serialize)]
 struct Payload<'a> {
@@ -421,6 +483,9 @@ struct Payload<'a> {
 /// or content-available), so iOS updates the icon without showing anything. Alerts group by
 /// `<environment>:<thread>` when both are set.
 fn payload(m: &PushMessage) -> Result<Vec<u8>, ()> {
+    if let Some(e) = &m.sealed {
+        return sealed_payload(m, e);
+    }
     let aps = if m.kind == PUSH_KIND_DISMISS {
         Aps {
             alert: None,

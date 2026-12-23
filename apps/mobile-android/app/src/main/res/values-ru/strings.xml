@@ -344,6 +344,7 @@
     <string name="notifications_generic_needs_attention">Требуется ваше внимание</string>
     <string name="notifications_generic_turn_finished">Ход завершён</string>
     <string name="notifications_generic_turn_failed">Ход завершился ошибкой</string>
+    <string name="notifications_generic_sealed">Новое уведомление</string>
     <string name="settings_host_setting_not_saved">Компьютер не сохранил настройку.</string>
 
     <!-- Diagnostics -->

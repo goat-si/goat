@@ -217,6 +217,7 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
         guard !closedSockets.isEmpty else { return }
         for sock in closedSockets {
             presenceAndPush.clearSocket(sock)
+            sealedPush.forgetSocket(sock)
             bridge.closeManagedSocket(socketID: sock, reason: reason)
         }
         for envID in affectedEnvs { failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID)) }
@@ -341,7 +342,9 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
             let deviceID = LivePresenceAndPushState.resolvePairedDeviceID(pairedPhoneID: frames.phoneID(for: item.environmentID), phoneIdentity: phoneIdentity)
             let fp = presenceAndPush.registrationFingerprint(target: item.target, deviceID: deviceID, tokenHex: item.tokenHex, environment: item.environment, entitlement: ent, phoneKeyRef: item.phoneKeyRef)
             if presenceAndPush.isRegistered(accountKey: item.accountKey, fingerprint: fp, environmentIDs: item.environmentIDs) {
-                succeededAccounts.insert(item.accountKey); continue
+                succeededAccounts.insert(item.accountKey)
+                requestPushSealKeys(environmentIDs: item.environmentIDs, accountID: item.target.accountID, deviceID: deviceID)
+                continue
             }
             do {
                 try bridge.registerPushDevice(
@@ -354,9 +357,29 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
                     deviceID: deviceID, phoneKeyRef: item.phoneKeyRef, noiseKeyB64: phoneIdentity.noiseKeyB64
                 )
                 succeededAccounts.insert(item.accountKey)
+                requestPushSealKeys(environmentIDs: item.environmentIDs, accountID: item.target.accountID, deviceID: deviceID)
             } catch {
                 GoatCoreLog.warning("APNs push device registration deferred for env=\(item.environmentID)")
             }
         }
+    }
+
+    /// Every computer of the account is told the one device id this phone registered at the relay for the account. An id
+    /// the relay does not know would leave the registered one on readable pushes.
+    private func requestPushSealKeys(environmentIDs: Set<String>, accountID: String, deviceID: String) {
+        for envID in environmentIDs.sorted() where frames.supportsPushSeal(for: envID) && presenceAndPush.pushTarget(for: envID)?.accountID == accountID {
+            guard let socketID = lock.withLock({ socketIDByEnv[envID] }),
+                  let ask = sealedPush.begin(socketID: socketID, pairedAs: envID, accountID: accountID, deviceID: deviceID) else { continue }
+            sendPushSealAsk(ask, socketID: socketID)
+        }
+    }
+
+    func handlePushSealKeyAnswer(environmentID: String, socketID: String, answer: HostPushSealKeyAnswer) {
+        if let next = sealedPush.receive(answer, socketID: socketID, pairedAs: environmentID) { sendPushSealAsk(next, socketID: socketID) }
+    }
+
+    private func sendPushSealAsk(_ ask: SealedPushProvisioner.Ask, socketID: String) {
+        // A lost ask is sent again on the next connection.
+        do { try bridge.sendRawText(socketID: socketID, text: ask.json) } catch { sealedPush.forgetSocket(socketID) }
     }
 }
