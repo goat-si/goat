@@ -76,14 +76,14 @@ struct InboxRequestStatusView: View {
     let showsTitle: Bool
     let onRetry: () -> Void
 
-    static func line(for state: InboxRequestState, machine: String, _ locale: Locale) -> String? {
+    static func line(for state: InboxRequestPhase, machine: String, _ locale: Locale) -> String? {
         switch state {
-        case .ready: nil
+        case .ready, .submitting: nil
         case .needsLoading, .loading: InboxRequestCopy.loading(machine, locale)
-        case .failed(.unreachable): InboxRequestCopy.unreachable(machine, locale)
-        case .failed(.closed): InboxRequestCopy.closed(locale)
+        case .unreachable: InboxRequestCopy.unreachable(machine, locale)
+        case .stale, .unsupported: InboxRequestCopy.closed(locale)
         case .ownerOnly: InboxRequestCopy.ownerOnly(machine, locale)
-        case .answered: InboxRequestCopy.waiting(locale)
+        case .resolved: InboxRequestCopy.waiting(locale)
         }
     }
 
@@ -108,7 +108,7 @@ struct InboxRequestStatusView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             .accessibilityElement(children: .combine)
-            if case .failed = access.state {
+            if access.state == .unreachable || access.state == .stale {
                 InboxSubmitPill(title: GoatL10n.string(.actionRetry, locale: copyLocale), isEnabled: true, action: onRetry)
             }
         }

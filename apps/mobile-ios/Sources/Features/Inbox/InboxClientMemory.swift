@@ -6,16 +6,17 @@ import Foundation
 final class InboxClientMemory: @unchecked Sendable {
     private static let limit = 256
     private let lock = NSLock()
-    private var requests: [String: InboxResolutionMeta] = [:]
-    private var newestByItem: [String: String] = [:]
-    private var requestOrder: [String] = []
+    private struct Key: Hashable { let itemID: String, requestID: String }
+    private var requests: [Key: InboxResolutionMeta] = [:]
+    private var newestByItem: [String: Key] = [:]
+    private var requestOrder: [Key] = []
     private var answerKeys: [String: String] = [:]
     private var answerOrder: [String] = []
 
     // MARK: Requests
 
     func record(_ meta: InboxResolutionMeta) {
-        let id = InboxAnswerID.make(itemID: meta.itemID, requestID: meta.requestID)
+        let id = Key(itemID: meta.itemID, requestID: meta.requestID)
         lock.withLock {
             if requests.updateValue(meta, forKey: id) == nil { requestOrder.append(id) }
             newestByItem[meta.itemID] = id
@@ -29,8 +30,7 @@ final class InboxClientMemory: @unchecked Sendable {
     /// The request an answer names, or the last one read for the item when it names none.
     func request(itemID: String, requestID: String?) -> InboxResolutionMeta? {
         lock.withLock {
-            requestID.map { InboxAnswerID.make(itemID: itemID, requestID: $0) }.flatMap { requests[$0] }
-                ?? (requestID == nil ? newestByItem[itemID].flatMap { requests[$0] } : nil)
+            (requestID.map { Key(itemID: itemID, requestID: $0) } ?? newestByItem[itemID]).flatMap { requests[$0] }
         }
     }
 

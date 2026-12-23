@@ -1,38 +1,53 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
-/// Loading the request behind a listed item, and the answers bound to it.
+/// Loading the request behind a listed item, and the answers bound to it. The core keeps the state of each request.
 extension InboxViewModel {
     /// What a read depends on. A hub reuses an item id for the next request, so its words and time count too.
     struct RequestKey: Hashable {
         let itemID: String
         let title: String
         let createdAt: Date?
+        let requestID: String?
         let needsLoading: Bool
         let reload: Int
     }
 
     func requestKey(for item: InboxDecisionItem, client: any GoatCoreClientProtocol) -> RequestKey {
-        RequestKey(
-            itemID: item.id, title: item.title, createdAt: item.createdAt,
-            needsLoading: listedAccess(item, client).state == .needsLoading, reload: requestReloads[item.id] ?? 0
+        let row = (client as? any InboxRequestLoading)?.inboxRow(for: item)
+        return RequestKey(
+            itemID: item.id, title: item.title, createdAt: item.createdAt, requestID: row?.requestId,
+            needsLoading: row?.readiness == .needsLoading, reload: requestReloads[item.id] ?? 0
         )
     }
 
-    private func listedAccess(_ item: InboxDecisionItem, _ client: any GoatCoreClientProtocol) -> InboxRequestAccess {
-        (client as? any InboxRequestLoading)?.inboxRequestAccess(for: item) ?? .complete(item)
+    /// The state of an item after its newest row. The stored one changes in [loadRequest] and with an answer.
+    private func state(of itemID: String, listedAs row: FfiInboxRow) -> InboxRequestState {
+        inboxRequestTransition(
+            state: requestStates[itemID] ?? inboxRequestStateNew(),
+            event: .listed(requestId: row.requestId, readiness: row.readiness, revision: row.revision)
+        ).state
+    }
+
+    private func setState(_ state: InboxRequestState, of itemID: String) {
+        if requestStates[itemID] != state { requestStates[itemID] = state }
     }
 
     /// Whether the phone may answer, and whether the request is here yet.
     func access(for item: InboxDecisionItem, client: any GoatCoreClientProtocol) -> InboxRequestAccess {
         _ = accessRevision
-        var access = listedAccess(item, client)
-        // `presented` shows a loaded request also while the list already has it complete.
-        access.requestID = loadedRequests[item.id]?.requestID
-        guard access.state == .needsLoading else { return access }
-        if let loaded = loadedRequests[item.id] {
-            access.state = loaded.isOwnerOnly ? .ownerOnly : .ready
-        } else if let progress = requestProgress[item.id] {
-            access.state = progress
+        guard let loader = client as? any InboxRequestLoading, let row = loader.inboxRow(for: item) else { return .complete(item) }
+        requestRows[item.id] = row
+        var access = loader.inboxRequestAccess(for: item)
+        let state = state(of: item.id, listedAs: row), loaded = loadedRequests[item.id]
+        access.requestID = loaded?.requestID ?? (row.readiness == .ready ? state.requestId : nil)
+        access.state = switch state.phase {
+        // The card stays while its answer is on its way.
+        case .submitting: .ready
+        case .ready where loaded == nil && row.readiness != .ready: .loading
+        default: state.phase
         }
         return access
     }
@@ -53,102 +68,151 @@ extension InboxViewModel {
         return (client as? any InboxFirstAnswerReading)?.canDismissQuestion(itemID: item.id) == true
     }
 
-    /// The id an answer goes out under, or nil when the card showed another request than the one held now. A tap can arrive
-    /// after the next request of the thread was read, and that one was never on screen.
-    func answerID(for item: InboxDecisionItem, shown: String?) -> String? {
-        let held = loadedRequests[item.id]?.requestID
-        guard held == shown else {
+    // MARK: Answers
+
+    /// Submits the request on screen, and gives the id its answer goes out under. nil when nothing may be sent: the card showed
+    /// another request than the one held now, or an answer is on its way already.
+    func beginAnswer(for item: InboxDecisionItem, shown: String?, client: (any GoatCoreClientProtocol)? = nil) -> String? {
+        if let row = (client as? any InboxRequestLoading)?.inboxRow(for: item) { requestRows[item.id] = row }
+        // A client without lists has nothing to follow.
+        guard let row = requestRows[item.id] else { return item.id }
+        let state = state(of: item.id, listedAs: row), loaded = loadedRequests[item.id]?.requestID
+        guard state.phase != .submitting, state.phase != .resolved else { return nil }
+        // A tap can arrive after the next request of the thread was read, and that one was never on screen.
+        let submitted = (loaded ?? state.requestId).flatMap { held in
+            shown == held || (shown == nil && loaded == nil) ? inboxRequestTransition(state: state, event: .submit(requestId: held)) : nil
+        }
+        guard let submitted, submitted.isApplied else {
             reportItemError(InboxRequestCopy.changed(GoatL10n.activeLocale), for: item.id)
             return nil
         }
-        return held.map { InboxAnswerID.make(itemID: item.id, requestID: $0) } ?? item.id
+        setState(submitted.state, of: item.id)
+        return InboxAnswerRef(item, requestID: submitted.state.requestId, loadedRequestID: loaded).decisionID
     }
 
-    /// What tells one request of an item from the next one while only the list is known.
-    struct ListedRequest: Equatable {
-        let title: String
-        let createdAt: Date?
-        init(_ item: InboxDecisionItem) { (title, createdAt) = (item.title, item.createdAt) }
-    }
-
-    /// Reads the request from its thread. Runs when a card opens, when its request changes, and on Retry. What is on screen
-    /// stays there while it is read again.
-    func loadRequest(_ item: InboxDecisionItem, client: any GoatCoreClientProtocol) async {
-        guard let loader = client as? any InboxRequestLoading, loader.inboxRequestAccess(for: item).state == .needsLoading else {
-            forgetRequest(item.id)
-            return
-        }
-        // The answered state belongs to the request that was answered. The next one loads like any other.
-        if requestProgress[item.id] == .answered, answeredListings[item.id] != ListedRequest(item) { requestProgress[item.id] = nil }
-        let token = UUID()
-        requestLoadTokens[item.id] = token
-        if loadedRequests[item.id] == nil, requestProgress[item.id] != .answered { requestProgress[item.id] = .loading }
-        guard case .resolved(let threadID, let machineID) = resolveThreadOpen(for: item, in: nil) else {
-            if requestProgress[item.id] == .loading { requestProgress[item.id] = .failed(.closed) }
-            return
-        }
-        do {
-            let request = try await loader.loadInboxRequest(
-                for: item, threadID: threadID, machineID: machineID, keeping: loadedRequests[item.id]?.requestID,
-                answered: answeredRequestIDs[item.id] ?? []
-            )
-            guard requestLoadTokens[item.id] == token else { return }
-            if let shown = loadedRequests[item.id], shown.requestID != request.requestID { dropDrafts(item, of: shown) }
-            requestProgress[item.id] = nil
-            loadedRequests[item.id] = request
-        } catch {
-            guard requestLoadTokens[item.id] == token else { return }
-            if error is CancellationError || Task.isCancelled {
-                if requestProgress[item.id] == .loading { requestProgress[item.id] = nil }
-            } else if error as? InboxRequestLoadError == .closed {
-                if let shown = loadedRequests.removeValue(forKey: item.id) { dropDrafts(item, of: shown) }
-                if requestProgress[item.id] != .answered { requestProgress[item.id] = .failed(.closed) }
-            } else if loadedRequests[item.id] == nil, requestProgress[item.id] != .answered {
-                requestProgress[item.id] = .failed(.unreachable)
-            }
-        }
-    }
-
-    /// The answer sent under `answerID` arrived. The list still names the request until the computer sends the next one.
-    func noteAnswered(_ item: InboxDecisionItem, answerID: String) {
-        guard let requestID = InboxAnswerID.parse(answerID).requestID else { return }
-        answeredRequestIDs[item.id, default: []].insert(requestID)
-        answeredListings[item.id] = ListedRequest(item)
+    /// The computer took the answer. The list still names the request until the computer sends the next one.
+    func noteAnswered(_ item: InboxDecisionItem, keepsOpen: Bool) {
+        guard let state = requestStates[item.id] else { return }
+        let accepted = inboxRequestTransition(state: state, event: .accepted(keepsOpen: keepsOpen))
+        guard accepted.isApplied else { return }
+        setState(accepted.state, of: item.id)
+        guard !keepsOpen else { return }
         if refusals == nil { refusals = InboxRefusalObserver { [weak self] in self?.noteRefusedAnswers($0) } }
-        // Another request can be on screen by the time a staged answer goes out.
-        guard let loaded = loadedRequests[item.id], loaded.requestID == requestID else { return }
-        loadedRequests[item.id] = nil
-        dropDrafts(item, of: loaded)
-        requestProgress[item.id] = .answered
+        if let loaded = loadedRequests.removeValue(forKey: item.id) { dropDrafts(item, questions: loaded.questions) }
         requestReloads[item.id, default: 0] &+= 1
     }
 
     /// The computer refused, or the answer got lost. The thread says whether the request is still open.
-    func noteAnswerFailed(itemID: String) {
-        guard loadedRequests[itemID] != nil else { return }
+    func noteAnswerFailed(itemID: String, _ error: any Error) { failAnswer(itemID: itemID, InboxAnswerError.failure(of: error)) }
+
+    /// The person took the answer back before it was sent.
+    func reopenRequest(itemID: String) { failAnswer(itemID: itemID, .refused) }
+
+    private func failAnswer(itemID: String, _ failure: FfiInboxAnswerFailure) {
+        guard let state = requestStates[itemID] else { return }
+        let failed = inboxRequestTransition(state: state, event: .failed(failure: failure))
+        guard failed.isApplied else { return }
+        setState(failed.state, of: itemID)
         requestReloads[itemID, default: 0] &+= 1
     }
 
     /// The outbox took an answer, and the computer refused it later. The request is still open, so it can be answered again.
     func noteRefusedAnswers(_ refused: [RefusedOfflineApproval]) {
-        let refusedIDs = Set(refused.compactMap { InboxOutboxEntryID.requestID(in: $0.id) })
-        for (itemID, answered) in answeredRequestIDs where !answered.isDisjoint(with: refusedIDs) {
-            answeredRequestIDs[itemID] = answered.subtracting(refusedIDs)
-            if requestProgress[itemID] == .answered { requestProgress[itemID] = nil }
-            requestReloads[itemID, default: 0] &+= 1
+        for request in Set(refused.compactMap { InboxOutboxEntryID.requestID(in: $0.id) }) {
+            for (itemID, state) in requestStates {
+                let reopened = inboxRequestTransition(state: state, event: .reopened(requestId: request))
+                guard reopened.isApplied else { continue }
+                setState(reopened.state, of: itemID)
+                requestReloads[itemID, default: 0] &+= 1
+            }
         }
+    }
+
+    // MARK: Loading
+
+    /// Reads the request from its thread. Runs when a card opens, when its request changes, and on Retry. What is on screen
+    /// stays there while it is read again.
+    func loadRequest(_ item: InboxDecisionItem, client: any GoatCoreClientProtocol) async {
+        guard let loader = client as? any InboxRequestLoading, let row = loader.inboxRow(for: item) else {
+            forgetRequest(item.id)
+            return
+        }
+        requestRows[item.id] = row
+        let listed = state(of: item.id, listedAs: row), before = requestStates[item.id]
+        if before?.phase != .submitting, let previous = before?.requestId, previous != listed.requestId {
+            // The list names another request now.
+            dropDrafts(item, questions: loadedRequests.removeValue(forKey: item.id)?.questions ?? item.questions)
+        }
+        setState(listed, of: item.id)
+        let token = UUID()
+        requestLoadTokens[item.id] = token
+        guard row.readiness == .needsLoading || listed.phase == .stale || listed.phase == .unreachable else {
+            if listed.phase == .ready { loadedRequests[item.id] = nil }
+            return
+        }
+        if [.needsLoading, .unreachable, .stale].contains(listed.phase) { apply(.load, to: item.id) }
+        let route = Self.threadRoute(of: item)
+        do {
+            let request = try await loader.loadInboxRequest(
+                for: item, threadID: route.threadID, machineID: route.machineID, keeping: loadedRequests[item.id]?.requestID,
+                answered: listed.answeredRequestIds
+            )
+            guard requestLoadTokens[item.id] == token else { return }
+            show(request, for: item)
+        } catch {
+            guard requestLoadTokens[item.id] == token else { return }
+            if error is CancellationError || Task.isCancelled {
+                if requestStates[item.id]?.phase == .loading { setState(listed, of: item.id) }
+            } else if error as? InboxRequestLoadError == .closed {
+                closeRequest(item)
+            } else if row.readiness == .ready {
+                // The computer called it closed, and its thread cannot say otherwise now.
+                setState(listed, of: item.id)
+            } else {
+                apply(.loadFailed, to: item.id)
+            }
+        }
+    }
+
+    @discardableResult
+    private func apply(_ event: FfiInboxRequestEvent, to itemID: String) -> Bool {
+        let next = inboxRequestTransition(state: requestStates[itemID] ?? inboxRequestStateNew(), event: event)
+        setState(next.state, of: itemID)
+        return next.isApplied
+    }
+
+    private func show(_ request: InboxLoadedRequest, for item: InboxDecisionItem) {
+        // The answer on its way belongs to the request it names.
+        guard requestStates[item.id]?.phase != .submitting else { return }
+        let loaded = FfiInboxRequestEvent.loaded(requestId: request.requestID, readiness: request.readiness)
+        // The request on screen is over, and the thread has the next one.
+        if !apply(loaded, to: item.id) || requestStates[item.id]?.phase == .stale, apply(.load, to: item.id) { apply(loaded, to: item.id) }
+        guard let state = requestStates[item.id], state.phase != .resolved else { return }
+        guard state.requestId == request.requestID, state.phase != .loading, state.phase != .stale else { return closeRequest(item) }
+        if let shown = loadedRequests[item.id], shown.requestID != request.requestID { dropDrafts(item, questions: shown.questions) }
+        loadedRequests[item.id] = request
+    }
+
+    /// The thread has no such open request.
+    private func closeRequest(_ item: InboxDecisionItem) {
+        guard let phase = requestStates[item.id]?.phase, phase != .submitting, phase != .resolved else { return }
+        if let shown = loadedRequests.removeValue(forKey: item.id) { dropDrafts(item, questions: shown.questions) }
+        if !apply(.loadedNothing, to: item.id), apply(.load, to: item.id) { apply(.loadedNothing, to: item.id) }
     }
 
     private func forgetRequest(_ itemID: String) {
         requestLoadTokens[itemID] = nil
+        // A staged answer still goes out.
+        guard requestStates[itemID]?.phase != .submitting else { return }
+        requestRows[itemID] = nil
         if loadedRequests[itemID] != nil { loadedRequests[itemID] = nil }
-        if requestProgress[itemID] != nil { requestProgress[itemID] = nil }
+        if requestStates[itemID] != nil { requestStates[itemID] = nil }
     }
 
     /// A choice made for one request never moves to the next one.
-    private func dropDrafts(_ item: InboxDecisionItem, of request: InboxLoadedRequest) {
+    private func dropDrafts(_ item: InboxDecisionItem, questions: [InboxQuestion]) {
         decisionOptionIDs[item.id] = nil
-        for question in request.questions {
+        for question in questions {
             let key = Self.draftKey(itemID: item.id, questionID: question.id)
             questionSelections[key] = nil
             customAnswers[key] = nil

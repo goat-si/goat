@@ -1,5 +1,8 @@
 import Foundation
 import Observation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 #if os(iOS)
 import UIKit
 #endif
@@ -43,13 +46,13 @@ public final class InboxViewModel {
 
     /// The requests read from their threads, by item id.
     var loadedRequests: [String: InboxLoadedRequest] = [:]
-    /// Loading, failed or answered, while no request is loaded.
-    var requestProgress: [String: InboxRequestState] = [:]
+    /// How far each request is, by item id. Every answer goes through it.
+    var requestStates: [String: InboxRequestState] = [:]
+    /// The newest row of each item that a card asked for.
+    @ObservationIgnored var requestRows: [String: FfiInboxRow] = [:]
     /// Counts up to read a request again.
     var requestReloads: [String: Int] = [:]
     var accessRevision = 0
-    @ObservationIgnored var answeredRequestIDs: [String: Set<String>] = [:]
-    @ObservationIgnored var answeredListings: [String: ListedRequest] = [:]
     @ObservationIgnored var refusals: InboxRefusalObserver?
     @ObservationIgnored var requestLoadTokens: [String: UUID] = [:]
 
@@ -98,12 +101,17 @@ public final class InboxViewModel {
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> InboxThreadOpenResolution {
+        let route = Self.threadRoute(of: item)
+        return .resolved(threadID: route.threadID, machineID: route.machineID)
+    }
+
+    nonisolated static func threadRoute(of item: InboxDecisionItem) -> (threadID: String, machineID: String) {
         if inboxDecodeRemoteThreadComponents(from: item.threadID) != nil,
            let transportEnv = HostScopedThreadID.environmentID(from: item.threadID),
            !transportEnv.isEmpty {
-            return .resolved(threadID: item.threadID, machineID: transportEnv)
+            return (item.threadID, transportEnv)
         }
-        return .resolved(threadID: item.threadID, machineID: item.machineID)
+        return (item.threadID, item.machineID)
     }
 
     public func reportActionError(_ message: String) {
@@ -265,8 +273,10 @@ public final class InboxViewModel {
         onCommitted: @escaping @MainActor () async -> Void = {}
     ) {
         guard item.canOperate && !item.isPaused && item.approval?.isLive != false else { return }
-        // The answer goes to the request on screen now, whatever the item id names when the undo time ends.
-        guard let answerID = answerID(for: item, shown: shown) else { return }
+        // The answer goes to the request on screen now, whatever the item id names when the undo time ends. Another choice for a
+        // staged request takes the place of the first one.
+        if stagedUndoLabels[item.id] != nil { reopenRequest(itemID: item.id) }
+        guard let answerID = beginAnswer(for: item, shown: shown, client: client) else { return }
         itemErrors[item.id] = nil
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -274,10 +284,10 @@ public final class InboxViewModel {
         staged.stage(item: item, action: action, queue: queue) { [weak self, client] itemID, stagedAction in
             do {
                 try await client.resolveDecision(decisionID: answerID, action: stagedAction)
-                self?.noteAnswered(item, answerID: answerID)
+                self?.noteAnswered(item, keepsOpen: false)
                 await onCommitted()
             } catch {
-                self?.noteAnswerFailed(itemID: itemID)
+                self?.noteAnswerFailed(itemID: itemID, error)
                 self?.itemErrors[itemID] = error.localizedDescription
                 self?.actionErrorMessage = error.localizedDescription
             }
@@ -287,6 +297,7 @@ public final class InboxViewModel {
 
     public func undoStaged(itemID: String) {
         staged.undo(itemID: itemID)
+        reopenRequest(itemID: itemID)
         expandedItemID = staged.expandedID
     }
 
@@ -395,7 +406,7 @@ public final class InboxViewModel {
         guard item.canOperate && !item.isPaused else { return nil }
         guard routes.openHandoff != nil || routes.respondHandoff != nil else { return nil }
         guard !inFlightItemIDs.contains(item.id) else { return nil }
-        guard let answerID = answerID(for: item, shown: shown) else { return nil }
+        guard let answerID = beginAnswer(for: item, shown: shown) else { return nil }
         let generation = handoffLifetimeGenerations[item.id] ?? 0
         inFlightItemIDs.insert(item.id)
         itemErrors[item.id] = nil
@@ -411,12 +422,14 @@ public final class InboxViewModel {
             } else {
                 return nil
             }
+            noteAnswered(item, keepsOpen: true)
             guard (handoffLifetimeGenerations[item.id] ?? 0) == generation else {
                 return nil
             }
             openedHandoffs[item.id] = human
             return human
         } catch {
+            noteAnswerFailed(itemID: item.id, error)
             guard (handoffLifetimeGenerations[item.id] ?? 0) == generation else {
                 return nil
             }
@@ -472,17 +485,17 @@ public final class InboxViewModel {
         _ item: InboxDecisionItem, shown: String?, settles: Bool = true, operation: (String) async throws -> Void
     ) async -> Bool {
         let itemID = item.id
-        guard !inFlightItemIDs.contains(itemID), let answerID = answerID(for: item, shown: shown) else { return false }
+        guard !inFlightItemIDs.contains(itemID), let answerID = beginAnswer(for: item, shown: shown) else { return false }
         inFlightItemIDs.insert(itemID)
         itemErrors[itemID] = nil
         actionErrorMessage = nil
         defer { inFlightItemIDs.remove(itemID) }
         do {
             try await operation(answerID)
-            if settles { noteAnswered(item, answerID: answerID) }
+            noteAnswered(item, keepsOpen: !settles)
             return true
         } catch {
-            noteAnswerFailed(itemID: itemID)
+            noteAnswerFailed(itemID: itemID, error)
             itemErrors[itemID] = error.localizedDescription
             actionErrorMessage = error.localizedDescription
             return false
