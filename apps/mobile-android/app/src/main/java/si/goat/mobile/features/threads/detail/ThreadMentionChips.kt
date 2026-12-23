@@ -1,5 +1,10 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import si.goat.mobile.features.threads.composer.ComposerReviewComments
 import si.goat.mobile.features.threads.composer.ComposerReviewComment
 import androidx.compose.ui.text.input.TextFieldValue
@@ -8,7 +13,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,14 +126,16 @@ internal data class ThreadMentionDraft(val body: String, val chips: List<ThreadM
     }
 }
 
-private val ChipShape = RoundedCornerShape(10.dp)
+private val ChipRadius = 10.dp
+private val ChipInset = 7.dp
+private val ChipShape = RoundedCornerShape(ChipRadius)
 private val ChipTitleMaxWidth = 220.dp
 
 /** The threads and review comments a message carries, above its text. Each can be taken out again. */
 @Composable
 internal fun ThreadMentionChipRow(draft: ThreadMentionDraft, enabled: Boolean, onChange: (String) -> Unit) {
     Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -142,12 +147,20 @@ internal fun ThreadMentionChipRow(draft: ThreadMentionDraft, enabled: Boolean, o
 @Composable
 private fun DraftChip(icon: ImageVector, title: String, enabled: Boolean, onRemove: () -> Unit) {
     val colors = GoatTheme.colors
+    // The composer has the fill of a card in the dark, so only an outline that differs from it shows.
+    val outline = bubbleColors(colors).border
     Row(
         modifier = Modifier
             .height(GoatLayout.MinTouchTarget)
-            .clip(ChipShape)
-            .background(colors.groupedCard, ChipShape)
-            .border(GoatLayout.BorderWidth, colors.border, ChipShape)
+            // Drawn smaller than it can be touched.
+            .drawBehind {
+                val inset = ChipInset.toPx()
+                val width = GoatLayout.BorderWidth.toPx()
+                drawRoundRect(
+                    outline, topLeft = Offset(width / 2, inset), size = Size(size.width - width, size.height - 2 * inset),
+                    cornerRadius = CornerRadius(ChipRadius.toPx()), style = Stroke(width),
+                )
+            }
             .padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -172,7 +185,7 @@ internal fun ThreadReviewCommentCards(comments: List<ComposerReviewComment>) {
     val colors = GoatTheme.colors
     for (comment in comments) {
         Column(
-            Modifier.fillMaxWidth().border(GoatLayout.BorderWidth, colors.border, ChipShape).padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().border(GoatLayout.BorderWidth, bubbleColors(colors).border, ChipShape).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
