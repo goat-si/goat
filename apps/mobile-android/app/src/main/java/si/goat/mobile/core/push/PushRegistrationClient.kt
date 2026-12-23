@@ -84,6 +84,20 @@ interface ClientPresenceClient {
     fun setActiveThreadPresence(environmentId: String, rawThreadId: String)
 
     fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null)
+
+    /**
+     * [screen] shows the thread, until it says [leaveThread]. Two screens can show one thread for a moment: the old page still slides
+     * out while the next one is open already. Only the last one to leave ends the thread's subscription.
+     */
+    fun enterThread(environmentId: String, rawThreadId: String, screen: Any) = setActiveThreadPresence(environmentId, rawThreadId)
+
+    fun leaveThread(environmentId: String, rawThreadId: String, screen: Any) = clearActiveThreadPresence(environmentId, rawThreadId)
+
+    /** Asks for the thread's live updates anew, whoever shows it. */
+    fun resubscribeThread(environmentId: String, rawThreadId: String) {
+        clearActiveThreadPresence(environmentId, rawThreadId)
+        setActiveThreadPresence(environmentId, rawThreadId)
+    }
 }
 
 /**
