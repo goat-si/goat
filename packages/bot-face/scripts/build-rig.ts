@@ -11,20 +11,19 @@ import type {
   RigGoat,
   RigMember,
   RigMouth,
-  RigMove,
   RigMoveData,
-  RigSize,
   RigState,
 } from "../src/engine/rig.ts";
+import { item } from "../src/engine/math.ts";
+import { FACE_SIZES, type RigMove } from "../src/engine/sizes.ts";
+import { FACE_STATES } from "../src/engine/still.ts";
 import type { BotShape, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "./goat-art.ts";
 import { flatten, type Point, resample, strokeOutline } from "./svg-path.ts";
-import { item } from "../src/engine/math.ts";
 
 export const RIG_PATH = fileURLToPath(new URL("../rig/face-rig.json", import.meta.url));
 
-const STATES: readonly FaceState[] = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished", "sleeping"];
 const EYE_POINTS = 44;
 const PART_POINTS = 40;
 const OUTLINE_POINTS = 180;
@@ -419,23 +418,6 @@ const states: Record<FaceState, RigState> = {
   },
 };
 
-const sizes: readonly RigSize[] = [
-  { name: "still", minPx: 0, fps: 0, touch: false, turn: 0, jump: 0, breathMouth: false, replace: {}, bounds: [2, 2, 22, 22] },
-  {
-    name: "small",
-    minPx: 21,
-    fps: 30,
-    touch: false,
-    turn: 0.6,
-    jump: 0.5,
-    breathMouth: false,
-    replace: { spin: "nod", flip: "nod", wake: "wakeLids" },
-    bounds: [0, 0.5, 24, 23.5],
-  },
-  { name: "medium", minPx: 28, fps: 30, touch: false, turn: 1, jump: 0.5, breathMouth: false, replace: {}, bounds: [0, 0.5, 24, 23.5] },
-  { name: "hero", minPx: 56, fps: 60, touch: true, turn: 1, jump: 1, breathMouth: true, replace: {}, bounds: [0, -1, 24, 23.5] },
-];
-
 export function buildRig(): FaceRig {
   return {
     version: 1,
@@ -448,7 +430,7 @@ export function buildRig(): FaceRig {
       shapes: Object.fromEntries((Object.keys(SHAPES) as BotShape[]).map((shape) => [shape, member(shape)])) as Record<BotShape, RigMember>,
     },
     art: Object.fromEntries(
-      STATES.map((state) => [state, state === "sleeping" ? sleepingArt(1, 1, 3.6) : stateArt(state)]),
+      FACE_STATES.map((state) => [state, state === "sleeping" ? sleepingArt(1, 1, 3.6) : stateArt(state)]),
     ) as Record<FaceState, RigArt>,
     memberArt: { sleeping: sleepingArt(0.89, 0.8, 3.102) },
     moves,
@@ -501,7 +483,7 @@ export function buildRig(): FaceRig {
       ],
       pauseAfter: 0.6,
     },
-    sizes,
+    sizes: FACE_SIZES,
   };
 }
 

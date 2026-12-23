@@ -1,7 +1,8 @@
 // What a face does over time: which move comes next, the springs that carry it, and when it rests. The clock counts
 // whole steps, so the same calls give the same pose at any frame rate.
 import { clamp, finite, hashSeed, item, nearest, Random, Spring, trackAt, wrapDegrees } from "./math.ts";
-import type { FaceRig, RigCue, RigMove, RigMoveData, RigRange, RigSize, RigState } from "./rig.ts";
+import type { FaceRig, RigCue, RigMoveData, RigRange, RigState } from "./rig.ts";
+import { type RigMove, type RigSize, sizeRule } from "./sizes.ts";
 import type { FaceMove, FaceState } from "./types.ts";
 
 /** Everything the drawing needs, in degrees and units of the "2 2 20 20" box. */
@@ -30,8 +31,8 @@ export interface FacePose {
 
 type Planned =
   | { readonly at: number; readonly kind: "cue"; readonly cue: RigCue; readonly yaw: number; readonly pitch: number; readonly side: number; readonly asked: boolean }
-  | { readonly at: number; readonly kind: "blink" }
-  | { readonly at: number; readonly kind: "kick"; readonly left: number; readonly right: number };
+  | { readonly at: number; readonly kind: "blink"; readonly asked: boolean }
+  | { readonly at: number; readonly kind: "kick"; readonly left: number; readonly right: number; readonly asked: boolean };
 
 interface Running {
   readonly data: RigMoveData;
@@ -43,13 +44,6 @@ const NEVER = Number.MAX_SAFE_INTEGER;
 /** Settling limits: degrees, and units or shares. */
 const DEGREES = 0.02;
 const UNITS = 0.0005;
-
-export function sizeRule(rig: FaceRig, sizePx: number): RigSize {
-  const px = finite(sizePx);
-  let rule = item(rig.sizes, 0);
-  for (const size of rig.sizes) if (Math.floor(px) >= size.minPx) rule = size;
-  return rule;
-}
 
 export function restPose(rig: FaceRig, state: FaceState, out: FacePose): FacePose {
   const pose = rig.states[state].restPose ? rig.states[state].pose : null;
@@ -117,6 +111,10 @@ export class FaceMotion {
   private blinkStart = -1;
   private swapStart = -1;
   private breathStart = 0;
+  /** How far the sleeping mouth is open. It keeps its size until the eyes of the next state replace it. */
+  private mouth = 0;
+  /** Everything the person asked for is over at this step. */
+  private askedUntil = 0;
 
   private lookYaw = 0;
   private lookPitch = 0;
@@ -147,6 +145,9 @@ export class FaceMotion {
   private readonly earRight: Spring;
   private readonly dragYaw: Spring;
   private readonly dragPitch: Spring;
+  /** What is left of a turn that was cut short, on its way back to the front. */
+  private readonly restYaw: Spring;
+  private readonly restPitch: Spring;
   private readonly springs: readonly Spring[];
 
   // The moves' own offsets at the current step.
@@ -167,26 +168,28 @@ export class FaceMotion {
     this.stepMs = 1000 / rig.stepsPerSecond;
     this.stepSeconds = 1 / rig.stepsPerSecond;
     this.maxSteps = nearest(rig.maxMotionMs / this.stepMs);
-    this.size = sizeRule(rig, sizePx);
+    this.size = sizeRule(rig.sizes, sizePx);
     this.sizePx = sizePx;
     this.state = this.shown = state;
     this.rule = rig.states[state];
     this.lastFullTurn = -this.steps(rig.fullTurnGap);
     const { springs } = rig;
-    this.gazeYaw = new Spring(springs.gazeYaw, 0, DEGREES);
-    this.gazePitch = new Spring(springs.gazePitch, 0, DEGREES);
-    this.headYaw = new Spring(springs.head, 0, DEGREES);
-    this.headPitch = new Spring(springs.head, 0, DEGREES);
-    this.roll = new Spring(springs.head, 0, DEGREES);
-    this.tx = new Spring(springs.tx, 0, UNITS);
-    this.ty = new Spring(springs.ty, 0, UNITS);
-    this.sq = new Spring(springs.sq, 1, UNITS);
-    this.zoom = new Spring(springs.zoom, 1, UNITS);
-    this.round = new Spring(springs.round, 0, UNITS);
-    this.earLeft = new Spring(springs.earLeft, 0, DEGREES);
-    this.earRight = new Spring(springs.earRight, 0, DEGREES);
-    this.dragYaw = new Spring(springs.dragYaw, 0, DEGREES);
-    this.dragPitch = new Spring(springs.dragPitch, 0, DEGREES);
+    this.gazeYaw = new Spring(springs.gazeYaw, 0, DEGREES, this.stepSeconds);
+    this.gazePitch = new Spring(springs.gazePitch, 0, DEGREES, this.stepSeconds);
+    this.headYaw = new Spring(springs.head, 0, DEGREES, this.stepSeconds);
+    this.headPitch = new Spring(springs.head, 0, DEGREES, this.stepSeconds);
+    this.roll = new Spring(springs.head, 0, DEGREES, this.stepSeconds);
+    this.tx = new Spring(springs.tx, 0, UNITS, this.stepSeconds);
+    this.ty = new Spring(springs.ty, 0, UNITS, this.stepSeconds);
+    this.sq = new Spring(springs.sq, 1, UNITS, this.stepSeconds);
+    this.zoom = new Spring(springs.zoom, 1, UNITS, this.stepSeconds);
+    this.round = new Spring(springs.round, 0, UNITS, this.stepSeconds);
+    this.earLeft = new Spring(springs.earLeft, 0, DEGREES, this.stepSeconds);
+    this.earRight = new Spring(springs.earRight, 0, DEGREES, this.stepSeconds);
+    this.dragYaw = new Spring(springs.dragYaw, 0, DEGREES, this.stepSeconds);
+    this.dragPitch = new Spring(springs.dragPitch, 0, DEGREES, this.stepSeconds);
+    this.restYaw = new Spring(springs.dragYaw, 0, DEGREES, this.stepSeconds);
+    this.restPitch = new Spring(springs.dragPitch, 0, DEGREES, this.stepSeconds);
     this.springs = [
       this.gazeYaw,
       this.gazePitch,
@@ -202,6 +205,8 @@ export class FaceMotion {
       this.earRight,
       this.dragYaw,
       this.dragPitch,
+      this.restYaw,
+      this.restPitch,
     ];
     this.settleAtRest();
     if (!this.isStill) this.enter(0);
@@ -219,10 +224,17 @@ export class FaceMotion {
       this.settleAtRest();
       return;
     }
-    this.stopMoves();
-    this.swapStart = this.tick;
-    // The state's own moves wait until the face is awake.
-    this.enter(wakes ? this.steps(this.rig.moves.wake.len) : 0);
+    const lids = this.lids();
+    if (wakes) {
+      this.stopMoves();
+      this.plan.length = 0;
+      this.askedUntil = this.tick + this.steps(this.moveData("wake").len);
+    } else if (this.tick >= this.askedUntil) {
+      this.stopMoves();
+    }
+    this.swapStart = this.tick - this.closingSteps(lids);
+    // A move the person asked for goes on: a message that is sent nods, and the bot starts to read at once.
+    this.enter(Math.max(0, this.askedUntil - this.tick));
     if (wakes) this.start("wake", true);
   }
 
@@ -230,12 +242,15 @@ export class FaceMotion {
     this.stillUntil = 0;
     const wasStill = this.isStill;
     this.sizePx = sizePx;
-    this.size = sizeRule(this.rig, sizePx);
+    const size = sizeRule(this.rig.sizes, sizePx);
+    if (size === this.size) return;
+    this.size = size;
     if (this.isStill) {
       if (!wasStill) this.settleAtRest();
       return;
     }
     if (wasStill) this.enter(0);
+    this.rescaleMoves();
     if (!this.size.touch) {
       this.hover = false;
       this.aimUntil = 0;
@@ -246,11 +261,8 @@ export class FaceMotion {
   play(move: FaceMove): void {
     this.stillUntil = 0;
     if (this.isStill) return;
-    this.stopMoves();
-    this.plan.length = 0;
-    this.goHome();
-    const steps = this.start(move, true);
-    this.waitAtLeast(steps + this.steps(this.rig.touch.pauseAfter));
+    this.makeWay(this.steps(this.moveData(move).len));
+    this.start(move, true);
   }
 
   lookAt(x: number, y: number, holdMs: number): void {
@@ -271,20 +283,19 @@ export class FaceMotion {
   tap(): void {
     this.stillUntil = 0;
     if (!this.size.touch) return;
-    const { taps, tapGapMs, dizzyTaps, dizzy, pauseAfter } = this.rig.touch;
+    const { taps, tapGapMs, dizzyTaps, dizzy } = this.rig.touch;
     this.quickTaps = (this.tick - this.lastTap) * this.stepMs < tapGapMs ? this.quickTaps + 1 : 1;
     this.lastTap = this.tick;
     if (this.quickTaps >= dizzyTaps) {
       this.quickTaps = 0;
-      this.stopMoves();
-      this.plan.length = 0;
-      this.goHome();
       let end = 0;
-      for (const cue of dizzy) {
-        this.planCue(this.tick, cue, 1, true);
-        if (cue.play !== undefined) end = Math.max(end, this.steps(cue.at) + this.steps(this.moveData(cue.play).len));
+      for (const { at, play } of dizzy) {
+        if (play !== undefined) end = Math.max(end, this.steps(at) + this.steps(this.moveData(play).len));
       }
-      this.waitAtLeast(end + this.steps(pauseAfter));
+      this.makeWay(end);
+      for (const cue of dizzy) this.planCue(this.tick, cue, 1, true);
+      // The first move starts now, so one more tap finds a face that is busy.
+      this.runDue();
     } else if (this.running.length === 0) {
       this.play(item(taps, this.nextTap++ % taps.length));
     }
@@ -349,9 +360,10 @@ export class FaceMotion {
 
   read(out: FacePose): FacePose {
     if (this.isStill) return restPose(this.rig, this.state, out);
-    const yaw = this.moveYaw + this.dragYaw.at;
-    const pitch = this.movePitch + this.dragPitch.at;
-    const [low, high] = this.rig.ears.limit;
+    const yaw = this.moveYaw + this.dragYaw.at + this.restYaw.at;
+    const pitch = this.movePitch + this.dragPitch.at + this.restPitch.at;
+    const low = this.rig.ears.limit[0];
+    const high = this.rig.ears.limit[1];
     out.art = this.shown;
     out.gazeYaw = this.gazeYaw.at + yaw;
     out.gazePitch = this.gazePitch.at + pitch;
@@ -364,7 +376,7 @@ export class FaceMotion {
     out.zoom = this.zoom.at * this.moveZoom;
     out.open = this.lids();
     out.round = clamp(this.round.at, 0, 1);
-    out.mouth = this.size.breathMouth ? this.breath() : 0;
+    out.mouth = this.mouth;
     out.flapLeft = clamp(this.earLeft.at, low, high);
     out.flapRight = clamp(this.earRight.at, low, high);
     return out;
@@ -399,6 +411,8 @@ export class FaceMotion {
     }
     this.endMoves();
     this.closeLidTimers();
+    // A finger that stops moving has no speed left.
+    if (this.held && (this.tick - this.lastDrag) * this.stepMs > this.rig.touch.dragStaleMs) this.dragYaw.speed = 0;
     this.follow();
     this.settle();
   }
@@ -409,12 +423,29 @@ export class FaceMotion {
   private enter(delay: number): void {
     const start = this.tick + delay;
     this.since = this.breathStart = start;
-    this.plan.length = this.bag.length = 0;
+    this.keepPlans((planned) => planned.asked && this.tick < this.askedUntil);
+    this.bag.length = 0;
     this.turnInOrder = 0;
     this.goHome();
     for (const cue of this.rule.enter) this.planCue(start, cue, 1, false);
     this.nextMove = this.rule.bag.length > 0 ? start + this.steps(this.pick(this.rule.first)) : NEVER;
     this.nextBlink = this.rule.blink ? start + this.steps(this.pick(this.rig.blink.first)) : NEVER;
+  }
+
+  /** Clears the stage for something the person asked for. What the state must still play comes after it. */
+  private makeWay(steps: number): void {
+    this.stopMoves();
+    this.keepPlans((planned) => !planned.asked && planned.kind === "cue" && planned.cue.play !== undefined, steps);
+    this.goHome();
+    this.askedUntil = this.tick + steps;
+    this.waitAtLeast(steps + this.steps(this.rig.touch.pauseAfter));
+  }
+
+  /** Drops every plan but these, and moves these back by delay steps. */
+  private keepPlans(keep: (planned: Planned) => boolean, delay = 0): void {
+    let kept = 0;
+    for (const planned of this.plan) if (keep(planned)) this.plan[kept++] = delay === 0 ? planned : { ...planned, at: planned.at + delay };
+    this.plan.length = kept;
   }
 
   private goHome(): void {
@@ -549,10 +580,10 @@ export class FaceMotion {
     const steps = this.steps(data.len);
     this.running.push({ data, start: this.tick, end: this.tick + steps });
     for (const cue of data.gaze ?? []) this.planCue(this.tick, cue, 1, asked);
-    if (this.rule.blink) for (const at of data.blink ?? []) this.add({ at: this.tick + this.steps(at), kind: "blink" });
+    if (this.rule.blink) for (const at of data.blink ?? []) this.add({ at: this.tick + this.steps(at), kind: "blink", asked });
     if (data.earKick !== undefined && this.hasEars) {
       const [at, left, right] = data.earKick;
-      this.add({ at: this.tick + this.steps(at), kind: "kick", left, right });
+      this.add({ at: this.tick + this.steps(at), kind: "kick", left, right, asked });
     }
     if (data.lid !== undefined && this.nextBlink !== NEVER) {
       this.nextBlink = Math.max(this.nextBlink, this.tick + steps + this.steps(this.rig.blink.first[0]));
@@ -564,19 +595,30 @@ export class FaceMotion {
   private stopMoves(): void {
     if (this.running.length === 0) return;
     const lids = this.lids();
-    this.dragYaw.at += wrapDegrees(this.moveYaw);
-    this.dragPitch.at += wrapDegrees(this.movePitch);
-    this.dragYaw.speed += this.turnSpeed;
-    this.dragPitch.speed += this.nodSpeed;
-    this.roll.at += this.moveRoll;
-    this.ty.at += this.moveTy;
-    this.sq.at *= this.moveSq;
-    this.zoom.at *= this.moveZoom;
-    if (lids < 0.9 && this.blinkStart < 0) this.blinkStart = this.tick - this.steps(item(this.rig.blink.lid, 4));
+    const { moveSq, moveZoom, turnSpeed, nodSpeed } = this;
     this.running.length = 0;
-    this.moveYaw = this.movePitch = this.moveRoll = this.moveTy = 0;
-    this.moveSq = this.moveZoom = 1;
+    this.handOver();
+    this.sq.at *= moveSq;
+    this.zoom.at *= moveZoom;
+    this.restYaw.speed += turnSpeed;
+    this.restPitch.speed += nodSpeed;
     this.turnSpeed = this.nodSpeed = 0;
+    if (lids < 1 && this.lids() > lids) this.blinkStart = this.tick - this.closingSteps(lids);
+  }
+
+  /** Another size draws less of a turn or a jump. The springs take the difference. */
+  private rescaleMoves(): void {
+    if (this.running.length > 0) this.handOver();
+  }
+
+  /** Reads the moves again and gives what they no longer do to the springs. */
+  private handOver(): void {
+    const { moveYaw, movePitch, moveRoll, moveTy } = this;
+    this.readMoves();
+    this.restYaw.at = wrapDegrees(this.restYaw.at + moveYaw - this.moveYaw);
+    this.restPitch.at = wrapDegrees(this.restPitch.at + movePitch - this.movePitch);
+    this.roll.at += moveRoll - this.moveRoll;
+    this.ty.at += moveTy - this.moveTy;
   }
 
   private endMoves(): void {
@@ -599,6 +641,14 @@ export class FaceMotion {
       if (this.tick - this.swapStart >= this.steps(swapAt)) this.shown = this.state;
       if (this.tick - this.swapStart >= length) this.swapStart = -1;
     }
+  }
+
+  /** How many steps into a blink the closing lids are this far open, so a new blink goes on from there. */
+  private closingSteps(open: number): number {
+    const { lid } = this.rig.blink;
+    let step = 0;
+    while (step < this.steps(item(lid, 2)) && trackAt(lid, step * this.stepSeconds) > open) step++;
+    return step;
   }
 
   /** The most closed of a blink, a state change and a move's own lids. */
@@ -668,6 +718,8 @@ export class FaceMotion {
 
     const aimed = aware && this.tick < this.aimUntil;
     const lungs = this.breath();
+    if (breath !== null) this.mouth = this.size.breathMouth ? lungs : 0;
+    else if (this.shown === this.state) this.mouth = 0;
     const yaw = aimed ? this.aimYaw : this.lookYaw;
     const pitch = (aimed ? this.aimPitch : this.lookPitch) + (breath === null ? 0 : breath.gazePitch * lungs);
     this.gazeYaw.target = yaw;
@@ -693,14 +745,14 @@ export class FaceMotion {
       const flap =
         pose.flap +
         clamp(liftSpeed * ears.lift[0], ears.lift[1], ears.lift[2]) +
-        clamp(Math.abs(this.turnSpeed + this.dragYaw.speed) * ears.turn[0], 0, ears.turn[1]);
+        clamp(Math.abs(this.turnSpeed + this.dragYaw.speed + this.restYaw.speed) * ears.turn[0], 0, ears.turn[1]);
       this.earLeft.target = flap + this.gazeYaw.speed * ears.gaze;
       this.earRight.target = flap - this.gazeYaw.speed * ears.gaze;
     }
 
     for (const spring of this.springs) {
       if (this.held && (spring === this.dragYaw || spring === this.dragPitch)) continue;
-      spring.step(this.stepSeconds);
+      spring.step();
     }
   }
 
@@ -722,10 +774,9 @@ export class FaceMotion {
   private release(): void {
     if (!this.held) return;
     this.held = false;
-    const { dragStaleMs, dragMaxSpeed, dragCoast } = this.rig.touch;
+    const { dragMaxSpeed, dragCoast } = this.rig.touch;
     const drag = this.dragYaw;
-    const stale = (this.tick - this.lastDrag) * this.stepMs > dragStaleMs;
-    drag.speed = stale ? 0 : clamp(drag.speed, -dragMaxSpeed, dragMaxSpeed);
+    drag.speed = clamp(drag.speed, -dragMaxSpeed, dragMaxSpeed);
     drag.at -= 360 * nearest((drag.at + drag.speed * dragCoast) / 360);
     if (Math.abs(drag.at) > 180) this.lastFullTurn = this.tick;
     this.waitAtLeast(this.steps(this.rig.touch.pauseAfter));
@@ -755,5 +806,6 @@ export class FaceMotion {
     this.aimUntil = 0;
     this.plan.length = this.bag.length = 0;
     this.nextMove = this.nextBlink = NEVER;
+    this.mouth = this.askedUntil = 0;
   }
 }

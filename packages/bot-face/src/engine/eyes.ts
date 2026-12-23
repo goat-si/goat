@@ -1,5 +1,5 @@
 // Eyes and mouth: flat art laid on an ellipsoid that turns with the gaze.
-import { clamp, item, RAD } from "./math.ts";
+import { clamp, RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import type { Layer } from "./picture.ts";
 import type { FaceRig, RigArt, RigEye, RigFace, RigMouth, RigPoints } from "./rig.ts";
@@ -28,9 +28,14 @@ export class Eyes {
   private sinYaw = 0;
   private cosPitch = 1;
   private sinPitch = 0;
-  private atX = 0;
-  private atY = 0;
-  private radiusY = 1;
+  // Numbers travel in fields, not arguments: a call that is not inlined allocates for every number it gets.
+  /** Where the ball is drawn this time. The head sets these before draw(). */
+  atX = 0;
+  atY = 0;
+  radiusY = 1;
+  private artX = 0;
+  private artY = 0;
+  private grow = 1;
   private limit: EyeLimit | null = null;
   private seen = false;
 
@@ -42,37 +47,38 @@ export class Eyes {
     this.middleY = face.eyes[0][1];
   }
 
-  /** atX, atY and radiusY say where the ball is drawn this time. */
-  draw(layer: Layer, art: RigArt, pose: FacePose, atX: number, atY: number, radiusY: number, limit: EyeLimit | null): void {
+  draw(layer: Layer, art: RigArt, pose: FacePose, limit: EyeLimit | null): void {
     this.cosYaw = Math.cos(pose.gazeYaw * RAD);
     this.sinYaw = Math.sin(pose.gazeYaw * RAD);
     this.cosPitch = Math.cos(pose.gazePitch * RAD);
     this.sinPitch = Math.sin(pose.gazePitch * RAD);
-    this.atX = atX;
-    this.atY = atY;
-    this.radiusY = radiusY;
     this.limit = limit;
     // -1 to 1: how far the eyes lead to the left or right while they are round.
     const lead = clamp(this.sinYaw / this.leadSine, -1, 1) * pose.round * this.rig.follow.lead;
     layer.opacity = art.opacity;
-    this.eye(layer, art.left, this.face.eyes[0], pose, 1 + Math.max(0, -lead));
-    this.eye(layer, art.right, this.face.eyes[1], pose, 1 + Math.max(0, lead));
+    this.grow = 1 + Math.max(0, -lead);
+    this.eye(layer, art.left, this.face.eyes[0], pose);
+    this.grow = 1 + Math.max(0, lead);
+    this.eye(layer, art.right, this.face.eyes[1], pose);
     if (art.mouth !== null) this.mouth(layer, art.mouth, pose);
   }
 
-  private eye(layer: Layer, eye: RigEye, centre: readonly [number, number], pose: FacePose, grow: number): void {
+  private eye(layer: Layer, eye: RigEye, centre: readonly [number, number], pose: FacePose): void {
     const { points, round, pivot } = eye;
-    const [px, py] = pivot;
-    const scale = round === null ? 1 : grow;
+    const px = pivot[0];
+    const py = pivot[1];
+    const scale = round === null ? 1 : this.grow;
     this.seen = false;
     for (let i = 0; i < points.length; i += 2) {
-      let x = item(points, i) - px;
-      let y = item(points, i + 1) - py;
+      let x = (points[i] ?? NaN) - px;
+      let y = (points[i + 1] ?? NaN) - py;
       if (round !== null && pose.round > 0) {
-        x += ((item(round, i) - px) * this.face.roundScale - x) * pose.round;
-        y += ((item(round, i + 1) - py) * this.face.roundScale - y) * pose.round;
+        x += (((round[i] ?? NaN) - px) * this.face.roundScale - x) * pose.round;
+        y += (((round[i + 1] ?? NaN) - py) * this.face.roundScale - y) * pose.round;
       }
-      this.lay(layer, centre[0] + px + x * scale, centre[1] + py + y * scale * pose.open);
+      this.artX = centre[0] + px + x * scale;
+      this.artY = centre[1] + py + y * scale * pose.open;
+      this.lay(layer);
     }
     this.end(layer);
   }
@@ -80,21 +86,24 @@ export class Eyes {
   private mouth(layer: Layer, mouth: RigMouth, pose: FacePose): void {
     if (mouth.breath && pose.mouth < MOUTH_SHUT) return;
     const points: RigPoints = mouth.points;
-    const [px, py] = mouth.pivot;
+    const px = mouth.pivot[0];
+    const py = mouth.pivot[1];
     const wide = mouth.breath ? pose.mouth : 1;
     const high = mouth.breath ? pose.mouth : 1 - this.rig.blink.mouth * (1 - pose.open);
     this.seen = false;
     for (let i = 0; i < points.length; i += 2) {
-      this.lay(layer, this.middleX + px + (item(points, i) - px) * wide, this.middleY + py + (item(points, i + 1) - py) * high);
+      this.artX = this.middleX + px + ((points[i] ?? NaN) - px) * wide;
+      this.artY = this.middleY + py + ((points[i + 1] ?? NaN) - py) * high;
+      this.lay(layer);
     }
     this.end(layer);
   }
 
   /** Puts a point of the flat art on the ball, turns it, and keeps it at the edge once it is behind. */
-  private lay(layer: Layer, artX: number, artY: number): void {
+  private lay(layer: Layer): void {
     const { centre, radii } = this.face.ball;
-    let x = (artX - centre[0]) / radii[0];
-    let y = (centre[1] - artY) / radii[1];
+    let x = (this.artX - centre[0]) / radii[0];
+    let y = (centre[1] - this.artY) / radii[1];
     const length = Math.sqrt(x * x + y * y);
     if (length > 1) {
       x /= length;

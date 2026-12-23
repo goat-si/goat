@@ -5,6 +5,7 @@ import {
   GOAT_BOT_UNIFIED_CONTOUR,
   goatBotSplitEyeArt,
 } from "@goat2/client/bot-face-head";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { GOAT_ART, GOAT_HEAD, GOAT_STROKE } from "../scripts/goat-art.ts";
 import { flatten, type Point, strokeOutline } from "../scripts/svg-path.ts";
@@ -13,6 +14,10 @@ import type { BotShape, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { contours, type Contour, difference, face, fill } from "./raster.ts";
 
+/** GOAT, flower and cat of the approved picture, case A of reference/sleep-page.js on branch ref/bot-face-3d. */
+const APPROVED_SLEEP: Record<string, { readonly head: readonly Contour[]; readonly eyes: readonly Contour[] }> = JSON.parse(
+  readFileSync(new URL("./approved-sleep.json", import.meta.url), "utf8"),
+);
 const MOUTH_STROKE = 1.05;
 const STATES = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished"] as const;
 
@@ -66,5 +71,13 @@ describe("the still picture matches today's web art within 0.5 percent", () => {
     for (const state of STATES) {
       expect(restDifference(shape, state, head, eyesToday(state, at(eyes[0]), at(eyes[1]))), state).toBeLessThan(0.5);
     }
+  });
+
+  it.each(["goat", "flower", "cat"] as const)("%s asleep matches the approved picture", (rig) => {
+    const { head, eyes } = APPROVED_SLEEP[rig]!;
+    expect(restDifference(rig, "sleeping", fill(head), eyes)).toBeLessThan(0.5);
+    // The eyes alone, because closed lids are a small part of the head.
+    const drawn = fill(contours(new Face({ rig, seed: "rest", sizePx: 40, state: "sleeping" }).rest(), ["eyes"]));
+    expect(difference(fill(eyes), drawn)).toBeLessThan(5);
   });
 });

@@ -21,7 +21,10 @@ Baseline `5fc2ab037a`, 2026-12-23. Observed by reading and running the reference
 | Random numbers are drawn only when something is planned | The sequence does not depend on frames or rests |
 | The outline of horns and ears is sampled in 32 fixed directions | The reference build used a convex hull, whose point count can change with the last bit of a sine |
 | Eyes are pulled straight in to the outline to clip them | Every shape has one distance per direction from its centre, so this gives the exact clip without a polygon library |
-| A move that is cut short hands its pose and speed to the springs | No jump when the state changes during a spin |
+| A move that is cut short hands its pose to the springs, and the speed of its turn too | No jump when the state changes during a spin |
+| A move the person asked for goes on when the state changes. The state's own moves wait for it | Sending a message nods, and the bot starts to read in the same moment |
+| Size rules, state names and types are in `src/engine/still.ts`, without the rig | A page of still faces does not load the engine |
+| Numbers inside the drawing travel in fields and typed arrays | A number passed to a call that is not inlined is allocated. The first version allocated 2 to 3 KB per frame |
 | `nextWakeMs()` is at most one hour | A browser timer with an infinite delay fires at once |
 | The art strings live in `packages/bot-face/scripts/goat-art.ts` | The package is a leaf and may not import `@goat2/client`. A test compares both |
 | Working stops its bob after 60 s and then pauses eight times longer (coordinator, 2026-12-23) | Agents work for hours. The usual factor of three rests too little |
@@ -35,6 +38,8 @@ Baseline `5fc2ab037a`, 2026-12-23. Observed by reading and running the reference
 Commands and numbers are in the pull request, measured on its final commit.
 
 NOT RUN: any client build. The web, iOS and Android lanes own those.
+
+One independent review of `4acc84981b` passed with no P0 or P1. Its P2 findings are fixed in the commit after it.
 
 ## Open Gaps
 - `reading` never rests. A line of reading follows the last one after 0.12 s, or 0.36 s after a minute.

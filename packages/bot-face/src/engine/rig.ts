@@ -1,6 +1,7 @@
 // The shape of rig/face-rig.json, the data both engines read. Lengths are units of the "2 2 20 20" box, angles are
 // degrees, times are seconds, unless a name says otherwise. scripts/build-rig.ts writes the file.
 import data from "../../rig/face-rig.json" with { type: "json" };
+import type { RigMove, RigSize } from "./sizes.ts";
 import type { BotShape, FaceMove, FaceState } from "./types.ts";
 
 /** x, y, x, y, ... */
@@ -10,13 +11,10 @@ export type RigTrack = readonly number[];
 /** Smallest and largest value. No random number is drawn when the two are equal. */
 export type RigRange = readonly [number, number];
 
-/** The public moves plus the variants the engine puts in their place. */
-export type RigMove = FaceMove | "shiver" | "wakeShiver" | "wakeLids";
-
 export interface RigEye {
   /** Contour, relative to the eye centre of the face. */
   readonly points: RigPoints;
-  /** The round eye each point moves to, or null for an eye that never changes size (wink, sad, happy, asleep). */
+  /** The round eye each point moves to, or null for an eye that never changes size (wink, sad, happy, asleep, connecting). */
   readonly round: RigPoints | null;
   /** Blinks and growth scale around this point, relative to the eye centre. */
   readonly pivot: readonly [number, number];
@@ -172,25 +170,6 @@ export interface RigState {
   readonly pause: RigRange;
   /** The pause is this many times longer once the state is calmAfter old. */
   readonly calmPause: number;
-}
-
-export type FaceSizeName = "still" | "small" | "medium" | "hero";
-
-export interface RigSize {
-  readonly name: FaceSizeName;
-  /** The rule holds from this many px (whole px, rounded down) to the next rule. */
-  readonly minPx: number;
-  readonly fps: 0 | 30 | 60;
-  readonly touch: boolean;
-  /** Share of the head turn that is drawn. Full turns are not scaled. */
-  readonly turn: number;
-  /** Share of the jump height that is drawn. */
-  readonly jump: number;
-  readonly breathMouth: boolean;
-  /** Applied before memberMoves. */
-  readonly replace: Partial<Record<RigMove, RigMove>>;
-  /** Left, top, right, bottom of every picture this rule can make, shadow not included. */
-  readonly bounds: readonly [number, number, number, number];
 }
 
 /** Frequency w in radians per second and damping z: v += (-2 z w v - w w (x - target)) h, then x += v h. */

@@ -93,7 +93,8 @@ export class Face implements FaceEngine {
 
     // Roll around the head, then squash and zoom from the ground, then move.
     const { rollCentre, groundY } = this.face;
-    const [cx, cy] = rollCentre;
+    const cx = rollCentre[0];
+    const cy = rollCentre[1];
     const cos = Math.cos(pose.roll * RAD);
     const sin = Math.sin(pose.roll * RAD);
     const wide = (1 - (pose.sq - 1) * this.rig.follow.squashWiden) * pose.zoom;

@@ -1,7 +1,8 @@
 // @vitest-environment node
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Face } from "../src/engine/engine.ts";
-import { createFaceEngine, FACE_RIG, faceSizeRule } from "../src/engine/index.ts";
+import { createFaceEngine, FACE_RIG, FACE_STATES, faceSizeRule } from "../src/engine/index.ts";
 import { hashSeed, Random } from "../src/engine/math.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
@@ -9,7 +10,7 @@ import { contours } from "./raster.ts";
 
 const FRAME = 1000 / 60;
 const RIGS: readonly FaceRigId[] = ["goat", ...(Object.keys(SHAPES) as FaceRigId[])];
-const STATES: readonly FaceState[] = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished", "sleeping"];
+const STATES = FACE_STATES;
 const MOVES: readonly FaceMove[] = ["inspect", "spin", "flip", "headbutt", "hop", "nod", "shake", "flick", "wake"];
 
 const make = (state: FaceState, rig: FaceRigId = "goat", sizePx = 96, seed = "bot") => new Face({ rig, seed, sizePx, state });
@@ -373,18 +374,112 @@ describe("states", () => {
     expect(path("a")).not.toBe(path("b"));
   });
 
-  it("do not jump when a move or a state cuts another move short", () => {
-    for (const cut of [(face: Face) => face.play("flip"), (face: Face) => face.setState("working"), (face: Face) => face.tap()]) {
+  it("do not jump when a move, a state or a size cuts another move short", () => {
+    for (const cut of [(face: Face) => face.play("spin"), (face: Face) => face.setState("sleeping"), (face: Face) => face.setSize(40)]) {
       const face = make("idle");
-      face.play("spin");
+      face.play("flip");
       run(face, 0.5);
       const before = { ...face.pose() };
       cut(face);
       const after = face.pose();
-      expect((((after.headYaw - before.headYaw) % 360) + 360) % 360).toBeCloseTo(0, 6);
+      for (const key of ["headYaw", "headPitch"] as const) {
+        const turned = after[key] - before[key];
+        expect(turned - 360 * Math.round(turned / 360)).toBeCloseTo(0, 6);
+      }
       expect(after.ty).toBeCloseTo(before.ty, 6);
       expect(after.sq).toBeCloseTo(before.sq, 6);
     }
+  });
+});
+
+describe("interruptions", () => {
+  it("let a move the person asked for go on when the state changes", () => {
+    // Sending a message nods, and the bot starts to read in the same moment.
+    for (const wait of [0, 1, 6]) {
+      const face = make("idle");
+      run(face, 0.1);
+      face.play("nod");
+      for (let i = 0; i < wait; i++) face.advance(FRAME);
+      face.setState("reading");
+      let low = 0;
+      run(face, 0.6, () => (low = Math.min(low, face.pose().headPitch)));
+      expect(low).toBeLessThan(-20);
+      expect(face.pose().art).toBe("reading");
+    }
+  });
+
+  it("never move the face faster than a move does", () => {
+    const angle = (value: number) => Math.abs(value - 360 * Math.round(value / 360));
+    const cuts: readonly ((face: Face, i: number) => void)[] = [
+      (face, i) => face.setState(STATES[i % STATES.length]!),
+      (face, i) => face.play(MOVES[i % MOVES.length]!),
+      (face) => face.setSize(40),
+      (face) => face.setSize(24),
+      (face) => face.tap(),
+      (face) => {
+        face.setState("failed");
+        face.dragStart();
+        face.dragBy(1, 1, 16);
+      },
+    ];
+    let n = 0;
+    for (const start of STATES) {
+      for (const move of MOVES) {
+        for (let steps = 5; steps < 170; steps += 11) {
+          for (const cut of cuts) {
+            const face = make(start);
+            run(face, 0.4);
+            face.play(move);
+            for (let i = 0; i < steps; i++) face.advance(1000 / 120);
+            const before = { ...face.pose() };
+            cut(face, n++);
+            face.advance(1000 / 120);
+            const after = face.pose();
+            const name = start + " " + move + " " + steps + " " + cuts.indexOf(cut);
+            // A spin turns about 8 degrees in a step. A blink closes by at most 0.2, or 0.4 when it takes over.
+            for (const key of ["gazeYaw", "gazePitch", "headYaw", "headPitch", "roll"] as const) {
+              if (angle(after[key] - before[key]) > 11) throw new Error(name + " " + key);
+            }
+            if (Math.abs(after.ty - before.ty) > 0.3) throw new Error(name + " ty");
+            if (Math.abs(after.open - before.open) > 0.4) throw new Error(name + " open " + before.open + " " + after.open);
+          }
+        }
+      }
+    }
+    expect(n).toBeGreaterThan(5000);
+  }, 60_000);
+
+  it("keep the eyes shut when the state changes twice in a row", () => {
+    const face = make("idle");
+    run(face, 0.2);
+    face.setState("working");
+    for (let i = 0; i < 9; i++) face.advance(1000 / 120);
+    expect(face.pose().open).toBeLessThan(0.1);
+    face.setState("failed");
+    while (face.pose().art !== "failed") {
+      expect(face.pose().open).toBeLessThan(0.1);
+      face.advance(1000 / 120);
+    }
+  });
+
+  it("turn a cut flip upright while a finger holds the face", () => {
+    const face = make("working");
+    face.dragStart();
+    face.play("flip");
+    run(face, 0.6);
+    face.play("nod");
+    run(face, 2);
+    const { headPitch } = face.pose();
+    expect(Math.abs(headPitch - 360 * Math.round(headPitch / 360))).toBeLessThan(5);
+  });
+
+  it("keep the finished spin when the person taps during the hop", () => {
+    const face = make("finished");
+    run(face, 0.5);
+    face.play("nod");
+    let most = 0;
+    run(face, 3.5, () => (most = Math.max(most, face.pose().gazeYaw)));
+    expect(most).toBeGreaterThan(330);
   });
 });
 
@@ -483,6 +578,8 @@ describe("touch", () => {
     run(face, 2);
     for (let i = 0; i < 4; i++) {
       face.tap();
+      // A fifth tap in the same frame does not end the dizzy spin.
+      if (i === 3) face.tap();
       run(face, 0.1);
     }
     let turned = 0;
@@ -505,6 +602,21 @@ describe("touch", () => {
     run(face, 0.8);
     const turns = face.pose().headYaw / 360;
     expect(Math.abs(turns - Math.round(turns)) * 360).toBeLessThan(25);
+  });
+});
+
+describe("still.ts", () => {
+  it("gives names and size rules without loading the engine or the rig", () => {
+    const seen = new Set<string>();
+    const visit = (url: URL) => {
+      if (seen.has(url.pathname)) return;
+      seen.add(url.pathname);
+      expect(existsSync(url)).toBe(true);
+      for (const [, from] of readFileSync(url, "utf8").matchAll(/^(?:import|export) (?!type\b).* from "([^"]+)"/gm)) visit(new URL(from!, url));
+    };
+    visit(new URL("../src/engine/still.ts", import.meta.url));
+    expect([...seen].map((path) => path.split("/").at(-1)).sort()).toEqual(["math.ts", "sizes.ts", "still.ts"]);
+    expect(FACE_RIG.sizes[3]).toEqual(faceSizeRule(56));
   });
 });
 
@@ -557,7 +669,7 @@ describe("random numbers", () => {
   it("seed with FNV-1a over UTF-16 units and never with 0", () => {
     expect(hashSeed("")).toBe(2166136261);
     expect(hashSeed("a")).toBe(0xe40c292c);
-    expect(hashSeed("고트")).toBe(hashSeed("\uace0\ud2b8"));
+    expect(hashSeed("고트")).toBe(2358571397);
   });
   it("follow the generator of the reference build", () => {
     const random = new Random(1);

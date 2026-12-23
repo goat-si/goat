@@ -1,5 +1,6 @@
 // face-frames.json: scripted cases for GOAT and every member shape, and what the TypeScript engine answers.
 import { Face } from "../src/engine/engine.ts";
+import { FACE_STATES } from "../src/engine/still.ts";
 import type { FaceFrame, FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { item } from "../src/engine/math.ts";
@@ -30,7 +31,7 @@ interface Case {
   readonly calls: readonly Call[];
 }
 
-const STATES: readonly FaceState[] = ["idle", "reading", "working", "connecting", "waiting", "failed", "finished", "sleeping"];
+const STATES = FACE_STATES;
 const MOVES: readonly FaceMove[] = ["inspect", "spin", "flip", "headbutt", "hop", "nod", "shake", "flick", "wake"];
 
 export const POSE_FIELDS = [
@@ -100,6 +101,43 @@ function goatCases(): Case[] {
         ["setSize", 24], ["setState", "sleeping"], ["run", SLOW_FRAME, 60, 6], ["setState", "idle"], ["run", SLOW_FRAME, 60, 5],
         ["setSize", 16], ["setState", "failed"], ["advance", 100], ["run", FRAME, 1, 1], ["rest"],
       ],
+    },
+    { ...goat, name: "goat with a seed outside ASCII", seed: "고트 봇 🐐", calls: [run(8)] },
+    { ...goat, name: "goat looks and lets go", seed: "look", state: "connecting", calls: [["lookAt", 0.7, -0.4, 3000], run(4.5), ["lookAt", -0.5, 1, 800], ["advance", 2500], run(1)] },
+    {
+      ...goat,
+      name: "goat asked moves go on",
+      seed: "asked",
+      calls: [
+        run(0.2), ["play", "nod"], ["advance", 25], ["setState", "reading"], run(1.4, 10), ["play", "inspect"], run(0.5), ["setState", "failed"], run(3.5),
+        ["setState", "finished"], run(0.4, 10), ["tap"], run(4), ["setState", "sleeping"], run(2.4), ["setState", "waiting"], run(0.4, 10), ["setState", "working"], run(2.5, 10),
+        ["tap"], ["advance", 100], ["tap"], ["advance", 100], ["tap"], ["advance", 100], ["tap"], ["tap"], ["advance", 50], ["setState", "idle"], run(3),
+      ],
+    },
+    {
+      ...goat,
+      name: "goat changes in quick succession",
+      seed: "quick",
+      calls: [run(0.3), ["setState", "working"], ["advance", 45], ["advance", 30], ["setState", "failed"], ["run", 1000 / 120, 40, 4], ["setState", "waiting"], ["advance", 20], ["setState", "reading"], run(1, 10)],
+    },
+    {
+      ...goat,
+      name: "goat drag cut off",
+      seed: "cut-drag",
+      state: "working",
+      calls: [
+        ["dragStart"], ...drag(6, 6, 3), ["play", "flip"], run(0.55, 10), ["setState", "waiting"], ["play", "hop"], ...drag(4, 2, 2), run(1, 10), ["advance", 400], run(0.5), ["dragEnd"], run(1),
+        ["dragStart"], ...drag(8, 9, 0), ["setSize", 40], run(1, 10), ["dragBy", 20, 0, 16], ["setSize", 96], ["play", "hop"], run(0.35, 10), ["setSize", 40], run(0.6, 10),
+        ["setSize", 96], ["play", "headbutt"], run(0.6, 10), ["setSize", 24], run(1, 10),
+      ],
+    },
+    {
+      name: "small member",
+      rig: "cat",
+      seed: "small-member",
+      sizePx: 24,
+      state: "sleeping",
+      calls: [["run", SLOW_FRAME, 30, 6], ["setState", "idle"], ["run", SLOW_FRAME, 60, 3], ["play", "headbutt"], ["run", SLOW_FRAME, 30, 3], ["play", "flip"], ["run", SLOW_FRAME, 30, 3], ["play", "flick"], ["run", SLOW_FRAME, 20, 2], ["frame"]],
     },
     { ...goat, name: "goat two idle minutes", seed: "long-idle", calls: [["run", FRAME, 7200, 90]] },
     { ...goat, name: "goat two working minutes", seed: "long-working", sizePx: 40, state: "working", calls: [["run", SLOW_FRAME, 3600, 45]] },

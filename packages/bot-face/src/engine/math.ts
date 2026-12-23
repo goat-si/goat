@@ -24,13 +24,13 @@ export const wrapDegrees = (value: number): number => value - 360 * Math.floor((
 
 /** The value of a track at a time in seconds. */
 export function trackAt(track: RigTrack, time: number): number {
-  if (time <= item(track, 0)) return item(track, 1);
+  if (time <= (track[0] ?? NaN)) return (track[1] ?? NaN);
   for (let i = 2; i < track.length; i += 2) {
-    if (time > item(track, i)) continue;
-    const share = (time - item(track, i - 2)) / (item(track, i) - item(track, i - 2));
-    return item(track, i - 1) + (item(track, i + 1) - item(track, i - 1)) * share * share * (3 - 2 * share);
+    if (time > (track[i] ?? NaN)) continue;
+    const share = (time - (track[i - 2] ?? NaN)) / ((track[i] ?? NaN) - (track[i - 2] ?? NaN));
+    return (track[i - 1] ?? NaN) + ((track[i + 1] ?? NaN) - (track[i - 1] ?? NaN)) * share * share * (3 - 2 * share);
   }
-  return item(track, track.length - 1);
+  return (track[track.length - 1] ?? NaN);
 }
 
 /** FNV-1a (32 bit) over the UTF-16 units of a bot id, and 1 when that gives 0. */
@@ -54,22 +54,27 @@ export class Random {
 
 /** A value that follows its target like a damped spring. */
 export class Spring {
-  at: number;
-  target: number;
+  // Fields that start as a number stay unboxed; one that starts empty allocates on every write.
+  at = 0;
+  target = 0;
   speed = 0;
-  private readonly frequency: number;
-  private readonly damping: number;
+  private readonly frequency: number = 0;
+  private readonly damping: number = 0;
   /** Closer than this to the target, and slow, counts as arrived. */
-  private readonly near: number;
+  private readonly near: number = 0;
+  /** Length of a step. */
+  private readonly seconds: number = 0;
 
-  constructor(spring: RigSpring, at: number, near: number) {
+  constructor(spring: RigSpring, at: number, near: number, seconds: number) {
+    this.seconds = seconds;
     this.frequency = spring[0];
     this.damping = spring[1];
     this.at = this.target = at;
     this.near = near;
   }
 
-  step(seconds: number): void {
+  step(): void {
+    const { seconds } = this;
     const w = this.frequency;
     this.speed += (-2 * this.damping * w * this.speed - w * w * (this.at - this.target)) * seconds;
     this.at += this.speed * seconds;

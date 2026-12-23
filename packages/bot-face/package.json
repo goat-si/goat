@@ -6,6 +6,7 @@
   "exports": {
     "./shapes": "./src/shapes.ts",
     "./engine": "./src/engine/index.ts",
+    "./engine/still": "./src/engine/still.ts",
     "./rig/face-rig.json": "./rig/face-rig.json",
     ".": {
       "types": "./src/index.ts",

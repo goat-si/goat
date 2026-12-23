@@ -2,7 +2,7 @@
 // once it shows its back.
 import { type EyeLimit, Eyes } from "./eyes.ts";
 import { directions } from "./goat.ts";
-import { item, RAD } from "./math.ts";
+import { RAD } from "./math.ts";
 import type { FacePose } from "./motion.ts";
 import { Picture } from "./picture.ts";
 import type { FaceRig, RigArt, RigMember } from "./rig.ts";
@@ -52,17 +52,18 @@ export class MemberHead implements EyeLimit {
       const sideways = (count + count / 2 - i) % count;
       const upsideDown = (count - i) % count;
       const both = (i + count / 2) % count;
-      const upright = item(outline, i) + (item(outline, sideways) - item(outline, i)) * swapSides;
-      const turned = item(outline, upsideDown) + (item(outline, both) - item(outline, upsideDown)) * swapSides;
+      const upright = (outline[i] ?? NaN) + ((outline[sideways] ?? NaN) - (outline[i] ?? NaN)) * swapSides;
+      const turned = (outline[upsideDown] ?? NaN) + ((outline[both] ?? NaN) - (outline[upsideDown] ?? NaN)) * swapSides;
       const far = upright + (turned - upright) * swapEnds;
       reach[i] = far;
-      out.body.add(centre[0] + far * item(around, i * 2) * this.wide, centre[1] + far * item(around, i * 2 + 1) * this.high);
+      out.body.add(centre[0] + far * (around[i * 2] ?? NaN) * this.wide, centre[1] + far * (around[i * 2 + 1] ?? NaN) * this.high);
     }
     out.body.close();
     out.near.opacity = 0;
-    const atX = centre[0] + (ball.centre[0] - centre[0]) * cosYaw;
-    const atY = centre[1] + (ball.centre[1] - centre[1]) * cosPitch;
-    this.eyes.draw(out.eyes, art, pose, atX, atY, ball.radii[1], this);
+    this.eyes.atX = centre[0] + (ball.centre[0] - centre[0]) * cosYaw;
+    this.eyes.atY = centre[1] + (ball.centre[1] - centre[1]) * cosPitch;
+    this.eyes.radiusY = ball.radii[1];
+    this.eyes.draw(out.eyes, art, pose, this);
   }
 
   /**
@@ -80,8 +81,8 @@ export class MemberHead implements EyeLimit {
     if (angle < 0) angle += 2 * Math.PI;
     const from = Math.min(count - 1, Math.floor(angle / this.sector));
     const into = angle - from * this.sector;
-    const a = item(this.reach, from);
-    const b = item(this.reach, (from + 1) % count);
+    const a = this.reach[from] ?? NaN;
+    const b = this.reach[(from + 1) % count] ?? NaN;
     // Where the ray meets the straight line between the two outline points.
     const edge = (a * b * this.sectorSine) / (a * Math.sin(into) + b * Math.sin(this.sector - into));
     if (length <= edge) return true;
