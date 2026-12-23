@@ -313,25 +313,10 @@ public struct InboxTabView: View {
                         Button {
                             viewModel.kindFilter = filter
                         } label: {
-                            let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-                            HStack(spacing: 6) {
-                                Text(filter.localizedLabel(locale: effectiveLocale))
-                                    .goatScaledFont(size: 13, weight: .medium)
-                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
-                                Text("\(count)")
-                                    .goatScaledFont(size: 13)
-                                    .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
-                                    .goatTabularDigits()
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(active ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
-                            .clipShape(Capsule())
-                            .overlay {
-                                if !active {
-                                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                                }
-                            }
+                            InboxKindChipLabel(
+                                title: filter.localizedLabel(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+                                count: count, isActive: active
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(active ? .isSelected : [])
@@ -401,6 +386,34 @@ public struct InboxTabView: View {
         switch viewModel.resolveThreadOpen(for: item, in: workspace.snapshot) {
         case .resolved(let threadID, let machineID):
             routes.openThread(threadID, machineID)
+        }
+    }
+}
+
+struct InboxKindChipLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let count: Int
+    let isActive: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .goatScaledFont(size: 13, weight: .medium)
+                .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foreground.color)
+            Text("\(count)")
+                .goatScaledFont(size: 13)
+                .foregroundStyle(isActive ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                .goatTabularDigits()
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .background(isActive ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
+        .clipShape(Capsule())
+        .overlay {
+            if !isActive {
+                Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            }
         }
     }
 }

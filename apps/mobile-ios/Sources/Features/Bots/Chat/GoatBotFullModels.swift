@@ -120,6 +120,8 @@ public enum GoatBotChatRowKind: Sendable, Equatable, Hashable {
     case proposal(GoatBotProposal)
     /// A page the bot made with `html.render` (GoatBotHtmlRender.tsx).
     case htmlRender(GoatBotHtmlRenderRef)
+    /// Work of the bot that ended, reported by its computer.
+    case workResult(GoatBotWorkResult)
     /// The conversation started over here. The row id says who cleared it (SessionClearedDividerRow.tsx).
     case sessionCleared
 }
@@ -137,6 +139,8 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public var delivery: GoatBotDelivery
     /// Inline quick-reply choices attached to a bot question row (RN `GoatBotQuestionCard`).
     public let options: [String]
+    /// The raw words of the error this row says in a sentence.
+    public let failureDetail: String?
     /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
     public var attachments: [ThreadMessageAttachment]
 
@@ -148,6 +152,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         isStreaming: Bool = false,
         isProactive: Bool = false,
         isFailure: Bool = false,
+        failureDetail: String? = nil,
         delivery: GoatBotDelivery = .sent,
         options: [String] = [],
         attachments: [ThreadMessageAttachment] = []
@@ -159,6 +164,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
         self.isStreaming = isStreaming
         self.isProactive = isProactive
         self.isFailure = isFailure
+        self.failureDetail = failureDetail
         self.delivery = delivery
         self.options = options
         self.attachments = attachments
@@ -207,12 +213,15 @@ public enum GoatBotChatListItem: Identifiable, Sendable, Equatable {
     case dayStamp(id: String, at: Date)
     case unreadDivider(id: String, count: Int)
     case row(GoatBotChatRow, GoatBotGroupPosition)
+    /// Results that follow each other, under the id of the first one.
+    case workResults([GoatBotChatRow], GoatBotGroupPosition)
 
     public var id: String {
         switch self {
         case .dayStamp(let id, _): return id
         case .unreadDivider(let id, _): return id
         case .row(let row, _): return row.id
+        case .workResults(let rows, _): return rows.first?.id ?? "work-results"
         }
     }
 }
