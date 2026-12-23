@@ -86,8 +86,6 @@ extension LiveGoatCoreClient.ReadPageTarget {
 extension LiveGoatCoreClient: ThreadOpenClient {
     /// Lines of the first page; about 17 KB on the wire for ordinary lines.
     static let firstPageLimit = 30
-    /// How long new messages wait for the lines between them and the older ones being read.
-    private static let gapWait: Duration = .seconds(5)
 
     public func savedThread(threadID: String, machineID: String?) async throws -> ThreadOpenPage? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
@@ -232,14 +230,14 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             // What the reader had loaded comes back with the lines between. A slow link does not hold the new messages up: then
             // the older ones follow as an update.
             let closing = Task {
-                guard let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return }
-                await self.closeGap(target, socketID: socketID)
+                guard let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
+                return await self.closeGap(target, socketID: socketID)
             }
-            if await ThreadRefreshRace.finishes(within: Self.gapWait, { await closing.value }) {
+            if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
                 page = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID) ?? page
             } else {
                 let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
-                Task { await closing.value; self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) }
+                Task { if await closing.value { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
             }
         }
         return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: true)

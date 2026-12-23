@@ -41,6 +41,8 @@ final class LiveThreadOpenState: @unchecked Sendable {
         var replayLimit: Duration = .seconds(20)
         /// The models of another machine may delay its first page this long; they arrive as an update afterwards.
         var providerWait: Duration = .seconds(2)
+        /// New messages wait this long for the lines between them and the older ones being read.
+        var gapWait: Duration = .seconds(5)
         /// An unchanged page is written again after this long, so its age stays right after a restart.
         var savedAtRefresh: TimeInterval = 300
     }

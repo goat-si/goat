@@ -300,6 +300,50 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         XCTAssertEqual(numbers(vm), Array(1...1_500))
     }
 
+    /// The app was away while the agent wrote 600 lines, and the lines between do not arrive in time.
+    private func openWithAGap(pageTimeout: Duration) async throws -> (SlowNetHost, ThreadDetailViewModel) {
+        let host = try await SlowNetHost()
+        host.bridge.setLog(SlowNetHost.messages(1...900))
+        let vm = host.screen()
+        await vm.load()
+        await vm.waitForLiveRefreshIdle()
+        for _ in 0..<3 { await vm.loadOlderHistory() }
+        host.client.threadOpens.timing.gapWait = .milliseconds(50)
+        host.client.threadOpens.timing.pageTimeout = pageTimeout
+        // The screen refreshes on this, as ThreadScreenFocusEffects does in the app.
+        let token = NotificationCenter.default.addObserver(forName: .goatLiveThreadDidChange, object: nil, queue: .main) { note in
+            nonisolated(unsafe) let info = note.userInfo
+            MainActor.assumeIsolated { vm.handleLiveThreadNotification(info) }
+        }
+        addTeardownBlock { NotificationCenter.default.removeObserver(token) }
+        host.bridge.setLog(SlowNetHost.messages(1...1_500))
+        host.bridge.holdsOlderPages = true
+        await vm.refreshInPlace(afterSave: false, isAsked: true)
+        XCTAssertEqual(numbers(vm), Array(1_401...1_500), "the new messages do not wait for the older ones")
+        return (host, vm)
+    }
+
+    func testLinesBetweenThatArriveLateBringTheOlderMessagesBack() async throws {
+        let (host, vm) = try await openWithAGap(pageTimeout: .seconds(20))
+        host.bridge.holdsOlderPages = false
+        host.bridge.answerHeldPages()
+        await eventually("The older messages come back") { self.numbers(vm) == Array(501...1_500) }
+    }
+
+    func testLinesBetweenThatNeverArriveAreNotAskedForAgainAndAgain() async throws {
+        let (host, vm) = try await openWithAGap(pageTimeout: .milliseconds(200))
+        func asked() -> [Int] { host.bridge.pages.filter { ($0.value("before") as? Int) == 1_401 }.compactMap { $0.value("limit") as? Int } }
+        await eventually("The page is asked for") { !asked().isEmpty }
+        // discipline-allow: test-fixed-sleep ten times the limit of one request, in which nothing may happen
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(asked(), [500, 100], "one more try with a smaller page, then nothing until something changes")
+        host.bridge.holdsOlderPages = false
+        await vm.loadOlderHistory()
+        XCTAssertEqual(numbers(vm).last, 1_500)
+        await scrollUp(vm)
+        XCTAssertEqual(numbers(vm), Array(1...1_500))
+    }
+
     /// The work of a folded turn far above the window is not what the reader scrolled to.
     func testLinesOfAnotherPlaceDoNotMoveTheReadingPosition() {
         let store = ThreadHistoryPageStore(), scoped = "env-1::thr-1"

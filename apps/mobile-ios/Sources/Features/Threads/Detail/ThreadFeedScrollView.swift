@@ -309,18 +309,19 @@ public struct ThreadFeedScrollView: View {
         syncFeedEnd()
         Task { @MainActor in
             // Read right after a page arrived, while the old layout still stands.
-            var place: ThreadFeedReadingPlace?
+            var place: ThreadFeedReadingPlace?, wasAtTop = true
             let result = await viewModel.loadOlderHistory { () -> ThreadOlderPageLook in
-                place = scrollTracker.isAtTop ? nil : scrollTracker.places.current
+                wasAtTop = scrollTracker.isAtTop
+                place = wasAtTop ? nil : scrollTracker.places.current
                 let rows = currentRows
                 guard rows.first?.id == anchorRowID else { return .newRows }
-                return scrollTracker.isAtTop ? .sameRows : .readerLeft
+                return wasAtTop ? .sameRows : .readerLeft
             }
             if result == .newRows {
                 // Allow SwiftUI's LazyVStack a frame to commit the prepended rows before pinning the anchor
                 // without spring animation (avoids fighting active deceleration on 120Hz scroll-up).
                 try? await Task.sleep(for: .milliseconds(16))
-                await holdPlace(place, firstRowID: anchorRowID, proxy: proxy)
+                await holdPlace(place, firstRowID: wasAtTop ? anchorRowID : nil, proxy: proxy)
             }
             scrollTracker.finishOlderHistoryLoad(now: Date())
             // Without new rows the next touch goes on, so an idle reader never loads a whole thread.
@@ -332,7 +333,9 @@ public struct ThreadFeedScrollView: View {
     /// Older rows arrived above. A reader at the top keeps the row that was first. One who scrolled on meanwhile keeps the row on
     /// screen, and one who went to the newest message stays there.
     private func holdPlace(_ place: ThreadFeedReadingPlace?, firstRowID: String?, proxy: ScrollViewProxy) async {
-        guard !Task.isCancelled, !scrollTracker.endFollow.isFollowing, let rowID = place?.rowID ?? firstRowID else { return }
+        guard !Task.isCancelled else { return }
+        guard !scrollTracker.endFollow.isFollowing else { return scheduleCoalescedScrollToBottom(proxy: proxy, explicitJump: true) }
+        guard let rowID = place?.rowID ?? firstRowID else { return }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { proxy.scrollTo(rowID, anchor: place?.anchor ?? .top) }

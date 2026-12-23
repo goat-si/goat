@@ -53,17 +53,27 @@ extension LiveGoatCoreClient {
     }
 
     /// Closes the gap between a refresh and the lines the reader had loaded. Best effort: what stays open closes while scrolling.
-    func closeGap(_ target: ReadPageTarget, socketID: String) async {
-        let scoped = target.cacheScopedID
+    /// True when it read anything. Without that a refresh would only ask for the same lines again.
+    func closeGap(_ target: ReadPageTarget, socketID: String) async -> Bool {
+        let scoped = target.cacheScopedID, start = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq
+        var limit = Self.maxPageLines
+        func didRead() -> Bool {
+            !historyPages.hasGap(scopedThreadID: scoped) || historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq != start
+        }
         for _ in 0..<Self.maxGapPages where historyPages.hasGap(scopedThreadID: scoped) {
-            guard !Task.isCancelled, let oldest = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq else { return }
+            guard !Task.isCancelled, let oldest = historyPages.readingPosition(scopedThreadID: scoped)?.oldestSeq else { break }
             do {
-                _ = try await readPage(target, socketID: socketID, before: oldest, limit: Self.maxPageLines)
+                _ = try await readPage(target, socketID: socketID, before: oldest, limit: limit)
             } catch {
+                if ThreadOpenFailure(error).kind == .slow, limit > ThreadHistoryPageMerger.defaultPageLimit {
+                    limit = ThreadHistoryPageMerger.defaultPageLimit
+                    continue
+                }
                 GoatCoreLog.info("The lines between a refresh and older messages were not read: \(error.localizedDescription)")
-                return
+                break
             }
         }
+        return didRead()
     }
 
     /// The store dropped the lines on screen, to free memory or for other threads. Reads them again, because an older page beside

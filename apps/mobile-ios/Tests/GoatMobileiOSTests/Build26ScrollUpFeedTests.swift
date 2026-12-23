@@ -112,7 +112,8 @@ final class Build26ScrollUpFeedTests: XCTestCase {
         return tops
     }
 
-    func testAReaderWhoScrolledOnKeepsTheRowOnScreen() async throws {
+    /// The reader scrolled to the top, and the older page is still on its way.
+    private func showWithAPageOnItsWay() async throws -> (SlowNetHost, ThreadDetailViewModel) {
         let host = try await SlowNetHost()
         host.client.threadOpens.timing.pageTimeout = .seconds(20)
         host.bridge.setLog(Self.conversation(900))
@@ -123,6 +124,29 @@ final class Build26ScrollUpFeedTests: XCTestCase {
         host.bridge.holdsOlderPages = true
         try await scrollToTop()
         await eventually("The older page is asked for") { vm.isLoadingOlderHistory }
+        return (host, vm)
+    }
+
+    func testAReaderWhoWentBackToTheEndStaysThere() async throws {
+        let (host, vm) = try await showWithAPageOnItsWay()
+        let feed = try XCTUnwrap(scrollView)
+        func end() -> CGFloat { feed.contentSize.height + feed.adjustedContentInset.bottom - feed.bounds.height }
+        // The feed learns its real height only while it scrolls, so one scroll can stop short of the end.
+        for _ in 0..<5 where end() - feed.contentOffset.y > 4 {
+            try await scroll(to: end())
+            try await settle(0.3)
+        }
+        XCTAssertLessThanOrEqual(end() - feed.contentOffset.y, 4, "the reader is at the end")
+        host.bridge.answerHeldPages()
+        await eventually("The older page arrives") { vm.messages.count == 200 }
+        try await settle(1)
+        XCTAssertNotNil(try rowsOnScreen()["m900"], "the newest message is on screen")
+        // The app scrolls to the marker above the feed's bottom padding, and counts 48 pt as the end.
+        XCTAssertLessThanOrEqual(end() - feed.contentOffset.y, 48)
+    }
+
+    func testAReaderWhoScrolledOnKeepsTheRowOnScreen() async throws {
+        let (host, vm) = try await showWithAPageOnItsWay()
         try await scroll(to: 1_500)
         try await settle(0.3)
         let before = try rowsOnScreen()
