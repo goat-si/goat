@@ -397,18 +397,15 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       }
     })().finally(() => setGoalControlPending(false));
   };
+  const stopEditing = () => { setEditing(null); setEditingDraft(""); };
+  // An open question owns the composer's text: the draft it set aside keeps its own recipient.
+  const answering = dock.active === "question";
+  const replaceDraft = (text: string, target: typeof composer.botTarget) => { if (!answering) composer.setBotTarget(target); dock.onInput(text); };
   const copyOutboxToComposer = useStableCallback((entry: OutboxEntry) => {
     const collapsed = collapseV1CapabilityContextForDraft(entry.text), target = outboxBotTarget(entry);
-    if (target && !canAddressBots) return setError(webTForLocale("composer.botTarget.finishFirst", { name: target.name }, locale));
-    // While a question is open the composer holds its answer. The person's draft is set aside and keeps its recipient.
-    const answering = dock.active === "question";
-    if (target && answering) return setError(webTForLocale("context.answerRequest", undefined, locale));
-    if (!answering) composer.setBotTarget(target);
-    if (editing !== null) {
-      setEditing(null);
-      setEditingDraft("");
-    }
-    dock.onInput(collapsed);
+    if (target && (answering || !canAddressBots)) return setError(answering ? webTForLocale("context.answerRequest", undefined, locale) : webTForLocale("composer.botTarget.finishFirst", { name: target.name }, locale));
+    stopEditing();
+    replaceDraft(collapsed, target);
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
     });
@@ -648,17 +645,10 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       hideStarters={hasUnreadProactiveBriefing}
       onPickPrompt={(prompt) => {
         if (fenced || dock.inputDisabled) return;
-        if (editing !== null) {
-          setEditing(null);
-          setEditingDraft("");
-        }
+        stopEditing();
         const current = inputRef.current?.getValue() ?? draft;
         const next = seedEmptyDraft(current, prompt);
-        if (next !== current) {
-          // A starter is for this bot. It never readdresses words already typed, or a draft a question set aside.
-          if (dock.active !== "question") composer.setBotTarget(null);
-          dock.onInput(next);
-        }
+        if (next !== current) replaceDraft(next, null);
         requestAnimationFrame(() => {
           inputRef.current?.focusAtEnd();
         });
