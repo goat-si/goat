@@ -12,7 +12,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +27,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -42,7 +42,7 @@ import si.goat.mobile.features.settings.bot.AutomationPillButton
  */
 @Composable
 internal fun BotToolsSection(environmentId: String?, botName: String, saved: BotTools?, tools: BotTools?, busy: Boolean, onChange: (BotTools) -> Unit) {
-    val status by remember(environmentId) { BotHostStatusStore.observe(environmentId) }.collectAsState(BotHostStatusStore.current(environmentId))
+    val status by remember(environmentId) { BotHostStatusStore.observe(environmentId) }.collectAsStateWithLifecycle(BotHostStatusStore.current(environmentId))
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             stringResource(R.string.b25_tools_title),

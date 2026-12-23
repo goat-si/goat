@@ -12,7 +12,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,6 +24,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
@@ -55,8 +55,8 @@ private val WINDOWS = listOf(
 @Composable
 internal fun rememberCacheWarmthBot(service: LiveSettingsSuiteService?, environmentId: String?): LiveBotProfile? {
     if (service == null || environmentId == null) return null
-    val status by remember(environmentId) { BotHostStatusStore.observe(environmentId) }.collectAsState(BotHostStatusStore.current(environmentId))
-    val machines by service.runtime.frames.botRoster.machines.collectAsState()
+    val status by remember(environmentId) { BotHostStatusStore.observe(environmentId) }.collectAsStateWithLifecycle(BotHostStatusStore.current(environmentId))
+    val machines by service.runtime.frames.botRoster.machines.collectAsStateWithLifecycle()
     if (status?.botCacheKeepwarm != true || !service.runtime.isDirectlyConnected(environmentId)) return null
     return machines[environmentId]?.profiles?.values?.firstOrNull { it.entry.isMain }
 }
