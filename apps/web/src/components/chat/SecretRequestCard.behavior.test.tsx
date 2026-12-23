@@ -322,8 +322,8 @@ describe("the connection check", () => {
     expect(answers(host)).toHaveLength(1);
   });
 
-  it("does not believe a hub that says the value stays here or goes straight to another machine", async () => {
-    for (const kind of ["local", "direct_encrypted", "hub_forwarded_sealed"]) {
+  it("does not believe that a value for another machine stays here, or was sealed by this page", async () => {
+    for (const kind of ["local", "hub_forwarded_sealed"]) {
       await mount(makeHost({ secretIntake: true }, { open_secret_intake: () => trust(kind) }), entry(), STUDIO);
       expect(route(), kind).toBe("unverified");
       cleanup?.();

@@ -89,8 +89,8 @@ export function believableRouteTrust(trust: SecretRouteTrust, viewer: SecretView
   const { forwarded, hostOnThisDevice } = viewer;
   const impossible =
     (trust.kind === "local" && (forwarded || !hostOnThisDevice)) ||
-    (trust.kind === "direct_encrypted" && forwarded) ||
-    (trust.kind === "pen_relay_sealed" && forwarded && !hostOnThisDevice) ||
+    // This device's own host may connect on to the target. A hub elsewhere can read what it passes on.
+    ((trust.kind === "direct_encrypted" || trust.kind === "pen_relay_sealed") && forwarded && !hostOnThisDevice) ||
     trust.kind === "hub_forwarded_sealed";
   return impossible ? { ...trust, kind: "unverified" } : trust;
 }

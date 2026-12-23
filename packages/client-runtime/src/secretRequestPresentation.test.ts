@@ -92,7 +92,7 @@ describe("believableRouteTrust", () => {
   it("refuses a claim that this connection makes impossible", () => {
     expect(kindFor("local", true, true)).toBe("unverified");
     expect(kindFor("local", false, false)).toBe("unverified");
-    expect(kindFor("direct_encrypted", true, true)).toBe("unverified");
+    expect(kindFor("direct_encrypted", true, false)).toBe("unverified");
     expect(kindFor("pen_relay_sealed", true, false)).toBe("unverified");
     expect(kindFor("hub_forwarded_sealed", true, true)).toBe("unverified");
   });
@@ -101,6 +101,7 @@ describe("believableRouteTrust", () => {
     expect(kindFor("local", false, true)).toBe("local");
     expect(kindFor("direct_encrypted", false, false)).toBe("direct_encrypted");
     expect(kindFor("pen_relay_sealed", true, true)).toBe("pen_relay_sealed");
+    expect(kindFor("direct_encrypted", true, true)).toBe("direct_encrypted");
     expect(kindFor("hub_web_relayed", true, false)).toBe("hub_web_relayed");
   });
 });
