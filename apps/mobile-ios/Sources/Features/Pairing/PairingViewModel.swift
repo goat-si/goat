@@ -52,6 +52,8 @@ public final class PairingViewModel: Identifiable {
     /// every list that follows it show the same machines as this page without waiting for Done.
     @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
     var pairedMachinesLoaded = false
+    /// No computer was paired when this page opened. It stays so until the page closes, so the first one can be greeted.
+    public private(set) var isFirstConnection = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -234,6 +236,14 @@ public final class PairingViewModel: Identifiable {
         await refreshPairedMachines(showLoading: true)
         await inspectIncomingLink()
     }
+
+    /// Called when the page is there and knows its machines.
+    func noteFirstConnection() {
+        isFirstConnection = pairingReady && route.routeFor == nil && machines.isEmpty && pairedMachines.isEmpty && pairedMachinesError == nil
+    }
+
+    /// Nothing was started or opened on the page yet.
+    var showsOnlyTheStart: Bool { displayedPenView == nil && penError == nil && !isCameraActive && !advancedExpanded }
 
     /// Leaving the screen ends every attempt; a Pen attempt in progress is cancelled (ConnectionsNewRouteScreen.tsx:247-255).
     public func teardown() {

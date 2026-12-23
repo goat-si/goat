@@ -20,7 +20,9 @@ public struct AddEnvironmentView: View {
     @Environment(\.openURL) private var openURL
     @Bindable var viewModel: PairingViewModel
     let presentation: Presentation
+    private static let pageAnchor = "pairing-top"
     @State private var showsLeaveConfirm = false
+    @State private var room = PairingGuideFace.Room()
 
     public init(viewModel: PairingViewModel, presentation: Presentation = .card) {
         self.viewModel = viewModel
@@ -30,18 +32,26 @@ public struct AddEnvironmentView: View {
     public var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings)
+                VStack(spacing: 0) {
+                    if viewModel.isFirstConnection, room.fits { PairingGuideFace(viewModel: viewModel) }
+                    AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings) { end in
+                        // What opens later, such as the code to compare, does not send the face away.
+                        if viewModel.showsOnlyTheStart { room.controls = end }
+                    }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 36)
+                }
+                .id(Self.pageAnchor)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room.screen = $0 }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: viewModel.scrollRequest) { _, request in
                 guard let request else { return }
                 switch request.target {
                 case .pairingCard:
                     dismissKeyboard()
-                    withAnimation { proxy.scrollTo(AddEnvironmentContent.topAnchor, anchor: .top) }
+                    withAnimation { proxy.scrollTo(Self.pageAnchor, anchor: .top) }
                 case .manualInput:
                     withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) }
                 }
@@ -65,6 +75,7 @@ public struct AddEnvironmentView: View {
                 await pairingModel?.refreshPairedMachines()
             }
             if !pairingModel.pairingReady { await pairingModel.load() }
+            pairingModel.noteFirstConnection()
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)
@@ -141,11 +152,13 @@ public struct AddEnvironmentView: View {
 
 /// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
 struct AddEnvironmentContent: View {
-    static let topAnchor = "pairing-top"
     static let manualAnchor = "pairing-advanced"
+    private static let page = "pairing-page"
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PairingViewModel
     let onOpenSettings: () -> Void
+    /// How far down the page the ways to pair end: the scanner and the paste button.
+    var onControlsEnd: (CGFloat) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -156,6 +169,7 @@ struct AddEnvironmentContent: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.page)).maxY } action: { onControlsEnd($0) }
                 hint(viewModel.scanHint)
                 if viewModel.cameraAvailable {
                     hint(PairingCopy.cameraOnlyOnTap)
@@ -176,7 +190,7 @@ struct AddEnvironmentContent: View {
             PairingManualSection(viewModel: viewModel)
                 .id(Self.manualAnchor)
         }
-        .id(Self.topAnchor)
+        .coordinateSpace(.named(Self.page))
     }
 
     private func hint(_ text: String) -> some View {

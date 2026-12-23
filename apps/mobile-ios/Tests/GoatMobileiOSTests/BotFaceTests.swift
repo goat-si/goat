@@ -143,4 +143,49 @@ final class BotFaceTests: XCTestCase {
         XCTAssertEqual(dome?.radii.width ?? 0, 12.7, accuracy: 0.15)
         XCTAssertEqual(dome?.radii.height ?? 0, 11.2, accuracy: 0.15)
     }
+
+    // MARK: - The first connection screen
+
+    private func pairing(camera: Bool = true) -> PairingViewModel {
+        PairingViewModel(
+            client: SpyPairingClient(), identity: .from(infoDictionary: nil, bundleIdentifier: nil), route: .init(intent: .hub),
+            services: PairingServices(
+                pen: UnattachedPenPairingService(), approvalScan: PairingApprovalScan.notWired, camera: SpyCameraAccess(isCameraAvailable: camera),
+                clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
+            )
+        )
+    }
+
+    func testTheFaceGreetsOnlyAPhoneWithoutComputersAndStaysForTheFirstOne() async {
+        let model = pairing()
+        XCTAssertFalse(model.isFirstConnection, "Not known yet")
+        await model.load()
+        model.noteFirstConnection()
+        XCTAssertTrue(model.isFirstConnection)
+        model.pairedMachines = [.init(nodeId: "n", label: "Studio", environmentId: "e", relayCount: 1)]
+        XCTAssertTrue(model.isFirstConnection, "It celebrates the first computer")
+        model.noteFirstConnection()
+        XCTAssertFalse(model.isFirstConnection, "The page opened again looks as it always did")
+    }
+
+    func testTheGuideFollowsThePairing() async {
+        let model = pairing()
+        await model.load()
+        func state(awake: Bool = true) -> BotFaceMotionState { PairingGuideFace.state(model, isAwake: awake, isCelebrating: false) }
+        XCTAssertEqual(state(awake: false), .sleeping)
+        XCTAssertEqual(state(), .idle)
+        model.penView = .dialling(replacing: false)
+        XCTAssertEqual(state(), .connecting)
+        XCTAssertFalse(PairingGuideFace.looksDown(model))
+        model.penView = .code("123456")
+        XCTAssertTrue(PairingGuideFace.looksDown(model), "It looks at the code")
+        XCTAssertEqual(state(), .idle)
+        XCTAssertEqual(PairingGuideFace.state(model, isAwake: true, isCelebrating: true), .finished)
+    }
+
+    func testTheGuideLeavesTheWaysToPairOnTheScreen() {
+        XCTAssertFalse(PairingGuideFace.Room(screen: 700, controls: 0).fits, "Not measured yet")
+        XCTAssertTrue(PairingGuideFace.Room(screen: 700, controls: 588).fits)
+        XCTAssertFalse(PairingGuideFace.Room(screen: 700, controls: 589).fits)
+    }
 }
