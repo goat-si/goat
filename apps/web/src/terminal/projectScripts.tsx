@@ -5,7 +5,7 @@ import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import type { ProjectScript } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
-import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MachineProjectsFeed, ProjectsFeed } from "../host/client.ts";
 import { useClient, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
@@ -17,6 +17,7 @@ import {
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../components/ChatView.logic";
 import { useLocalStorage } from "../hooks/useLocalStorage";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay } from "../keybindingsStore";
@@ -153,7 +154,7 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
   const { run } = useProjectScriptRunner(threadId, cwd);
   const terminalOpen = useTerminalUiStateStore((state) =>
     threadId === null ? false : selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRefOf(threadId)).terminalOpen);
-  const onKey = useEffectEvent((event: KeyboardEvent) => {
+  useWindowListener("keydown", (event) => {
     if (!run || !project || event.defaultPrevented || (!event.metaKey && !event.ctrlKey && (event.isComposing || event.keyCode === 229))) return;
     if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) return;
     if (hasBlockingShortcutOverlay()) return;
@@ -162,10 +163,5 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
     event.preventDefault();
     event.stopPropagation();
     run(script, project);
-  });
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => onKey(event);
-    window.addEventListener("keydown", listener, true);
-    return () => window.removeEventListener("keydown", listener, true);
-  }, []);
+  }, { capture: true });
 }

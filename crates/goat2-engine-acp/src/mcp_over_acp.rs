@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use goat2_acp_mcp_bridge::HttpRelay;
@@ -108,15 +108,21 @@ impl McpOverAcp {
         format!("Unknown MCP-over-ACP connection \"{id}\".")
     }
 
+    /// The open connections. Each is added or removed in one step, so a panic while they were
+    /// locked leaves the others usable.
+    fn locked_connections(&self) -> MutexGuard<'_, HashMap<String, Arc<Connection>>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A connection that is not closing, also during [Self::dispose] (which ends them).
     fn open_connection(&self, params: &Value) -> Result<Arc<Connection>, String> {
         let id = params
             .get("connectionId")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        self.connections
-            .lock()
-            .expect("connections")
+        self.locked_connections()
             .get(id)
             .filter(|c| !c.closing.load(Ordering::SeqCst))
             .cloned()
@@ -178,7 +184,7 @@ impl McpOverAcp {
         if self.disposed.load(Ordering::SeqCst) {
             return Err("The MCP-over-ACP session has ended.".into());
         }
-        let mut connections = self.connections.lock().expect("connections");
+        let mut connections = self.locked_connections();
         if connections.len() >= MAX_CONNECTIONS {
             return Err("Too many MCP-over-ACP connections.".into());
         }
@@ -274,7 +280,7 @@ impl McpOverAcp {
             };
         match result {
             Ok(()) => {
-                self.connections.lock().expect("connections").remove(&id);
+                self.locked_connections().remove(&id);
                 Ok(json!({}))
             }
             Err(message) => {
@@ -295,15 +301,13 @@ impl McpOverAcp {
         self.disposed.store(true, Ordering::SeqCst);
         self.stop_calls();
         let params: Vec<Value> = self
-            .connections
-            .lock()
-            .expect("connections")
+            .locked_connections()
             .keys()
             .map(|id| json!({ "connectionId": id }))
             .collect();
         let all = futures::future::join_all(params.iter().map(|p| self.end_connection(p)));
         let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, all).await;
-        self.connections.lock().expect("connections").clear();
+        self.locked_connections().clear();
     }
 }
 

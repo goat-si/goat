@@ -2,7 +2,7 @@
 //! keeps the slot state in step with SSE and probe freshness, and halts the slot when the
 //! sidecar refuses its credentials.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use goat2_contracts::sidecar::SidecarSlotState;
@@ -23,7 +23,7 @@ pub(super) async fn run_watchdog_loop(shared: Arc<SlotShared>, mut halt_rx: watc
         }
 
         {
-            let guard = shared.state.lock().expect("sidecar state lock poisoned");
+            let guard = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.is_terminal() {
                 break;
             }

@@ -157,8 +157,7 @@ impl fmt::Debug for WsTicketStore {
 
 impl Default for WsTicketStore {
     fn default() -> Self {
-        Self::new(DEFAULT_WS_TICKET_TTL, DEFAULT_MAX_PENDING_TICKETS)
-            .expect("default ws ticket store limits are valid")
+        Self::with_validated_limits(DEFAULT_WS_TICKET_TTL, DEFAULT_MAX_PENDING_TICKETS)
     }
 }
 
@@ -174,16 +173,20 @@ impl WsTicketStore {
         if max_tickets == 0 {
             return Err(WsTicketError::InvalidConfig("max_tickets must be >= 1"));
         }
+        Ok(Self::with_validated_limits(ttl, max_tickets))
+    }
+
+    fn with_validated_limits(ttl: Duration, max_tickets: usize) -> Self {
         let mut hmac_key = [0u8; 32];
         rand::rng().fill_bytes(&mut hmac_key);
-        Ok(Self {
+        Self {
             inner: Arc::new(WsTicketStoreInner {
                 hmac_key,
                 ttl,
                 max_tickets,
                 tickets: Mutex::new(HashMap::new()),
             }),
-        })
+        }
     }
 
     /// Configured ticket TTL.

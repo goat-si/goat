@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_contracts::{ModelCapabilities, ProviderOptionDescriptor, ServerProviderModel};
 use serde_json::Value;
@@ -215,6 +215,13 @@ impl Profile {
 /// Called with the instance id whose row changed outside a probe (a catalog check ended).
 pub type AccountChanged = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Locks one of the account maps. Nothing in their critical sections can panic between two fields
+/// that belong together (an identity change and its generation, a check and its holder), so a
+/// panic elsewhere does not end the account's probes and sessions for the host's life.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Shared by every flavor built from one host factory (`with_home` clones it), keyed by profile.
 #[derive(Clone, Default)]
 pub struct AntigravityAccounts {
@@ -282,14 +289,14 @@ impl AntigravityAccounts {
 
     /// The profile's run lock; locks nobody holds are dropped on the way.
     fn run_lock(&self, profile: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        let mut runs = self.runs.lock().expect("antigravity accounts");
+        let mut runs = locked(&self.runs);
         runs.retain(|path, lock| path == profile || Arc::strong_count(lock) > 1);
         Arc::clone(runs.entry(profile.to_path_buf()).or_default())
     }
 
     /// Whether `claim` holds the profile's running check.
     fn holds(&self, profile: &Path, claim: CatalogClaim) -> bool {
-        let profiles = self.profiles.lock().expect("antigravity accounts");
+        let profiles = locked(&self.profiles);
         profiles
             .get(profile)
             .is_some_and(|p| p.catalog == CatalogCheck::Running && p.owner == claim.0)
@@ -297,7 +304,7 @@ impl AntigravityAccounts {
 
     /// `f` on the profile, or None when it is new and every kept profile runs a check.
     fn with<T>(&self, profile: &Path, f: impl FnOnce(&mut Profile) -> T) -> Option<T> {
-        let mut profiles = self.profiles.lock().expect("antigravity accounts");
+        let mut profiles = locked(&self.profiles);
         if !profiles.contains_key(profile) && profiles.len() >= MAX_PROFILES {
             let idle = profiles
                 .iter()
@@ -338,11 +345,11 @@ impl AntigravityAccounts {
 
     /// Who hears that a row changed outside a probe (the host refreshes that instance).
     pub fn on_change(&self, changed: AccountChanged) {
-        *self.changed.lock().expect("antigravity accounts") = Some(changed);
+        *locked(&self.changed) = Some(changed);
     }
 
     pub fn notify(&self, instance_id: &str) {
-        let changed = self.changed.lock().expect("antigravity accounts").clone();
+        let changed = locked(&self.changed).clone();
         if let Some(changed) = changed {
             changed(instance_id);
         }
@@ -365,9 +372,7 @@ impl AntigravityAccounts {
     }
 
     pub fn commands(&self, profile: &Path) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
+        locked(&self.profiles)
             .get(profile)
             .map(|p| p.slash_commands.clone())
             .unwrap_or_default()
@@ -528,9 +533,7 @@ impl AntigravityAccounts {
     }
 
     pub fn catalog(&self, profile: &Path) -> CatalogCheck {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
+        locked(&self.profiles)
             .get(profile)
             .map(|p| p.catalog.clone())
             .unwrap_or_default()
@@ -712,9 +715,7 @@ impl AntigravityAccounts {
     /// Monotonic account generation for `profile` (incremented on sign-in, logout, auth config
     /// change, or external account switch detected by `agy login --status`).
     pub fn account_generation(&self, profile: &Path) -> u64 {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
+        locked(&self.profiles)
             .get(profile)
             .map_or(0, |p| p.account_generation)
     }
@@ -761,7 +762,7 @@ impl AntigravityAccounts {
         &self,
         profile: &Path,
     ) -> Option<(ObservedAccount, Option<String>, CatalogCheck)> {
-        let profiles = self.profiles.lock().expect("antigravity accounts");
+        let profiles = locked(&self.profiles);
         let p = profiles.get(profile)?;
         Some((
             p.account.clone()?,
@@ -772,9 +773,7 @@ impl AntigravityAccounts {
 
     /// What sessions of this profile showed; None before any session.
     pub fn observed(&self, profile: &Path) -> Option<ObservedAccount> {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
+        locked(&self.profiles)
             .get(profile)
             .and_then(|p| p.account.clone())
     }
@@ -782,14 +781,8 @@ impl AntigravityAccounts {
     /// Drop every cached observation, auth config, and run lock for a deleted instance's profile,
     /// waking any in-flight catalog check so it ends without reviving the deleted account's state.
     pub fn remove_profile(&self, profile: &Path) {
-        self.profiles
-            .lock()
-            .expect("antigravity accounts")
-            .remove(profile);
-        self.runs
-            .lock()
-            .expect("antigravity accounts")
-            .remove(profile);
+        locked(&self.profiles).remove(profile);
+        locked(&self.runs).remove(profile);
         self.takeovers.notify_waiters();
     }
 

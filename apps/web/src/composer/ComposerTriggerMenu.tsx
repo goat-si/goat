@@ -3,8 +3,9 @@ import { localizeHostError } from "../i18n/hostErrors";
 // Portaled into the [data-v1][data-v1-portal] root (matching v1-lift.py portal convention) and anchored
 // cleanly above [data-chat-composer-form="true"].
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerCommandMenu.tsx (@916b5ccc1b2, MIT; docs/PROVENANCE.md).
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { useWindowListener } from "../hooks/useGlobalListener.ts";
 import {
   BrowserUseIcon,
   ComputerUseIcon,
@@ -414,28 +415,23 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
   }, [open, highlightedIndex, items, anchorElement, activeOptionId, isRetryHighlighted, listboxId]);
 
   // Dismiss cleanly when clicking outside the trigger popup & composer form.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const popup = popupRef.current;
-      const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-      if (
-        popup &&
-        (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))
-      ) {
-        return;
-      }
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[data-chat-composer-form="true"], [data-goat2-composer-editor="true"]')
-      ) {
-        return;
-      }
-      onDismiss();
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [open, onDismiss]);
+  useWindowListener("pointerdown", (event) => {
+    const popup = popupRef.current;
+    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+    if (
+      popup &&
+      (path.includes(popup) || (event.target instanceof Node && popup.contains(event.target)))
+    ) {
+      return;
+    }
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-chat-composer-form="true"], [data-goat2-composer-editor="true"]')
+    ) {
+      return;
+    }
+    onDismiss();
+  }, { capture: true, enabled: open });
 
   if (!open || typeof document === "undefined") {
     return <span ref={sentinelRef} aria-hidden="true" className="hidden" />;
