@@ -105,6 +105,12 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "public enum StreamKind",
         "func clientWsZstdOffer(",
         "func decodeClientWsZstd(",
+        "public func verifySecretOffer(check: SecretOfferCheck)throws  -> VerifiedSecretOffer",
+        // Borrowed memory: no copy of the value on the way to Rust.
+        "FfiConverterByRefBytes.lower(plain)",
+        "public func machinePinIsValid(",
+        "public func startMachineCheck(",
+        "open class PreparedSecretEnvelope",
         "case other(name: String",
         "public struct ThreadKey",
         "extension ChangeBatch: Sendable {}",

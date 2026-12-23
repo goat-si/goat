@@ -66,6 +66,8 @@ thiserror.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
+# src/secret_seal_ffi_tests.rs: the fixed numbers of the sealing vector.
+goat2-pen-proto = { workspace = true, features = ["test-support"] }
 # In-process Swift and Kotlin generation from the built cdylib (tests/bindgen.rs).
 uniffi = { workspace = true, features = ["bindgen", "cargo-metadata"] }
 camino = "1"
