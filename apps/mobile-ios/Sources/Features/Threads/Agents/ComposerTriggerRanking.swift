@@ -3,9 +3,9 @@ import Foundation
 private let hangulChoseong = ["ㄱ","ㄲ","ㄴ","ㄷ","ㄸ","ㄹ","ㅁ","ㅂ","ㅃ","ㅅ","ㅆ","ㅇ","ㅈ","ㅉ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"]
 
 private let clearTokenCommands: Set<String> = ["model","status","board","usage-limits","plan","default","clear","fork"]
-private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
-private let kindPrior: [ComposerTriggerRowKind: Int] = [.capability:7,.skill:6,.app:4,.thread:3,.file:2,.model:1]
-private let sectionLabel: [ComposerTriggerRowKind: String] = [.capability:"Capabilities",.skill:"Skills",.app:"Apps",.thread:"Threads",.file:"Files & folders",.model:"Models"]
+private let mentionPrefixMap: [String: ComposerMentionPrefix] = ["bot":.bot,"bots":.bot,"capability":.capability,"capabilities":.capability,"skill":.skill,"skills":.skill,"app":.app,"apps":.app,"file":.file,"files":.file,"thread":.thread,"threads":.thread]
+private let kindPrior: [ComposerTriggerRowKind: Int] = [.bot:7,.capability:7,.skill:6,.app:4,.thread:3,.file:2,.model:1]
+private let sectionLabel: [ComposerTriggerRowKind: String] = [.bot:"Bots",.capability:"Capabilities",.skill:"Skills",.app:"Apps",.thread:"Threads",.file:"Files & folders",.model:"Models"]
 
 private func foldSearch(_ value: String) -> String {
     if value.isEmpty { return "" }
@@ -143,7 +143,7 @@ public func parseMentionQuery(_ rawQuery: String) -> ParsedComposerMentionQuery 
 }
 
 private func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?, title: String? = nil, action: ComposerTriggerAction? = nil) -> ComposerTriggerRow {
-    ComposerTriggerRow(
+    var row = ComposerTriggerRow(
         id: candidate.id,
         section: section,
         title: title ?? candidate.title,
@@ -154,6 +154,8 @@ private func mentionRow(_ candidate: ComposerTriggerCandidate, section: String?,
         isInert: candidate.isInert,
         trailingBadge: candidate.trailingBadge
     )
+    row.bot = candidate.bot
+    return row
 }
 private func secondaryWeight(_ kind: ComposerTriggerRowKind) -> Double {
     switch kind { case .capability, .skill: 0.6; case .model: 0.55; default: 0.5 }
@@ -219,7 +221,8 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
         let parsed = parseMentionQuery(trigger.query)
         if parsed.prefix == nil, parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let capabilities = candidates.filter { $0.kind == .capability }.map { mentionRow($0, section: "Capabilities") }
-            return capabilities + composerBareMentionCategories.map { mentionRow($0, section: "Categories") }
+            let bots = candidates.filter { $0.kind == .bot }.prefix(5).map { mentionRow($0, section: sectionLabel[.bot]) }
+            return bots + capabilities + composerBareMentionCategories.map { mentionRow($0, section: "Categories") }
         }
         let allowModels = parsed.prefix == nil && parsed.query.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count >= 2
         let pool = candidates.filter { candidate in
@@ -248,6 +251,10 @@ public func rankComposerTriggerRows(trigger: ComposerTrigger, candidates: [Compo
         for candidate in kept {
             if buckets[candidate.kind] == nil { order.append(candidate.kind); buckets[candidate.kind] = [] }
             buckets[candidate.kind, default: []].append(candidate)
+        }
+        // A bot and a thread of the same name: the bot is the one to talk to, so its section comes first.
+        if let thread = order.firstIndex(of: .thread), let bot = order.firstIndex(of: .bot), bot > thread {
+            order.insert(order.remove(at: bot), at: thread)
         }
         return order.flatMap { kind in (buckets[kind] ?? []).map { mentionRow($0, section: sectionLabel[kind]) } }
     }

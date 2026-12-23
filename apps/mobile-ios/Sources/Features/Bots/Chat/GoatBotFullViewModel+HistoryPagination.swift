@@ -355,7 +355,8 @@ extension GoatBotFullViewModel {
     func refreshFeedRow(at rowIndex: Int) {
         let row = rows[rowIndex]
         rowsRevision &+= 1
-        guard let position = feedIndexByRowID[row.id],
+        // A folded row stands for several messages.
+        guard !row.isPeer, let position = feedIndexByRowID[row.id],
               case .row(_, let group) = feedItems[position],
               let listPosition = chatListIndexByRowID[row.id],
               case .row(_, let listGroup) = chatListItems[listPosition] else {

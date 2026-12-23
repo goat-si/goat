@@ -329,6 +329,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let latestAnswerExcerpt: String?
     /// The bot's configured face preset, color, emoji, or custom avatar image (`BotProfile.face`).
     public let face: BotFaceDescriptor?
+    /// Every chat of the bot by raw thread id, its session thread first.
+    public var chatThreadIDs: [String] = []
 
     public init(
         id: String,

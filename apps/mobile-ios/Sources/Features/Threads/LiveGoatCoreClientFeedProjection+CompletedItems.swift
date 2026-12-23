@@ -62,7 +62,7 @@ extension LiveGoatCoreClientFeedProjection {
                 ),
                 inputAttribution: resolved.attribution,
                 scheduledTaskId: resolved.scheduledTaskId
-            )
+            ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(item, attribution: resolved.attribution, inherited: inherited))
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
             entries.append(.message(ThreadFeedMessage(
