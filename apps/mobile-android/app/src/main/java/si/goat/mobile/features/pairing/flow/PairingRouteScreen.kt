@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +30,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -167,6 +171,10 @@ fun PairingRouteScreen(
         PairingPlatform.cameraPermissionState(context, cameraRefused)
     }
     val busyForCard = state.isSubmitting || state.penPairingActive
+    val isScanning = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard
+    val room = rememberFirstConnectionRoom()
+    val showsFace = room.hasFace(state.isFirstConnection == true)
+    var isTypingLink by remember { mutableStateOf(false) }
 
     Column(modifier.fillMaxSize().background(GoatTheme.colors.screen)) {
         PairingPageHeader(
@@ -175,12 +183,14 @@ fun PairingRouteScreen(
             onBack = { if (!vm.requestLeave()) onClose() },
             bottomBorder = false,
             centered = isFormSheet,
+            showsTitle = !showsFace,
             actions = if (state.advancedExpanded) {
                 listOf(
                     PairingHeaderAction(
                         contentDescription = if (state.isSubmitting) "Connecting" else state.copy.title,
-                        enabled = !state.penLinkSubmitDisabled,
-                        loading = state.isSubmitting,
+                        enabled = !state.penLinkSubmitDisabled && !state.isSubmitting,
+                        // The face says it when it is there.
+                        loading = state.isSubmitting && !showsFace,
                         onClick = vm::onPenLinkSubmit,
                     ),
                 )
@@ -192,6 +202,7 @@ fun PairingRouteScreen(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .onSizeChanged { room.pageHeight = it.height }
                 .imePadding()
                 .verticalScroll(scroll)
                 .padding(horizontal = 16.dp)
@@ -199,6 +210,7 @@ fun PairingRouteScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars),
             verticalArrangement = Arrangement.spacedBy(26.dp),
         ) {
+            if (showsFace) FirstConnectionHero(state, isUsingPage = isScanning || isTypingLink)
             state.incomingPenLink?.let { incoming ->
                 IncomingPenLinkCard(
                     machine = incoming.machine,
@@ -234,6 +246,7 @@ fun PairingRouteScreen(
                         }
                     },
                     onDone = if (state.penDoneAvailable) vm::onPenDone else null,
+                    showsSpinner = !showsFace,
                 )
             }
             MobileAccountSignInCard(
@@ -248,7 +261,7 @@ fun PairingRouteScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PairingScanCard(
                     disabled = busyForCard || !state.pairingReady,
-                    cameraActive = cameraAvailable && cameraGranted && !state.scanComplete && state.pairingReady && !busyForCard,
+                    cameraActive = isScanning,
                     cameraAvailable = cameraAvailable,
                     cameraPermissionState = permissionState,
                     pasting = state.pastingClipboard,
@@ -259,6 +272,7 @@ fun PairingRouteScreen(
                     onPasteLink = { vm.onPasteRequested { PairingPlatform.readClipboard(context) } },
                     onEnterManual = vm::onEnterManual,
                     frameDecoder = decoder,
+                    modifier = Modifier.onGloballyPositioned { room.controlsEnd(it) },
                 )
                 PairingCaption(state.copy.scanHint)
                 if (cameraAvailable) {
@@ -283,7 +297,7 @@ fun PairingRouteScreen(
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
-            PairingManualSection(
+            Box(Modifier.onFocusChanged { isTypingLink = it.hasFocus }) { PairingManualSection(
                 expanded = state.advancedExpanded,
                 onToggleExpanded = vm::onToggleAdvanced,
                 penLinkInput = state.penLinkInput,
@@ -291,7 +305,7 @@ fun PairingRouteScreen(
                 onSubmitPenLink = vm::onPenLinkSubmit,
                 penSubmitDisabled = state.penLinkSubmitDisabled,
                 onFocusPenInput = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
-            )
+            ) }
         }
     }
     PairingDialogs(

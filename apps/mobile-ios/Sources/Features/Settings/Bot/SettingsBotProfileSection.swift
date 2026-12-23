@@ -99,7 +99,8 @@ struct SettingsBotProfileSection: View {
                                 if let path = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL) {
                                     SettingsBotAvatarPreview(model: model, path: path, size: 80, crop: crop)
                                 } else {
-                                    SettingsBotFace(avatar: avatar, color: color, size: 80)
+                                    // The row cuts what leaves it, and the face jumps.
+                                    SettingsBotFace(avatar: avatar, color: color, size: 80, isPreview: true).padding(.vertical, 12)
                                 }
                                 if (original.avatarImageURL != nil && !clearAvatarImage) || avatarPath != nil {
                                     Picker("Image crop", selection: $crop) {

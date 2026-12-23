@@ -25,6 +25,9 @@ import si.goat.mobile.core.rpc.PoolOwnerRecord
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
+import si.goat.mobile.features.bots.face.BotFaceInput
+import si.goat.mobile.features.bots.face.botFaceInput
+import si.goat.mobile.features.bots.face.workersBySession
 
 internal class LiveBotRoster(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -125,7 +128,7 @@ internal class LiveBotRoster(
             (isRemotePoolTarget && effectiveOnline && state == null)
         if (remoteHubSyncing && (state == null || (!state.ready && state.profiles.isEmpty()))) {
             return if (cached != null) {
-                base.copy(entries = cached.entries, phase = BotRosterPhase.READY, connected = true, connecting = true, reading = true, supportsMembers = true)
+                base.copy(entries = cached.entries.withFace(connecting = true), phase = BotRosterPhase.READY, connected = true, connecting = true, reading = true, supportsMembers = true)
             } else {
                 base.copy(phase = BotRosterPhase.PENDING, connected = true, connecting = true, reading = true)
             }
@@ -135,7 +138,7 @@ internal class LiveBotRoster(
                 (effectiveOnline && state == null && isActiveReadyPoolHub(effectiveEnvId) != null)
             if (cached != null) {
                 return base.copy(
-                    entries = cached.entries,
+                    entries = cached.entries.withFace(connecting),
                     phase = BotRosterPhase.READY,
                     connected = false,
                     connecting = connecting,
@@ -200,9 +203,11 @@ internal class LiveBotRoster(
                 ownedAsksByBotId[ownerBotId] = (ownedAsksByBotId[ownerBotId] ?: 0) + 1
             }
         }
+        val workers = workersBySession(ws.threads, wantedSessions)
         val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
             val session = sessionByBotId.getValue(profile.entry.id)
             val card = bySessionId[session]
+            val ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0
             val openThreadIds = buildList {
                 add(profile.session)
                 profile.chatTabs.filter { it.closedAt.isNullOrBlank() }.forEach { add(it.threadId) }
@@ -218,8 +223,13 @@ internal class LiveBotRoster(
                 working = card?.isRunning == true,
                 startedAtMs = card?.activeRunStartedAtMs,
                 latestAnswer = card?.lastMessagePreview,
-                ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0,
+                ownedAsks = ownedAsks,
                 unread = !suppressedOnScreen && (card?.unreadCount ?: 0) > 0,
+                face = botFaceInput(
+                    card = card?.takeUnless { it.isArchived },
+                    workers = workers[session].orEmpty(),
+                    waitingCount = ownedAsks,
+                ),
             )
         }
         if (entries.isNotEmpty()) {
@@ -236,6 +246,10 @@ internal class LiveBotRoster(
             canCreate = canCreateOnEffective,
         )
     }
+
+    /** What the faces of a computer that is not reached say: that it connects, or nothing new. */
+    private fun List<BotRosterEntry>.withFace(connecting: Boolean) =
+        map { it.copy(face = BotFaceInput(connecting = connecting, away = !connecting)) }
 
     private fun writable(state: BotMachine) = state.ready && state.operate &&
         (state.models.isNotEmpty() || state.profiles.values.any { it.entry.isMain && it.modelJson != null })
