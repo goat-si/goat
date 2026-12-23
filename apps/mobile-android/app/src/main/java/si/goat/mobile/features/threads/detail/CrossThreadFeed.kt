@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import java.lang.ref.WeakReference
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.ffi.RustCrossThreadFeedEntry
@@ -14,8 +15,9 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 /** A turn item that reached other threads, as the shared core reads it, and the threads it alone names. */
 data class CrossThreadCall(val item: RustTurnThreadItemInput, val targets: List<TurnThreadCardTarget>) {
     companion object {
-        /** Every tool the core knows has one of these in its name. The others are not written out as JSON text to ask it. */
-        private val TOOL_WORDS = listOf("thread", "task", "call")
+        /** Every tool the core knows has one of these in its name, or in the input of goat_call. Other results are not written out to ask it. */
+        private val TOOL_WORDS = listOf("thread", "task")
+        private fun namesThreadTool(text: String?) = text != null && TOOL_WORDS.any { text.contains(it, ignoreCase = true) }
 
         /** Null for an item that reached no thread. */
         fun read(item: JSONObject, itemType: String, runId: String?): CrossThreadCall? {
@@ -42,13 +44,13 @@ data class CrossThreadCall(val item: RustTurnThreadItemInput, val targets: List<
 
         private fun dynamicTool(item: JSONObject, runId: String?): RustTurnThreadItemInput? {
             val toolName = item.text("toolName") ?: return null
-            if (TOOL_WORDS.none { toolName.contains(it, ignoreCase = true) }) return null
-            val status = item.text("status")?.lowercase()
+            // An older computer leaves the status out, or calls it "succeeded".
+            if (item.text("status")?.lowercase() !in setOf(null, "completed", "succeeded")) return null
+            val inputJson = if (namesThreadTool(toolName) || toolName.contains("call", ignoreCase = true)) item.json("input") else return null
+            if (!namesThreadTool(toolName) && !namesThreadTool(inputJson)) return null
             return RustTurnThreadItemInput(
                 runId = runId, itemId = item.text("id").orEmpty(), itemType = "dynamic_tool",
-                // An older computer leaves the status out, or calls it "succeeded".
-                status = if (status == null || status == "succeeded") "completed" else status,
-                toolName = toolName, inputJson = item.json("input"),
+                status = "completed", toolName = toolName, inputJson = inputJson,
                 // Stored logs leave the output out and keep outputMeta.
                 outputJson = item.json("output") ?: item.json("outputMeta") ?: return null,
                 outputOmitted = item.optBoolean("outputOmitted", false),
@@ -112,12 +114,12 @@ internal class CrossThreadFeed private constructor(private val entries: List<Rus
     companion object {
         private const val CHILD_REPORT_OPENING = "[child thread"
 
-        /** An answer that streams changes the feed many times a second, and what it says about other threads almost never. */
-        @Volatile private var latest = CrossThreadFeed(emptyList())
+        /** An answer that streams changes the feed many times a second, and what it says about other threads almost never. Weak, so a closed thread is not kept. */
+        @Volatile private var latest = WeakReference<CrossThreadFeed>(null)
 
         fun of(source: List<ThreadFeedSourceEntry>): CrossThreadFeed {
             val entries = source.flatMap(::read)
-            return latest.takeIf { it.entries == entries } ?: CrossThreadFeed(entries).also { latest = it }
+            return latest.get()?.takeIf { it.entries == entries } ?: CrossThreadFeed(entries).also { latest = WeakReference(it) }
         }
 
         private fun read(entry: ThreadFeedSourceEntry): List<RustCrossThreadFeedEntry> = when (entry) {

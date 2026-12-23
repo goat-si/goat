@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="b28_bot_address_ambiguous">Несколько ботов называются %1$s. Выберите одного из списка</string>
+    <string name="b28_bot_address_ambiguous">Несколько ботов называются %1$s. Введите @ и выберите одного из списка</string>
 </resources>

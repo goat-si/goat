@@ -462,6 +462,7 @@ fun buildBotSendContextRecords(
 /** A computer passes a message only between its own bots, so a chat offers the ones it lives with. */
 private fun addressableBots(bots: List<BotSummary>, environmentId: String?): List<GoatBotTriggerBot> = bots
     .filter { bot -> environmentId.isNullOrBlank() || bot.rosterEnvironmentId.isNullOrBlank() || bot.rosterEnvironmentId == environmentId }
+    .distinctBy { it.rosterEnvironmentId to it.id }
     .map { bot ->
         GoatBotTriggerBot(
             botId = bot.id,

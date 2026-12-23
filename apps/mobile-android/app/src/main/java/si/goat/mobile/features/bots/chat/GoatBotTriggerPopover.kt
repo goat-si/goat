@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import java.util.Locale
 import si.goat.mobile.core.auth.NewTaskContextWireRecord
+import si.goat.mobile.core.ffi.DirectCrossThreadUniFfi
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.goatDropShadow
 import si.goat.mobile.designsystem.theme.GoatComposerStyle
@@ -340,7 +341,8 @@ internal fun rememberGoatBotComposerTriggerController(
                 return@send
             }
             if (typed is GoatBotTypedAddress.Ambiguous) {
-                viewModel.reportAttachmentError(resources.getString(R.string.b28_bot_address_ambiguous, typed.handle))
+                val name = DirectCrossThreadUniFfi.koreanAddress(typed.handle)?.name ?: typed.handle
+                viewModel.reportAttachmentError(resources.getString(R.string.b28_bot_address_ambiguous, name))
                 return@send
             }
             val effectiveTarget = targetBot ?: (typed as? GoatBotTypedAddress.Bot)?.target
