@@ -49,20 +49,24 @@ Baseline `8b5d929483`, 2026-12-23. Read from code at that commit.
 
 ## Checks
 
-Observed on Linux at `9743ed4b4e` (debug builds; later commits change this file only).
+Observed on Linux, debug builds, at `0b5f35d846` (this branch with `goat2` at `519c601d89` merged in; the conflicts were import
+lines of `BotFaceV1.tsx` and `face.test.ts`). Later commits change this file only.
 
-- `cargo test -p goat2-client-core -p goat2-client-ffi`: 1,434 passed, with the UniFFI Swift and Kotlin generation test.
-  Clippy with warnings denied and `cargo fmt --check` are clean.
-- `@goat2/client` 3,730 and `@goat2/bot-face` 105 tests. `apps/web` face, bot home, bot settings, inspector and UI state
-  tests: 836 passed, browser tests in Chromium included.
-- `pnpm -r typecheck`, `check:parity`, `check:ratchets`, `check:frontend` and `check-discipline.ts` pass.
-- First frame JavaScript of the bots page: 2,589,701 of 2,590,000 bytes gzip, 465 more than the baseline.
-- Independent review, two rounds. Round 1: 1 P1, 2 P2, 7 P3, all settled in `9743ed4b4e`. Round 2: approved, 3 P3. Two were
-  about this file. The third is the old copy under Known limits.
-
-In one earlier run, with other builds going, `pen_pairing_ffi` timed out once in
-`room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop`. It passed five times alone and in the final run.
-This branch does not touch pairing.
+- `cargo test -p goat2-client-core -p goat2-client-ffi`: 1,471 passed, 1 failed. The failure,
+  `background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock`, passed 20 of 20 times alone.
+  Before the merge, at `9743ed4b4e`, all 1,434 passed. An earlier run with other builds going timed out once in
+  `room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop`, which passed five times alone. Both race threads
+  against a clock, and this branch touches neither area.
+- Clippy with warnings denied and `cargo fmt --check` are clean.
+- `@goat2/client` 3,729 and `@goat2/bot-face` 105 tests pass. `apps/web` face, bot home, bot settings, inspector and UI state,
+  browser tests in Chromium included: 882 passed, 10 failed, all in `ToolsCard.test.tsx` after its first test ran over five
+  seconds. Alone, that file passes 11 of 11 here and on `goat2`.
+- `pnpm -r typecheck`, `check:parity`, `check:frontend` and `check-discipline.ts` pass.
+- `check:ratchets` passed before the merge. It now fails one ratchet, `host-core-src-lines` (88,367 of 88,000), which `goat2`
+  brings: `crates/goat2-host-core` is identical there.
+- First frame JavaScript of the bots page: 2,587,714 of 2,590,000 bytes gzip. Before the merge this branch added 465.
+- Independent review of `9743ed4b4e`, two rounds. Round 1: 1 P1, 2 P2, 7 P3, all settled. Round 2: approved, 3 P3. Two were
+  about this file. The third is the old copy under Known limits. The merge was not reviewed again.
 
 NOT RUN: CI, macOS and Windows, workspace and release builds, the Swift and Kotlin apps against the new bindings, and
 the size of the native library.
