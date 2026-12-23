@@ -131,6 +131,7 @@ impl Host {
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
         let skills = crate::skills::GlobalSkills::for_data_dir(&opts.data_dir);
+        let provider_accounts = Arc::new(crate::secrets::ProviderAccounts::new(&opts.data_dir));
         let secret_reader: Arc<dyn crate::secrets::ReferenceReader> =
             opts.secret_reader.clone().unwrap_or_else(|| {
                 Arc::new(crate::secrets::HostReferenceReader::from_data_dir(
@@ -578,6 +579,7 @@ impl Host {
                 secrets: host_secrets::SecretsState::new(
                     client_tokens,
                     secret_reader,
+                    provider_accounts,
                     passkey_backend,
                     secret_clock,
                     secret_events,

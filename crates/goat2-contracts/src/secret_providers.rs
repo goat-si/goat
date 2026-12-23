@@ -25,7 +25,6 @@ crate::open_enum! {
     pub enum SecretProviderUseKind {
         Project => "project",
         McpServer => "mcp_server",
-        SourceControl => "source_control",
     }
 }
 

@@ -246,6 +246,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::CreateSecret { .. }
             | ClientFrame::RotateSecret { .. }
             | ClientFrame::RevokeSecret { .. }
+            | ClientFrame::SecretProviders { .. }
             | ClientFrame::ListBots { .. }
             | ClientFrame::CreateBot { .. }
             | ClientFrame::UpdateBot { .. }
@@ -631,6 +632,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::CreateSecret { req_id, .. }
                 | ClientFrame::RotateSecret { req_id, .. }
                 | ClientFrame::RevokeSecret { req_id, .. }
+                | ClientFrame::SecretProviders { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),

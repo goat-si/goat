@@ -43,6 +43,8 @@ pub mod passkeys;
 pub mod process_hardening;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
 pub mod project_env;
+/// The 1Password accounts that a person edits in Settings.
+pub mod provider_accounts;
 mod public_suffix;
 /// Reads with options (budget, profile, account, vault) and value-free reasons.
 pub mod read_options;
@@ -80,7 +82,7 @@ pub use keyring::{VaultBackend, VaultMasterKey};
 pub use mcp_oauth_sealed::{
     MCP_OAUTH_SEALED_FILENAME, SealedMcpOAuthStore, open_oauth_bundle, seal_oauth_bundle,
 };
-pub use one_password::OnePasswordReader;
+pub use one_password::{OnePasswordReader, UNNAMED_PROVIDER};
 pub use outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
     OutboundUploadViolation, check_outbound_upload_bytes, check_outbound_upload_file,
@@ -104,6 +106,7 @@ pub use project_env::{
     LiveSecrets, ProjectSecretCheck, ProjectSecretEnv, ProjectSecretsNotReady, SecretCheckStatus,
     check_project_secrets, resolve_project_env, validate_project_secrets,
 };
+pub use provider_accounts::{ProviderAccountList, ProviderAccounts, ProviderAccountsError};
 pub use read_options::{
     GatedReader, PROCESS_START_BUDGET, ReadBudget, ReadFailure, ReadFailureCode, ReadOptions,
     read_reference_with,

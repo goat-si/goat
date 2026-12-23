@@ -459,6 +459,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
         RemoteMachineSurface::Secrets
+    } else if matches!(frame, goat2_contracts::ClientFrame::SecretProviders { .. }) {
+        RemoteMachineSurface::SecretProviders
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
     } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
@@ -767,6 +769,8 @@ pub(super) enum RemoteMachineSurface {
     HubBot(&'static str),
     /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
     Secrets,
+    /// The 1Password accounts there ([goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS]).
+    SecretProviders,
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
@@ -805,7 +809,7 @@ impl RemoteMachineSurface {
             Self::BotsChannels | Self::HubBot(_) => format!(
                 "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
             ),
-            Self::Secrets => format!(
+            Self::Secrets | Self::SecretProviders => format!(
                 "{label} runs an older GOAT 2; update it to manage its secrets from this machine"
             ),
             Self::ComputerUse => format!(
@@ -845,6 +849,9 @@ impl RemoteMachineSurface {
             Self::BotsChannels => client.supports_ui_remote_bots,
             Self::HubBot(cap) => client.supports_ui_remote_bots && client.supports(cap),
             Self::Secrets => client.supports_ui_remote_secrets,
+            Self::SecretProviders => {
+                client.supports(goat2_host_peer::peer::MESH_CAP_UI_SECRET_PROVIDERS)
+            }
             Self::McpEdit => {
                 client.supports_ui_remote_skills_mcp && client.supports_ui_remote_mcp_edit
             }

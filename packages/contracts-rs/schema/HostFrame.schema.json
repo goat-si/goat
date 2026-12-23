@@ -32749,8 +32749,7 @@
         {
           "enum": [
             "project",
-            "mcp_server",
-            "source_control"
+            "mcp_server"
           ],
           "type": "string"
         },

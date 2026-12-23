@@ -144,7 +144,6 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
         Command::OpenSecretIntake { .. }
             | Command::AnswerSecretEnvelope { .. }
             | Command::MachineCheck { .. }
-            | Command::SecretProviders { .. }
     ) {
         return Ok(Box::new(Err(command_error(
             Reason::NotAvailable,

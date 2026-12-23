@@ -91,6 +91,8 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "create_secret",
     "rotate_secret",
     "revoke_secret",
+    // The 1Password accounts there (MESH_CAP_UI_SECRET_PROVIDERS).
+    "secret_providers",
     // Settings > Providers > Codex hooks on the target (MESH_CAP_UI_REMOTE_CODEX_HOOKS):
     // global/provider-level hooks only (cwd and threadId are refused by skills_mcp_refusal).
     "codex_hooks",
@@ -243,6 +245,7 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -331,6 +334,7 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
         | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -492,6 +496,7 @@ pub fn needs_thread_control(frame: &ClientFrame) -> bool {
             request.changes_setup() || request.is_phone_relay()
         }
         ClientFrame::FleetRouting { .. } => true,
+        ClientFrame::SecretProviders { .. } => true,
         _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
     }
 }

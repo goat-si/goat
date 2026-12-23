@@ -464,7 +464,7 @@ const SECRET_FRAMES: [(&str, &str); 9] = [
     ("open_secret_intake", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
-    ("secret_providers", "not_available"),
+    ("secret_providers", "not_allowed"),
 ];
 
 #[tokio::test]

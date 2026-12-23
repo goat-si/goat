@@ -14,6 +14,7 @@ pub struct SecretsState {
     /// Password-manager reference reader for external MCP server `SecretReference` slots and
     /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
     secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    provider_accounts: Arc<crate::secrets::ProviderAccounts>,
     /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
     passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
@@ -39,6 +40,7 @@ impl SecretsState {
     pub(super) fn new(
         client_tokens: crate::auth::ClientTokenStore,
         secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+        provider_accounts: Arc<crate::secrets::ProviderAccounts>,
         passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
         secret_clock: crate::secrets::Clock,
         secret_events: broadcast::Sender<Option<ThreadId>>,
@@ -50,6 +52,7 @@ impl SecretsState {
             memory_withdrawals: Default::default(),
             memory_warned: Mutex::new(HashSet::new()),
             secret_reader,
+            provider_accounts,
             passkey_backend,
             secret_clock,
             secret_requests: OnceLock::new(),
@@ -82,6 +85,11 @@ impl SecretsState {
 
     pub(super) fn secret_reader(&self) -> &Arc<dyn crate::secrets::ReferenceReader> {
         &self.secret_reader
+    }
+
+    /// The 1Password accounts that a person edits in Settings.
+    pub(super) fn provider_accounts(&self) -> &Arc<crate::secrets::ProviderAccounts> {
+        &self.provider_accounts
     }
 
     pub(super) fn passkey_backend(&self) -> &Arc<dyn crate::secrets::PasskeyBackend> {

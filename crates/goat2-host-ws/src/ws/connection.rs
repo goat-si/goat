@@ -384,6 +384,15 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // A phone is judged above. A test can bring up a 1Password prompt, so a browser that this host
+                        // cannot place is refused, also for another machine.
+                        if let ClientFrame::SecretProviders { req_id, .. } = &frame
+                            && matches!(sealed_sender, crate::api::SealedSender::Browser | crate::api::SealedSender::WebSession)
+                        {
+                            let error = crate::api::command_error(crate::api::Reason::NotAllowed, "open GOAT on this computer or a paired phone to change its accounts");
+                            send(&tx, HostFrame::command_err(req_id.clone(), error));
+                            continue;
+                        }
                         // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
                         if let Some(ref p) = phone
                             && matches!(frame, ClientFrame::SendChatApproval { .. })

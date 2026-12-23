@@ -394,9 +394,10 @@ pub(super) async fn host_status(
                         remote_provider_setup: true,
                         remote_provider_flows: true,
                         secret_intake: false,
-                        // The window learns to show the digits together with the web dialog.
-                        machine_check: false,
-                        secret_providers: false,
+                        machine_check: host
+                            .phones()
+                            .is_some_and(|phones| phones.machine_checks().is_some()),
+                        secret_providers: true,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,
