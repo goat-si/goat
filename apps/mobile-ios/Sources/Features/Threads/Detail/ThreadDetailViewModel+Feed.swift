@@ -347,13 +347,16 @@ extension ThreadDetailViewModel {
             // Cache any newly matched server attachment IDs (e.g. remote-forwarded `att_*` IDs) so
             // subsequent refreshes hit O(1) by ID even after `recentlyConfirmedMessages` is pruned.
             if hydrated.role == .user {
+                hydrated = sentMessages.adopting(hydrated)
                 recordSentAttachmentPreviews(from: hydrated)
             }
             return hydrated
         }
+        settleEchoedMessages(in: merged)
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))
-        recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) }
+        let echoed = Set(merged.compactMap(\.clientRequestID))
+        recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) || $0.clientRequestID.map(echoed.contains) == true }
         for confirmed in recentlyConfirmedMessages where !merged.contains(where: { $0.id == confirmed.id }) {
             merged.append(confirmed)
         }
@@ -489,33 +492,32 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// The host took the message. Its own copy may be in the feed already, from the live log: that one stays where it is.
     func replaceOptimisticMessage(optimisticID: String, with confirmed: ThreadMessageItem) {
         recordSentAttachmentPreviews(from: confirmed)
         guard case .loaded(let existing) = loadState else { return }
         var nextMessages = existing.messages
-        let effectiveConfirmed: ThreadMessageItem
-        if let existingServer = nextMessages.first(where: { $0.id == confirmed.id && $0.id != optimisticID }),
-           !existingServer.attachments.isEmpty
-        {
-            // A live refresh already delivered the host's authoritative attachment IDs (e.g. remote-forwarded
-            // `att_*` IDs); keep the host IDs while hydrating local preview bytes from `confirmed`.
-            effectiveConfirmed = Self.preservingLocalPreviews(
-                in: existingServer,
-                previewsByAttachmentID: sentAttachmentPreviewByID,
-                previewsByFingerprint: sentAttachmentPreviewByFingerprint
+        let shown: ThreadMessageItem
+        if let hostIndex = nextMessages.firstIndex(where: { $0.id != optimisticID && confirmed.isSameSend(as: $0) }) {
+            var host = nextMessages[hostIndex]
+            if host.attachments.isEmpty { host.attachments = confirmed.attachments }
+            if host.sentRowID == nil { host.sentRowID = confirmed.sentRowID }
+            shown = Self.preservingLocalPreviews(
+                in: host, previewsByAttachmentID: sentAttachmentPreviewByID, previewsByFingerprint: sentAttachmentPreviewByFingerprint
             )
-            recordSentAttachmentPreviews(from: effectiveConfirmed)
+            recordSentAttachmentPreviews(from: shown)
+            nextMessages[hostIndex] = shown
+            nextMessages.removeAll { $0.id == optimisticID }
         } else {
-            effectiveConfirmed = confirmed
-        }
-        nextMessages.removeAll { $0.id == confirmed.id && $0.id != optimisticID }
-        if let idx = nextMessages.firstIndex(where: { $0.id == optimisticID }) {
-            nextMessages[idx] = effectiveConfirmed
-        } else {
-            nextMessages.append(effectiveConfirmed)
+            shown = confirmed
+            if let index = nextMessages.firstIndex(where: { $0.id == optimisticID }) {
+                nextMessages[index] = confirmed
+            } else {
+                nextMessages.append(confirmed)
+            }
         }
         if detachedCountedMessageIDs.remove(optimisticID) != nil {
-            detachedCountedMessageIDs.insert(effectiveConfirmed.id)
+            detachedCountedMessageIDs.insert(shown.id)
         }
         loadState = .loaded(
             existing.replacing(
@@ -565,40 +567,12 @@ extension ThreadDetailViewModel {
                     : nil)
             guard let preview else { return att }
             changed = true
-            return ThreadMessageAttachment(
-                id: att.id,
-                kind: att.kind,
-                name: att.name,
-                mimeType: att.mimeType,
-                sizeBytes: att.sizeBytes,
-                source: att.source,
-                localPreviewData: preview
-            )
+            return att.showing(preview)
         }
         guard changed else { return message }
-        return ThreadMessageItem(
-            id: message.id,
-            role: message.role,
-            authorLabel: message.authorLabel,
-            body: message.body,
-            timestampLabel: message.timestampLabel,
-            isStreaming: message.isStreaming,
-            createdAt: message.createdAt,
-            updatedAt: message.updatedAt,
-            localTime: message.localTime,
-            toolCalls: message.toolCalls,
-            diffPreview: message.diffPreview,
-            inlineApproval: message.inlineApproval,
-            askRequest: message.askRequest,
-            secretRequest: message.secretRequest,
-            humanHandoff: message.humanHandoff,
-            usageLimitRecovery: message.usageLimitRecovery,
-            proposedPlan: message.proposedPlan,
-            attachments: nextAttachments,
-            inlineAttachmentIDs: message.inlineAttachmentIDs,
-            inputAttribution: message.inputAttribution,
-            scheduledTaskId: message.scheduledTaskId, steer: message.steer
-        )
+        var hydrated = message
+        hydrated.attachments = nextAttachments
+        return hydrated
     }
 
     static func preservingLocalPreviews(

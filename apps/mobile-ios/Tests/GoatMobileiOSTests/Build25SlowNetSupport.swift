@@ -203,6 +203,11 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     func willEnterForeground() -> NativeLifecycleReport { inner.willEnterForeground() }
     func didBecomeActive() -> NativeLifecycleReport { inner.didBecomeActive() }
     func trimMemory() -> NativeTrimReport { inner.trimMemory() }
+    func penHttpUpload(
+        request: PenHttpUploadRequest, progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
+    ) async throws -> PenHttpUploadResponse {
+        try await inner.penHttpUpload(request: request, progress: progress)
+    }
     func setInboundFrameHandler(_ handler: (@Sendable (String, String, String) -> Void)?) { inner.setInboundFrameHandler(handler) }
     func setSocketCloseDetailHandler(_ handler: (@Sendable (String, String, UInt16, String, String?) -> Void)?) {
         inner.setSocketCloseDetailHandler(handler)

@@ -245,21 +245,8 @@ extension ThreadDetailViewModel {
         defer { isSending = false }
 
         // Optimistic user message ensures the utterance never vanishes during network latency (Audit-N2 P1-4).
-        let optimisticID = "optimistic-\(UUID().uuidString)"
-        let attachmentSuffix = attachmentsSnapshot.isEmpty
-            ? ""
-            : "\n\nAttachments: " + attachmentsSnapshot.map(\.fileName).joined(separator: ", ")
-        let optimisticMessage = ThreadMessageItem(
-            id: optimisticID,
-            role: .user,
-            authorLabel: "You",
-            body: trimmed + attachmentSuffix,
-            timestampLabel: ThreadDetailCopy.sending(),
-            isStreaming: false,
-            localTime: .sending
-        )
-        pendingOptimisticMessages.append(optimisticMessage)
-        upsertMessage(optimisticMessage, countAsUnread: false)
+        let requestID = UUID().uuidString
+        let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
 
         do {
             if compactsFirst {
@@ -277,25 +264,23 @@ extension ThreadDetailViewModel {
                 text: trimmed,
                 attachments: attachmentsSnapshot,
                 configuration: composerConfig,
-                dispatchMode: compactsFirst ? .queue : dispatchMode
+                dispatchMode: compactsFirst ? .queue : dispatchMode,
+                clientRequestID: requestID
             )
-            let appended = result.message
-            if case .queued(let kept) = appended.localTime {
-                showKeptMessage(kept, replacing: optimisticID)
+            if case .queued(let kept) = result.message.localTime {
+                showKeptMessage(kept, replacing: optimistic)
                 return true
             }
             runState = result.runState
-            // Bump ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
-            silentRefreshGeneration &+= 1
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            recordSentAttachmentPreviews(from: appended)
-            recordRecentlyConfirmed(appended)
-            replaceOptimisticMessage(optimisticID: optimisticID, with: appended)
-            deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            // Bumps ONLY silentRefreshGeneration (never explicitLoadGeneration, so concurrent load() finishes cleanly).
+            confirmSentMessage(optimistic, with: result.message)
+            return true
+        } catch _ where hostHasMessage(requestID) {
+            // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
+            confirmSentMessage(optimistic, with: optimistic)
             return true
         } catch GoatCoreError.environmentOffline {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
             do {
                 let queued = try await client.queueOutboxMessage(
                     threadID: actionThreadID,
@@ -311,8 +296,7 @@ extension ThreadDetailViewModel {
                 return false
             }
         } catch {
-            pendingOptimisticMessages.removeAll { $0.id == optimisticID }
-            removeMessage(id: optimisticID)
+            withdrawSentMessage(optimistic)
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
             return false
         }

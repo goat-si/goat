@@ -32,13 +32,43 @@ final class ThreadFeedRowPlaces {
 
     func isShown(_ rowID: String) -> Bool { shown[rowID] != nil }
 
+    var shownCount: Int { shown.count }
+
+    /// The last row left the screen, which may be the only sign of a blank feed.
+    var onEmpty: (@MainActor () -> Void)?
+
     fileprivate func note(_ rowID: String, isShown: Bool) {
         let count = (shown[rowID] ?? 0) + (isShown ? 1 : -1)
         shown[rowID] = count > 0 ? count : nil
+        if !isShown, shown.isEmpty { onEmpty?() }
     }
 
     #if canImport(UIKit)
+    static let canMeasure = true
     private let markers = NSHashTable<ThreadFeedRowMarkerView>.weakObjects()
+    /// Kept while no row is laid out, when no marker leads to it.
+    fileprivate weak var scroll: UIScrollView?
+
+    /// The height the reader sees.
+    var viewport: CGFloat? {
+        scroll.map { $0.bounds.height - $0.adjustedContentInset.top - $0.adjustedContentInset.bottom }
+    }
+
+    var description: String {
+        guard let scroll else { return "offset=?" }
+        return "offset=\(Int(scroll.contentOffset.y)) height=\(Int(scroll.contentSize.height)) viewport=\(Int(viewport ?? 0)) shown=\(shown.count)"
+    }
+
+    /// Moves the feed by one point and back, each with a layout pass, which makes the lazy stack look at its rows again.
+    func nudge() {
+        guard let scroll else { return }
+        let offset = scroll.contentOffset.y
+        let isAtTop = offset <= 1 - scroll.adjustedContentInset.top
+        for y in [offset + (isAtTop ? 1 : -1), offset] {
+            scroll.contentOffset.y = y
+            scroll.layoutIfNeeded()
+        }
+    }
 
     fileprivate func add(_ marker: ThreadFeedRowMarkerView) { markers.add(marker) }
 
@@ -51,7 +81,17 @@ final class ThreadFeedRowPlaces {
         ))
     }
 
-    var current: ThreadFeedReadingPlace? { .topmost(of: markers.allObjects.compactMap { place(of: $0)?.place }) }
+    #if DEBUG
+    /// Tests cannot make a lazy stack drop its rows. This makes the feed believe it did.
+    var hidesRowsForTesting = false
+    #endif
+
+    var current: ThreadFeedReadingPlace? {
+        #if DEBUG
+        if hidesRowsForTesting { return nil }
+        #endif
+        return .topmost(of: markers.allObjects.compactMap { place(of: $0)?.place })
+    }
 
     /// Moves the feed by what `scrollTo` left over. Row heights off screen are estimates, so it does not land exactly.
     func correct(to wanted: ThreadFeedReadingPlace) {
@@ -60,6 +100,10 @@ final class ThreadFeedRowPlaces {
         scroll.contentOffset.y += now.top - wanted.top
     }
     #else
+    static let canMeasure = false
+    let viewport: CGFloat? = nil
+    let description = ""
+    func nudge() {}
     var current: ThreadFeedReadingPlace? { nil }
     func correct(to wanted: ThreadFeedReadingPlace) {}
     #endif
@@ -101,6 +145,11 @@ private struct ThreadFeedRowMarkerRepresentable: UIViewRepresentable {
 final class ThreadFeedRowMarkerView: UIView {
     var rowID = ""
     weak var places: ThreadFeedRowPlaces?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, let scroll = enclosingScrollView { places?.scroll = scroll }
+    }
 
     var enclosingScrollView: UIScrollView? {
         var current = superview
