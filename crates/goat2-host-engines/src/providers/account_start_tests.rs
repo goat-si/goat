@@ -135,6 +135,16 @@ fn a_paid_key_nobody_chose_is_not_used_while_a_subscription_exists() {
 }
 
 #[test]
+fn an_unchecked_slot_is_no_subscription_to_prefer_over_the_only_key() {
+    let f = fixture();
+    f.set_probe("codex", probe("apiKey", "gpt-6-luna"));
+    for id in ["work", "home"] {
+        f.providers.state.lock().unwrap().probes.remove(id);
+    }
+    assert_eq!(f.start("gpt-6-luna").as_deref(), Ok("codex"));
+}
+
+#[test]
 fn a_provider_with_only_a_paid_key_keeps_working() {
     let f = fixture();
     for id in ["codex", "work", "home"] {

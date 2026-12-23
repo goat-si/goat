@@ -282,13 +282,15 @@ fn a_terminal_error_closes_at_once_and_a_later_limit_does_not_reopen_it() {
     let limit = verdict("codex", None, Some(429), "retry after 5s").unwrap();
     assert!(!book.record("codex", "codex", limit, NOW));
     assert_eq!(evaluate(&book, &facts("codex", None)), health);
-    // A turn that completes, or a day, lets it be tried again.
+    // A later turn that completes, or a day, lets it be tried again. One that started before proves nothing.
     let later = AccountFacts {
         now_ms: NOW + QUARANTINE_RECHECK_MS,
         ..facts("codex", None)
     };
     assert_eq!(evaluate(&book, &later).status, S::Open);
-    assert!(book.worked("codex", None, NOW - 1));
+    assert!(!book.worked("codex", None, NOW - 1));
+    assert_eq!(evaluate(&book, &facts("codex", None)), health);
+    assert!(book.worked("codex", None, NOW + 1));
     assert_eq!(evaluate(&book, &facts("codex", None)).status, S::Open);
 }
 

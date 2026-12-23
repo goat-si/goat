@@ -72,6 +72,9 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "provider_cli_missing" => fixable(FailedPrecondition),
         "session_receipt_pending" => before(Unavailable),
         "model_unavailable" => before(Unavailable),
+        // No thread is made on a paused account, or while every account of a provider is closed.
+        "account_paused" => fixable(FailedPrecondition),
+        "no_open_account" => fixable(Unavailable),
         // A routed call may have reached the remote before it stopped answering.
         "host_unavailable" => c(Unavailable),
         // Failed before sending any RPC frame to the remote peer (unknown, offline, or refused handshake).

@@ -381,6 +381,10 @@ mod peer_handshake;
 mod peer_rpc;
 pub use peer_rpc::*;
 
+mod start_account;
+pub use start_account::{
+    StartAccount, account_refused, accounts_ready, asked_start, resolve_start,
+};
 mod ui_start;
 pub(crate) use ui_start::*;
 

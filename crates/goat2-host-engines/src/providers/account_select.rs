@@ -3,13 +3,14 @@
 //! choosing the account of a session that names none.
 
 use goat2_contracts::{
-    HostSettings, ProviderAccountHealth, ServerProviderAuth, ServerProviderAuthStatus,
+    AccountSelector, HostSettings, ProviderAccountHealth, ServerProviderAuth,
+    ServerProviderAuthStatus,
 };
 use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountSelectionDecision, CooldownBook, HealthFile, SignIn,
-    choose, classify, evaluate, is_api_key, same_account, takes_work, worth_showing,
+    choose, classify, evaluate, is_api_key, same_account, worth_showing,
 };
 use super::*;
 
@@ -93,6 +94,28 @@ fn sibling_with<'a>(
             })
         })
         .map(|other| other.instance_id.as_str())
+}
+
+/// Whether an account's catalog has model. A list that is empty (not checked yet) or that names models in
+/// another form than sessions do (Antigravity) says nothing, so the provider answers for itself.
+fn offers(driver: &str, probe: Option<&ProviderProbeResult>, model: &str) -> bool {
+    let Some(probe) = probe.filter(|p| !p.models.is_empty()) else {
+        return true;
+    };
+    driver == crate::engine::acp::ANTIGRAVITY
+        || probe.models.iter().any(|m| {
+            m.slug == model
+                || m.aliases
+                    .as_ref()
+                    .is_some_and(|names| names.iter().any(|n| n.eq_ignore_ascii_case(model)))
+        })
+}
+
+/// Whether instance runs the provider selector names.
+fn is_of(selector: &AccountSelector, instance: &ProviderInstance) -> bool {
+    instance.driver == selector.driver
+        && (instance.driver != ACP_REGISTRY
+            || (instance.acp_agent_id.is_some() && instance.acp_agent_id == selector.acp_agent_id))
 }
 
 impl Providers {
@@ -249,74 +272,89 @@ impl Providers {
         sibling_with(&state, own, new, state.instances.iter()).map(str::to_owned)
     }
 
-    /// The accounts of the provider sample runs that a session may use: on, and allowed on this host.
+    /// The accounts of selector's provider that a session may use: on, allowed on this host, installed and not
+    /// failing. One not checked yet counts as open.
     fn account_candidates(
         &self,
         settings: &HostSettings,
-        sample: &ProviderInstance,
+        selector: &AccountSelector,
         model: Option<&str>,
     ) -> Vec<AccountCandidate> {
         let state = self.state.lock().expect("providers");
         state
             .instances
             .iter()
-            .filter(|i| {
-                i.enabled && same_provider(sample, i) && self.check_instance_allowed(i).is_ok()
-            })
+            .filter(|i| i.enabled && is_of(selector, i) && self.check_instance_allowed(i).is_ok())
             .filter_map(|i| {
-                let probe = state.probes.get(&i.instance_id)?;
+                let probe = state.probes.get(&i.instance_id);
+                let broken = probe.is_some_and(|p| {
+                    !p.installed
+                        || matches!(
+                            p.status,
+                            ServerProviderState::Error | ServerProviderState::Disabled
+                        )
+                });
+                if broken {
+                    return None;
+                }
+                let auth = probe.map_or_else(unknown_auth, |p| p.auth.clone());
                 Some(AccountCandidate {
                     instance_id: i.instance_id.clone(),
-                    health: self.health_in(&state, settings, i, &probe.auth, model),
-                    api_key: is_api_key(&probe.auth),
-                    offers_model: model.is_none_or(|model| {
-                        probe.installed
-                            && (probe.models.is_empty()
-                                || probe.models.iter().any(|m| m.slug == model))
-                    }),
+                    health: self.health_in(&state, settings, i, &auth, model),
+                    api_key: is_api_key(&auth),
+                    offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
                 })
             })
             .collect()
     }
 
-    /// The account a session of driver gets when it names none: the person's default when it takes work,
+    fn signed_in_accounts(&self) -> std::collections::HashSet<String> {
+        let state = self.state.lock().expect("providers");
+        state
+            .probes
+            .iter()
+            .filter(|(_, p)| p.auth.status == ServerProviderAuthStatus::Authenticated)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The account a session of a provider gets when it names none: the person's default when it takes work,
     /// else the next open one in their order. Accounts already visited by the search cut_id are not
     /// offered again.
     pub fn resolve_driver_account(
         &self,
-        driver: &str,
+        selector: &AccountSelector,
         model: Option<&str>,
         cut_id: &str,
     ) -> AccountSelectionDecision {
         let settings = self.account_settings();
-        let default_id = settings
-            .driver_default_accounts
-            .get(driver)
-            .cloned()
-            .unwrap_or_else(|| driver.to_owned());
-        self.resolve_from(&settings, driver, &default_id, model, cut_id)
-    }
-
-    fn resolve_from(
-        &self,
-        settings: &HostSettings,
-        driver: &str,
-        default_id: &str,
-        model: Option<&str>,
-        cut_id: &str,
-    ) -> AccountSelectionDecision {
-        let sample = self
-            .instance(default_id)
-            .filter(|i| i.driver == driver)
-            .unwrap_or_else(|| ProviderInstance::default_slot(driver));
-        let candidates = self.account_candidates(settings, &sample, model);
+        let model = model.filter(|m| *m != "default");
+        let chosen_default = settings.driver_default_accounts.get(&selector.driver);
+        let mut candidates = self.account_candidates(&settings, selector, model);
+        // When no account lists the model, the start reports that as it always has.
+        if !candidates.iter().any(|c| c.offers_model) {
+            for candidate in &mut candidates {
+                candidate.offers_model = true;
+            }
+        }
+        // The built-in slot is a default nobody chose. When it bills per use and the person also has a signed-in
+        // subscription, it is left out like every other key.
+        if settings.exclude_api_keys_from_auto_switch && chosen_default.is_none() {
+            let signed_in = self.signed_in_accounts();
+            if candidates
+                .iter()
+                .any(|c| !c.api_key && signed_in.contains(&c.instance_id))
+            {
+                candidates.retain(|c| !c.api_key);
+            }
+        }
         let order = settings
             .provider_account_order
-            .get(driver)
+            .get(&selector.driver)
             .map_or(&[][..], Vec::as_slice);
         let mut cuts = self.walk_cuts.lock().expect("account walks");
         choose(
-            default_id,
+            chosen_default.unwrap_or(&selector.driver),
             order,
             &candidates,
             settings.exclude_api_keys_from_auto_switch,
@@ -324,43 +362,64 @@ impl Providers {
         )
     }
 
+    /// When the first of these closed accounts opens again, if that is known.
+    pub(super) fn first_reopening<'a>(
+        &self,
+        closed: impl Iterator<Item = &'a str>,
+        model: Option<&str>,
+    ) -> Option<String> {
+        let settings = self.account_settings();
+        let state = self.state.lock().expect("providers");
+        closed
+            .filter_map(|id| {
+                let instance = state.instances.iter().find(|i| i.instance_id == id)?;
+                let auth = &state.probes.get(id)?.auth;
+                self.health_in(&state, &settings, instance, auth, model)
+                    .cooldown_until
+            })
+            .min()
+    }
+
     /// The search cut_id is over.
     pub fn end_account_walk(&self, cut_id: &str) {
         self.walk_cuts.lock().expect("account walks").end(cut_id);
     }
 
-    /// Where new work that inherits own's account goes when that account cannot take it: None keeps own.
-    /// Only while the person lets work move between accounts, and only to an account that offers model.
-    pub fn move_off_closed_account(
-        &self,
-        own: &str,
-        model: &str,
-    ) -> Option<AccountSelectionDecision> {
-        let settings = self.account_settings();
-        if !settings.automatic_account_switching {
-            return None;
-        }
-        let instance = self.instance(own)?;
-        let closed = {
-            let state = self.state.lock().expect("providers");
-            let probe = state.probes.get(own)?;
-            !takes_work(&self.health_in(&state, &settings, &instance, &probe.auth, Some(model)))
+    /// A removed account leaves its driver's default, order and pauses, so a later one with its id starts clean.
+    pub(super) fn forget_account_settings(&self, driver: &str, removed_id: &str) {
+        let Some(store) = self.settings.get() else {
+            return;
         };
-        if !closed {
-            return None;
+        let settings = store.get();
+        let lists = [&settings.provider_account_order, &settings.paused_accounts];
+        let named = settings
+            .driver_default_accounts
+            .get(driver)
+            .map(String::as_str)
+            == Some(removed_id)
+            || lists
+                .iter()
+                .filter_map(|list| list.get(driver))
+                .any(|ids| ids.iter().any(|id| id == removed_id));
+        if !named {
+            return;
         }
-        let cut_id = uuid::Uuid::new_v4().to_string();
-        let decision = if instance.driver == ACP_REGISTRY {
-            self.resolve_from(&settings, &instance.driver, own, Some(model), &cut_id)
-        } else {
-            self.resolve_driver_account(&instance.driver, Some(model), &cut_id)
-        };
-        self.end_account_walk(&cut_id);
-        decision
-            .chosen_instance_id
-            .as_deref()
-            .is_some_and(|id| id != own)
-            .then_some(decision)
+        let written = store.update(|s| {
+            if s.driver_default_accounts.get(driver).map(String::as_str) == Some(removed_id) {
+                s.driver_default_accounts.remove(driver);
+            }
+            for list in [&mut s.provider_account_order, &mut s.paused_accounts] {
+                if let Some(ids) = list.get_mut(driver) {
+                    ids.retain(|id| id != removed_id);
+                    if ids.is_empty() {
+                        list.remove(driver);
+                    }
+                }
+            }
+        });
+        if let Err(why) = written {
+            tracing::warn!(%why, "the settings of a removed account were not cleared");
+        }
     }
 
     /// After logged_out_id signed out: when it was driver's default, the next open signed-in account takes
@@ -380,20 +439,18 @@ impl Providers {
         if !was_default {
             return None;
         }
-        let sample = self.instance(logged_out_id)?;
-        let signed_in: std::collections::HashSet<String> = {
-            let state = self.state.lock().expect("providers");
-            state
-                .probes
-                .iter()
-                .filter(|(_, p)| p.auth.status == ServerProviderAuthStatus::Authenticated)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
+        let own = self.instance(logged_out_id)?;
+        let selector = self.account_selector_of(logged_out_id)?;
+        let signed_in = self.signed_in_accounts();
         let candidates: Vec<_> = self
-            .account_candidates(&settings, &sample, None)
+            .account_candidates(&settings, &selector, None)
             .into_iter()
             .filter(|c| c.instance_id != logged_out_id && signed_in.contains(&c.instance_id))
+            // Its row still says signed in, but the sign-out took its sign-in too.
+            .filter(|c| {
+                self.instance(&c.instance_id)
+                    .is_none_or(|other| !self.shares_credentials(&own, &other))
+            })
             .collect();
         let order = settings
             .provider_account_order

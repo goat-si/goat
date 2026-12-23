@@ -558,6 +558,7 @@ impl Providers {
                 ProviderRefusal::Internal(format!("provider environment not saved: {e}"))
             })?;
         }
+        self.forget_account_settings(&removed.driver, instance_id);
         let home = self.homes.join(instance_id);
         {
             let mut state = self.state.lock().expect("providers");

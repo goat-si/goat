@@ -305,6 +305,7 @@ mod tests {
             scratch: None,
             model_selection: None,
             fallback_model_selection: None,
+            account_selector: None,
             runtime_mode: None,
             interaction_mode: None,
             workspace_strategy: None,

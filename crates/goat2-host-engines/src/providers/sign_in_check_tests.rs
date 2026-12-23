@@ -977,6 +977,94 @@ async fn a_refused_default_gives_its_place_and_its_saved_key_up() {
 }
 
 #[tokio::test]
+async fn a_sign_out_hands_the_default_to_no_entry_that_lost_its_sign_in_with_it() {
+    for (shared, next) in [(true, None), (false, Some("work"))] {
+        let f = fixture(CLAUDE);
+        if shared {
+            let home = f.dir.path().join("shared-home");
+            std::fs::create_dir(&home).unwrap();
+            for id in ["personal", "work"] {
+                f.instance(id, |i| {
+                    let home = home.to_string_lossy().into_owned();
+                    i.config.insert("homePath".into(), home);
+                });
+            }
+        }
+        f.signed_in("personal", ANA).await;
+        f.signed_in("work", if shared { ANA } else { BEA }).await;
+        f.settings
+            .update(|s| {
+                s.driver_default_accounts
+                    .insert(CLAUDE.into(), "personal".into());
+            })
+            .unwrap();
+        let signed_out = f.providers().auth_logout(&f.host, "personal");
+        signed_out.await.unwrap();
+        assert_eq!(f.default_account().as_deref(), next, "shared: {shared}");
+    }
+}
+
+#[tokio::test]
+async fn a_removed_account_takes_its_settings_with_it() {
+    let f = fixture(CODEX);
+    f.settings
+        .update(|s| {
+            s.driver_default_accounts
+                .insert(CODEX.into(), "work".into());
+            s.provider_account_order
+                .insert(CODEX.into(), vec!["work".into(), "personal".into()]);
+            s.paused_accounts.insert(CODEX.into(), vec!["work".into()]);
+            s.paused_accounts.insert(CLAUDE.into(), vec!["work".into()]);
+        })
+        .unwrap();
+    f.providers().delete_instance(&f.host, "work").unwrap();
+    let s = f.settings.get();
+    assert_eq!(s.driver_default_accounts.get(CODEX), None);
+    assert_eq!(s.provider_account_order[CODEX], ["personal"]);
+    assert_eq!(s.paused_accounts.get(CODEX), None);
+    assert_eq!(s.paused_accounts[CLAUDE], ["work"], "another provider's");
+}
+
+#[tokio::test]
+async fn only_a_check_shows_that_a_codex_quota_is_over_early() {
+    let f = fixture(CODEX);
+    f.signed_in("personal", ANA).await;
+    let now = goat2_engine_api::now_ms();
+    let signal =
+        goat2_engine_api::AccountSignal::from_error(None, &["usageLimitExceeded"], None, now);
+    let verdict = account_health::classify(CODEX, None, &signal.unwrap(), now).unwrap();
+    let epoch = {
+        let mut state = f.providers().state.lock().unwrap();
+        state.health.record(CODEX, "personal", verdict, now);
+        epoch_of(&state, "personal")
+    };
+    let own = f.providers().instance("personal").unwrap();
+    let auth = f.row("personal").unwrap();
+    let open = || {
+        let state = f.providers().state.lock().unwrap();
+        let settings = f.settings.get();
+        let health = f
+            .providers()
+            .health_in(&state, &settings, &own, &auth, None);
+        health.status == goat2_contracts::AccountHealthStatus::Open
+    };
+    assert!(!open());
+    let left: goat2_contracts::ProviderUsageSnapshot = serde_json::from_value(serde_json::json!({
+        "providerInstanceId": "personal", "accountId": ANA,
+        "checkedAt": goat2_engine_api::rfc3339_ms(now + 1_000),
+        "windows": [{"id": "primary", "kind": "session", "label": "5h", "usedPercent": 10.0}],
+    }))
+    .unwrap();
+    let session = UsageProducer::new("idle".into(), 0);
+    let id = ProviderInstanceId::new("personal");
+    f.providers()
+        .record_usage(&f.host, Some(&id), epoch, session, left.clone());
+    assert!(!open(), "an idle session can repeat what it saw before");
+    f.providers().record_probe_usage(&f.host, epoch, left);
+    assert!(open());
+}
+
+#[tokio::test]
 async fn a_token_the_person_set_makes_the_sign_in_not_provably_its_own() {
     let f = fixture(CODEX);
     f.signed_in("personal", ANA).await;

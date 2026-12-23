@@ -673,6 +673,17 @@ impl Providers {
             .filter(|home| home.is_absolute())
     }
 
+    /// Whether both entries certainly keep their sign-in in one folder.
+    pub(super) fn shares_credentials(&self, a: &ProviderInstance, b: &ProviderInstance) -> bool {
+        let home = |i| {
+            self.credential_home(i)
+                .and_then(|home| home.canonicalize().ok())
+        };
+        home(a).zip(home(b)).is_some_and(|(a, b)| {
+            a == b || goat2_engine_api::private_fs::same_file_identity(&a, &b).unwrap_or(false)
+        })
+    }
+
     /// Whether signing own out provably leaves every other entry of its driver signed in: each one's folder is known and
     /// is another one.
     fn has_own_credentials(&self, own: &ProviderInstance) -> bool {

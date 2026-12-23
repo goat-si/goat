@@ -279,6 +279,10 @@ pub enum PeerRpcBody {
         model_selection: Option<ModelSelection>,
         #[serde(default)]
         fallback_model_selection: Option<ModelSelection>,
+        /// The launch named no account: the receiver chooses one of this provider's, for the model of the selection
+        /// above. Sent only to a peer with [crate::peer::MESH_CAP_MULTI_ACCOUNT_SETTINGS].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_selector: Option<goat2_contracts::AccountSelector>,
         #[serde(default)]
         runtime_mode: Option<RuntimeMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

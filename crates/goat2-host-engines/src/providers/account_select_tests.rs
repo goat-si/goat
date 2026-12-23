@@ -73,7 +73,9 @@ impl Fixture {
     }
     fn choose(&self) -> AccountSelectionDecision {
         let cut = uuid::Uuid::new_v4().to_string();
-        let decision = self.providers.resolve_driver_account("codex", None, &cut);
+        let decision =
+            self.providers
+                .resolve_driver_account(&AccountSelector::driver("codex"), None, &cut);
         self.providers.end_account_walk(&cut);
         decision
     }
@@ -118,35 +120,12 @@ fn a_session_without_an_account_gets_the_default_then_the_next_open_one() {
 }
 
 #[test]
-fn inherited_work_moves_only_when_the_person_allows_it_and_the_account_is_closed() {
-    let f = fixture();
-    let moved = |model| {
-        f.providers
-            .move_off_closed_account("work", model)
-            .and_then(|d| d.chosen_instance_id)
-    };
-    f.limit("work", "usageLimitExceeded");
-    assert_eq!(moved("gpt-6-luna"), None, "off by default");
-    f.settings
-        .update(|s| s.automatic_account_switching = true)
-        .unwrap();
-    assert_eq!(moved("gpt-6-luna").as_deref(), Some("codex"));
-    assert_eq!(moved("a-model-nobody-offers"), None);
-    f.providers
-        .state
-        .lock()
-        .unwrap()
-        .health
-        .bump_generation("work");
-    assert_eq!(moved("gpt-6-luna"), None, "an open account keeps its work");
-}
-
-#[test]
 fn work_moves_past_an_open_account_without_the_model() {
     let f = fixture();
     f.settings
         .update(|s| {
-            s.automatic_account_switching = true;
+            s.driver_default_accounts
+                .insert("codex".into(), "work".into());
             s.provider_account_order
                 .insert("codex".into(), vec!["codex".into(), "home".into()]);
         })
@@ -157,11 +136,11 @@ fn work_moves_past_an_open_account_without_the_model() {
         let first = state.probes.get_mut("codex").unwrap();
         first.models[0].slug = "gpt-6-sol".into();
     }
-    let decision = f.providers.move_off_closed_account("work", "gpt-6-luna");
-    assert_eq!(
-        decision.unwrap().chosen_instance_id.as_deref(),
-        Some("home")
-    );
+    let selector = AccountSelector::driver("codex");
+    let chosen = f
+        .providers
+        .select_omitted_account(&selector, Some("gpt-6-luna"));
+    assert_eq!(chosen.as_deref(), Ok("home"));
 }
 
 /// A personal account and a Team workspace of one email are two accounts: neither is a duplicate, and work
@@ -169,9 +148,6 @@ fn work_moves_past_an_open_account_without_the_model() {
 #[test]
 fn two_codex_workspaces_of_one_email_are_two_accounts() {
     let f = fixture();
-    f.settings
-        .update(|s| s.automatic_account_switching = true)
-        .unwrap();
     let person = signed_in("me@example.com");
     {
         let mut state = f.providers.state.lock().unwrap();
@@ -196,15 +172,11 @@ fn two_codex_workspaces_of_one_email_are_two_accounts() {
     f.reading("work", "team");
     assert_eq!(duplicate(), None);
     f.limit("codex", "usageLimitExceeded");
-    let moved = f.providers.move_off_closed_account("codex", "gpt-6-luna");
-    assert_eq!(moved.unwrap().chosen_instance_id.as_deref(), Some("work"));
+    assert_eq!(f.chosen().as_deref(), Some("work"));
     // The same workspace twice is one account.
     f.reading("work", "personal");
     assert_eq!(duplicate().unwrap().as_str(), "codex");
-    assert_eq!(
-        f.providers.move_off_closed_account("codex", "gpt-6-luna"),
-        None
-    );
+    assert_eq!(f.chosen(), None);
 }
 
 #[test]

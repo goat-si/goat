@@ -51,6 +51,7 @@ fn probe_listing(models: &[&str]) -> goat2_contracts::ProviderProbeResult {
 fn target(provider: Option<&str>, model: Option<&str>) -> Option<ThreadStartMcpTarget> {
     Some(ThreadStartMcpTarget {
         provider_instance_id: provider.map(str::to_owned),
+        driver: None,
         model: model.map(str::to_owned),
         options: None,
     })

@@ -345,12 +345,12 @@ impl CooldownBook {
     }
 
     /// A turn on model that started at started_ms completed: the sign-in works and no estimate for that model
-    /// still holds. A reset the provider stated ends only when the turn started after it, since a turn that
-    /// started before the limit can end after it.
+    /// still holds. A reset the provider stated and a revoked sign-in end only when the turn started after it,
+    /// since a turn that started before can end after it.
     pub fn worked(&mut self, instance_id: &str, model: Option<&str>, started_ms: i64) -> bool {
         self.drop_where(instance_id, |bucket, entry| {
             bucket_covers(bucket, model)
-                && (!entry.official_reset || started_ms > entry.recorded_at_ms)
+                && (!(entry.official_reset || entry.terminal) || started_ms > entry.recorded_at_ms)
         })
     }
 
