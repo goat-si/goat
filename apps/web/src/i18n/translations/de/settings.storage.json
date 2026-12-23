@@ -2,7 +2,7 @@
   "settings.storage.artifactsUnavailable": "Das Bereinigen von Browser-Artefakten ist auf diesem Host noch nicht verfügbar.",
   "settings.storage.cleanupConfirm.action": "Jetzt löschen",
   "settings.storage.cleanupConfirm.cancel": "Abbrechen",
-  "settings.storage.cleanupConfirm.description": "GOAT entfernt die selbst verwalteten Worktrees, auf die mindestens eine dieser Regeln zutrifft. Angeheftete Threads und laufende Arbeit bleiben unberührt. Branches und Thread-Verlauf bleiben erhalten.",
+  "settings.storage.cleanupConfirm.description": "GOAT entfernt die von GOAT verwalteten Worktrees, auf die mindestens eine dieser Regeln zutrifft. Angeheftete Threads und laufende Arbeit bleiben unberührt. Branches und Thread-Verlauf bleiben erhalten.",
   "settings.storage.cleanupConfirm.keepAny": "Worktrees mit lokalen Dateien bleiben erhalten. Build-Ausgaben zählen nicht dazu.",
   "settings.storage.cleanupConfirm.keepTracked": "Nur Worktrees mit geänderten verfolgten Dateien bleiben erhalten. Neue Dateien werden zuerst in einem Snapshot gespeichert. Von Git ignorierte Dateien wie .env werden nicht gespeichert.",
   "settings.storage.cleanupConfirm.keepUncommitted": "Worktrees mit Änderungen oder nicht verfolgten Dateien bleiben erhalten. Von Git ignorierte Dateien wie .env zählen nicht dazu.",
