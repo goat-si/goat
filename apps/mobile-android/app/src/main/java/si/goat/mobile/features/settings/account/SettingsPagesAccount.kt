@@ -369,6 +369,7 @@ internal fun accountModel(
 }
 
 internal fun webSessionControls(snapshot: SettingsSuiteSnapshot): Array<SettingsControl> {
+    snapshot.webSessionsError?.let { return arrayOf(info("account.webSessions.error", it, "")) }
     if (snapshot.webSessions.isEmpty()) {
         return arrayOf(info("account.webSessions.empty", "No active temporary web sessions.", ""))
     }

@@ -245,5 +245,5 @@ private fun memoryForgetControl(item: SettingsMemoryItem, disableForget: Boolean
         subtitle = item.text,
         destructive = true,
         enabled = !item.forgetPending && !disableForget,
-        effect = SettingsActionEffect.Confirm(SettingsConfirmation.ForgetMemory(item.id, item.imported)),
+        effect = SettingsActionEffect.Confirm(SettingsConfirmation.ForgetMemory(item.id, item.imported, environmentId = item.environmentId)),
     )

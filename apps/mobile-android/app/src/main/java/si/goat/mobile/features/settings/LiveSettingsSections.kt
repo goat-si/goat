@@ -1,10 +1,12 @@
 package si.goat.mobile.features.settings
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.settings.scheduledtasks.describeScheduledTaskSchedule
@@ -36,6 +38,16 @@ internal suspend fun LiveSettingsSuiteService.loadSectionsImpl(envId: String?) =
     section(SettingsHostSection.CHANNELS) { refreshChannelsImpl() }
     section(SettingsHostSection.BOTS) { hydrateBotsFromHostImpl(envId) }
     section(SettingsHostSection.ACCOUNT) { refreshAccountAndWebSessions(envId) }
+    launch {
+        // Only the setup checklist shows this, so a slow answer holds up neither a page nor the switch that was just
+        // flipped. It is kept when it comes later. A computer answers for itself alone.
+        val now = runtime.clockMs()
+        val asked = computerUseAskedAtByEnv[envId]
+        if (!runtime.isDirectlyConnected(envId) || (asked != null && now - asked < COMPUTER_USE_FRESH_MS)) return@launch
+        computerUseAskedAtByEnv[envId] = now
+        val answer = runtime.scope.async { refreshComputerUseImpl(envId) }
+        if (withTimeoutOrNull(COMPUTER_USE_WAIT_MS) { answer.await() } == true) settle(emptySet())
+    }
     section(SettingsHostSection.CONNECTORS) {
         // Without a connector list the computer's settings name its MCP servers.
         hostSettings.join()
@@ -64,4 +76,21 @@ private suspend fun LiveSettingsSuiteService.refreshMemoryFilesImpl(envId: Strin
         val path = f.optString("path").ifBlank { return@mapObjects null }
         SettingsMemoryItem(path, f.optString("title").ifBlank { path }, f.optString("kind").ifBlank { "machine" }, false, envId, path, f.optString("provenance").contains("import", ignoreCase = true), envId)
     }
+}
+
+/** What the setup checklist needs to know about Computer Use on one computer. */
+internal data class ComputerUseSignal(val platform: String?, val ready: Boolean)
+
+private const val COMPUTER_USE_WAIT_MS = 1_500L
+private const val COMPUTER_USE_FRESH_MS = 30_000L
+
+private suspend fun LiveSettingsSuiteService.refreshComputerUseImpl(envId: String): Boolean {
+    val answer = performScopedRpc(envId, "computer_use_permissions", JSONObject()) as? CoreValueResult.Success ?: return false
+    val root = runCatching { JSONObject(answer.value) }.getOrNull() ?: return false
+    val status = (root.optJSONObject("value") ?: root).optJSONObject("computerUsePermissions") ?: return false
+    computerUseByEnv[envId] = ComputerUseSignal(
+        platform = status.optNullableString("platform"),
+        ready = status.optBoolean("enabled", true) && status.optString("state") == "ready",
+    )
+    return true
 }

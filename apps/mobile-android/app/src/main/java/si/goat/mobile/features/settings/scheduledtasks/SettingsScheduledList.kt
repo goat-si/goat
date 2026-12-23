@@ -203,6 +203,8 @@ private fun TaskListRow(
                 }
             }
         }
+        val lastRun = task.lastRunThreadId?.let { SettingsTarget.Thread(host.id, it) }?.takeIf(actions.canOpen)
+        if (lastRun != null) TextButton(onClick = { actions.open(lastRun) }) { Text(stringResource(R.string.b25_task_open_last_run)) }
         if (operational && run) TextButton(enabled = !busy && host.permits(task, TaskOperation.RUN),
             onClick = { controller.perform(host, task, TaskOperation.RUN) }) { Text(stringResource(R.string.settings_suite_run_now)) }
     }

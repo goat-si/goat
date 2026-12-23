@@ -16,6 +16,7 @@ import si.goat.mobile.features.settings.pages.SettingsVoiceModel
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRunStatus
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskThreadMode
 import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
 import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
 import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterValue
@@ -175,7 +176,8 @@ internal object LiveSettingsSuiteParsers {
         enabled = obj.optBoolean("enabled", fallback?.enabled ?: true),
         schedule = parseSchedule(obj.optJSONObject("schedule"), fallback?.schedule),
         projectId = obj.optString("projectId").ifBlank { fallback?.projectId.orEmpty() },
-        threadId = obj.optString("boundThreadId").ifBlank { fallback?.threadId },
+        threadId = obj.optNullableString("boundThreadId") ?: fallback?.threadId,
+        threadMode = threadModeOf(obj) ?: fallback?.threadMode ?: ScheduledTaskThreadMode.NEW_THREAD,
         webhookUrl = obj.optNullableString("webhookUrl"),
         // A newer policy keeps its own name, so the editor can say that it stays saved.
         notificationPolicy = obj.optNullableString("notificationPolicy") ?: fallback?.notificationPolicy ?: "all_runs",
@@ -183,7 +185,19 @@ internal object LiveSettingsSuiteParsers {
         lastRunAt = obj.optNullableString("lastRunAt"),
         lastRunError = obj.optNullableString("lastRunError") ?: obj.optJSONObject("lastRun")?.optNullableString("error"),
         nextRunAt = obj.optNullableString("nextRunAt"),
+        lastRunThreadId = obj.optJSONObject("lastRun")?.optNullableString("threadId"),
     )
+
+    /** Where the runs go, or null when the answer does not say. A GOAT 2 host sends the bound thread and freshSession. */
+    private fun threadModeOf(obj: JSONObject): ScheduledTaskThreadMode? {
+        obj.optNullableString("threadMode")?.let { wire -> ScheduledTaskThreadMode.entries.firstOrNull { it.id == wire }?.let { return it } }
+        if (!obj.has("boundThreadId") && !obj.has("freshSession")) return null
+        return when {
+            obj.optBoolean("freshSession", false) -> ScheduledTaskThreadMode.FRESH_SESSION
+            obj.optNullableString("boundThreadId") != null -> ScheduledTaskThreadMode.CONTINUE
+            else -> ScheduledTaskThreadMode.NEW_THREAD
+        }
+    }
 
     fun parseBotFallbackEntries(arr: JSONArray?): List<BotFallbackEntry> = arr.mapObjects { obj ->
         val sel = obj.optJSONObject("selection") ?: return@mapObjects null
