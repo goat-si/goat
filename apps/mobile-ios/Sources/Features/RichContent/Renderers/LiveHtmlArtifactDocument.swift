@@ -12,18 +12,21 @@ extension LiveHtmlDocumentBuilder {
 
     /// The policy and the lockdown come before the first byte of the artifact. A page of its own then continues in the same
     /// open `<head>`: an HTML parser skips its second doctype and head, and adds its `<html>` attributes to the first one.
-    static func buildArtifactDocument(html: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> String {
+    static func buildArtifactDocument(html rawHTML: String, palette: GoatColorPalette, colorScheme: ColorScheme) -> String {
+        // Anywhere but at the start of a file a byte order mark is a character, which would open the body with a blank line.
+        let html = rawHTML.unicodeScalars.first == "\u{FEFF}" ? String(rawHTML.unicodeScalars.dropFirst()) : rawHTML
         let standalone = isStandaloneDocument(html)
         let appearance = colorScheme == .dark ? "dark" : "light"
+        let hasChart = needsChartRuntime(html)
         let styles = standalone
-            ? "html{-webkit-text-size-adjust:100%}body{margin:0;padding:0;overflow-y:visible}"
+            ? pageCSS + (hasChart ? chartCSS : "")
             : LiveHtmlThemeTokens.rootCSSRule(for: palette, colorScheme: colorScheme) + buildKitCSS(fullscreen: true, document: true)
         var scripts = "<script>\(pageWorldEgressLockdownScript)</script>"
         // A saved visual brings its own copy of the bridge, which cannot be defined twice.
         if !html.contains("__goatBridge") {
             scripts += "<script>\(buildGoatBridgeScript(colorScheme: colorScheme))</script>"
         }
-        if needsChartRuntime(html) {
+        if hasChart {
             scripts += "<script id=\"goat-viz-chart-runtime\">\(offlineChartRuntimeScript)</script>"
         }
         let content = LiveHtmlSecurityPolicy.sanitizeFragment(rewriteExternalChartScripts(html), mode: .liveHtml)
@@ -40,6 +43,19 @@ extension LiveHtmlDocumentBuilder {
         \(standalone ? content : "</head><body><div id=\"goat-viz-root\">\(content)</div></body></html>")
         """
     }
+
+    /// All that GOAT adds to a page of its own. Only a visual saved from a chat has the root: it was saved as a card that clips
+    /// its content (which breaks `position: sticky`) and leaves the space around it to the chat.
+    private static let pageCSS = "html{-webkit-text-size-adjust:100%}body{margin:0;padding:0;overflow-y:visible}"
+        + "#goat-viz-root{overflow-y:visible!important;padding:16px}"
+
+    /// GOAT's chart runtime reads its colors from these, and takes dark ones without them. The page is on a white canvas, and
+    /// its own values win.
+    private static let chartCSS: String = {
+        let names: Set<String> = ["--foreground", "--muted-foreground", "--border", "--card"]
+        let values = LiveHtmlThemeTokens.cssVariables(for: .light, colorScheme: .light, fontScale: 1).filter { names.contains($0.0) }
+        return ":where(:root){" + values.map { $0.0 + ":" + $0.1 + ";" }.joined() + "}"
+    }()
 
     /// Reports script errors from the page's first line on. The rest of the bridge starts at the end of the document, after
     /// the page's own scripts ran.

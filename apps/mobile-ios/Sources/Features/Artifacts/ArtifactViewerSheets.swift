@@ -66,7 +66,7 @@ struct ArtifactContentView: View {
                     onShowSource: { model.showSource = true }
                 )
                 // Another version is another page: its errors and its scroll position are its own.
-                .id(model.currentVersion?.versionId)
+                .id(model.version)
             case .chart:
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
             case .markdown:
@@ -307,6 +307,11 @@ struct ArtifactViewerSheet: View {
                 Button("v\(version.version)") { Task { await model.selectVersion(version.version) } }
                     .buttonStyle(.borderless)
                     .monospacedDigit()
+                    .accessibilityAddTraits(version.version == model.version ? .isSelected : [])
+                // A page that fills the screen has no version line above it.
+                if version.version == model.version {
+                    Image(systemName: "checkmark").foregroundStyle(palette.icon.color).accessibilityHidden(true)
+                }
                 Spacer(minLength: 0)
                 Button(version.pinned
                     ? GoatL10n.string(.threadsUnpin, locale: effectiveLocale)

@@ -495,6 +495,12 @@ public struct LiveHtmlWebView: View {
                 isReady = false
             }
         }
+        .onChange(of: fragment) {
+            // A page is loaded anew, so what the old one reported is over.
+            guard chromeStyle == .document else { return }
+            runtimeError = nil
+            isReady = false
+        }
         .onChange(of: isFinal) { _, final in
             if final, let flushed = heightCoalescer.flushPending(now: Date().timeIntervalSinceReferenceDate) {
                 measuredHeight = flushed

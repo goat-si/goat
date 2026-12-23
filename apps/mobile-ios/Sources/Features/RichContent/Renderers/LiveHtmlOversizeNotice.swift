@@ -58,7 +58,10 @@ struct LiveHtmlOversizeNotice: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.isKoreanLocale(effectiveLocale) ? "완료" : "Done") { isSourcePresented = false }
+                    Button(GoatL10n.string(.actionDone, locale: effectiveLocale)) { isSourcePresented = false }
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(GoatL10n.string(.actionCopy, locale: effectiveLocale)) { GoatBotPasteboard.copy(source) }
                 }
             }
         }

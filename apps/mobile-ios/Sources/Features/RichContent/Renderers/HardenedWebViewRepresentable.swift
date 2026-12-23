@@ -41,6 +41,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private var lastThemeSignature: String = ""
     private var streamingPatchTask: Task<Void, Never>?
     private var lastStreamingPatchAt: Date?
+    private var showsDocument = false
     static let streamingPatchCoalesceIntervalMs: UInt64 = 64
 
     func cancelPendingStreamingPatch() {
@@ -121,6 +122,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         isDocument: Bool = false
     ) {
         guard !rulesFailed else { return }
+        showsDocument = isDocument
         latestPalette = palette
         latestColorScheme = colorScheme
 
@@ -274,6 +276,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         didFinishNavigation = true
+        // The bridge says so too, unless the page wrote itself anew while it loaded and took the bridge's listeners with it.
+        if showsDocument { onReady() }
 
         // Always sync initial theme into asset-backed `html.render` / `mcp-app` documents on load finish.
         if sourceURL != nil {
