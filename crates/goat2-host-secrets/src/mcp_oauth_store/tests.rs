@@ -384,6 +384,24 @@ fn an_older_release_beside_a_sealed_key_costs_only_what_it_saved() {
     assert!(store.load("notion").unwrap().as_ref() == Some(&record("notion")));
     assert_eq!(store.indexed_servers().unwrap(), ["notion"]);
     assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_none());
+
+    // A damaged index is made again from the bundle, so no sign-in is swept without being revoked.
+    let mut work = record("notion");
+    work.account_id = Some("work".into());
+    store.save(&work).unwrap();
+    secrets
+        .set(MCP_OAUTH_INDEX_NAME, &[SEAL_VERSION; 64])
+        .unwrap();
+    older_release(&secrets);
+    let store = McpOAuthTokenStore::with_keys(secrets.clone(), None, keyring.keys());
+    assert!(
+        store
+            .load_account("notion", Some("work"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(store.remove_unindexed_records(&BTreeSet::new()).unwrap(), 0);
+    assert_eq!(store.indexed_servers().unwrap().len(), 2);
 }
 
 #[test]

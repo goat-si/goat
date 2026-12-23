@@ -451,7 +451,28 @@ fn connector_aad_for(slot_key: &str) -> Vec<u8> {
     aad
 }
 
-/// Opens what [McpOAuthTokenStore::seal_with] sealed under `aad`.
+fn seal_item(
+    key: &LessSafeKey,
+    rng: &SystemRandom,
+    aad: Vec<u8>,
+    mut body: Zeroizing<Vec<u8>>,
+) -> Result<Vec<u8>, StoreError> {
+    let mut nonce = [0u8; NONCE_LEN];
+    rng.fill(&mut nonce).map_err(|_| corrupt())?;
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(aad),
+        &mut *body,
+    )
+    .map_err(|_| corrupt())?;
+    let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len());
+    out.push(SEAL_VERSION);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Opens what [seal_item] sealed under `aad`.
 fn open_sealed(
     key: &LessSafeKey,
     aad: Vec<u8>,
@@ -694,21 +715,8 @@ impl McpOAuthTokenStore {
 
     /// Seals `body` under the additional data `aad`.
     fn seal_with(&self, aad: Vec<u8>, body: Vec<u8>) -> Result<Vec<u8>, StoreError> {
-        let mut body = Zeroizing::new(body);
-        let key = self.key()?;
-        let mut nonce = [0u8; NONCE_LEN];
-        self.rng.fill(&mut nonce).map_err(|_| corrupt())?;
-        key.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce),
-            Aad::from(aad),
-            &mut *body,
-        )
-        .map_err(|_| corrupt())?;
-        let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len());
-        out.push(SEAL_VERSION);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&body);
-        Ok(out)
+        let body = Zeroizing::new(body);
+        seal_item(self.key()?, &self.rng, aad, body)
     }
 
     /// Opens what [Self::seal_with] sealed under `aad`.

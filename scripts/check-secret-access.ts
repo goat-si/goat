@@ -342,7 +342,7 @@ export function scanSecretAccess(repoRoot: string): SecretAccessFinding[] {
   const findings: SecretAccessFinding[] = [];
   for (const file of files) {
     if (!RUST_SOURCE.test(file) || !isProductionRust(file) || testOnly.has(file)) continue;
-    const text = texts.get(file)!;
+    const text = texts.get(file) ?? "";
     if (!SECRET_ACCESS_SYMBOLS.some((symbol) => text.includes(symbol.replace(/^.*::/u, "")))) continue;
     const code = rustProductionCode(text);
     for (const symbol of DIRECT_METHODS) {

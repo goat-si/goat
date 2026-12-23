@@ -34,11 +34,13 @@ pub(super) fn set_aside_what_does_not_open(
             Err(_) => aside.push(bundle.path().to_path_buf()),
         }
     }
+    let mut has_index = false;
     if let Some(sealed) = secrets.get(MCP_OAUTH_INDEX_NAME)?
         && let Ok(plain) = open_sealed(&sealing, INDEX_AAD.to_vec(), &sealed)
         && let Ok(index) = serde_json::from_slice::<IndexBody>(&plain)
     {
         servers.extend(index.servers);
+        has_index = true;
     }
     // A record's file name is a hash; its seal needs the server's own name.
     let known: std::collections::HashMap<String, &String> = servers
@@ -70,6 +72,18 @@ pub(super) fn set_aside_what_does_not_open(
         to.push(ASIDE_SUFFIX);
         std::fs::rename(path, to).map_err(StoreError::Persist)?;
     }
+    // Records no index names are deleted without being revoked, so the bundle's names go in one.
+    if !has_index && !servers.is_empty() {
+        let body = serde_json::to_vec(&IndexBody { servers }).map_err(|_| corrupt())?;
+        let body = Zeroizing::new(body);
+        let index = seal_item(&sealing, &SystemRandom::new(), INDEX_AAD.to_vec(), body)?;
+        secrets.set(MCP_OAUTH_INDEX_NAME, &index)?;
+    }
+    // Durable before the plaintext key goes: it is what brings the next use here again.
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .map_err(StoreError::Persist)?;
     if !aside.is_empty() {
         tracing::warn!(
             items = aside.len(),
