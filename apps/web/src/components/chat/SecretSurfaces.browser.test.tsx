@@ -20,6 +20,7 @@ import { closeAddSecretDialog, noteSentSecrets, openAddSecretDialog } from "../.
 import { ComposerSecretTray } from "../../composer/ComposerSecretTray.tsx";
 import { toDockSecretItem, toSecretHostFacts } from "../../dock/dockItems.ts";
 import type { Goat2DockSecretEntry } from "../../dock/requests.ts";
+import { forgetSeenSecretSupport } from "../../dock/useSecretRequestActions.ts";
 import { SecretRequestCard } from "./SecretRequestCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,6 +32,7 @@ let cleanup: (() => void) | null = null;
 
 beforeEach(async () => {
   window.localStorage.clear();
+  forgetSeenSecretSupport();
   await page.viewport(720, 900);
 });
 
