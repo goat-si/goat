@@ -50,7 +50,7 @@ final class S8P8QueuedMessageLabelTests: XCTestCase {
         XCTAssertNil(QueuedMessagePresentation.waitReasonText(for: .serverReason("   ")))
         XCTAssertEqual(
             QueuedMessagePresentation.waitReasonText(for: .deliveryUncertain),
-            "Delivery uncertain"
+            "The connection dropped before the computer confirmed the message."
         )
         XCTAssertEqual(
             QueuedMessagePresentation.waitReasonText(for: .conflict("Thread state changed")),

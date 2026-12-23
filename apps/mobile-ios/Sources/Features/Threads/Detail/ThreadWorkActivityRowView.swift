@@ -552,9 +552,10 @@ public struct ThreadWorkActivityRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(links.enumerated()), id: \.offset) { _, link in
                 Button {
-                    if let url = URL(string: link.uri), let scheme = url.scheme?.lowercased() {
-                        if scheme == "http" || scheme == "https" { openURL(url) }
-                        else if scheme == "file" { openFeedFile?(url.path, nil) }
+                    switch ThreadFeedLink.classify(link.uri) {
+                    case .web(let url): openURL(url)
+                    case .file(let path, let line): openFeedFile?(path, line)
+                    case .unsupported: break
                     }
                 } label: {
                     HStack(spacing: 6) {

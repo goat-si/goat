@@ -442,6 +442,7 @@ extension ThreadMarkdownProseGroupBuilder {
                     .foregroundColor: context.foregroundColor,
                     .backgroundColor: context.inlineCodeBackground,
                 ]
+                if context.canOpenFeedFile { attrs[.link] = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
                 if isStruck { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 appendRun(value, attributes: attrs)
             case .inlineMath(let value):

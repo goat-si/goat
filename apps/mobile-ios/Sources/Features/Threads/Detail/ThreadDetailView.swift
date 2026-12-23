@@ -189,6 +189,7 @@ public struct ThreadDetailView: View {
             }
         }
         .coordinateSpace(.named(Self.columnSpace))
+        .modifier(ThreadForgeLinksModifier(viewModel: viewModel, destinations: destinations, projectID: forgeProjectID))
         .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
@@ -556,10 +557,8 @@ public struct ThreadDetailView: View {
     /// The shell's destinations for this thread's project (View PR needs it, RN `useOpenPullRequest`),
     /// enriched with live side-chat parent ID, error alerts, merge-back target, and built-in history search.
     private var resolvedDestinations: ThreadChromeDestinations {
-        let threadProjectID: String
-        if case .loaded(let detail) = viewModel.loadState { threadProjectID = detail.summary.projectID } else { threadProjectID = "" }
         var resolved = destinations.resolved(
-            projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID),
+            projectId: forgeProjectID,
             openExternalURL: openChangeRequestOutsideApp
         )
         if let threadRef = destinations.gitActionsThread, let navigator {
@@ -584,6 +583,10 @@ public struct ThreadDetailView: View {
             resolved.openHistorySearch = { query in openBuiltInHistorySearch(initialQuery: query, searchClient: searchClient) }
         }
         return resolved
+    }
+
+    private var forgeProjectID: String? {
+        ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: currentLoadedDetail?.summary.projectID ?? "")
     }
 
     /// View PR outside the app (RN `tryOpenWebLink`, `useOpenPullRequest.ts:31-36`); a URL the system refuses shows
@@ -672,7 +675,7 @@ public struct ThreadDetailView: View {
 
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
-        let available = ThreadHeaderLogic.phoneAllowed(chrome.available(with: resolvedDestinations))
+        let available = headerActions
         let snapshot = chrome.snapshot
         let layout = headerLayout
         let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
@@ -707,6 +710,11 @@ public struct ThreadDetailView: View {
                 )
             }
         )
+    }
+
+    private var headerActions: Set<ThreadChromeActionKind> {
+        ThreadHeaderLogic.phoneAllowed(chrome.available(with: resolvedDestinations))
+            .subtracting(liveSurfaces.browser == nil ? [.openBrowser] : [])
     }
 
     /// RN mounts the find bar over the top of the conversation (`ThreadDetailScreen.tsx:1543-1557`).

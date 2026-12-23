@@ -16,10 +16,15 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     private var storedSent: [Sent] = []
     private var storedPages: [String: NativeThreadBaselineRecord] = [:]
     private var storedAnswersPages = true
+    private var storedHoldsOlder = false
     private var storedLines: [[String: Any]] = []
     private var storedHeld: [(requestID: String, params: String)] = []
     private var storedUnsubscribed: [String] = []
 
+    private var storedRaw: [String] = []
+
+    /// Frames sent as they are, such as `resync_item`.
+    var rawTexts: [String] { lock.withLock { storedRaw } }
     var sent: [Sent] { lock.withLock { storedSent } }
     var pages: [Sent] { sent.filter { $0.kind == "read_page" } }
     /// The newest pages asked for, without older ones and the one-line probe.
@@ -33,6 +38,12 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
     var answersPages: Bool {
         get { lock.withLock { storedAnswersPages } }
         set { lock.withLock { storedAnswersPages = newValue } }
+    }
+
+    /// Leaves requests for older lines waiting while the newest page is answered.
+    var holdsOlderPages: Bool {
+        get { lock.withLock { storedHoldsOlder } }
+        set { lock.withLock { storedHoldsOlder = newValue } }
     }
 
     /// The thread's whole log on the machine.
@@ -74,7 +85,9 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
             )
         }
         let requestID = "page-\(UUID().uuidString)"
-        if answersPages { answer(requestID, paramsJSON) } else { lock.withLock { storedHeld.append((requestID, paramsJSON)) } }
+        let before = (LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)?["before"] as? NSNumber)?.int64Value
+        let holds = holdsOlderPages && before != LiveGoatCoreClientProjections.maxSafeWireInteger
+        if answersPages, !holds { answer(requestID, paramsJSON) } else { lock.withLock { storedHeld.append((requestID, paramsJSON)) } }
         return requestID
     }
 
@@ -113,7 +126,10 @@ final class SlowNetBridge: NativeClientBridgeProtocol, NativeThreadBaselineCache
         try inner.openManagedSocket(environmentID: environmentID, request: request)
     }
     func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
-    func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
+    func sendRawText(socketID: String, text: String) throws {
+        lock.withLock { storedRaw.append(text) }
+        try inner.sendRawText(socketID: socketID, text: text)
+    }
     func newPhoneIdentity() throws -> PenPhoneIdentityRecord { try inner.newPhoneIdentity() }
     func phoneIdentity(fromNoiseKeyB64 key: String) throws -> PenPhoneIdentityRecord { try inner.phoneIdentity(fromNoiseKeyB64: key) }
     func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord { try inner.pairOpen(request: request) }

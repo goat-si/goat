@@ -195,6 +195,7 @@ public enum ThreadInlineMarkdownRenderer {
                 part.font = ThreadRNFeedStyle.inlineCodeFont
                 part.foregroundColor = palette.foreground.color
                 part.backgroundColor = resolvedCodeBg
+                if canOpenFeedFile { part.link = ThreadInlineCodePath.href(value).flatMap(URL.init(string:)) }
                 result.append(part)
 
             case .inlineMath(let value):
@@ -631,11 +632,14 @@ struct ThreadInlineProseView: View {
 
     private enum LinkRoute { case handled, discarded, system }
 
+    /// The screen's own handler takes web links, such as one that opens pull requests in the app. `.systemAction` would skip it.
     private func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
         switch routeLink(url) {
-        case .handled: .handled
-        case .discarded: .discarded
-        case .system: .systemAction
+        case .handled: return .handled
+        case .discarded: return .discarded
+        case .system:
+            parentOpenURL(url)
+            return .handled
         }
     }
 

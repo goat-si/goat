@@ -11,6 +11,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         let method: String
         let paramsJSON: String
         let clientRequestID: String?
+        var timeoutMs: UInt64?
     }
 
     private struct State {
@@ -321,7 +322,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
             let id = "req-\(state.nextReqSeq)"
             state.recordedRPCs.append(RecordedRPC(
                 environmentID: environmentID, socketID: socketID, method: method,
-                paramsJSON: paramsJSON, clientRequestID: clientRequestID
+                paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs
             ))
             return (id, state.rpcStructuredResponder, state.rpcResponder)
         }

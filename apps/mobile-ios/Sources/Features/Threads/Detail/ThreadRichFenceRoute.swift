@@ -101,6 +101,7 @@ extension EnvironmentValues {
 struct ThreadFencedBlockView: View {
     @Environment(\.liveHtmlSendPrompt) private var sendPrompt
     @Environment(\.threadMcpAppContext) private var threadContext
+    @Environment(\.openURL) private var openURL
     let language: String?
     let code: String
     let isClosed: Bool
@@ -116,6 +117,7 @@ struct ThreadFencedBlockView: View {
                 fragment: code,
                 isFinal: isClosed,
                 title: ThreadRichFenceRoute.fenceTitle(language),
+                onOpenExternalURL: { openURL($0) },
                 onSendPrompt: Self.promptHandler(sendPrompt ?? threadContext.map { .thread($0.viewModel) })
             )
         case .mermaid:

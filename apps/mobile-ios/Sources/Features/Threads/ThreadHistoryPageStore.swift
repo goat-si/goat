@@ -296,7 +296,11 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             let nextInheritedCount = ThreadHistoryPageMerger.countSegmentLines(mergedSegments)
             let inheritedLoaded = max(0, nextInheritedCount - prevInheritedCount)
             let hitCap = merged.count >= maxLinesPerThread
-            let hasOwnMore = ownAdvanced && !hitCap && older.hasOwnMore && (newOldest.map { $0 > 1 } ?? false)
+            // These lines came before, from another request for them. What is behind them did not change.
+            let cameBefore = !ownAdvanced && (existing?.oldestSeq.map { $0 < requestedBeforeSeq } ?? false)
+            let hasOwnMore = cameBefore
+                ? existing?.hasOwnMore ?? false
+                : ownAdvanced && !hitCap && older.hasOwnMore && (newOldest.map { $0 > 1 } ?? false)
             // When paging back own lines (`includedInherited == false`), the host omits `inheritedHistory`;
             // preserve any pending ancestor cursor/status until inherited history is actually queried.
             let preservesExistingInherited = !includedInherited

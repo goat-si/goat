@@ -32,6 +32,7 @@ extension ThreadDetailViewModel {
     public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
         let rowID = "streaming-tail"
         let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
+        if offsetUTF16 == 0 { streamResync = nil }
         if let itemID, itemID != activeDeltaItemID {
             activeDeltaItemID = itemID
             noteStreamShown(itemID: itemID)
@@ -45,12 +46,14 @@ extension ThreadDetailViewModel {
                 )
             }
             let existingBody = ensureStreamingRowExists(messageID: rowID)
+            if let offsetUTF16, offsetUTF16 > UInt64((isNewItem ? "" : existingBody).utf16.count) { _ = asksForWholeStream(itemID) }
             if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
                 streamingTail.reset(messageID: rowID, initialText: text)
             } else {
                 streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
             }
         } else if offsetUTF16 == 0 || isNewItem {
+            if let offsetUTF16, offsetUTF16 > 0 { _ = asksForWholeStream(itemID) }
             streamingTail.reset(messageID: rowID, initialText: text)
         } else if let offsetUTF16 {
             let currentUTF16 = UInt64(streamingTail.text.utf16.count)
@@ -59,8 +62,10 @@ extension ThreadDetailViewModel {
             } else if offsetUTF16 < currentUTF16 {
                 let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
                 streamingTail.reset(messageID: rowID, initialText: spliced)
+            } else if asksForWholeStream(itemID) {
+                // A piece is missing. The machine sends the text again from its start, so nothing goes behind the hole.
             } else {
-                // Gap detected (missed earlier UTF-16 bytes): append what arrived and reconcile from read_page.
+                // Nobody to ask: append what arrived and reconcile from read_page.
                 streamingTail.appendChunk(text)
                 requestLiveRefresh(debounceMs: 100)
             }
@@ -71,6 +76,15 @@ extension ThreadDetailViewModel {
         if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
             scrollState.unreadWhileDetachedCount += 1
         }
+    }
+
+    /// Asks once per gap, and again when no answer came for a while. False when the text cannot be asked for.
+    private func asksForWholeStream(_ itemID: String?) -> Bool {
+        guard let itemID, !itemID.isEmpty else { return false }
+        if let asked = streamResync, asked.itemID == itemID, ContinuousClock.now - asked.at < .seconds(3) { return true }
+        guard Self.readyLiveClient(client)?.resyncStream(threadID: threadID, machineID: machineID, itemID: itemID) == true else { return false }
+        streamResync = (itemID, .now)
+        return true
     }
 
     private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {

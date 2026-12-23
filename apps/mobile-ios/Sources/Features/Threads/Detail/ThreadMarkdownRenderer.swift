@@ -586,6 +586,7 @@ private struct ThreadMarkdownTableView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.openURL) private var parentOpenURL
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     let headers: [String]
     let alignments: [MarkdownTableAlignment]
@@ -757,7 +758,10 @@ private struct ThreadMarkdownTableView: View {
                 }
                 switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
                 case .handledInternally: return .handled
-                case .fallbackToSystemURL: return .systemAction
+                // `.systemAction` would skip the screen's own handler.
+                case .fallbackToSystemURL(let link):
+                    parentOpenURL(link)
+                    return .handled
                 case .discarded: return .discarded
                 }
             })

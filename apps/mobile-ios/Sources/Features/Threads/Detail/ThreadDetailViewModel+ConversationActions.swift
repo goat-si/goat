@@ -120,7 +120,7 @@ extension ThreadDetailViewModel {
         if isMachineOffline { return await queueCardPrompt(text) }
         ThreadRunStopCoordinator.shared.clear(for: self)
         let optimistic = ThreadMessageItem(
-            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: "Sending…",
+            id: "optimistic-\(UUID().uuidString)", role: .user, authorLabel: "You", body: text, timestampLabel: ThreadDetailCopy.sending(),
             isStreaming: false, localTime: .sending
         )
         pendingOptimisticMessages.append(optimistic)

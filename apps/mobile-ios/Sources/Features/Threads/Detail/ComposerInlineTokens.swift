@@ -534,6 +534,20 @@ public enum ComposerInlineTokens {
         return attributed
     }
 
+    /// A picked reference is one token from `@` to its last word. Without this only its first word is tinted.
+    static func withMentions(_ mentions: [NSRange], in tokens: [ComposerInlineToken], of text: String) -> [ComposerInlineToken] {
+        guard !mentions.isEmpty else { return tokens }
+        let source = text as NSString
+        let picked = mentions.filter { $0.location >= 0 && NSMaxRange($0) <= source.length }.map { range in
+            let written = source.substring(with: range)
+            return ComposerInlineToken(
+                kind: .mention, value: String(written.dropFirst()), source: written, start: range.location, end: NSMaxRange(range)
+            )
+        }
+        let others = tokens.filter { token in !picked.contains { token.start < $0.end && $0.start < token.end } }
+        return (others + picked).sorted { $0.start < $1.start }
+    }
+
     #if os(iOS)
     /// Derives Dark vs Light mode from the composer's resolved ink color so Light/Dark palettes stay exact
     /// across all `ComposerTextEditor` call sites without changing external signatures.
@@ -555,7 +569,8 @@ public enum ComposerInlineTokens {
         to textView: UITextView,
         baseFont: UIFont,
         baseTextColor: UIColor,
-        isDark: Bool
+        isDark: Bool,
+        mentions: [NSRange] = []
     ) -> Bool {
         guard textView.markedTextRange == nil else { return false }
         let currentText = textView.text ?? ""
@@ -568,7 +583,7 @@ public enum ComposerInlineTokens {
         ]
         if length > 0 {
             let fullRange = NSRange(location: 0, length: length)
-            let tokens = collect(in: currentText)
+            let tokens = withMentions(mentions, in: collect(in: currentText), of: currentText)
             let tokenFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .medium)
             storage.beginEditing()
             storage.addAttributes(baseAttributes, range: fullRange)

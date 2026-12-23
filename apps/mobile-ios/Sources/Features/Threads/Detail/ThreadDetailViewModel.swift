@@ -173,6 +173,8 @@ public final class ThreadDetailViewModel {
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var lastAppliedDeltaRevision: UInt64 = 0
+    /// The item whose text was asked for again after a gap in its stream.
+    @ObservationIgnored var streamResync: (itemID: String, at: ContinuousClock.Instant)?
     @ObservationIgnored var lastAppliedZeroRevDeltaSignature: (itemID: String?, offsetUTF16: UInt64?, text: String, isFinal: Bool)?
     var activeDeltaItemID: String?
     private final class SessionOpenedFlag: @unchecked Sendable {
@@ -357,11 +359,11 @@ public final class ThreadDetailViewModel {
         guard !isLoadingOlderHistory else { return false }
         guard case .loaded(let current) = loadState,
               current.hasMoreHistory,
-              let beforeSeq = current.oldestHistorySeq,
-              beforeSeq > 1,
               let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
             return false
         }
+        // At line 1 of a fork the conversation goes on in the thread it came from.
+        let beforeSeq = current.oldestHistorySeq ?? 1
         isLoadingOlderHistory = true
         olderHistoryError = nil
         let explicitGen = explicitLoadGeneration
@@ -391,9 +393,10 @@ public final class ThreadDetailViewModel {
     }
 
     public var canSendDraft: Bool {
-        isDetailLoaded
+        (isDetailLoaded || sendsBeforeLoading)
             && opensForSending
             && !awaitingQuestionAnswer
+            && !hidesOpenRequest
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerAttachments.isEmpty)
             && !isSelectedModelUnavailable
             && !isSending

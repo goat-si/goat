@@ -11,6 +11,13 @@ struct ThreadTurnNoticesView: View {
         let isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         ThreadLinkedPromptNoticeView(viewModel: viewModel, isKorean: isKorean)
         ThreadWorkspaceRecoveryBanner(viewModel: viewModel)
+        if let held = state.heldModel {
+            let words = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+            ThreadTurnNoticeCard(title: ThreadDetailCopy.modelHeld(held.modelLabel, words), actions: [
+                .init(title: ThreadDetailCopy.switchModelNow(words)) { Task { await viewModel.switchToHeldModel() } },
+                .init(title: GoatL10n.string(.actionCancel, locale: words)) { state.heldModel = nil },
+            ])
+        }
         if let wait = viewModel.visibleProviderWait {
             let words = ThreadProviderWaitWords(wait, isKorean: isKorean)
             ThreadTurnNoticeCard(

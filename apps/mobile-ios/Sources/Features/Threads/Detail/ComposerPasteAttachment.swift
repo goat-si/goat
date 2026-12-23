@@ -66,6 +66,12 @@ enum ComposerPasteAttachment {
 extension ThreadDetailViewModel {
     /// RN `onPasteText` (`ThreadComposer.tsx`): a long paste is staged as a text file and the draft stays as it is.
     func handlePastedText(_ text: String, selectionLength: Int) -> ComposerPasteHandling {
+        // Review comments alone become chips. The editor would go on showing their tags, because its own text did not change.
+        let pasted = ComposerReviewComments.split(text)
+        if selectionLength == 0, !pasted.comments.isEmpty, pasted.text.allSatisfy(\.isWhitespace) {
+            draftText = ComposerReviewComments.join(draftText, pasted.comments.filter { !draftText.contains($0) })
+            return .attached
+        }
         let capabilities = attachmentCapabilities
         let plan = ComposerPasteAttachment.plan(text: text, draft: draftText, selectionLength: selectionLength) { bytes in
             capabilities.fileAttachments && capabilities.attachmentUploads
