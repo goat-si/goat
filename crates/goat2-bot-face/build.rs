@@ -1,6 +1,6 @@
 //! Writes packages/bot-face/rig/face-rig.json as the constant tables of src/rig.rs, so neither the file nor a JSON parser
-//! reaches the phone library. The compiler checks the result against the types there: a field that is new, missing or
-//! of another kind fails the build.
+//! reaches the phone library. Whatever the engine could not read fails the build: here for unknown names and lists of the
+//! wrong length, in the compiler for a field that is new, missing or of another kind.
 
 use std::path::Path;
 use std::{env, fs};
@@ -74,13 +74,17 @@ impl Tables {
             object("Gesture", gesture, &[("cues", cues)])
         });
         let parts = list(items(&goat["parts"]), |part| {
-            let points = self.numbers(&part["points"]);
-            let balls = self.numbers(&part["balls"]);
+            let points = self.numbers(&part["points"], 2);
+            let balls = self.numbers(&part["balls"], 4);
             object("Part", part, &[("points", points), ("balls", balls)])
         });
         let members = list(shapes.values(), |shape| {
-            let outline = self.numbers(&shape["outline"]);
-            format!("Member {{ face: {}, outline: {outline} }}", face(shape))
+            let outline = self.numbers(&shape["outline"], 1);
+            object(
+                "Member",
+                &without(shape, &FACE),
+                &[("face", face(shape)), ("outline", outline)],
+            )
         });
         let sizes = list(items(&rig["sizes"]), |size| {
             let own = [
@@ -104,25 +108,33 @@ impl Tables {
             ("member_depth", literal(&rig["member"]["depth"])),
             (
                 "art",
-                list(STATES, |state| self.art(&rig["art"][state])).text,
+                list(STATES, |state| {
+                    self.art(&named(&rig["art"], &STATES)[state])
+                })
+                .text,
             ),
             (
                 "member_art",
-                list(STATES, |state| match &rig["memberArt"][state] {
-                    Value::Null => self.art(&rig["art"][state]),
-                    art => self.art(art),
+                list(STATES, |state| {
+                    match &named(&rig["memberArt"], &STATES)[state] {
+                        Value::Null => self.art(&rig["art"][state]),
+                        art => self.art(art),
+                    }
                 })
                 .text,
             ),
             (
                 "moves",
-                list(MOVES, |name| self.movement(&rig["moves"][name])).text,
+                list(MOVES, |name| {
+                    self.movement(&named(&rig["moves"], &MOVES)[name])
+                })
+                .text,
             ),
             ("member_moves", replacements(&rig["memberMoves"])),
             (
                 "states",
                 list(STATES, |state| {
-                    self.state(&rig["states"][state], &gesture_names)
+                    self.state(&named(&rig["states"], &STATES)[state], &gesture_names)
                 })
                 .text,
             ),
@@ -175,9 +187,14 @@ impl Tables {
         .concat()
     }
 
-    fn numbers(&mut self, value: &Value) -> String {
+    /// A list of numbers that the engine reads in groups of this size.
+    fn numbers(&mut self, value: &Value, group: usize) -> String {
         let small = |n: i32| i16::try_from(n).expect("outlines and times stay below 32");
-        let numbers = thousandths(value).into_iter().map(small).collect();
+        let numbers: Vec<i16> = thousandths(value).into_iter().map(small).collect();
+        assert!(
+            numbers.len().is_multiple_of(group),
+            "a list is not in groups of {group}"
+        );
         format!("Numbers({})", span(&mut self.numbers, numbers))
     }
 
@@ -195,7 +212,7 @@ impl Tables {
                 ("pitch", maybe(&cue["pitch"], literal)),
                 ("tilt", maybe(&cue["tilt"], literal)),
                 ("round", maybe(&cue["round"], literal)),
-                ("home", (cue["home"] == true).to_string()),
+                ("home", literal(or(&cue["home"], &Value::Bool(false)))),
                 ("play", maybe(&cue["play"], |play| move_name(name(play)))),
             ];
             object("Cue", cue, &own)
@@ -206,13 +223,13 @@ impl Tables {
 
     fn art(&mut self, art: &Value) -> String {
         let mut eye = |eye: &Value| {
-            let points = self.numbers(&eye["points"]);
-            let round = maybe(&eye["round"], |round| self.numbers(round));
+            let points = self.numbers(&eye["points"], 2);
+            let round = maybe(&eye["round"], |round| self.numbers(round, 2));
             object("Eye", eye, &[("points", points), ("round", round)])
         };
         let (left, right) = (eye(&art["left"]), eye(&art["right"]));
         let mouth = maybe(&art["mouth"], |mouth| {
-            let points = self.numbers(&mouth["points"]);
+            let points = self.numbers(&mouth["points"], 2);
             object("Mouth", mouth, &[("points", points)])
         });
         let own = [("left", left), ("right", right), ("mouth", mouth)];
@@ -225,8 +242,8 @@ impl Tables {
             .iter()
             .map(|name| (*name, maybe(&data[name], |track| self.track(track))))
             .collect();
-        own.push(("gaze", self.cues(&data["gaze"])));
-        own.push(("blink", self.numbers(&data["blink"])));
+        own.push(("gaze", self.cues(or_none(&data["gaze"]))));
+        own.push(("blink", self.numbers(or_none(&data["blink"]), 1)));
         own.push(("ear_kick", maybe(&data["earKick"], literal)));
         object("Move", data, &own)
     }
@@ -275,7 +292,6 @@ fn span<T: PartialEq>(table: &mut Vec<T>, entries: Vec<T>) -> String {
 /// 1000 again gives exactly the number a JSON parser reads.
 fn thousandths(value: &Value) -> Vec<i32> {
     match value {
-        Value::Null => Vec::new(),
         Value::Array(list) => list.iter().flat_map(thousandths).collect(),
         value => {
             let number = value.as_f64().expect("a number");
@@ -333,10 +349,20 @@ fn face(value: &Value) -> String {
 
 /// For each move the one that takes its place, which is mostly itself.
 fn replacements(value: &Value) -> String {
-    list(MOVES, |wanted| {
-        move_name(value[wanted].as_str().unwrap_or(wanted))
+    let instead = named(value, &MOVES);
+    list(MOVES, |wanted| match &instead[wanted] {
+        Value::Null => move_name(wanted),
+        other => move_name(name(other)),
     })
     .text
+}
+
+/// The object itself, once all its keys are known names. A misspelled one would be left out without a word.
+fn named<'a>(value: &'a Value, names: &[&str]) -> &'a Value {
+    for key in entries(value).keys() {
+        assert!(names.contains(&key.as_str()), "unknown name {key}");
+    }
+    value
 }
 
 fn literal(value: &Value) -> String {
@@ -360,6 +386,16 @@ fn move_name(name: &str) -> String {
     format!("MoveName::{}", pascal(name))
 }
 
+fn or<'a>(value: &'a Value, missing: &'a Value) -> &'a Value {
+    if value.is_null() { missing } else { value }
+}
+
+/// For the lists that only some moves have.
+fn or_none(value: &Value) -> &Value {
+    static NONE: Value = Value::Array(Vec::new());
+    or(value, &NONE)
+}
+
 fn name(value: &Value) -> &str {
     value.as_str().expect("a name")
 }
@@ -368,12 +404,8 @@ fn entries(value: &Value) -> &Map<String, Value> {
     value.as_object().expect("an object")
 }
 
-/// A missing list is an empty one.
 fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Null => &[],
-        value => value.as_array().expect("a list"),
-    }
+    value.as_array().expect("a list")
 }
 
 fn without(value: &Value, keys: &[&str]) -> Value {

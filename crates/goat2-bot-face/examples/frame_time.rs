@@ -25,7 +25,7 @@ fn main() {
         black_box(FaceEngine::new("goat", "first", 96.0, FaceState::Idle));
     });
     println!("microseconds");
-    println!("first engine, with reading the rig: {first:.0}");
+    println!("first engine: {first:.0}");
 
     println!(
         "a step while the face moves, one minute at 60 frames per second with a full turn every 2 s:"

@@ -48,7 +48,8 @@ installed, stripped library, against a limit of 150 KB per ABI: 246,424 bytes on
 418,552 on x86 and 383,440 on x86_64. Most of it was the parser.
 
 - `build.rs` now writes the rig as constants of the types in `src/rig.rs`. The JSON file stays the one source. A field
-  that is new, missing or of another kind, an unknown name, or a number with over three decimals fails the build.
+  that is new, missing or of another kind, an unknown name, a list of the wrong length, or a number with over three
+  decimals fails the build.
 - Outlines are thousandths in 16 bits and tracks thousandths in 32 bits. Every number of the file is a whole number of
   thousandths, and dividing by 1000 gives the very number the parser read. Pictures are the same to the last bit.
 - Lists are a start and a count in a few flat tables. The only pointers left are the 16 shape names.

@@ -423,8 +423,8 @@ mod tests {
         list.groups::<1>().flatten().collect()
     }
 
-    /// Every outline and every track is, to the last bit, what a JSON parser reads from the file of this checkout. So a
-    /// stale table or a wrong offset cannot pass.
+    /// The outlines, the eyes and the tracks of the moves are, to the last bit, what a JSON parser reads from the file of
+    /// this checkout, so the tables are not stale. The golden files cover the rest.
     #[test]
     fn the_tables_hold_the_file() {
         let path = "../../packages/bot-face/rig/face-rig.json";
@@ -445,10 +445,9 @@ mod tests {
                 "{name}"
             );
         }
-        for (part, file) in PARTS
-            .iter()
-            .zip(file["goat"]["parts"].as_array().expect("parts"))
-        {
+        let parts = file["goat"]["parts"].as_array().expect("parts");
+        assert_eq!(PARTS.len(), parts.len());
+        for (part, file) in PARTS.iter().zip(parts) {
             assert_eq!(singles(part.points), numbers(&file["points"]));
             assert_eq!(singles(part.balls), numbers(&file["balls"]));
         }
