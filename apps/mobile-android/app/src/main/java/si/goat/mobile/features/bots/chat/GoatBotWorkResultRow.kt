@@ -43,8 +43,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.LocalBotLinks
-import si.goat.mobile.features.bots.RouteWebLinks
-import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.bots.RoutedMarkdown
 
 /** Results that follow each other within this time share a row. A longer pause gets its own time stamp in the chat anyway. */
 private const val JOIN_GAP_MS = GoatBotTimeline.STAMP_GAP_MS
@@ -127,7 +126,7 @@ private fun Report(result: GoatBotWorkResult) {
         if (result.body.isBlank()) {
             Text(stringResource(R.string.b26_work_no_report), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted)
         } else {
-            RouteWebLinks({ url -> links?.openInApp(url) == true }) { RichMarkdownDocument(markdown = result.body, modifier = Modifier.fillMaxWidth()) }
+            RoutedMarkdown(result.body, environmentId = null, modifier = Modifier.fillMaxWidth())
         }
         val address = result.threadId?.let { "goat-thread://v1/${it}" }
         if (address != null && links?.canOpen(address) == true) TextAction(stringResource(R.string.inbox_queue_open_thread)) { links.open(address) }
@@ -202,9 +201,8 @@ internal fun GoatBotFailureDetails(entryId: String?, detail: String) {
 /** A line the computer wrote for the person, such as a webhook post: the text without a bubble, since no bot said it. */
 @Composable
 internal fun GoatBotNoticeRow(text: String, atMillis: Long) {
-    val links = LocalBotLinks.current
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        RouteWebLinks({ url -> links?.openInApp(url) == true }) { RichMarkdownDocument(markdown = text, modifier = Modifier.fillMaxWidth()) }
+        RoutedMarkdown(text, environmentId = null, modifier = Modifier.fillMaxWidth())
         GoatBotTimeCaption(atMillis, Modifier.padding(top = 2.dp))
     }
 }
