@@ -19,6 +19,7 @@ extension GoatBotFullViewModel {
         do {
             let snapshot = try await service.loadChat(botID: serviceBotID, chatID: chatID)
             guard captured == generation, !Task.isCancelled else { return }
+            claimSurface(isLoaded: true)
             isShowingSavedMessages = false
             apply(snapshot: snapshot, startedModelSwitchSeq: startedModelSwitchSeq)
             restoreOutboxRows()

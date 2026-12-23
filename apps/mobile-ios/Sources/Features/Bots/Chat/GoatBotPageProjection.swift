@@ -13,7 +13,7 @@ enum GoatBotPageProjection {
         activeMarkdownOverride: String?,
         botID: String,
         chatID: String,
-        canOperate: Bool
+        canOperate: Bool, runningItems: [LiveRunningToolItem] = [], cardRun: GoatBotCardRun? = nil
     ) -> GoatBotChatSnapshot {
         let prepared = preparePage(pageJSON: pageJSON)
         let rawEntries = prepared.entries
@@ -177,6 +177,7 @@ enum GoatBotPageProjection {
             }
         }
 
+        activeRunID = activeRunID ?? cardRun?.openRunID(in: rawEntries)
         // Pass 2: collect visible completed assistant messages per run for user.notified mirror dedup.
         let (completedAssistantTextsByRun, userNotifiedEntries) = collectUserNotifiedPass2(
             rawEntries: rawEntries,
@@ -545,6 +546,7 @@ enum GoatBotPageProjection {
             }
         }
 
+        if recordRunning(runningItems, entries: rawEntries, activeRunID: activeRunID, steps: &stepsBuilder) { activePhaseHint = .working }
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,
            !(sawRunLifecycle && !hasOpenRun), !isRunAnswered(activeRunID), !isPlaceholder(trimmed) {
@@ -580,19 +582,18 @@ enum GoatBotPageProjection {
             unacceptedUserRowIDs: unacceptedUserRowIDs
         )
 
-        let turnRunning = sawRunLifecycle ? hasOpenRun : (trimmedStreamingOverride?.isEmpty == false)
-        let approvals = approvalOrder.compactMap { openApprovalsByID[$0] }
-        let questions = questionOrder.compactMap { openQuestionsByID[$0] }
+        let turnRunning = hasOpenRun || (!sawRunLifecycle && trimmedStreamingOverride?.isEmpty == false)
         let activeWork = activeWorkOrder.compactMap { activeWorkByID[$0] }
         let activityPlacement = stepsBuilder.finish(turnRunning: turnRunning)
         let derivedLiveStatus: GoatBotLivePhase? = turnRunning
             ? ((trimmedStreamingOverride?.isEmpty == false) ? .working : activePhaseHint) : nil
         return GoatBotChatSnapshot(
-            botID: botID, chatID: chatID, rows: rows, approvals: approvals,
-            questions: questions, canResolveProposals: canOperate,
+            botID: botID, chatID: chatID, rows: rows, approvals: approvalOrder.compactMap { openApprovalsByID[$0] },
+            questions: questionOrder.compactMap { openQuestionsByID[$0] }, canResolveProposals: canOperate,
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
-            activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open
+            activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
+            hidesLiveReply: isRunAnswered(activeRunID)
         )
     }
 }

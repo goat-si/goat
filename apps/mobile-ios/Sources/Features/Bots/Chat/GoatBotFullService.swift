@@ -3,6 +3,8 @@ import Foundation
 /// Host operations the native GOAT Bot chat and bot Home need. A later transport wave maps host payloads into these types;
 /// this lane ships the protocol and the preview fixture behind it.
 public protocol GoatBotFullServicing: Sendable {
+    /// Takes the chat on screen as the thread whose reply text comes through while it is written.
+    var focusSurface: (any ThreadFocusSurfaceClient)? { get }
     func listBots() async throws -> [GoatBotFullBot]
     func loadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
     /// The messages saved on this phone, to read while the computer has not answered.
@@ -57,6 +59,7 @@ public extension GoatBotFullServicing {
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws {
         try await send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: clientKey)
     }
+    var focusSurface: (any ThreadFocusSurfaceClient)? { nil }
     func canReach(botID: String, chatID: String) async -> Bool { true }
     func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? { nil }
     func steerQueued(botID: String, chatID: String, inputID: String) async throws {

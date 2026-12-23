@@ -119,6 +119,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     let botWork = LiveBotWorkBroker()
     let proactive = LiveProactiveFrameStore()
     let botTurns = LiveBotTurnCardStore()
+    let botChats = LiveBotChatFeeds()
     let runtimeStore = LiveThreadRuntimeStore()
     let sessionStore = RustBotSessionStoreBridge()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
@@ -131,6 +132,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     func clearEnvironment(_ environmentID: String) {
         botTurns.clear(environmentID: environmentID)
+        botChats.clear(environmentID: environmentID)
         let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
             _ = byEnv.removeValue(forKey: environmentID)
             let hs = hostStatusWaitersByEnv.removeValue(forKey: environmentID) ?? [:]

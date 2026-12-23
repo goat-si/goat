@@ -439,7 +439,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
 
     public let botID: String
     public let chatID: String
-    public let rows: [GoatBotChatRow]
+    public internal(set) var rows: [GoatBotChatRow]
     public let approvals: [GoatBotApproval]
     /// Pending structured question cards projected from `request.opened` (`question`/`decision`) and `user_input_request`.
     public let questions: [GoatBotQuestionRequest]
@@ -469,6 +469,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hasUnreadAtOpen: Bool
     /// Real collapsible tool-step stretches placed above bot replies or trailing at the bottom.
     public let activityPlacement: GoatBotActivityPlacement
+    /// The run has given its answer, so the text the agent still writes is not shown.
+    public let hidesLiveReply: Bool
 
     public init(
         botID: String,
@@ -489,8 +491,10 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         lastVisitedAt: Date? = nil,
         hasUnreadAtOpen: Bool = false,
         activityPlacement: GoatBotActivityPlacement = .empty,
-        personRequests: [GoatBotPersonRequest] = []
+        personRequests: [GoatBotPersonRequest] = [],
+        hidesLiveReply: Bool = false
     ) {
+        self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID
         self.personRequests = personRequests

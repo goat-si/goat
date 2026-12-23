@@ -64,6 +64,7 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             isViewAppeared = true
             viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !isCoveredBySheet)
+            viewModel.setOnScreen(true)
             viewModel.resumeStreamingIfNeeded()
         }
         .onDisappear {
@@ -71,6 +72,7 @@ public struct GoatBotChatView: View {
             isViewAppeared = false
             scrollTracker.lastDividerFrame = nil
             viewModel.setScreenVisibility(focused: false, reading: false)
+            viewModel.setOnScreen(false)
             scrollTracker.cancelPendingScroll()
             scrollTracker.cancelDisclosureSettle()
             viewModel.cancelAllTasks()

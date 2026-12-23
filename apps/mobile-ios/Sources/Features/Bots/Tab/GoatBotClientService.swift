@@ -146,6 +146,7 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
 
     init(calls: any GoatBotClientCalls) { self.calls = calls }
 
+    public var focusSurface: (any ThreadFocusSurfaceClient)? { calls as? any ThreadFocusSurfaceClient }
     public func listBots() async throws -> [GoatBotFullBot] { try await calls.goatBotList() }
     public func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? {
         await calls.goatBotSavedChat(botID: botID, chatID: chatID)

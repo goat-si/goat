@@ -218,6 +218,7 @@ public final class GoatBotFullViewModel {
     var syncRetryTimeoutNanoseconds: UInt64 = 12_000_000_000
     /// Loads the chat again after a load or its live stream failed.
     @ObservationIgnored let recovery = GoatBotChatRecovery()
+    @ObservationIgnored let chatSurface = GoatBotChatSurface()
     /// The route hands over the app's own outbox; any other model keeps its messages to itself.
     @ObservationIgnored var outbox: GoatBotOutbox
     @ObservationIgnored var outboxObservation: GoatBotOutboxObservation?
@@ -333,6 +334,7 @@ public final class GoatBotFullViewModel {
                 bot = nil
                 chats = []
                 chatID = nil
+                claimSurface()
                 loadTask?.cancel()
                 streamTask?.cancel()
                 if syncing {
@@ -439,6 +441,7 @@ public final class GoatBotFullViewModel {
         loadTask = nil
         streamTask = nil
         chatID = id
+        claimSurface()
         if clearRows {
             replaceRows([])
         }
