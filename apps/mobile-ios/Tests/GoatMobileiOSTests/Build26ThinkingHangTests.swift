@@ -614,6 +614,8 @@ final class Build26ThinkingHangTests: XCTestCase {
         let vm = await openThread(host), focus = newFocus()
         focus.gain(viewModel: vm, isDraft: false, landAtLatest: {})
         caughtUp(host, sub: "sub-2", seq: 2)
+        // This bridge does not name its feeds, so the error below finds its thread only through the frame above.
+        await host.client.waitForDrainIdle()
         host.bridge.endFeedsOnTheMachine()
         emitError(host, sub: "sub-2", code: "store_error")
         await eventually("The feed is forgotten") { host.client.lock.withLock { host.client.subscribedThreadsByEnv["env-1"]?.isEmpty } == true }

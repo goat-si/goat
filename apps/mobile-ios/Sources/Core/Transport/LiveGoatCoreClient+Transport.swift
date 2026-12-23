@@ -311,11 +311,12 @@ extension LiveGoatCoreClient {
     ) {
         let subKey = Self.threadSubscriptionKey(rawThreadID: rawThreadID, remoteNodeID: remoteMachineWire?["nodeId"] as? String)
         if !afterFirstPage, threadOpens.defersSubscription(environmentID: environmentID, key: subKey) { return }
-        if connectionRecovery.holdsThread(environmentID: environmentID, key: subKey) { return }
         let scopeID = "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subKey)"
         // One at a time: ending an evicted thread must not overtake the same thread being subscribed again.
         threadOpens.subscriptionOrder.lock()
         defer { threadOpens.subscriptionOrder.unlock() }
+        // Read under the lock: a feed that just ended is forgotten first, and its retry is noted right after.
+        if connectionRecovery.holdsThread(environmentID: environmentID, key: subKey) { return }
         guard let socketID: String = lock.withLock({
             guard let sock = socketIDByEnv[environmentID], subscribedThreadsByEnv[environmentID, default: []].insert(subKey).inserted else { return nil }
             return sock
