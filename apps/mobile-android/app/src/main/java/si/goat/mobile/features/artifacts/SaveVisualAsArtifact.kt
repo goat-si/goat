@@ -44,9 +44,11 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.chart.ChartJsonParseResult
 import si.goat.mobile.features.richcontent.chart.parseChartJson
+import si.goat.mobile.features.richcontent.livehtml.ARTIFACT_PREVIEW_MAX_BYTES
 import si.goat.mobile.features.richcontent.livehtml.GoatVizThemePayload
 import si.goat.mobile.features.richcontent.livehtml.buildLiveVisualBootstrapShell
 import si.goat.mobile.features.richcontent.livehtml.createGoatVizThemePayload
+import si.goat.mobile.features.richcontent.livehtml.exceedsLiveVisualLimit
 import si.goat.mobile.features.richcontent.livehtml.extractHtmlRenderVisualFragment
 import si.goat.mobile.features.richcontent.livehtml.loadOfflineChartRuntimeAsset
 import si.goat.mobile.features.richcontent.livehtml.mobileHtmlRenderTheme
@@ -241,4 +243,11 @@ internal fun artifactVisualHtml(kind: String, text: String): String {
     val webPatch = WEB_SAVED_VISUAL.find(text)?.groupValues?.get(1)
     if (webPatch != null) runCatching { JSONObject(webPatch).getString("html") }.getOrNull()?.let { return it }
     return extractHtmlRenderVisualFragment(text)
+}
+
+/** What the viewer shows for an html or svg artifact, or null when it is over [ARTIFACT_PREVIEW_MAX_BYTES]. */
+internal fun artifactPreviewHtml(kind: String, text: String): String? {
+    // An SVG goes into the shell as it is. The page around it in [sandboxDocument] is dropped there.
+    val html = if (kind == "svg") text else artifactVisualHtml(kind, text)
+    return html.takeUnless { exceedsLiveVisualLimit(it, ARTIFACT_PREVIEW_MAX_BYTES) }
 }

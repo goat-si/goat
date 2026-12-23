@@ -409,9 +409,11 @@ private fun ScopedArtifactViewer(
                 .background(colors.screen)
                 .navigationBarsPadding(),
         ) {
+            val versionCount = viewer?.artifact?.versionCount ?: versions.size
+            val fullBody = rememberArtifactFullBody(viewer?.takeIf { state.draft == null }, mode, state.showSource)
             ArtifactViewerTopBar(
                 title = headerTitle,
-                subtitle = args.machineLabel,
+                subtitle = if (viewer != null && fullBody != null) artifactFullBodySubtitle(viewer, versionCount, args.machineLabel, strings) else args.machineLabel,
                 onBack = { if (state.draft != null) controller.leaveEdit() else controller.closeViewer(onBack) },
             )
 
@@ -436,52 +438,63 @@ private fun ScopedArtifactViewer(
             } else if (state.draft != null) {
                 state.draft?.let { ArtifactEditor(it, controller, connected, Modifier.weight(1f)) }
             } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (state.actionError != null && state.sheet == null) {
-                        GoatFeedbackBanner(
-                            message = state.actionError.orEmpty(),
-                            isDanger = true,
-                            onDismiss = controller::clearActionError,
-                        )
-                    }
-                    ArtifactViewerMetaRow(
-                        viewer = viewer,
-                        versionCount = viewer.artifact.versionCount ?: versions.size,
-                        machineLabel = args.machineLabel,
+                if (state.actionError != null && state.sheet == null) {
+                    GoatFeedbackBanner(
+                        message = state.actionError.orEmpty(),
+                        isDanger = true,
+                        onDismiss = controller::clearActionError,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
                     )
-                    if (versions.isNotEmpty()) {
-                        ArtifactVersionStrip(
-                            versions = versions,
-                            selectedVersion = viewer.version,
-                            onSelectVersion = { controller.selectVersion(it, connected = connected) },
-                        )
-                    }
-                    if (currentVersion != null && toggle != null) {
-                        ArtifactPinSection(
-                            currentVersion = currentVersion,
-                            toggle = toggle,
-                            pinBusy = viewer.pinBusy,
-                            pinMessage = viewer.pinMessage,
-                            machineLabel = args.machineLabel,
-                            onTogglePin = { v, pin -> controller.togglePin(v, pin) },
-                        )
-                    }
-                    ArtifactViewerBody(
-                        viewer = viewer,
-                        mode = mode,
-                        showSource = state.showSource,
+                }
+                if (fullBody != null) {
+                    ArtifactFullBodyView(
+                        body = fullBody,
                         versionId = currentVersion?.versionId ?: viewer.artifact.artifactId,
-                        connected = connected,
-                        connecting = connecting,
-                        machineLabel = args.machineLabel,
+                        title = viewer.artifact.title,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ArtifactViewerMetaRow(
+                            viewer = viewer,
+                            versionCount = versionCount,
+                            machineLabel = args.machineLabel,
+                        )
+                        if (versions.isNotEmpty()) {
+                            ArtifactVersionStrip(
+                                versions = versions,
+                                selectedVersion = viewer.version,
+                                onSelectVersion = { controller.selectVersion(it, connected = connected) },
+                            )
+                        }
+                        if (currentVersion != null && toggle != null) {
+                            ArtifactPinSection(
+                                currentVersion = currentVersion,
+                                toggle = toggle,
+                                pinBusy = viewer.pinBusy,
+                                pinMessage = viewer.pinMessage,
+                                machineLabel = args.machineLabel,
+                                onTogglePin = { v, pin -> controller.togglePin(v, pin) },
+                            )
+                        }
+                        ArtifactViewerBody(
+                            viewer = viewer,
+                            mode = mode,
+                            showSource = state.showSource,
+                            versionId = currentVersion?.versionId ?: viewer.artifact.artifactId,
+                            connected = connected,
+                            connecting = connecting,
+                            machineLabel = args.machineLabel,
+                            onShowSource = { controller.setShowSource(true) },
+                        )
+                    }
                 }
 
                 GoatHairline()

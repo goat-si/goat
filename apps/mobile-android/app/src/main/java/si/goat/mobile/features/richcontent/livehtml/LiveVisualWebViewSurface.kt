@@ -120,6 +120,7 @@ internal fun configureLiveVisualWebViewSettings(
         javaScriptCanOpenWindowsAutomatically = false
         setSupportMultipleWindows(false)
         mediaPlaybackRequiresUserGesture = true
+        blockNetworkLoads = true
     }
     runCatching {
         val cookieManager = CookieManager.getInstance()
@@ -250,6 +251,10 @@ private class LiveVisualJsBridge(
     }
 }
 
+/**
+ * The sandboxed WebView. With [page], [html] is a finished page of its own and is loaded as written. Otherwise it is
+ * patched into GOAT's shell, also while it is still being written.
+ */
 @Composable
 internal fun LiveVisualWebViewSurface(
     html: String,
@@ -260,6 +265,7 @@ internal fun LiveVisualWebViewSurface(
     compact: Boolean,
     visible: Boolean,
     maxBytes: Int = WIDGET_STREAM_MAX_BYTES,
+    page: Boolean = false,
     onReady: ((Int) -> Unit)? = null,
     onHeightChange: ((Int, Boolean) -> Unit)? = null,
     onError: ((LiveVisualRuntimeError) -> Unit)? = null,
@@ -267,7 +273,8 @@ internal fun LiveVisualWebViewSurface(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
-    val surfaceBackgroundArgb = resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
+    // A page that sets no background expects a browser's white one. It stays hidden until it is ready, so nothing flashes.
+    val surfaceBackgroundArgb = if (page) AndroidColor.WHITE else resolveLiveVisualSurfaceBackgroundColor(colors, fullscreen = fullscreen)
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
@@ -342,13 +349,18 @@ internal fun LiveVisualWebViewSurface(
         )
     }
 
-    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation) {
-        buildLiveVisualBootstrapShell(
-            bridgeSecret = bridgeSecret,
-            initialTheme = initialTheme,
-            fullscreen = fullscreen,
-            options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
-        )
+    val pageHtml = if (page) html else null
+    val documentHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, maxBytes, generation, pageHtml) {
+        if (pageHtml != null) {
+            buildLiveVisualPage(pageHtml, bridgeSecret) { loadOfflineChartRuntimeAsset(context) }
+        } else {
+            buildLiveVisualBootstrapShell(
+                bridgeSecret = bridgeSecret,
+                initialTheme = initialTheme,
+                fullscreen = fullscreen,
+                options = MobileLiveVisualShellOptions(compact = compact, maxBytes = maxBytes),
+            )
+        }
     }
 
     LaunchedEffect(patchController, html, isFinal) {
@@ -553,6 +565,10 @@ internal fun LiveVisualWebViewSurface(
                         }
 
                         override fun onPageFinished(view: WebView, url: String?) {
+                            if (page) {
+                                scheduleDoubleFrameReveal()
+                                return
+                            }
                             patchController.onShellLoaded(
                                 themeScript = latestThemeScript,
                                 visibilityScript = latestVisibilityScript,
@@ -591,7 +607,7 @@ internal fun LiveVisualWebViewSurface(
                     }
                     webView.loadDataWithBaseURL(
                         LIVE_VISUAL_BASE_URL,
-                        shellHtml,
+                        documentHtml,
                         "text/html",
                         "utf-8",
                         null,
