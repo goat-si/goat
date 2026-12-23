@@ -19,23 +19,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
@@ -146,12 +153,27 @@ internal fun rememberNewProjectPublisher(): NewProjectPublisher {
 /** The GitHub account of one computer. [name] is null when it cannot publish, and until it is [checked]. */
 internal data class PublishAccount(val environmentId: String?, val name: String? = null, val checked: Boolean = false)
 
-/** The account [environmentId] can publish with. Another computer's account is never shown for it. */
+private const val ASK_GITHUB_AGAIN_MS = 5_000L
+
+/**
+ * The account [environmentId] can publish with. Another computer's account is never shown for it. A computer without one is
+ * asked again when the app returns, and every few seconds while [publishing] is on: the person is told to sign in there.
+ */
 @Composable
-internal fun rememberPublishAccount(rpc: LiveViewHostRpc?, environmentId: String?, wanted: Boolean): PublishAccount {
+internal fun rememberPublishAccount(rpc: LiveViewHostRpc?, environmentId: String?, wanted: Boolean, publishing: Boolean): PublishAccount {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val waiting by rememberUpdatedState(publishing)
     val account by produceState(PublishAccount(environmentId), rpc, environmentId, wanted) {
         value = PublishAccount(environmentId)
-        if (wanted && rpc != null && environmentId != null) value = PublishAccount(environmentId, loadPublishAccount(rpc, environmentId), checked = true)
+        if (!wanted || rpc == null || environmentId == null) return@produceState
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (value.name == null) {
+                value = PublishAccount(environmentId, loadPublishAccount(rpc, environmentId), checked = true)
+                if (value.name != null) break
+                delay(ASK_GITHUB_AGAIN_MS)
+                snapshotFlow { waiting }.first { it }
+            }
+        }
     }
     return account.takeIf { it.environmentId == environmentId } ?: PublishAccount(environmentId)
 }

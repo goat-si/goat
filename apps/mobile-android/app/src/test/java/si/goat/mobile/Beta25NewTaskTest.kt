@@ -104,6 +104,9 @@ class Beta25NewTaskTest {
         val controller = NewTaskDraftController(live, store, scope)
         val flow = NewTaskFlow(store, controller)
 
+        /** The computers that are signed in to GitHub. */
+        @Volatile var gitHubOn = setOf(HUB)
+
         /** What the relayed Studio offers. */
         var studio = listOf(CLAUDE)
 
@@ -127,7 +130,7 @@ class Beta25NewTaskTest {
                     refs += ref(params.getString("branch"), current = true)
                     true to JSONObject().put("gitCreateBranch", JSONObject().put("branch", params.getString("branch")).put("checkedOut", true).put("commitSha", "abc")).toString()
                 }
-                "forge_providers" -> true to JSONObject().put("forgeProviders", JSONArray(listOfNotNull(github.takeIf { environment == HUB }))).toString()
+                "forge_providers" -> true to JSONObject().put("forgeProviders", JSONArray(listOfNotNull(github.takeIf { environment in gitHubOn }))).toString()
                 "list_desktop_apps" -> true to """{"desktopApps":{"apps":[{"name":"Notes [beta]","bundleId":"com.apple.Notes"}]}}"""
                 "browse_directory" -> true to """{"directoryBrowse":{"parentPath":"/home/jun","entries":[]}}"""
                 "create_project" -> when {
@@ -484,6 +487,21 @@ class Beta25NewTaskTest {
             assertTrue("${texts()}", settleUntil { has("Folder path") })
         }
         assertEquals(0, phone.sent("create_project").size)
+    }
+
+    @Test
+    fun rp09_signingInToGitHubOnTheComputerTurnsAddProjectOn() {
+        val phone = Phone().apply { connect(BOX, "Linux box") }
+        newProject(phone) {
+            settleUntil { has("Publish to GitHub") }
+            click("Publish to GitHub")
+            type("My App", "Project title")
+            click(BOX)
+            assertTrue("${texts()}", settleUntil { has("GitHub is not ready on this computer. Sign in there, or turn this off.") })
+            assertFalse(isEnabled("Add project"))
+            phone.gitHubOn = setOf(HUB, BOX)
+            assertTrue("${texts()}", settleUntil { isEnabled("Add project") })
+        }
     }
 
     @Test

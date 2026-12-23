@@ -359,8 +359,8 @@ private fun AddProjectFlowScreen(
     val publisher = rememberNewProjectPublisher()
     val publishState by publisher.state.collectAsStateWithLifecycle()
     val creating = publishState.isRunning
-    val publishAccount = rememberPublishAccount(coreClient as? LiveViewHostRpc, machineId, wanted = mode == AddProjectMode.NEW)
     var publishWanted by rememberSaveable { mutableStateOf(false) }
+    val publishAccount = rememberPublishAccount(coreClient as? LiveViewHostRpc, machineId, wanted = mode == AddProjectMode.NEW, publishing = publishWanted)
     // Also while the account is not known: the project must not be made without the repository that was asked for.
     val publishes = mode == AddProjectMode.NEW && publishWanted
 
