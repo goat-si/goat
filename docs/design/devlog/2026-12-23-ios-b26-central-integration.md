@@ -1,7 +1,7 @@
 # iOS Build 26: central integration
 
 Date: 2026-12-23
-Branch `pr/ios-native-tf26-build26`, from `goat2` at `2bbf04d3eb` (with #7057 sealed push and #7101 slow network rules and safe links). No PR and no TestFlight upload from here: the shipping lane builds the Rust core, runs the release checks, uploads and opens the PR.
+Branch `pr/ios-native-tf26-build26`, from `goat2` at `2bbf04d3eb` (with #7057 sealed push and #7101 slow network rules and safe links). `goat2` at `0fa9f176f8` was merged later for #7112, the core's side of the I11 artifact page. #7118 is not in it. No PR and no TestFlight upload from here: the shipping lane builds the Rust core, runs the release checks, uploads and opens the PR.
 
 ## Merged
 
@@ -31,26 +31,37 @@ Seven tips carry all 13 lanes. Each is one merge commit.
 - **Date operators.** The source test reads all of `Sources` and `Extensions`. It found no `Date` comparison with `<=` or `>=`. Seven lines compare numbers that have a date's name and are listed in the test. The 1,724 built objects contain no reference to either operator.
 - Build number 26.
 
+## Found while testing
+
+The full suite ran many times while other work kept this Mac busy. That brought up two races in the app and two weak tests.
+
+- **A feed that ends could be asked for again at once.** `ensureThreadSubscribed` read whether a retry waits before it took the subscription lock. A page load could read it between the feed being forgotten and its retry being noted, and then skipped the wait that I9 added. It now reads it under the lock. `testARefreshDoesNotSubscribeWhileARetryWaits` failed in 29 of 160 runs in four parallel copies before the change, and in 0 of 400 after it.
+- **A saved draft could be missed when its thread opens.** The composer read the drafts first and listened for them second. This is older than Build 26. With the file made to load between the two, `testP16ComposerDraftStore...` failed 5 of 5 times in the old order and passed 5 of 5 in the new one.
+- `testS1P0_2_RemoteHubSecondaryTab...` read a growing request log twice. It now reads it once and looks only at the two calls it is about.
+- `testCGateP1ConcurrentRefresh...` once waited without end for a send that never reached its client. The cause was not found, and it did not happen again in 60 runs alone, 40 of its class and 9 later full runs. The wait now ends after 30 seconds, and the test says why nothing was sent.
+
 ## Review
 
-C-Gate by Claude Opus 5.6 at high effort on `733538f488`, one round: PASS, no P0 or P1, four P3. It covered the merges, the hooks, the 13 leaf commits made after their lane reviews, and the calls behind `canImport(GoatClientCore)` against the exports of the FFI crate. It also ran 196,170 generated links through the Rust classifier, the Swift copy and the deep link parser. None reached pairing, sign-in, account deletion or a prepared push.
+C-Gate by Claude Opus 5.6 at high effort, two rounds, both PASS with no P0 or P1.
 
-All four P3 are fixed, and the fixes were not reviewed again:
+Round 1 on `733538f488` covered the merges, the hooks, the 13 leaf commits made after their lane reviews, and the calls behind `canImport(GoatClientCore)` against the exports of the FFI crate. It also ran 196,170 generated links through the Rust classifier, the Swift copy and the deep link parser. None reached pairing, sign-in, account deletion or a prepared push. Four P3, all fixed:
 
 - A link to the open thread opened a second page of it, or did nothing under a sheet. It now opens the way a mention does.
 - Artifact, decision and handoff links were drawn as links and did nothing. An artifact opens its viewer, the other two open the Inbox, and any other link without a page shows an alert.
 - The date scan missed a comparison written directly inside a call, such as `precondition(startedAt <= limit)`.
 - Without the core, a thread id of ten or more digits was read as a line number.
 
+Round 2 on `ff1079e45e` covered these fixes, the subscription lock with its seven callers, and the core's artifact page against the app's side. One P3, fixed: a link that names a computer by a name two computers share opened the first one. It now asks. This fix and the draft fix were made after round 2 and were not reviewed.
+
 ## Verification
 
 On the final code, on the integration Mac (Xcode 27.0, Swift 6.4):
 
 - `swift build --build-tests`: 0 errors, 0 warnings.
-- `swift test`: 5,901 XCTest, 87 skipped, 0 failures, and 871 Swift Testing tests, 0 failures. The merge alone, before the hooks, ran 5,891 and 871 with 0 failures.
+- `swift test`, twice in a row: 5,902 XCTest, 87 skipped, 0 failures, and 871 Swift Testing tests, 0 failures. The merge alone, before the hooks, ran 5,891 and 871 with 0 failures.
 - `GOAT2Native` and `GOAT2NativeWidgets` Debug Simulator builds: succeeded, 0 warnings.
 - `ios-swift-file-lines-over-800` 0 / 0, `check-discipline` 0 findings.
-- All 153 names the app takes from the Rust core exist in the client crates at this base. The core here does not know the artifact surface of I11 yet, and the app then builds the page itself.
+- All 153 names the app takes from the Rust core existed in the client crates at `2bbf04d3eb`.
 
 NOT RUN: a build with the Rust core linked. This Mac has no iOS Rust targets, so code behind `canImport(GoatClientCore)` was compared by reading only.
 NOT RUN: the app on a booted Simulator or a phone, a live host, a relay, and screenshots. The link hooks were tested through the real view modifiers with a scripted computer.
