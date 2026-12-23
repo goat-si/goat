@@ -340,6 +340,7 @@ fn appears(path: &Path, wait: Duration) -> bool {
         if Instant::now() > deadline {
             return false;
         }
+        // discipline-allow: test-fixed-sleep pause of a bounded poll for a file that launchd's job writes
         std::thread::sleep(Duration::from_millis(50));
     }
     true

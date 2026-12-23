@@ -571,7 +571,9 @@ fn other_processes_cannot_look_into_the_launcher() {
     let environ = format!("/proc/{}/environ", child.0.id());
     let deadline = Instant::now() + Duration::from_secs(10);
     while std::fs::metadata(&environ).unwrap().uid() != 0 {
+        // discipline-allow: test-wall-clock bound of a wait for the launcher's own first step
         assert!(Instant::now() < deadline, "the launcher stayed dumpable");
+        // discipline-allow: test-fixed-sleep pause of a bounded poll, the kernel sends no event for this
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(std::fs::read(&environ).is_err());
@@ -679,6 +681,7 @@ fn a_file_the_host_replaces_stays_hidden_from_a_running_program() {
         if namespaces_work() {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !fixture.home.join("started").exists() && Instant::now() < deadline {
+                // discipline-allow: test-fixed-sleep pause of a bounded poll for the file the program writes at its start
                 std::thread::sleep(Duration::from_millis(10));
             }
             // As the host saves its settings.
