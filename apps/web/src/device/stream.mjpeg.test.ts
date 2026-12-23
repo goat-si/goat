@@ -110,10 +110,23 @@ describe("iOS Simulator stalls and MJPEG recovery", () => {
     await vi.advanceTimersByTimeAsync(7_100);
     const retries = harness.of("mjpeg").slice(before).map((request) => request.at - brokeAt);
     expect(retries).toEqual([1_000, 3_000, 7_000]);
-    expect(harness.events.slice(-4)).toEqual(["canvas", "snapshots on", "connecting", "streaming"]);
+    // The canvas under the MJPEG picture is older than it, so it is emptied before it shows again.
+    expect(harness.events.slice(-5)).toEqual(["cleared", "canvas", "snapshots on", "connecting", "streaming"]);
+    expect(harness.drawn).toEqual(["cleared", "shot"]);
     expect(harness.events).not.toContain("error");
     client.stop();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("empties the canvas from before MJPEG when the stream starts over", async () => {
+    const harness = installStreamHarness();
+    answerFeed(harness, () => mjpegResponse("one").response);
+    const client = await onMjpeg(harness);
+    client.stop();
+    expect(harness.drawn).toEqual([]);
+    client.start();
+    expect(harness.drawn).toEqual(["cleared"]);
+    client.stop();
   });
 
   it("picks the stream up again when a retry works", async () => {

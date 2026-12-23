@@ -452,8 +452,26 @@ function createPhysicalIosStreamClient(
     }
   };
 
+  /** Forgets a snapshot that was already asked for, and asks for a new one a little later. */
+  const dropPendingSnapshot = () => {
+    if (!snapshotFallbackActive) return;
+    const gen = ++snapshotGen;
+    snapshotInFlight = false;
+    snapshotPendingImmediate = false;
+    snapshotAbort?.abort();
+    snapshotAbort = null;
+    if (!isDocumentHidden()) scheduleNextSnapshot(SNAPSHOT_FALLBACK_ERROR_BACKOFF_MS, gen);
+  };
+
+  /** An error the person has to act on replaces a curtain, which would promise that the picture returns by itself. */
+  const showError = (error: { readonly code: string; readonly message: string }) => {
+    curtain = null;
+    callbacks.onStreamError(error);
+  };
+
   /** Holds the picture back. Only a picture asked for after this moment may show again. */
   const raiseCurtain = (reason: DeviceCurtain) => {
+    dropPendingSnapshot();
     if (curtain === reason) return;
     curtain = reason;
     clearPicture();
@@ -474,11 +492,11 @@ function createPhysicalIosStreamClient(
       return;
     }
     snapshotFailures++;
-    if (curtain !== null) return;
+    if (curtain !== null && reaction.kind !== "error") return;
     if (pictureIsLive || (streaming && snapshotFailures >= 2)) clearPicture();
     if (reaction.kind === "error" || snapshotFailures >= SNAPSHOT_FAILURES_BEFORE_ERROR) {
       snapshotErrorShown = true;
-      callbacks.onStreamError({ code, message });
+      showError({ code, message });
     }
   };
 
@@ -786,7 +804,7 @@ function createPhysicalIosStreamClient(
         case "error":
           liveWanted = false;
           stopSnapshotFallback();
-          callbacks.onStreamError(error);
+          showError(error);
           return "stop";
       }
     },
@@ -1135,7 +1153,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               update({ screen });
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
-            onStreamError: (streamError) => update({ streamError, status: "error", snapshotFallback: false }),
+            onStreamError: (streamError) => update({ streamError, status: "error", snapshotFallback: false, curtain: null }),
             onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback, ...(snapshotFallback ? { streamError: null } : {}) }),
             onCurtain: (curtain) =>
               update({ curtain, ...(curtain ? { streamError: null, status: "connecting", detail: undefined } : {}) }),
@@ -1169,6 +1187,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
               onCanvasVideo: () => update({ mjpegUrl: null }),
               onSnapshotFallback: (snapshotFallback) => update({ snapshotFallback }),
               onCurtain: (curtain) => update({ curtain, ...(curtain ? { hasFrame: false } : {}) }),
+              onPictureCleared: () => update({ hasFrame: false }),
               onInputConnected: applyInput,
             },
           );

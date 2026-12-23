@@ -333,8 +333,8 @@ impl Goat2PhoneAdapter {
                     swipes_performed,
                 );
             }
-            let (vw, vh) = extract_viewport_dims(&obs.detail).unwrap_or((390.0, 844.0));
-            if let Some(matched_ref) = find_matching_element_ref(&obs.detail, options, vw, vh) {
+            let viewport = extract_viewport_dims(&obs.detail);
+            if let Some(matched_ref) = find_matching_element_ref(&obs.detail, options, viewport) {
                 return CommandReceipt {
                     verdict: CommandVerdict::Confirmed,
                     effect: ActionEffect::Done,
@@ -353,6 +353,7 @@ impl Goat2PhoneAdapter {
             if step == options.max_swipes {
                 break;
             }
+            let (vw, vh) = viewport.unwrap_or((390.0, 844.0));
             let (sx, sy, ex, ey) =
                 scroll_swipe_coords(vw, vh, options.direction, options.step_ratio);
             if let Some(mut refusal) =
@@ -553,8 +554,7 @@ fn aggregate_scroll_failure(code: &str, reason: &str, swipes_performed: u32) -> 
 fn find_matching_element_ref(
     detail: &Value,
     options: &ScrollUntilVisibleOptions,
-    vw: f64,
-    vh: f64,
+    viewport: Option<(f64, f64)>,
 ) -> Option<String> {
     let elements = detail.get("elements")?.as_array()?;
     let want_text = options
@@ -613,7 +613,8 @@ fn find_matching_element_ref(
                 continue;
             }
         }
-        if !is_visible(el, vw, vh, options.min_visible_ratio) {
+        // Without the screen's size nothing says what is in view, so the match stands.
+        if viewport.is_some_and(|(vw, vh)| !is_visible(el, vw, vh, options.min_visible_ratio)) {
             continue;
         }
         return Some(ref_id.to_owned());
@@ -621,16 +622,28 @@ fn find_matching_element_ref(
     None
 }
 
+/// The screen's size in points, from any place an observation reports it.
 fn extract_viewport_dims(detail: &Value) -> Option<(f64, f64)> {
-    let w = detail
-        .get("viewportWidth")
-        .or_else(|| detail.get("viewport_width"))
-        .and_then(Value::as_f64)?;
-    let h = detail
-        .get("viewportHeight")
-        .or_else(|| detail.get("viewport_height"))
-        .and_then(Value::as_f64)?;
-    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+    let size = |from: &Value, width: &str, height: &str| {
+        let side = |key: &str| {
+            from.get(key)
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite() && *n > 0.0)
+        };
+        Some((side(width)?, side(height)?))
+    };
+    size(detail, "viewportWidth", "viewportHeight")
+        .or_else(|| size(detail, "viewport_width", "viewport_height"))
+        .or_else(|| {
+            ["viewport", "screenSize", "screen_size", "geometry"]
+                .iter()
+                .filter_map(|container| detail.get(*container))
+                .find_map(|from| {
+                    size(from, "pointWidth", "pointHeight")
+                        .or_else(|| size(from, "point_width", "point_height"))
+                        .or_else(|| size(from, "width", "height"))
+                })
+        })
 }
 
 fn scroll_swipe_coords(

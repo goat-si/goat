@@ -125,6 +125,8 @@ export interface DeviceStreamEvents {
   readonly onSnapshotFallback?: (active: boolean) => void;
   /** The device's screen is locked or protected, so its picture was removed; null once that no longer holds. */
   readonly onCurtain?: (curtain: DeviceCurtain | null) => void;
+  /** The canvas was emptied: its picture is protected, or too old to stand for the device. */
+  readonly onPictureCleared?: () => void;
   readonly onInputConnected: (connected: boolean, detail?: string) => void;
 }
 
@@ -568,6 +570,8 @@ export function createDeviceStreamClient(
   let closeMjpegFeed: (() => void) | null = null;
   // The owner shows the `<img>`. During an outage it stays on the snapshots until MJPEG has a picture.
   let mjpegShown = false;
+  // The canvas still holds the picture from before an MJPEG stream that `stop` ended.
+  let canvasOutdated = false;
   let mjpegFailures = 0;
   let mjpegSince: number | null = null;
   let iosStalls = 0;
@@ -738,6 +742,14 @@ export function createDeviceStreamClient(
     else showSnapshots();
   };
 
+  const clearPicture = () => {
+    clearPendingFrame();
+    sink.reclaim?.();
+    if (!("present" in output)) output.width = output.height = 0;
+    canvasOutdated = false;
+    events.onPictureCleared?.();
+  };
+
   /** Ends the current live attempt. An Android socket stays: it carries input, and late video may still use it. */
   const abandonLive = () => {
     liveAttempt++;
@@ -758,6 +770,7 @@ export function createDeviceStreamClient(
     mjpeg = false;
     if (mjpegShown) {
       mjpegShown = false;
+      clearPicture();
       events.onCanvasVideo?.();
     }
   };
@@ -845,9 +858,7 @@ export function createDeviceStreamClient(
       setStatus("streaming");
     },
     onWithheld: (reason) => {
-      clearPendingFrame();
-      sink.reclaim?.();
-      if (!("present" in output)) output.width = output.height = 0;
+      clearPicture();
       snapshotFailures = 0;
       if (snapshotState !== "withheld") setStatus("connecting");
       snapshotState = "withheld";
@@ -863,6 +874,7 @@ export function createDeviceStreamClient(
     if (++snapshotFailures !== SNAPSHOT_MAX_FAILURES) return;
     snapshotState = "none";
     setCurtain(null);
+    clearPicture();
     setStatus("connecting", "The device does not answer. Reconnecting…");
   };
 
@@ -2092,6 +2104,7 @@ export function createDeviceStreamClient(
     ticketProvenAt = Number.NEGATIVE_INFINITY;
     if (snapshotsReported) reportSnapshots(false);
     setCurtain(null);
+    if (canvasOutdated) clearPicture();
     connecting();
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
@@ -2131,6 +2144,7 @@ export function createDeviceStreamClient(
     closeMjpegFeed = null;
     mjpegPainter.reset();
     mjpeg = false;
+    if (mjpegShown) canvasOutdated = true;
     mjpegShown = false;
     mjpegIfWebRtcStalls = false;
     transientIosErrors = 0;

@@ -145,6 +145,47 @@ describe("physical iOS video fallback", () => {
     t.close();
   });
 
+  it.each(["device_locked", "privacy_curtain_active"])("drops a picture that was asked for before the stream said %s", async (code) => {
+    const t = open();
+    hevc().onDegraded?.();
+    await last().answer(png());
+    await vi.advanceTimersByTimeAsync(1_500);
+    const early = last();
+    for (let again = 0; again < 2; again++) {
+      // The second time the same curtain is already up, and the picture was asked for under it.
+      const pending = last();
+      expect(error(code)).toBe("slow");
+      expect(pending.signal?.aborted).toBe(true);
+      await pending.answer(png());
+      expect(t.state()).toMatchObject({ hasFrame: false, status: "connecting" });
+      expect(t.state().curtain).not.toBeNull();
+      expect(t.session().canvas.width).toBe(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+    }
+    expect(last()).not.toBe(early);
+    await last().answer(png());
+    expect(t.state()).toMatchObject({ curtain: null, status: "streaming" });
+    t.close();
+  });
+
+  it.each(["not_found", "sensor_conflict_9022", "pairing_required"])("shows the final error %s in place of a curtain", async (code) => {
+    const t = open();
+    hevc().onDegraded?.();
+    await last().answer(refusal(409, "device_locked"));
+    expect(t.state().curtain).toBe("locked");
+    expect(error(code)).toBe("stop");
+    expect(t.state()).toMatchObject({ status: "error", curtain: null, streamError: { code } });
+    t.close();
+
+    const other = open();
+    hevc().onDegraded?.();
+    await last().answer(refusal(409, "device_locked"));
+    await vi.advanceTimersByTimeAsync(3_000);
+    await last().answer(refusal(409, code));
+    expect(other.state()).toMatchObject({ status: "error", curtain: null, streamError: { code } });
+    other.close();
+  });
+
   it("restarts live video under a new curtain, so frames of the old socket cannot show", async () => {
     const t = open();
     hevc().onDegraded?.();

@@ -365,6 +365,35 @@ async fn fallback_scroll_refuses_a_ref_only_target_unsent() {
     assert_eq!(swipes.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn scroll_reads_the_screen_size_wherever_it_is_reported_and_never_guesses_it() {
+    let low = |size: Value| {
+        let mut detail = json!({ "elements": [row("@e1", "Bottom", 1_200.0)] });
+        for (key, value) in size.as_object().unwrap() {
+            detail[key] = value.clone();
+        }
+        super::find_matching_element_ref(
+            &detail,
+            &for_text("Bottom", 5),
+            super::extract_viewport_dims(&detail),
+        )
+    };
+    let hit = Some("@e1".to_owned());
+    // An iPad screen, taller than a phone.
+    for size in [
+        json!({ "viewportWidth": 1032.0, "viewportHeight": 1376.0 }),
+        json!({ "viewport": { "width": 1032.0, "height": 1376.0 } }),
+        json!({ "geometry": { "pointWidth": 1032.0, "pointHeight": 1376.0, "width": 2064.0, "height": 2752.0 } }),
+        json!({}),
+    ] {
+        assert_eq!(low(size.clone()), hit, "{size}");
+    }
+    assert_eq!(
+        low(json!({ "viewport": { "width": 390.0, "height": 844.0 } })),
+        None
+    );
+}
+
 #[tokio::test]
 async fn fallback_scroll_matches_only_an_element_inside_the_viewport() {
     // The list reports the row below the fold, then clipped to a sliver, then in view.

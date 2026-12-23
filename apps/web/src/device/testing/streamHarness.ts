@@ -263,6 +263,7 @@ export function openStream(
       onCanvasVideo: () => harness.events.push("canvas"),
       onSnapshotFallback: (active) => harness.events.push(active ? "snapshots on" : "snapshots off"),
       onCurtain: (curtain) => harness.curtains.push(curtain),
+      onPictureCleared: () => harness.events.push("cleared"),
       onInputConnected: () => {},
     },
   );

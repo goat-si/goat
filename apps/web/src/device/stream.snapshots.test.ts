@@ -18,6 +18,7 @@ describe("device stream snapshots", () => {
   });
 
   /** Runs a silent iOS stream until snapshots cover for it: 15 s of AVCC, then 8 s of MJPEG. */
+  /** The canvas is emptied once on the way: MJPEG was on screen before the snapshots. */
   const untilSnapshots = async (harness: ReturnType<typeof installStreamHarness>, deviceId = "sim") => {
     const client = openStream(harness, { platform: "ios", deviceId });
     client.start();
@@ -32,11 +33,11 @@ describe("device stream snapshots", () => {
     await vi.advanceTimersByTimeAsync(15_100);
     expect(harness.events).toEqual(["connecting", "canvas", "connecting", "mjpeg"]);
     await vi.advanceTimersByTimeAsync(8_000);
-    expect(harness.events.slice(4)).toEqual(["canvas", "snapshots on", "connecting", "streaming"]);
+    expect(harness.events.slice(4)).toEqual(["cleared", "canvas", "snapshots on", "connecting", "streaming"]);
     expect(harness.of("screenshot")[0]?.url).toBe(
       "http://hub.test/api/device-hub/vendor/serve-sim/api/screenshot?device=SIM%201",
     );
-    expect(harness.drawn).toEqual(["shot"]);
+    expect(harness.drawn).toEqual(["cleared", "shot"]);
     client.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -189,10 +190,10 @@ describe("device stream snapshots", () => {
   ])("clears the old picture when a snapshot is refused with %s %o, and says why", async (status, body, curtain) => {
     const harness = installStreamHarness();
     const client = await untilSnapshots(harness);
-    expect(harness.drawn).toEqual(["shot"]);
+    expect(harness.drawn).toEqual(["cleared", "shot"]);
     harness.answers.screenshot = () => refusalResponse(status, body);
     await vi.advanceTimersByTimeAsync(1_600);
-    expect(harness.drawn).toEqual(["shot", "cleared"]);
+    expect(harness.drawn).toEqual(["cleared", "shot", "cleared"]);
     expect(harness.events.at(-1)).toBe("connecting");
     expect(harness.curtains).toEqual([curtain]);
     harness.answers.screenshot = () => snapshotResponse("unlocked");
@@ -244,13 +245,20 @@ describe("device stream snapshots", () => {
     client.stop();
   });
 
-  it("keeps the last picture when a snapshot fails for another reason", async () => {
+  it("keeps the last picture through one failed snapshot and removes it at the second", async () => {
     const harness = installStreamHarness();
     const client = await untilSnapshots(harness);
     harness.answers.screenshot = () => new Response("Device hub is not running", { status: 503 });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(harness.drawn).toEqual(["shot"]);
-    expect(harness.events.at(-1)).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(harness.drawn).toEqual(["cleared", "shot"]);
+    expect(harness.events.at(-1)).toBe("streaming");
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(harness.drawn).toEqual(["cleared", "shot", "cleared"]);
+    expect(harness.events.slice(-2)).toEqual(["cleared", "connecting"]);
+    harness.answers.screenshot = () => snapshotResponse("back");
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(harness.drawn.at(-1)).toBe("back");
+    expect(harness.events.at(-1)).toBe("streaming");
     client.stop();
   });
 

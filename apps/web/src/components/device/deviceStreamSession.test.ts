@@ -927,6 +927,11 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
     expect(state()).toMatchObject({ curtain: "locked", hasFrame: false, status: "connecting" });
     events.onCurtain?.(null);
     events.onStatus("streaming");
+    // Snapshots stopped answering: the view must not count the old picture as one to keep.
+    events.onPictureCleared?.();
+    events.onStatus("connecting", "gone");
+    expect(state()).toMatchObject({ hasFrame: false, status: "connecting" });
+    events.onStatus("streaming");
     events.onSnapshotFallback?.(false);
     expect(state()).toMatchObject({ curtain: null, hasFrame: true, snapshotFallback: false });
     unsub();

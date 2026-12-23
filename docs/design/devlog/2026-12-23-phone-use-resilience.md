@@ -6,7 +6,7 @@ A dropped or refused device stream recovers or falls back to snapshots, a held-b
 ## Baseline & Audit Evidence
 Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferred), except the reported iPadOS 18.6.2 USB failure that started this work.
 
-## Wiring (planned)
+## Wiring
 | Surface | Core logic | Host and wire | Client | Proof |
 |---|---|---|---|---|
 | Physical iOS video | `physical_ios/protocol.rs`, `native_backend_media.rs` capability rule | `stream_proxy.rs` refusal frame and stream-end log | `hevcStreamClient.ts`, `deviceStreamSession.ts` | Rust gate and route tests, Vitest |
@@ -20,6 +20,11 @@ Baseline `goat2` at `3a9bd6149d`. Findings come from reading the source (inferre
 - JUN approved the macOS camera permission for USB video on iOS 17 to 26.
 
 - Plan review round 1 (independent, Opus 5.6 high): GO-WITH-FIXES, no P0, five P1, all accepted.
+- Final review round 1 (independent, Opus 5.6 high) at `7094f06b40`: GO-WITH-FIXES, no P0, three P1, all in the Device panel and all fixed with a test that failed first:
+  - A screenshot asked for before a curtain could remove it. A curtain now cancels the request.
+  - On virtual devices an old picture stayed or came back when snapshots stopped or MJPEG ended. The canvas is now emptied.
+  - A curtain covered a final error such as an unplugged phone. The error now replaces it.
+  - One P2 fixed too: a fallback scroll reads the screen size wherever it is reported, so rows on an iPad are not missed.
 - Camera access goes to the main app only. A host that runs as a launchd service is not covered in this PR, because its need is inferred and untested.
 
 ## macOS camera boundary
@@ -44,9 +49,14 @@ macOS camera part:
 - Electron 45.7.0 with fake capture devices: without the handler a page got audio, video and tab capture. With it, video gave `NotAllowedError`, and audio and tab capture still worked.
 - The new check on an installed, signed Nightly app: 31 files, no issue.
 
+`screen.phone()` part:
+- `cargo test` for `goat2-screen-cell`, `goat2-host-screen`, `goat2-host-mcp-catalog`, `goat2-host-skills`, `goat2-phone` and `goat2-host-device` -> 1999 passed, 1 failed, 2 ignored. The failure is `direct_cdp::ops_routes::tests::routes_mock_change_abort_and_hold_requests_of_a_real_page`, a real-browser test outside this change that passes on most runs.
+- `cargo test -p goat2-host-ws -p goat2-host-ports` and the `remote_devices` and `remote_phone` tests of `goat2-host` -> passed. Clippy for the six crates and `cargo check -p goat2-host --all-targets` -> exit 0.
+- On macOS these suites need a short `TMPDIR` without a link in it, such as a folder in `/private/tmp`: one upload test fails on the linked default and one socket path is too long for its resolved form.
+
 Web part:
 - iPad Simulator (iPadOS, expo-device-hub 0.19.1): live frames stayed 2064x2752 in all four orientations, while snapshots came upright (2752x2064 in landscape), so a turned device would have shown them sideways. `snapshotOrientation.ts` now turns them into the live space. Pixel test in Chrome -> 3 passed.
-- Device panel, stream client and ticket tests -> 324 passed. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
+- Device panel, stream client and ticket tests -> 331 passed, and 19 in Chrome. `pnpm typecheck`, `check:i18n` (9 languages, 0 missing) and `check:frontend` -> exit 0.
 
 Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 - `cargo test -p goat2-host-device -p goat2-phone` -> 423 and 253 passed, 0 failed, 1 ignored.
@@ -54,9 +64,12 @@ Rust host part, on the branch after merging `goat2` at `090a479ac6`:
 - `pnpm check:ratchets` -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - 11 fixes were switched off one at a time, and the matching new test failed each time.
 
-NOT RUN: physical iPhone, iPad, Simulator, emulator and ADB devices, the camera prompt, Linux and Windows builds, and the load runs for tests with a fake child.
+NOT RUN: physical iPhone, iPad, Android devices and emulators, the panel against a live Simulator (only the hub's frames and snapshots were compared), the camera prompt, Linux and Windows builds, and the load runs for tests with a fake child.
 
 ## Open Gaps
+- The locked and protected states come from physical iPhones and iPads. No host path was found that reports them for a Simulator or emulator screenshot, so the panel's handling there is a precaution.
+- When releasing control of an unplugged phone fails, the next listing tries again. If the phone returned and an agent claimed control in between, that claim can be ended and has to be made again.
+- Several open panels retry at the same moments, because the waits have no random part.
 - Snapshot orientation was measured on an iPad. An iPhone held upside down keeps its screen upright, and that case is not measured.
 - A stopped hub, daemon or sidecar is logged when the next request notices it, not at the moment it exits.
 - A hung adb can add up to 10 s to one Android listing.
