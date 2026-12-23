@@ -12,7 +12,7 @@
     <string name="b26_terminal_close_failed">Не удалось закрыть %1$s. %2$s</string>
     <string name="b26_terminal_close_some_failed">Терминалы, которые не удалось закрыть: %1$d</string>
     <string name="b26_terminal_link_refused">GOAT не открывает ссылки на сопряжение или подтверждение из терминала.</string>
-    <string name="b26_that_computer">своём компьютере</string>
+    <string name="b26_that_computer">терминала</string>
     <string name="b26_live_no_tabs">Нет открытых вкладок</string>
     <string name="b26_live_no_window">Нет открытого окна</string>
     <string name="b26_live_no_window_detail">Когда агент откроет окно, оно появится здесь.</string>

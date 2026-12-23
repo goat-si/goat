@@ -244,7 +244,7 @@ class Beta25TerminalLiveViewArtifactsTest {
         fun late(type: String) = JSONObject().put("type", type).put("subId", sub).put("terminalId", "t1").put("threadId", "thr-1")
         phone.frame(STUDIO, late("terminal_output").put("data", "late\n").put("cursor", cursor(9L)))
         phone.frame(STUDIO, late("terminal_status").put("status", "running").put("live", true))
-        phone.frame(STUDIO, late("terminal_exit").put("exitCode", 0))
+        phone.frame(STUDIO, late("terminal_exited").put("exitCode", 0))
         phone.frame(STUDIO, late("terminal_status").put("status", "exited").put("live", false))
         assertTrue(phone.rows().isEmpty())
         assertNull(phone.client.runtime.frames.terminalState.getSession(TerminalKey(STUDIO, "t1").address))
@@ -263,6 +263,11 @@ class Beta25TerminalLiveViewArtifactsTest {
         // The host gives a free number away again.
         store.recordListedForThread(STUDIO, "thr-1", listOf(row), askedAt = closures.now())
         assertEquals(listOf("t1"), store.threadsTerminals.value.map { it.sessionId })
+    }
+
+    @Test
+    fun aListAskedForAfterACloseNeverSharesAnOlderAnswer() {
+        assertFalse(si.goat.mobile.core.rpc.LiveGoatCoreClientRpc.isSingleFlightReadMethod("terminal_list", "terminal_list"))
     }
 
     @Test

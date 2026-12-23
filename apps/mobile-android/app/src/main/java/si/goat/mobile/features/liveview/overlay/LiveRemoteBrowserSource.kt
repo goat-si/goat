@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -437,12 +438,13 @@ internal class LiveRemoteBrowserSource(
             )
         }
 
-        fun followTabs(list: LiveBrowserTabs.State) {
+        fun followTabs(list: LiveBrowserTabs.State, pictureSaysGone: Boolean) {
             // A computer that lists nothing here, such as one without the desktop app, shows its page through the picture alone.
             if (list.named.isEmpty()) return
             val selected = viewModel.uiState.value.selectedTabId
             val shown = list.open.filter { it.owner != RemoteBrowserTabOwner.OTHER || it.tabId == selected }.map { RemoteBrowserTab(it.tabId, it.owner) }
-            val unlisted = selected?.takeIf { it !in list.named }?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }
+            // A list from after a lost connection does not name what closed meanwhile. Then the picture knows.
+            val unlisted = selected?.takeIf { it !in list.named && !(pictureSaysGone && shown.isNotEmpty()) }?.let { RemoteBrowserTab(it, RemoteBrowserTabOwner.OTHER) }
             viewModel.onTabs(shown + listOfNotNull(unlisted), ownersReady = true)
         }
 
@@ -502,7 +504,10 @@ internal class LiveRemoteBrowserSource(
             }
             // A relayed computer does not say this to the phone.
             if (envId != null && target.machineRefJson == null) connScope.launch { services.emergencyStopped(envId).collect(viewModel::setEmergencyStopped) }
-            if (surface == RemoteBrowserSurface.BROWSER) connScope.launch { services.liveTabs(envId.orEmpty(), target.rawThreadId).collect(::followTabs) }
+            if (surface == RemoteBrowserSurface.BROWSER) {
+                val pictureSaysGone = viewModel.uiState.map { it.streamUnavailableReason == "windowGone" }.distinctUntilChanged()
+                connScope.launch { combine(services.liveTabs(envId.orEmpty(), target.rawThreadId), pictureSaysGone, ::Pair).collect { (list, gone) -> followTabs(list, gone) } }
+            }
         }
         if (surface == RemoteBrowserSurface.BROWSER) {
             connScope.launch {

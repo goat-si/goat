@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
@@ -108,6 +109,10 @@ fun DevicePreviewDestination(
     DisposableEffect(source, threadId, viewModel, uiState.reloadAttempt) {
         val feed = source.connect(threadId, viewModel)
         onDispose { feed.close() }
+    }
+    LifecycleStartEffect(source, threadId) {
+        val watch = source.watchDevices(threadId)
+        onStopOrDispose { watch.close() }
     }
     DevicePreviewScreen(
         viewModel = viewModel,

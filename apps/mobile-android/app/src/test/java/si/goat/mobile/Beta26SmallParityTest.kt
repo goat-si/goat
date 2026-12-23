@@ -197,5 +197,11 @@ class Beta26SmallParityTest {
             assertEquals(context.getString(R.string.b25_localhost_elsewhere, address, "Studio"), notice)
             assertTrue("never this phone", opened.isEmpty())
         }
+        for (address in listOf("user@localhost:3000", "127.1:3000", "0:3000", "2130706433", "0x7f.0.0.1", "[::1]:80", "[::ffff:127.0.0.1]", "[::]", "app.localhost")) {
+            assertTrue(address, open("http://$address/x", relayed, "mac").second.isEmpty())
+        }
+        for (address in listOf("1270.example.com", "localhost.example.com", "10.0.0.1", "[2001:db8::1]")) {
+            assertEquals(address, listOf("http://$address/x"), open("http://$address/x", relayed, "mac").second)
+        }
     }
 }

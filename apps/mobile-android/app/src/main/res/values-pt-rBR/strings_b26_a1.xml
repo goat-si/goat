@@ -12,7 +12,7 @@
     <string name="b26_terminal_close_failed">Não foi possível fechar %1$s. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminais que não puderam ser fechados: %1$d</string>
     <string name="b26_terminal_link_refused">O GOAT não abre links de pareamento ou de aprovação a partir de um terminal.</string>
-    <string name="b26_that_computer">o computador dele</string>
+    <string name="b26_that_computer">outro computador</string>
     <string name="b26_live_no_tabs">Nenhuma aba aberta</string>
     <string name="b26_live_no_window">Nenhuma janela aberta</string>
     <string name="b26_live_no_window_detail">Quando o agente abrir uma, ela aparece aqui.</string>

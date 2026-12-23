@@ -27,7 +27,9 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.rpc.DEVICE_ROUTE_MISSING
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.liveview.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.liveview.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.liveview.overlay.LiveDevicePreviewSource
 import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
@@ -53,6 +55,7 @@ import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserViewModel
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.preview.liveview.PreviewDevicePreviewSource
 
 /** Beta .26: Browser, Computer and Phone Use show what is open now, and nothing that was closed. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -67,6 +70,7 @@ class Beta26LiveViewTest {
     private class Computers(override val liveViewDispatcher: CoroutineDispatcher) : GoatCoreClient by PreviewGoatCoreClient(), LiveViewHostRpc {
         val open = mutableMapOf<String, MutableList<String>>()
         val asked = mutableListOf<String>()
+        var pictures = 0
         val posts = mutableListOf<Triple<String?, String, JSONObject>>()
         var postAnswer: (String) -> CoreValueResult<String> = { CoreValueResult.Success("{}") }
 
@@ -84,7 +88,7 @@ class Beta26LiveViewTest {
             return postAnswer(path).also { if (it is CoreValueResult.Success) open[environmentId]?.remove(JSONObject(bodyJson).optString("deviceId")) }
         }
         override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> =
-            CoreValueResult.Failure("no picture")
+            CoreValueResult.Failure("no picture").also { pictures++ }
     }
 
     private fun devices(body: suspend TestScope.(Computers, LiveDevicePreviewSource) -> Unit) = runTest {
@@ -110,13 +114,16 @@ class Beta26LiveViewTest {
         computers.open["a"] = mutableListOf("Pixel")
         val shown = source.devicesOf("a::t")
         val watch = source.watchDevices("a::t")
-        runCurrent()
-        assertEquals(listOf("Pixel"), shown.value?.map { it.deviceId })
-        computers.open["a"]!!.clear()
-        advanceTimeBy(10_000L)
-        runCurrent()
-        assertEquals(emptyList<String>(), shown.value?.map { it.deviceId })
-        watch.close()
+        try {
+            runCurrent()
+            assertEquals(listOf("Pixel"), shown.value?.map { it.deviceId })
+            computers.open["a"]!!.clear()
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(emptyList<String>(), shown.value?.map { it.deviceId })
+        } finally {
+            watch.close()
+        }
         val before = computers.asked.size
         advanceTimeBy(60_000L)
         assertEquals("nothing is asked in the background", before, computers.asked.size)
@@ -127,13 +134,16 @@ class Beta26LiveViewTest {
         computers.open["a"] = mutableListOf("Pixel")
         computers.open["b"] = mutableListOf()
         val watches = listOf(source.watchDevices("a::t"), source.watchDevices("b::t"))
-        runCurrent()
-        assertEquals(listOf("Pixel"), source.devicesOf("a::t").value?.map { it.deviceId })
-        assertEquals(emptyList<String>(), source.devicesOf("b::t").value?.map { it.deviceId })
-        source.clientOf("a::t").shutdown(DevicePreviewKey("local", "Pixel"))
-        assertEquals("a" to "/api/device/shutdown", computers.posts.single().let { it.first to it.second })
-        assertEquals("the list is read again after a shutdown", emptyList<String>(), source.devicesOf("a::t").value?.map { it.deviceId })
-        watches.forEach { it.close() }
+        try {
+            runCurrent()
+            assertEquals(listOf("Pixel"), source.devicesOf("a::t").value?.map { it.deviceId })
+            assertEquals(emptyList<String>(), source.devicesOf("b::t").value?.map { it.deviceId })
+            source.clientOf("a::t").shutdown(DevicePreviewKey("local", "Pixel"))
+            assertEquals("a" to "/api/device/shutdown", computers.posts.single().let { it.first to it.second })
+            assertEquals("the list is read again after a shutdown", emptyList<String>(), source.devicesOf("a::t").value?.map { it.deviceId })
+        } finally {
+            watches.forEach { it.close() }
+        }
     }
 
     @Test
@@ -169,8 +179,61 @@ class Beta26LiveViewTest {
         val feed = source.connect("a::t", vm)
         runCurrent()
         assertEquals(listOf("Pixel"), vm.uiState.value.previews.map { it.deviceId })
-        body(computers, vm)
-        feed.close()
+        try {
+            body(computers, vm)
+        } finally {
+            feed.close()
+        }
+    }
+
+    @Test
+    fun thePictureComesWhenTheComputerAnswersLater() = devices { computers, source ->
+        val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
+        val open = listOf(source.connect("a::t", vm), source.watchDevices("a::t"))
+        try {
+            advanceTimeBy(1_000L)
+            assertNotNull("the screen says so, with Retry", vm.uiState.value.loadError)
+            computers.open["a"] = mutableListOf("Pixel")
+            advanceTimeBy(10_000L)
+            runCurrent()
+            assertEquals(listOf("Pixel"), vm.uiState.value.previews.map { it.deviceId })
+            assertTrue("nobody has to tap Retry", computers.pictures > 0)
+        } finally {
+            open.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun anOpenDeviceScreenAsksForTheListOnlyWhileItIsWatched() = devices { computers, source ->
+        computers.open["a"] = mutableListOf()
+        val vm = DevicePreviewViewModel(client = source.clientOf("a::t"), threadId = "a::t")
+        val feed = source.connect("a::t", vm)
+        try {
+            advanceTimeBy(60_000L)
+            assertEquals(1, computers.asked.size)
+        } finally {
+            feed.close()
+        }
+        val watches = mutableListOf<String>()
+        val shown = PreviewDevicePreviewSource()
+        val screen = Beta22TestScreen {
+            GoatNativeTheme {
+                DevicePreviewDestination(
+                    threadId = "a::t",
+                    source = object : DevicePreviewSource by shown {
+                        override fun watchDevices(threadId: String): AutoCloseable {
+                            watches += threadId
+                            return AutoCloseable { watches -= threadId }
+                        }
+                    },
+                    onClose = {},
+                )
+            }
+        }
+        screen.settle()
+        assertEquals(listOf("a::t"), watches)
+        screen.close()
+        assertTrue(watches.isEmpty())
     }
 
     // ---- Browser tabs ----
