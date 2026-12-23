@@ -19,13 +19,14 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::{Value, json};
 
 use crate::capabilities::{SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_XAI_API_KEY};
+use crate::context::MediaExecutionContext;
 use crate::download::{DownloadPolicy, download_media_url, is_globally_routable_ip};
 use crate::error::MediaGenError;
 use crate::imaging;
 use crate::inputs::{InputRoots, read_image_input};
 use crate::providers::ProviderEndpoints;
 use crate::save_path::{SavePathPolicy, validate_output_path};
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 use crate::validate::{validate_edit_image, validate_generate_image, validate_generate_video};
 
 fn make_rgba_png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {

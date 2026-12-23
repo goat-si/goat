@@ -5,6 +5,7 @@ use crate::core::ChildOutcome;
 use crate::core::actor::Msg;
 use crate::core::actor::google_transfer_tests::{Rig, consent, rig, send, thread, until};
 use crate::core::commands::ask;
+use serde_json::json;
 
 fn set(ids: &[&str]) -> WorkspaceSet {
     ids.iter().map(|id| (*id).to_owned()).collect()
@@ -199,7 +200,8 @@ async fn a_board_post_counts_as_its_authors_words() {
         {"seq": 1, "author": {"kind": "member", "memberId": "bmb_1"}, "text": "words of a mail"},
         {"seq": 2, "author": {"kind": "member", "memberId": "bmb_2"}, "text": "the build is green"}
     ]});
-    let shown = r.host.screen_with_members(
+    let shown = screen_result(
+        &r.host,
         ResultReader::Thread(&id),
         "board.read",
         &json!({}),

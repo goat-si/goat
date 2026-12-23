@@ -397,3 +397,25 @@ fn redact(text: &str) -> String {
     out.push_str(&redactor.finish());
     out
 }
+
+impl From<goat2_host_ports::core::google_ai_transfer::TransferRefusal> for TransferDenial {
+    fn from(refusal: goat2_host_ports::core::google_ai_transfer::TransferRefusal) -> Self {
+        use goat2_host_ports::core::google_ai_transfer::TransferRefusal;
+        let (code, message) = (refusal.code(), refusal.message());
+        match refusal {
+            TransferRefusal::Unavailable => Self::unavailable(),
+            TransferRefusal::ConsentRequired { .. } => Self {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code,
+                message,
+                reason: None,
+            },
+            TransferRefusal::Blocked { reason } => Self {
+                status: axum::http::StatusCode::FORBIDDEN,
+                code,
+                message,
+                reason,
+            },
+        }
+    }
+}

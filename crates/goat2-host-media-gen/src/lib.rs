@@ -7,6 +7,7 @@
 pub mod byos;
 pub mod capabilities;
 pub mod circuit_breaker;
+mod context;
 pub mod download;
 pub mod error;
 pub mod file_tokens;
@@ -36,6 +37,7 @@ pub use circuit_breaker::{
     ByokCircuitBreaker, ByokCircuitConfig, ByokCircuitConfigError, ByokCircuitOpen,
     ByokCircuitPermit, ByokCircuitSnapshot,
 };
+pub use context::{MediaExecutionContext, MediaReceiverCheck};
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;
-pub use service::{MediaExecutionContext, MediaGenService, MediaReceiverCheck, validate_thread_id};
+pub use service::{MediaGenService, validate_thread_id};

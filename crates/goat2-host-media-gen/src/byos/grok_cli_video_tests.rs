@@ -12,8 +12,9 @@ use tokio::sync::Mutex;
 
 use crate::byos::probe::ByosRuntime;
 use crate::byos::{CliCommandOutput, CliCommandSpec};
+use crate::context::MediaExecutionContext;
 use crate::providers::ProviderEndpoints;
-use crate::service::{MediaExecutionContext, MediaGenService};
+use crate::service::MediaGenService;
 
 const SAMPLE_MP4: &[u8] = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41";
 

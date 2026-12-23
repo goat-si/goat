@@ -2,47 +2,30 @@
 //! tool results and other machines. The reader is checked first, then marked, then gets the content.
 //! A refused reader gets nothing and is not marked.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use goat2_contracts::{InputSource, ThreadId};
-use goat2_host_ports::connectors::google_ai_transfer::workspace_connectors_of;
-use serde_json::{Value, json};
+use goat2_host_ports::core::google_ai_transfer::connectors_of_server;
+pub use goat2_host_ports::core::workspace_screen::ResultReader;
+use goat2_host_ports::core::workspace_screen::{WorkspaceThreads, boards_in, screen_result};
+use serde_json::Value;
 
 use super::Host;
 use super::actor::NewInput;
 use super::google_ai_transfer::TransferRefusal;
-use super::workspace_screen::{ids_in, reduce_entries, reduced};
-use super::workspace_taint::WorkspaceSet;
+use super::workspace_taint::{TaintUnavailable, WorkspaceSet};
 use crate::api::{ErrorCode, SurfaceResult};
 
 /// Stands in for text the receiving chat may not get.
 pub(crate) const WITHHELD: &str = "Its text was left out because it may hold Google Workspace data that this chat's AI account may not receive. Open that chat to read it.";
 
-/// Who a tool result goes to.
-#[derive(Debug, Clone, Copy)]
-pub enum ResultReader<'a> {
-    Thread(&'a ThreadId),
-    /// Another machine. It cannot say which model reads the answer or remember what it holds.
-    OtherMachine,
-}
-
-/// Calls made to read what another thread said. Others answer with it only by the way, so they
-/// leave it out and never mark the caller.
-fn asks_for_content(path: &str, args: &Value) -> bool {
-    match path {
-        "thread.read"
-        | "thread.wait"
-        | "thread.replies_read"
-        | "thread.replies_inbox"
-        | "thread.turn_diff"
-        | "thread.diff"
-        | "task.read"
-        | "decision.read"
-        | "board.read"
-        | "board.wait" => true,
-        "task.create" | "thread.start" => args.get("mode").and_then(Value::as_str) == Some("wait"),
-        "thread.send" => args.get("waitForReply").and_then(Value::as_bool) == Some(true),
-        _ => false,
+impl WorkspaceThreads for Host {
+    fn held(&self, id: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>> {
+        let card = self.inner.store.card(id)?;
+        card.machine.is_none().then(|| self.workspace_data_of(id))
+    }
+    fn admit_running(&self, id: &ThreadId, incoming: &WorkspaceSet) -> Option<TransferRefusal> {
+        self.running_model_refusal(id, incoming, true)
     }
 }
 
@@ -91,12 +74,7 @@ impl Host {
 
     /// The Google Workspace connectors the MCP server `server` stands for.
     pub(crate) fn connectors_of_server(&self, server: &str) -> WorkspaceSet {
-        let known = self.known_workspace_servers();
-        let connectors = known
-            .get(server)
-            .cloned()
-            .unwrap_or_else(|| workspace_connectors_of(server, None, None));
-        connectors.into_iter().map(str::to_owned).collect()
+        connectors_of_server(&self.known_workspace_servers(), server)
     }
 
     fn admit_data(&self, id: &ThreadId, incoming: WorkspaceSet) -> Result<(), TransferRefusal> {
@@ -180,96 +158,8 @@ impl Host {
             BTreeMap::new()
         };
         goat2_thread_store::off_async_workers(|| {
-            self.screen_with_members(reader, path, args, value, &members)
+            screen_result(self, reader, path, args, value, &members)
         })
-    }
-
-    fn screen_with_members(
-        &self,
-        reader: ResultReader<'_>,
-        path: &str,
-        args: &Value,
-        mut value: Value,
-        members: &BTreeMap<String, ThreadId>,
-    ) -> Value {
-        let held = match reader {
-            ResultReader::Thread(id) => self.workspace_data_of(id).unwrap_or_default(),
-            ResultReader::OtherMachine => WorkspaceSet::new(),
-        };
-        let mut seen = BTreeMap::<String, bool>::new();
-        // None: could not be read, so it stays hidden whatever the reader may get.
-        let mut incoming = Some(WorkspaceSet::new());
-        let mut is_hidden = |id: &str| {
-            if let Some(known) = seen.get(id) {
-                return *known;
-            }
-            let thread = members.get(id).cloned().unwrap_or_else(|| id.into());
-            let own = matches!(reader, ResultReader::Thread(reader) if *reader == thread);
-            let local = (self.inner.store.card(&thread)).is_some_and(|card| card.machine.is_none());
-            let hidden = !own
-                && local
-                && match self.workspace_data_of(&thread) {
-                    Ok(data) if data.is_subset(&held) => false,
-                    Ok(data) => {
-                        if let Some(incoming) = &mut incoming {
-                            incoming.extend(data);
-                        }
-                        true
-                    }
-                    Err(_) => {
-                        incoming = None;
-                        true
-                    }
-                };
-            seen.insert(id.to_owned(), hidden);
-            hidden
-        };
-        let mut hidden = BTreeSet::new();
-        // The whole result is about a thread named in the call or outside any list.
-        let mut about_hidden = false;
-        ids_in(args, false, &mut |id, _| about_hidden |= is_hidden(id));
-        ids_in(&value, false, &mut |id, in_list| {
-            if is_hidden(id) {
-                about_hidden |= !in_list;
-                hidden.insert(id.to_owned());
-            }
-        });
-        if !about_hidden && hidden.is_empty() {
-            return value;
-        }
-        let mut left = value.clone();
-        if about_hidden {
-            left = reduced(&left);
-        } else {
-            reduce_entries(&mut left, &hidden);
-        }
-        if left == value {
-            return value;
-        }
-        let refusal = match (reader, incoming) {
-            (ResultReader::Thread(id), Some(incoming)) if asks_for_content(path, args) => {
-                match self.running_model_refusal(id, &incoming, true) {
-                    None => return value,
-                    refusal => refusal,
-                }
-            }
-            _ => None,
-        };
-        value = left;
-        if !value.is_object() {
-            value = json!({ "result": value });
-        }
-        value["withheld"] = match refusal {
-            Some(refusal) => json!({"code": refusal.code(), "message": refusal.message()}),
-            None => json!({
-                "code": goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
-                "message": match reader {
-                    ResultReader::Thread(_) => "Titles and text of chats that hold Google Workspace data were left out.",
-                    ResultReader::OtherMachine => "Google Workspace data stays on the machine it was read on.",
-                },
-            }),
-        };
-        value
     }
 
     /// The thread behind each member id of the board a call is about: posts name members only.
@@ -278,16 +168,8 @@ impl Host {
         args: &Value,
         value: &Value,
     ) -> BTreeMap<String, ThreadId> {
-        let mut boards = BTreeSet::new();
-        for source in [args, value] {
-            ids_in(source, false, &mut |id, _| {
-                if id.starts_with("brd_") {
-                    boards.insert(id.to_owned());
-                }
-            });
-        }
         let mut threads = BTreeMap::new();
-        for board in boards {
+        for board in boards_in(args, value) {
             let id = goat2_contracts::BoardId(board);
             let found = self.board().with_store(move |st| st.member_threads(&id));
             for (member, thread) in found.await.unwrap_or_default() {

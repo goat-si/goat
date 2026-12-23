@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use goat2_contracts::{RunId, RunStarted, ThreadCreated};
+use goat2_contracts::{GoogleWorkspaceData, LogEvent, RunId, RunStarted, ThreadCreated};
 
 use super::*;
 use crate::core::HostOptions;

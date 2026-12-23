@@ -34,7 +34,6 @@ mod host_maintenance;
 pub mod host_mcp;
 pub mod host_mesh;
 pub mod workspace_relay;
-mod workspace_screen;
 pub mod workspace_taint;
 pub use host_mesh::PenServiceTask;
 mod host_open;

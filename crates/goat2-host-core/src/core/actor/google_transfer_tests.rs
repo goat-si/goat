@@ -87,6 +87,7 @@ pub(in crate::core) async fn send(host: &Host, id: &ThreadId, key: &str, mode: &
 pub(in crate::core) async fn until(what: &str, done: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !done() {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s) for the condition
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -233,6 +234,7 @@ async fn a_steer_and_a_model_switch_are_checked_too() {
         .note_workspace_data(&id, &["gmail".to_owned()].into())
         .unwrap();
     send(&r.host, &id, "two", "steer").await;
+    // discipline-allow: test-fixed-sleep a refused steer leaves no event to wait for
     tokio::time::sleep(Duration::from_millis(300)).await;
     let steered = r.fake.calls().iter().any(|call| {
         matches!(call, crate::engine::fake::FakeCall::Steer { thread_id, .. } if thread_id == &id)

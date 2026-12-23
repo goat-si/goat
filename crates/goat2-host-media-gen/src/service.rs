@@ -9,7 +9,7 @@ use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
     MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
     MediaKind, MediaOperation, MediaProviderCircuitState, MediaProviderCircuitStatus,
-    MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope, ThreadId,
+    MediaSaveOutputResult, SecretPlaintext, SecretScope, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
@@ -27,6 +27,7 @@ use crate::capabilities::{
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
 use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitSnapshot};
+use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
@@ -88,48 +89,6 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
             circuit_breaker: ByokCircuitBreaker::default(),
         })
         .clone()
-}
-
-/// Whether what the calling chat holds may go to a receiver: a provider instance or a reserved
-/// media id. An agent's call carries one. A person's own request in the Studio carries none.
-#[derive(Clone)]
-pub struct MediaReceiverCheck(pub Arc<dyn Fn(&str) -> bool + Send + Sync>);
-
-impl std::fmt::Debug for MediaReceiverCheck {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MediaReceiverCheck")
-    }
-}
-
-/// Caller context provided by `McpHost` or `WsHost` for each media operation.
-#[derive(Debug, Clone)]
-pub struct MediaExecutionContext {
-    pub thread_id: Option<ThreadId>,
-    pub workspace_root: Option<PathBuf>,
-    pub runtime_mode: RuntimeMode,
-    pub is_plan_mode: bool,
-    pub is_phone_caller: bool,
-    pub may_receive: Option<MediaReceiverCheck>,
-}
-
-impl MediaExecutionContext {
-    /// Called right before the prompt and pictures go out.
-    fn check_receiver(&self, provider: &str) -> Result<(), MediaGenError> {
-        let receiver = match provider {
-            "openai" => "media-gen:openai",
-            "google" => "media-gen:gemini",
-            "xai" => "media-gen:xai",
-            CODEX_CLI_PROVIDER => "codex",
-            ANTIGRAVITY_CLI_PROVIDER => "antigravity",
-            GROK_CLI_PROVIDER => "grok",
-            // A route without a known sign-in (Vertex): refused for such a chat.
-            other => other,
-        };
-        match &self.may_receive {
-            Some(check) if !(check.0)(receiver) => Err(MediaGenError::WorkspaceData),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// Layer 2 host service for official BYOK and BYOS CLI media generation.
