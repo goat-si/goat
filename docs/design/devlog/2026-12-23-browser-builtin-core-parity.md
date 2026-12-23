@@ -151,6 +151,15 @@ No P0. One P1 and two P2, all fixed in 467519d5ba.
 A fresh reviewer read the whole diff at 0e6990b338 and ran the Desktop side. Verdict GO, no P0, no P1, four P2. The Rust
 side was read, not run. The P2 findings are listed under Open Gaps and are fixed after this change lands.
 
+The same reviewer checked the merge of the base at a6f83724d8 (abc916aec0) and gave GO again. The Rust run on that head
+then found what every review had missed: list entries now carry `engine` and `backend`, and `screen.tab(entry)` refused
+unknown fields, so listing tabs and binding one failed. Fixed in 2205c27fae with a test over the entries of every engine,
+and reviewed: GO, no P0, no P1, one P2.
+
+The shared wait test failed in 3 of 11 runs on `networkIdle` with a request open. Timestamps showed the answer was right.
+The test server's sleep held up an async worker, so the tab opened only after the request had ended. 25 of 25 runs pass
+since the sleep hands the worker's other tasks on.
+
 ### Other choices
 
 - `waitFor` text counts only inside the viewport, as `verify` already does on Desktop. A miss that is only out of view
@@ -200,6 +209,15 @@ After merging the base at b1ce71ef16:
   the same way on the base.
 - Desktop and web typecheck, check:parity, check:frontend, check-layers and check-discipline: no findings.
 
+After merging the base at a6f83724d8, on 2205c27fae:
+
+- `cargo test`: goat2-host-screen 1,032 passed, 1 failed (the baseline failure above), goat2-host-core 713, goat2-screen-cell
+  208, goat2-host-skills 102, goat2-host-mcp-catalog 42 and goat2-thread-store 495 passed.
+- Desktop preview, automation and screen tests on abc916aec0: 1,009 tests, 1,006 passed, 0 failed, 2 cancelled as on the
+  baseline.
+- Web typecheck on abc916aec0: one error, in `apps/web/src/bot-home/botCrossThread.test.ts`, which the base has too.
+- NOT RUN: a packaged app with a live host.
+
 ## Open Gaps
 
 - A hibernated person tab is not in the unclaimed list. A mention or its tab id still reaches it.
@@ -212,3 +230,7 @@ After merging the base at b1ce71ef16:
 - On a very large Desktop page (about 20,000 elements), verify gives the page script 250 ms. When that runs out, the
   shortened observation decides, and it can answer no for visible text.
 - A common word in very many separate elements makes one text check slow (2.3 s for 20,000 matches on a loaded machine).
+- A pixel of an old screenshot, checked on Desktop with the state `hidden` or `detached` after the page moved, counts as an
+  absent element. Core CDP refuses it. This came with the base.
+- An unclaimed Chrome entry passed to `screen.tab` answers `tab_closed`. It should name `claimTab` instead.
+- Hosted web can drop a person's close when a complete tab list arrives before it is sent. No host sends that list yet.
