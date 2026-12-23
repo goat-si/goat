@@ -93,12 +93,14 @@ impl PrivateReads {
     }
 
     fn look(&self) {
-        let called_screen = !self
-            .actions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .calls
-            .is_empty();
+        // The count has every tab, app and phone call that went out, the calls only those with a label.
+        let called_screen = {
+            let actions = self
+                .actions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            actions.action_count > 0 || !actions.calls.is_empty()
+        };
         if called_screen
             || self
                 .journal
@@ -235,6 +237,29 @@ mod tests {
         let (text, json_alone) = readable(small.clone()).unwrap();
         assert!(json_alone);
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), small);
+    }
+
+    #[test]
+    fn a_screen_call_without_a_label_marks_the_thread() {
+        let (threads, thread) = (PrivateThreads::default(), ThreadId::from("thr_1"));
+        let actions = Arc::new(std::sync::Mutex::new(CellActions::default()));
+        let journal = Arc::new(CellJournalStore::new());
+        let watch = || {
+            PrivateReads::watch(
+                &threads,
+                &thread,
+                "1",
+                journal.clone(),
+                "lin_1",
+                actions.clone(),
+            )
+        };
+        drop(watch());
+        assert!(!threads.contains(&thread));
+        let reads = watch();
+        actions.lock().unwrap().action_count = 1;
+        drop(reads);
+        assert!(threads.contains(&thread));
     }
 
     #[test]

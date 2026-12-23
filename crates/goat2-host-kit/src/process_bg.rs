@@ -376,7 +376,12 @@ pub fn format_completion_wake(wake: &CompletionWake<'_>) -> String {
     };
     let output = redacted_output.trim();
     let max_bytes = MAX_WAKE_OUTPUT_CHARS * output.len() / output.chars().count().max(1);
-    let (excerpt, omitted_bytes) = fit_output(output, max_bytes, omitted_bytes);
+    let mut fitted = fit_output(output, max_bytes, omitted_bytes);
+    if fitted.0.chars().count() > MAX_WAKE_OUTPUT_CHARS + 100 {
+        // The wide characters are in the omitted middle: a byte each at most for the shown ends.
+        fitted = fit_output(output, MAX_WAKE_OUTPUT_CHARS, omitted_bytes);
+    }
+    let (excerpt, omitted_bytes) = fitted;
     let mut msg = format!(
         "[Background process {status}] {label}\nprocessId: {process_id} | exitCode: {exit_str} | durationMs: {duration_ms}",
         status = status.as_str(),
@@ -565,6 +570,21 @@ mod tests {
         });
         let shown = wake.chars().filter(|c| "가나다\n".contains(*c)).count();
         assert!((3_900..=4_020).contains(&shown), "{shown}");
+
+        // A wide middle does not make room for longer plain ends.
+        let ends = "ok ...\n".repeat(2_000);
+        let mixed = format!("{ends}{}{ends}", "가".repeat(50_000));
+        let wake = format_completion_wake(&CompletionWake {
+            process_id: "proc_1",
+            label: "log",
+            status: BgProcessStatus::Completed,
+            exit_code: Some(0),
+            duration_ms: 1,
+            redacted_output: &mixed,
+            omitted_bytes: 0,
+            log_path: None,
+        });
+        assert!(wake.chars().count() < MAX_WAKE_OUTPUT_CHARS + 400);
     }
 
     #[test]
