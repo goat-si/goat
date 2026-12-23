@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { setImmediate } from "node:timers";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
@@ -165,7 +166,7 @@ describe("shells deltas hold no history (light check P1s on 3939c6caf and 6faecb
     }
     // Only the latest derivation and cards map are held here (and the shells cache's last one); the 25 before the last
     // five must be gone after a collection.
-    for (let round = 0; round < 3; round++) { await new Promise((r) => setTimeout(r, 0)); gc(); }
+    for (let round = 0; round < 3; round++) { await new Promise<void>((r) => setImmediate(r)); gc(); }
     const alive = earlier.slice(0, 25).filter((e) => e.data.deref() !== undefined || e.cards.deref() !== undefined).length;
     expect(alive).toBe(0);
     expect(data.delta).toBeDefined();
@@ -754,7 +755,7 @@ describe("what a delta keeps of the last full build", () => {
     expect([...data.shellByKey]).toEqual([...rebuilt.shellByKey]);
     expect([...data.cardByKey.values()]).toEqual([...rebuilt.cardByKey.values()]);
     expect([data.cardByKey.size, [...data.cardByKey.keys()].length, data.cardByKey.has(key)]).toEqual([400, 400, true]);
-    for (let round = 0; round < 3; round++) { await new Promise((r) => setTimeout(r, 0)); gc(); }
+    for (let round = 0; round < 3; round++) { await new Promise<void>((r) => setImmediate(r)); gc(); }
     expect(full.deref()).toBeUndefined();
   });
 
