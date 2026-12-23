@@ -4,6 +4,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
+use super::super::{ClientTerminalOptions, ClientTerminals, TerminalEnvironment};
 use super::*;
 
 const SECRET: &str = "session-bearer-value";
