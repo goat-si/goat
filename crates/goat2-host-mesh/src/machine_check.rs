@@ -91,6 +91,17 @@ impl Drop for Window {
     }
 }
 
+/// Lets the paired phones check this machine. pen_home holds its identity.
+pub fn serve(phones: &Arc<crate::phones::Phones>, pen_home: std::path::PathBuf) {
+    // Weak, because the phones keep the checks.
+    let of = Arc::downgrade(phones);
+    phones.serve_machine_checks(MachineChecks::new(Box::new(move || {
+        let phones = of.upgrade()?;
+        let pen_home = pen_home.clone();
+        crate::secret_intake::HostKeys { pen_home, phones }.machine_keys()
+    })));
+}
+
 impl MachineChecks {
     /// `keys` is asked for each run, so a new identity is picked up.
     pub fn new(keys: Keys) -> Self {
@@ -356,6 +367,21 @@ mod tests {
             MachineCheckEvent::Ended { run_id }
         );
         assert!(checks.shown().is_none());
+    }
+
+    #[test]
+    fn the_checks_do_not_keep_the_phones_alive() {
+        let phones = Arc::new(crate::phones::Phones::in_memory());
+        serve(&phones, std::path::PathBuf::from("no-identity-here"));
+        let _window = phones.machine_checks().unwrap().window();
+        let refused = phones
+            .machine_checks()
+            .unwrap()
+            .start(&phone(9), "Phone", 0);
+        assert_eq!(refused, Err(MachineCheckError::NotAvailable));
+        let left = Arc::downgrade(&phones);
+        drop(phones);
+        assert!(left.upgrade().is_none());
     }
 
     #[test]

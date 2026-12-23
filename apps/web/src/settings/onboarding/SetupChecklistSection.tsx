@@ -42,6 +42,7 @@ const EMPTY_PHONES: PhonesFeed = {
   ended: [],
   endedInvites: [],
   connection: 0,
+  machineCheck: null,
   unavailable: null,
 };
 

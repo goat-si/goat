@@ -601,9 +601,16 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "answer_secret_envelope":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      case "open_secret_intake":
       case "machine_check":
-      case "secret_providers":
+        if (frame.request.op !== "end") return this.unavailable("not_allowed", "unavailable", "Only a paired phone starts a check.");
+        this.endMachineCheck();
+        return this.ok({ machineCheck: { step: "ended" } });
+      case "secret_providers": {
+        if (this.onePassword === null) return this.unavailable("not_available", "unavailable", "1Password accounts are not available in the demo host.");
+        const answer = this.onePassword.answer(frame.request);
+        return "reply" in answer ? this.ok({ secretProviders: answer.reply }) : this.unavailable(answer.reason, "unavailable", answer.message);
+      }
+      case "open_secret_intake":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "get_machine_new_thread_options": {
         const options = this.world.machineOptions?.[frame.machine.nodeId];
