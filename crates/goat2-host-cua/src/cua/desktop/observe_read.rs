@@ -209,6 +209,7 @@ fn with_element_detail(mut row: DesktopRow, entry: &Entry) -> DesktopRow {
                 .then_some(true)
         })
         .or_else(|| entry.get("AXSelected").and_then(Value::as_bool));
+    row.toggled = super::state_badges::toggled(entry);
     row.focused = entry.get("focused").and_then(Value::as_bool);
     // A caret selects "", which is a reading of its own.
     if let Some(text) = entry.get("selected_text").and_then(Value::as_str) {

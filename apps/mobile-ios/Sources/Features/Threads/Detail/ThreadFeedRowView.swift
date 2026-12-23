@@ -537,7 +537,8 @@ public struct ThreadFeedRowView: View {
                     },
                     onRetryQueued: retryQueuedAction(for: displayMessage),
                     isFoldedRowExpanded: isFoldedExpanded,
-                    onToggleFoldedRow: onToggleFolded
+                    onToggleFoldedRow: onToggleFolded,
+                    senderBot: senderBot(of: displayMessage)
                 )
                 .equatable()
                 .environment(\.threadMessageForkAction, forkState.action)
@@ -601,40 +602,63 @@ public struct ThreadFeedRowView: View {
             viewModel.feedDetail?.feed.map { TurnThreadCardsProjector.targets(in: $0.entries, forRunID: runID) }
         } ?? []
         let liveThreads = workspace?.untrackedThreads ?? []
-        let cards = TurnThreadCardsExtractor.cards(model.turnThreadCards, covering: targets).map { card in
-            card.title?.isEmpty == false
-                ? card : card.titled(TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads))
-        }
-        if !cards.isEmpty {
+        let held = TurnThreadCardsExtractor.cards(model.turnThreadCards, covering: targets)
+        if !held.isEmpty {
             let client = viewModel.client
             let runID = model.message.runID
             let scopedThreadID = viewModel.inlineDiffScopedThreadID
             let environmentID = HostScopedThreadID.environmentID(from: viewModel.threadID)
                 ?? viewModel.machineID ?? viewModel.feedDetail?.summary.machineID
-            TurnThreadCardsStackView(
-                cards: cards,
-                onOpenThread: onOpenThread,
-                context: TurnThreadCardsContext(
-                    threadID: viewModel.threadID,
-                    environmentID: environmentID,
-                    machineNodeID: environmentID.flatMap {
-                        (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
-                    },
-                    machineName: viewModel.feedDetail?.summary.machineName
-                ),
-                resolveLiveThread: liveThreads.isEmpty ? nil : { card in
-                    TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+            let context = TurnThreadCardsContext(
+                threadID: viewModel.threadID,
+                environmentID: environmentID,
+                machineNodeID: environmentID.flatMap {
+                    (client as? any GoatCoreTurnItemDetailClient)?.localMachineNodeID(forEnvironmentID: $0)
                 },
-                resolveKeptOutput: { itemID in
-                    guard let details = client as? any GoatCoreTurnItemDetailClient else {
-                        return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
-                    }
-                    // Item ids can repeat across runs, so the run goes with it.
-                    let item = try? await details.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
-                    return item.flatMap(TurnThreadCardsExtractor.keptOutput(ofTurnItem:))
-                }
+                machineName: viewModel.feedDetail?.summary.machineName
             )
+            let reported = held.contains(where: \.saysNothing)
+                ? TurnThreadCardsExtractor.threadsReported(after: model.message.id, in: viewModel.feedDetail?.feed?.entries ?? []) : []
+            let cards = TurnThreadCardsExtractor.withoutRepeats(held, in: context, reported: reported).map { card in
+                card.title?.isEmpty == false
+                    ? card : card.titled(
+                        TurnThreadCardsExtractor.listedTitle(of: card.threadID, in: liveThreads) ?? viewModel.feedThreadTitles.title(for: card)
+                    )
+            }
+            if !cards.isEmpty {
+                // A roster that arrives after the feed draws the card again.
+                let rosterArrived = cards.contains { $0.via == .send } && workspace?.bots.isEmpty == false
+                TurnThreadCardsStackView(
+                    cards: cards,
+                    onOpenThread: onOpenThread,
+                    context: context,
+                    resolveLiveThread: liveThreads.isEmpty ? nil : { card in
+                        TurnThreadCardsExtractor.matchLiveThread(for: card, in: liveThreads)
+                    },
+                    resolveKeptOutput: { itemID in
+                        guard let details = client as? any GoatCoreTurnItemDetailClient else {
+                            return try? await client.loadKeptItemOutput(threadID: scopedThreadID, itemID: itemID)
+                        }
+                        // Item ids can repeat across runs, so the run goes with it.
+                        let item = try? await details.loadTurnItemRawJSON(threadID: scopedThreadID, itemID: itemID, runID: runID)
+                        return item.flatMap(TurnThreadCardsExtractor.keptOutput(ofTurnItem:))
+                    },
+                    bots: TurnThreadCardBots(
+                        resolve: rosterArrived ? { card in
+                            card.machineHints(in: context).lazy.compactMap { viewModel.resolveDeliveryThread?(card.threadID, $0)?.bot }.first
+                        } : nil,
+                        open: workspace.map { workspace in { workspace.openBotChat($0) } },
+                        loadAvatar: workspace?.botAvatarLoader
+                    )
+                )
+            }
         }
+    }
+
+    /// The bot whose chat the host recorded as the sender of an agent's message.
+    private func senderBot(of message: ThreadMessageItem) -> CrossThreadBot? {
+        guard message.inputAttribution == .agent, let sender = message.senderThreadID, workspace?.bots.isEmpty == false else { return nil }
+        return viewModel.resolveDeliveryThread?(sender, nil)?.bot
     }
 }
 

@@ -38,7 +38,7 @@ public struct SettingsClientStoragePage: View {
             }
         }
         .settingsDeviceChrome(title: SettingsRouteName.settingsClientStorage.localizedTitle(locale: effectiveLocale))
-        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { Task { await model.acceptAlert() } })
+        .settingsDeviceAlert(model.alert, dismiss: { model.dismissAlert() }, accept: { shown in Task { await model.acceptAlert(shown) } })
         .task { if model.phase == .loading { await model.load() } }
     }
 

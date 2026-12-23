@@ -285,7 +285,7 @@ public struct PullRequestsView: View {
                     pending.actionTitle,
                     role: pending.isDestructive ? .destructive : nil
                 ) {
-                    Task { await viewModel.confirmPendingAction() }
+                    Task { await viewModel.confirmPendingAction(pending) }
                 }
                 Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) {
                     viewModel.cancelConfirmation()

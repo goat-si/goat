@@ -62,6 +62,10 @@ run_multi_check "AXDropdownSelectorTests.swift" \
   "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
   "$SRC/AXDropdownSelector.swift" "$SRC/tests/AXDropdownSelectorTests.swift"
 
+run_multi_check "AXClosedMenuTests.swift" \
+  "$SRC/AXWatchdog.swift" "$SRC/AXReliability.swift" "$SRC/WindowAXWindowMatch.swift" \
+  "$SRC/AXDropdownSelector.swift" "$SRC/AXClosedMenu.swift" "$SRC/tests/AXClosedMenuTests.swift"
+
 run_multi_check "McpModeFlagsTests.swift" \
   "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \
   "$SRC/OverlayOrder.swift" "$SRC/tests/McpModeFlagsTests.swift"

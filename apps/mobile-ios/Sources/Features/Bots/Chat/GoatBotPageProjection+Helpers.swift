@@ -381,4 +381,19 @@ extension GoatBotPageProjection {
         regex.map { $0.firstMatch(in: text, options: [], range: NSRange(text.startIndex..., in: text)) != nil } ?? false
     }
     #endif
+
+    /// The reply being written: it takes the open bot row, or a new one at the end.
+    static func appendStreamingTail(_ text: String, trimmed: String, now: Date, to rows: inout [GoatBotChatRow]) {
+        let lastBotMatches = rows.last(where: { $0.kind == .bot })?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
+            rows[lastStreamingIdx].text = text
+        } else if !lastBotMatches {
+            let anchoredDate = rows.last?.createdAt ?? now
+            rows.append(GoatBotChatRow(
+                id: "streaming-tail", kind: .bot, text: text,
+                createdAt: anchoredDate, isStreaming: true
+            ))
+        }
+    }
 }

@@ -57,7 +57,6 @@ public final class SettingsNotificationsViewModel {
     public private(set) var alert: SettingsDeviceAlert?
     private var requesting = false
     private var testSent = false
-    private var alertOpensSystemSettings = false
     private var hostSnapshot: HostNotificationSettingsSnapshot?
     private var hostError: String?
     private var hostSaving = false
@@ -173,7 +172,6 @@ public final class SettingsNotificationsViewModel {
             // A later tap may already have changed it again; only this change is put back.
             guard preferences.document.goatBotLockScreenPreview == next else { return }
             saveLockScreenPreview(previous)
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Lock screen setting not changed", ko: "잠금 화면 설정을 변경하지 못함"),
                 message: SettingsL10n.pair(en: "GOAT could not apply this setting. Try again.", ko: "GOAT가 이 설정을 적용하지 못했습니다. 다시 시도해 주세요.")
@@ -186,16 +184,12 @@ public final class SettingsNotificationsViewModel {
         RustPreferencesStore.shared.applyPatch(["notificationPrivacy": SettingsNotificationPrivacySync.mode(preferences).rawValue])
     }
 
-    public func dismissAlert() {
-        alert = nil
-        alertOpensSystemSettings = false
-    }
+    public func dismissAlert() { alert = nil }
 
-    public func acceptAlert() async {
-        let opensSettings = alertOpensSystemSettings || alert?.confirm == "Open settings"
+    /// Takes the alert that was shown: closing it clears `alert` before its button's task runs.
+    public func acceptAlert(_ shown: SettingsDeviceAlert) async {
         alert = nil
-        alertOpensSystemSettings = false
-        if opensSettings { onOpenSystemSettings() }
+        if shown.action == .openSystemSettings { onOpenSystemSettings() }
     }
 
     private var currentSettings: HostNotificationSettings { hostSnapshot?.settings ?? HostNotificationSettings() }
@@ -418,15 +412,14 @@ public final class SettingsNotificationsViewModel {
             preferences.update { $0.goatBotLocalAlerts = true }
         case .denied:
             permission = .disabled
-            alertOpensSystemSettings = true
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications disabled", ko: "알림이 비활성화됨"),
                 message: SettingsL10n.pair(en: "Allow notifications for GOAT in system settings.", ko: "시스템 설정에서 GOAT 알림을 허용해 주세요."),
                 cancel: GoatL10n.string(.actionCancel),
-                confirm: SettingsL10n.pair(en: "Open settings", ko: "설정 열기")
+                confirm: SettingsL10n.pair(en: "Open settings", ko: "설정 열기"),
+                action: .openSystemSettings
             )
         case .failed:
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
                 message: SettingsL10n.pair(en: "Could not request notification permission.", ko: "알림 권한을 요청하지 못했습니다.")
@@ -442,7 +435,6 @@ public final class SettingsNotificationsViewModel {
         if await notifications.sendTestNotification() {
             testSent = true
         } else {
-            alertOpensSystemSettings = false
             alert = SettingsDeviceAlert(
                 title: SettingsL10n.pair(en: "Notifications unavailable", ko: "알림을 사용할 수 없음"),
                 message: SettingsL10n.pair(en: "Could not send a test notification.", ko: "테스트 알림을 보내지 못했습니다.")
