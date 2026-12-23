@@ -218,7 +218,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_MACHINES_PATH,
     pageLabelKey: "settings.section.machines",
     targetId: "machines-labs",
-    keywords: ["labs", "experimental features", "rust", "pen", "go", "실험실", "실험 기능", "러스트 펜"],
+    keywords: ["labs", "experimental features", "rust", "pen", "go", "fallback", "실험실", "실험 기능", "러스트 펜"],
   }),
   defineExtraEntry({
     id: "machines-home",

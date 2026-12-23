@@ -26,14 +26,14 @@ pub const WINDOWS_TASK_ARGS: &str = "up --supervise";
 pub const MAX_RECONCILE_ATTEMPTS: u32 = 1;
 
 /// Fixes this host process's Pen implementation from `GOAT_PEN_IMPL` and the Labs setting in `<data_dir>/settings.json`
-/// (a file this build cannot read counts as Go, its defaults). Called once by the host's start before anything reads
+/// (a file this build cannot read counts as Rust, its defaults). Called once by the host's start before anything reads
 /// the selection; one read before it keeps the selection it made, and the setting applies at the next start.
 pub fn init_from_settings(data_dir: &Path) {
     let setting = setting_in(data_dir);
     note_init(setting, goat2_mesh::pen::init_impl_selection(Some(setting)));
 }
 
-/// The Labs choice stored in `<data_dir>/settings.json`: Go when it is absent, and when the file is missing or cannot be
+/// The Labs choice stored in `<data_dir>/settings.json`: Rust when it is absent, and when the file is missing or cannot be
 /// read (its defaults).
 pub fn setting_in(data_dir: &Path) -> PenImplChoice {
     goat2_host_kit::settings::SettingsStore::open(data_dir)
@@ -264,6 +264,18 @@ impl InstalledService {
 
     pub fn is_rust(&self) -> bool {
         matches!(self, InstalledService::Rust(_))
+    }
+
+    /// Whether the definition names a program by its full path and no executable is there.
+    pub fn program_missing(&self) -> bool {
+        let program = match self.kind() {
+            Some(ServiceKind::File(file, home)) => file_program(file, home),
+            Some(ServiceKind::WindowsTask(task)) => task_program(&task.xml),
+            Some(ServiceKind::External) | None => None,
+        };
+        program
+            .map(PathBuf::from)
+            .is_some_and(|p| p.is_absolute() && !crate::pen_links::is_executable_file(&p))
     }
 }
 
@@ -713,7 +725,7 @@ pub async fn reconcile_service(
             return ReconcileOutcome::Failed(why.clone());
         }
         return ReconcileOutcome::Failed(format!(
-            "the {label} service was already reconciled to {} in this process",
+            "this host already moved the {label} service to {} once and something pointed it back; it moves it again only after a restart",
             cx.implementation.as_str()
         ));
     }

@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 mod external;
+mod fallback;
 mod probe;
 mod process;
 use external::*;
+pub use fallback::{MAX_RUST_STANDBY_PROBES, MAX_RUST_START_FAILURES};
 pub use {probe::ControlSocketProbe, process::RealProcessSpawner};
 
 /// Maximum bytes retained from a supervised child's stderr tail.
@@ -146,6 +148,9 @@ pub struct SupervisorConfig {
     /// This process's GOAT_PEN_IMPL by default: with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
     pub pen_impl: goat2_mesh::pen::PenImpl,
     pub impl_report: Option<ImplReport>,
+    /// How Rust gives way to Go when it cannot run here (Phase 4b). None: Go runs, or `GOAT_PEN_IMPL=rust` forced Rust,
+    /// which keeps its backoff and standby and never becomes Go.
+    pub fallback: Option<crate::pen_node::FallbackPlan>,
 }
 
 impl SupervisorConfig {
@@ -171,6 +176,7 @@ impl SupervisorConfig {
             node_report: None,
             pen_impl: goat2_mesh::pen::impl_selection().requested,
             impl_report: None,
+            fallback: None,
         }
     }
 
@@ -367,6 +373,7 @@ async fn run_supervisor_loop(
     let mut restart_count: u64 = 0;
     let mut consecutive_failures: u32 = 0;
     let mut last_exit: Option<PenExitInfo> = None;
+    let mut rust = fallback::RustAttempts::default();
     let unhealthy_threshold = config.unhealthy_threshold.max(1);
     let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
 
@@ -418,8 +425,15 @@ async fn run_supervisor_loop(
             {
                 SwitchStep::Attach(status) => Some(status),
                 SwitchStep::Spawn => None,
+                SwitchStep::FallBack(f) => {
+                    publish(stopped_snap(restart_count, 0, last_exit));
+                    return fallback::fall_back(&config, f);
+                }
                 SwitchStep::Standby => {
                     publish(stopped_snap(restart_count, 0, last_exit.clone()));
+                    if let Some(f) = rust.standby(&config) {
+                        return fallback::fall_back(&config, f);
+                    }
                     if wait_backoff_or_shutdown(probe_interval, &mut shutdown_rx).await {
                         publish(stopped_snap(restart_count, 0, last_exit));
                         return;
@@ -488,7 +502,10 @@ async fn run_supervisor_loop(
                                 if ext_probe_failures >= unhealthy_threshold {
                                     // External daemon disappeared: by default fall through to spawn managed child; with
                                     // Rust, the switch's rules decide again (rows 5 and 6 come before a spawn).
-                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust { continue 'run; }
+                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust {
+                                        if let Some(f) = rust.lost(&config, attached_at.elapsed()) { publish(stopped_snap(restart_count, 0, last_exit)); return fallback::fall_back(&config, f); }
+                                        continue 'run;
+                                    }
                                     break;
                                 }
                             }
@@ -582,6 +599,12 @@ async fn run_supervisor_loop(
                     next_retry_ms: Some(delay.as_millis() as u64),
                     uptime_ms: None,
                 });
+                if let Some(f) =
+                    fallback::child_failed(&config, consecutive_failures, last_exit.as_ref())
+                {
+                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
+                    return fallback::fall_back(&config, f);
+                }
                 if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
                     publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                     return;
@@ -835,6 +858,10 @@ async fn run_supervisor_loop(
             uptime_ms: None,
         });
 
+        if let Some(f) = fallback::child_failed(&config, consecutive_failures, last_exit.as_ref()) {
+            publish(stopped_snap(restart_count, consecutive_failures, last_exit));
+            return fallback::fall_back(&config, f);
+        }
         if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
             publish(PenHealthSnapshot {
                 state: PenHealthState::Stopped,

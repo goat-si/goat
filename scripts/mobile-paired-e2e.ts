@@ -20,7 +20,7 @@
 //   --no-seed  --no-accept  --keep (keep the scratch run)  --keep-device (do not shut down a simulator it booted)
 //   --exit-after-pair             tear down once paired and the target opened (default for scripted runs: --hold)
 //   --host-bin <path>             goat2-host to clone (default target/debug/goat2-host, else goat2-host on PATH)
-//   --pen go|rust                 the scratch host's Pen implementation (default go). rust (Phase 4a-2, coordinator item
+//   --pen go|rust                 the scratch host's Pen implementation (default go, passed as GOAT_PEN_IMPL=go). rust (coordinator item
 //                                 C-1) stages goat2-dev-pen-rust beside goat2-host instead of goat2-dev-pen, starts the
 //                                 host with GOAT_PEN_IMPL=rust and, before pairing, checks the node's status says
 //                                 impl rust and host_status.penImpl says Rust runs
@@ -309,7 +309,7 @@ export function hostEnv(parent: NodeJS.ProcessEnv, dataDir: string, pen: PenImpl
   env.GOAT2_HOST_PORT = "0";
   env.GOAT2_HOST_OWNER = "service";
   // The parent's GOAT_PEN_IMPL never leaks in (allowlist above); the run's --pen choice is set explicitly.
-  if (pen === "rust") env.GOAT_PEN_IMPL = "rust";
+  env.GOAT_PEN_IMPL = pen; // explicit both ways: unset means Rust with a fallback to Go
   return env;
 }
 

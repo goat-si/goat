@@ -58,12 +58,12 @@ fn only_this_channel_s_goat2_pen_rust_is_rust() {
     assert!(starts_rust(PenChannel::Dev, "/x/goat2-dev-pen-rust"));
 }
 
-/// The host reads the Labs choice from settings.json at start; anything it cannot read is Go.
+/// The host reads the Labs choice from settings.json at start; anything it cannot read is Rust.
 /// `GOAT_PEN_IMPL` always overrides `HostSettings.penImpl` in both directions.
 #[test]
 fn the_stored_labs_choice_and_env_override_precedence() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
     let file = dir.path().join("settings.json");
     std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"rust"}}"#).unwrap();
     let rust_setting = setting_in(dir.path());
@@ -84,13 +84,16 @@ fn the_stored_labs_choice_and_env_override_precedence() {
     // Unset or empty env falls back to the stored setting.
     let from_setting = ResolvedImpl::resolve(Some(OsStr::new("")), Some(PenImplChoice::Rust));
     assert_eq!(from_setting.selection.requested, PenImpl::Rust);
-    assert_eq!(from_setting.source, PenImplSource::Setting);
+    assert_eq!(from_setting.source, PenImplSource::Default);
+    let opted_out = ResolvedImpl::resolve(None, Some(PenImplChoice::Go));
+    assert_eq!(opted_out.selection.requested, PenImpl::Go);
+    assert_eq!(opted_out.source, PenImplSource::Setting);
 
-    // A newer GOAT's file or invalid value defaults to Go.
-    std::fs::write(&file, r#"{"version":2,"settings":{"penImpl":"rust"}}"#).unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    // A newer GOAT's file or invalid value reads as the default, Rust.
+    std::fs::write(&file, r#"{"version":2,"settings":{"penImpl":"go"}}"#).unwrap();
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
     std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"auto"}}"#).unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Go);
+    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
 }
 
 #[test]
@@ -401,6 +404,7 @@ fn context<'a>(
         report,
         binary,
         commands,
+        may_fall_back: false,
     }
 }
 
@@ -1212,4 +1216,162 @@ async fn cmds_fake_plutil_round_trips_windows_backslash_paths() {
         .unwrap();
     let words: Vec<String> = serde_json::from_str(extracted.trim()).unwrap();
     assert_eq!(words, [win_rust, "up", "--foreground", "--service"]);
+}
+
+/// Phase 4b, (e): a default Rust that cannot take the node gives way to Go with the reason, after the same single
+/// attempt; the same failures under GOAT_PEN_IMPL=rust (no fallback allowed) stay in standby, (f).
+#[tokio::test]
+async fn a_failed_swap_gives_way_to_go_only_when_rust_was_the_default() {
+    for may_fall_back in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let pen_home = dir.path().join("pen");
+        std::fs::create_dir_all(&pen_home).unwrap();
+        let rust_bin = dir.path().join("goat2-pen-rust");
+        write_exe(&rust_bin, "rust-crashing");
+        let file = ServiceFile {
+            manager: Manager::Launchd,
+            path: dir.path().join("si.goat.goat2.pen.plist"),
+            name: "si.goat.goat2.pen",
+        };
+        let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen");
+        let probe = ScriptedProbe::always(NodeAnswer::Absent("crashed".into()));
+        let report = |_: Option<String>| {};
+        let cx = SwitchContext {
+            may_fall_back,
+            ..context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds)
+        };
+        let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(810)), false, async {
+            InstalledService::Go(ServiceKind::File(file, dir.path().into()))
+        })
+        .await;
+        if may_fall_back {
+            let SwitchStep::FallBack(f) = step else {
+                panic!("expected a fallback, got {step:?}");
+            };
+            assert_eq!(f.reason, goat2_contracts::PenImplFallbackReason::SwapFailed);
+            assert!(
+                f.detail.contains("pointing it at goat2-pen-rust failed"),
+                "{}",
+                f.detail
+            );
+        } else {
+            assert_eq!(step, SwitchStep::Standby);
+        }
+        assert_eq!(
+            cmds.program.lock().unwrap().as_str(),
+            "/Users/u/.local/bin/goat2-pen",
+            "the service runs Go again"
+        );
+    }
+}
+
+/// A Go daemon under a service manager the host does not change, or one that refuses to stop, is followed instead.
+#[tokio::test]
+async fn a_go_daemon_the_host_cannot_replace_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let report = |_: Option<String>| {};
+    let cmds = Cmds::new("x");
+    let probe = ScriptedProbe::always(NodeAnswer::Go(go_status(811)));
+    for (home, service) in [
+        ("external", InstalledService::Go(ServiceKind::External)),
+        ("unmanaged", InstalledService::None),
+    ] {
+        let home = dir.path().join(home);
+        let cx = SwitchContext {
+            may_fall_back: true,
+            ..context(PenImpl::Rust, &home, &rust_bin, &report, &cmds)
+        };
+        let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(811)), false, async {
+            service
+        })
+        .await;
+        let SwitchStep::FallBack(f) = step else {
+            panic!("expected a fallback, got {step:?}");
+        };
+        assert_eq!(f.reason, goat2_contracts::PenImplFallbackReason::SwapFailed);
+    }
+    // a person's down is no failure: nothing gives way
+    let home = dir.path().join("stopped");
+    let cx = SwitchContext {
+        may_fall_back: true,
+        ..context(PenImpl::Rust, &home, &rust_bin, &report, &cmds)
+    };
+    let step = switch_step(
+        &cx,
+        &probe,
+        NodeAnswer::Absent("gone".into()),
+        true,
+        async { InstalledService::None },
+    )
+    .await;
+    assert_eq!(step, SwitchStep::Standby);
+}
+
+/// A Rust service whose program is gone (the app it pointed into was deleted) is pointed at this host's executable at once.
+#[tokio::test]
+async fn a_rust_service_whose_program_is_gone_is_repointed() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("Deleted.app/goat2-pen-rust");
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let plist = dir.path().join("si.goat.goat2.pen.plist");
+    std::fs::write(
+        &plist,
+        format!(
+            "<key>ProgramArguments</key><array><string>{}</string></array>",
+            gone.display()
+        ),
+    )
+    .unwrap();
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: plist,
+        name: "si.goat.goat2.pen",
+    };
+    let cmds = Cmds::new(&gone.display().to_string());
+    let probe = ScriptedProbe::always(NodeAnswer::Rust(rust_status(812)));
+    let report = |_: Option<String>| {};
+    let pen_home = dir.path().join("pen");
+    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let step = switch_step(
+        &cx,
+        &probe,
+        NodeAnswer::Absent("dead".into()),
+        false,
+        async { InstalledService::Rust(ServiceKind::File(file, dir.path().into())) },
+    )
+    .await;
+    assert_eq!(step, SwitchStep::Attach(rust_status(812)));
+    assert_eq!(
+        cmds.program.lock().unwrap().as_str(),
+        rust_bin.display().to_string()
+    );
+}
+
+/// An older Rust daemon no service runs yields once and makes room for the bundled one, as Go's catch-up does.
+#[tokio::test]
+async fn an_unmanaged_older_rust_daemon_makes_room_for_the_bundled_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let mut old = rust_status(813);
+    old.version = Some("0.1.0-nightly.20261201.1".into());
+    let probe = ScriptedProbe::always(NodeAnswer::Rust(old.clone()))
+        .on_yield(NodeAnswer::Absent("gone".into()));
+    let report = |_: Option<String>| {};
+    let cmds = Cmds::new("x");
+    let pen_home = dir.path().join("pen");
+    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let run = || {
+        switch_step(&cx, &probe, NodeAnswer::Rust(old.clone()), false, async {
+            InstalledService::None
+        })
+    };
+    assert_eq!(run().await, SwitchStep::Spawn);
+    assert_eq!(probe.yields.load(Ordering::SeqCst), 1);
+    // still older after one try: adopted, not yielded in a loop
+    assert_eq!(run().await, SwitchStep::Attach(old.clone()));
+    assert_eq!(probe.yields.load(Ordering::SeqCst), 1);
 }
