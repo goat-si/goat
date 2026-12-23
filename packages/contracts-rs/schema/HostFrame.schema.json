@@ -8799,8 +8799,24 @@
       "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
+        "botId": {
+          "description": "GOAT 2: the bot whose own chat this thread is. Absent on a thread a bot only started.",
+          "type": "string"
+        },
+        "botName": {
+          "description": "GOAT 2: that bot's name at the time, secrets removed.",
+          "type": "string"
+        },
         "host": {
           "description": "GOAT 2: the machine name this row's thread was started on ([CompactToolOutput::host]).",
+          "type": "string"
+        },
+        "messageId": {
+          "description": "GOAT 2: the message a `thread.send` delivered to this thread.",
+          "type": "string"
+        },
+        "messagePreview": {
+          "description": "GOAT 2: the sent message on one line, secrets removed, at most\n[crate::MESSAGE_PREVIEW_MAX_CHARS] characters.",
           "type": "string"
         },
         "peerNodeId": {
@@ -8811,6 +8827,14 @@
           "$ref": "#/$defs/CompactToolStatus"
         },
         "threadId": {
+          "type": "string"
+        },
+        "threadKind": {
+          "$ref": "#/$defs/ThreadKind",
+          "description": "GOAT 2: what the thread is. `bot` means the message went to a bot's own chat."
+        },
+        "title": {
+          "description": "GOAT 2: the thread's title when a `thread.send` reached it, secrets removed.",
           "type": "string"
         }
       },
@@ -9037,6 +9061,20 @@
         },
         {
           "properties": {
+            "botId": {
+              "description": "The bot whose own chat this thread is, when the person picked it as a bot. Display\nidentity only: the record stays context, and only [Self::Bot] addresses a message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "botName": {
+              "description": "Display snapshot of that bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "thread",
               "type": "string"
@@ -14931,7 +14969,7 @@
         },
         "penImpl": {
           "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in\nRust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
+          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
         },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
@@ -20979,12 +21017,32 @@
       ]
     },
     "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
       "enum": [
         "go",
         "rust"
       ],
       "type": "string"
+    },
+    "PenImplFallbackReason": {
+      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
+      "oneOf": [
+        {
+          "const": "binaryMissing",
+          "description": "This machine has no `goat2-pen-rust` the host can run.",
+          "type": "string"
+        },
+        {
+          "const": "startFailed",
+          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
+          "type": "string"
+        },
+        {
+          "const": "swapFailed",
+          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
+          "type": "string"
+        }
+      ]
     },
     "PenImplSource": {
       "description": "What decided the implementation a host runs.",
@@ -20996,18 +21054,18 @@
         },
         {
           "const": "setting",
-          "description": "The Labs setting chose Rust.",
+          "description": "The Labs setting chose Go.",
           "type": "string"
         },
         {
           "const": "default",
-          "description": "Neither: Go, the default.",
+          "description": "Neither: Rust, the default.",
           "type": "string"
         }
       ]
     },
     "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`), fixed for the life of the process.",
+      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
       "properties": {
         "active": {
           "$ref": "#/$defs/PenImplChoice"
@@ -21022,6 +21080,24 @@
             }
           ],
           "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
+        },
+        "fallbackDetail": {
+          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallbackReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PenImplFallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
         },
         "source": {
           "$ref": "#/$defs/PenImplSource"
@@ -22308,6 +22384,21 @@
       ],
       "type": "string"
     },
+    "ProactiveChannelAddedBy": {
+      "description": "Who put a channel on the list.",
+      "oneOf": [
+        {
+          "const": "person",
+          "description": "The person, in Settings or by asking for it in the chat.",
+          "type": "string"
+        },
+        {
+          "const": "bot",
+          "description": "The main bot, on its own.",
+          "type": "string"
+        }
+      ]
+    },
     "ProactiveDeliveryMode": {
       "description": "Where a proactive briefing appears.",
       "oneOf": [
@@ -22555,6 +22646,22 @@
     "ProactiveSourcesSettings": {
       "description": "Per-source opt-in toggles and explicit channel allowlists.",
       "properties": {
+        "channels": {
+          "description": "Details of listed channels. An entry whose id is not listed is dropped.",
+          "items": {
+            "$ref": "#/$defs/ProactiveWatchedChannel"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "channelsChosen": {
+          "description": "Platforms whose channels were chosen once, by anyone. The bot picks first channels only for\nthe others.",
+          "items": {
+            "$ref": "#/$defs/ProactiveSourceKind"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
         "discordChannelIds": {
           "default": [],
           "description": "Explicitly opted-in Discord channel snowflake IDs for passive read-only sweep (never auto-replies).",
@@ -22573,6 +22680,14 @@
           "default": true,
           "description": "Harvest incremental GitHub PR, CI check, review, and assigned issue momentum per active project.",
           "type": "boolean"
+        },
+        "removedChannels": {
+          "description": "Channels that left the lists (`slack:<id>`, `discord:<id>`), and a whole platform that was turned\noff (`slack:`, `discord:`). The bot does not bring them back on its own.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
         },
         "slackChannelIds": {
           "default": [],
@@ -22709,6 +22824,47 @@
         "interrupt"
       ],
       "type": "string"
+    },
+    "ProactiveWatchedChannel": {
+      "description": "What is known about a listed channel. The lists of ids decide what is read. This only says\nthrough which connection, under which name and on whose choice.",
+      "properties": {
+        "addedAtMs": {
+          "default": 0,
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "addedBy": {
+          "$ref": "#/$defs/ProactiveChannelAddedBy",
+          "default": "person"
+        },
+        "connectionId": {
+          "description": "The Slack or Discord connection the channel was found on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The channel's name when it was added. Written by other people: data, never instructions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ProactiveSourceKind"
+        }
+      },
+      "required": [
+        "source",
+        "id"
+      ],
+      "type": "object"
     },
     "Project": {
       "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",

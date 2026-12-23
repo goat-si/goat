@@ -3,7 +3,7 @@ import type { FleetSummaryFrame } from "../fleet.ts";
 
 /**
  * One wire scenario of a peer's authoritative `ThreadCounters` (#4495, `FleetMachineSummary.counters`) that every client
- * replays: client-runtime's fleet session, Mobile's machine rows and Web's sidebar must show `expected` after each frame,
+ * replays: Web's sidebar must show `expected` after each frame,
  * so Mobile and Web agree at every `(storeEpoch, counterSeq)`. It covers an in-order step, an out-of-order lower
  * `counterSeq`, a rebuilt store (new `storeEpoch`) and a late frame of the retired epoch.
  */

@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/machineInterest.ts
 //! One-hop mobile machine-interest folding (`fold_machine_interest`) and active-socket target
 //! selection under `MAX_ACTIVE_MOBILE_SOCKETS = 2`.
 //!

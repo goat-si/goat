@@ -1,11 +1,11 @@
 import { useGT } from "gt-react";
-import type { FleetMachine, FleetSnapshot, FleetThread } from "@goat2/client-runtime/state/fleet";
+import type { FleetMachine, FleetSnapshot, FleetThread } from "@goat2/client/runtime/state/fleet";
 import {
   NO_FLEET_HEAT,
-  type FleetHeatTier,
   formatFleetHeatSummary,
   type FleetMachineHeat,
-} from "@goat2/client-runtime/state/fleet-heat";
+} from "@goat2/client/runtime/state/fleetHeat";
+import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import {
   memo,
   useEffect,
@@ -26,10 +26,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { BoatIcon } from "../Icons";
 import { GoatWordmark } from "../GoatWordmark";
 import { renderProviderGlyph } from "../chat/ProviderInstanceIcon";
-import {
-  fleetMachineSubtitle,
-  fleetMachineWork,
-} from "@goat2/client-runtime/state/fleet-machine-description";
+import { fleetMachineSubtitle, fleetMachineWork } from "@goat2/client/fleet-machine-description";
 import {
   fleetConnectionVisual,
   UNKNOWN_FLEET_CONNECTION,
@@ -53,7 +50,7 @@ import {
   type FleetLayoutAgent,
   type FleetLayoutMachine,
   type FleetPoint,
-} from "@goat2/client-runtime/state/fleet-layout";
+} from "@goat2/client/fleet-layout";
 
 /** Animated particles are capped; further running work still shows in the counts. */
 const MAX_PARTICLES = 24;

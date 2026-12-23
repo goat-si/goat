@@ -613,8 +613,8 @@ jobs:
           echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
 
       # Pen 2, Rust (Phase 4a-2): goat2-pen-rust ships beside goat2-pen in Contents/Resources/bin, signed with the app's
-      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it only when GOAT_PEN_IMPL=rust or
-      # the Labs switch selects Rust; Go stays the default. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
+      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it by default (Phase 4b); Go is the
+      # opt-out and the automatic fallback. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
       # signature and `pen <version>`.
       - name: Build Rust Pen 2 node (goat2-pen-rust darwin arm64)
         shell: bash

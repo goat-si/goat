@@ -311,7 +311,8 @@ public final class InboxViewModel {
             itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
         }
-        guard let answerUserInput = routes.answerUserInput else { return false }
+        guard let answerUserInput = routes.answerUserInput,
+              SecretAnswerText.allows(answers, in: SecretAnswerText.scope(item.id, in: "inbox")) else { return false }
         let sent = await perform(itemID: item.id) {
             try await answerUserInput(item.id, answers)
         }
@@ -430,6 +431,12 @@ public final class InboxViewModel {
             }
         }
         return succeeded
+    }
+
+    /// Closes an optional question without an answer.
+    public func dismissQuestion(item: InboxDecisionItem, using client: any GoatCoreClientProtocol) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
+        return await perform(itemID: item.id) { try await client.dismissDecisionQuestion(decisionID: item.id) }
     }
 
     private func perform(itemID: String, operation: () async throws -> Void) async -> Bool {

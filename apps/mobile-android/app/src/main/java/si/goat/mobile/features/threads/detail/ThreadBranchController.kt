@@ -29,6 +29,8 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.secrets.ComposerSecretReferences
+import si.goat.mobile.features.secrets.takeKeysIntoEdit
 import si.goat.mobile.features.threads.ThreadControlExtendedOpsCodec
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
@@ -80,7 +82,10 @@ internal data class ThreadBranchUiState(
 /** What restoring files would change, computed by the computer without writing anything. */
 internal sealed interface ThreadBranchFilePlan {
     data object Loading : ThreadBranchFilePlan
-    data class Ready(val hash: String, val created: Int, val modified: Int, val deleted: Int, val editedOutside: Int) : ThreadBranchFilePlan
+    data class Ready(
+        val hash: String, val created: Int, val modified: Int, val deleted: Int, val editedOutside: Int,
+        val files: List<ThreadRestoreFile> = emptyList(),
+    ) : ThreadBranchFilePlan
     data class Refused(val message: String) : ThreadBranchFilePlan
 }
 
@@ -99,6 +104,8 @@ internal data class ThreadBranchEdit(
     /** Files changed after the last plan, so this one is new. */
     val isPlanRenewed: Boolean = false,
     val error: String? = null,
+    /** Secrets the message names. They show as chips, because the draft must not hold their markup. */
+    val secretNames: List<String> = emptyList(),
 ) {
     val restore: ThreadBranchRestore?
         get() = (plan as? ThreadBranchFilePlan.Ready)?.takeIf { restoresFiles }?.let { ready -> checkpointTurn?.let { ThreadBranchRestore(it, ready.hash) } }
@@ -162,7 +169,8 @@ internal class ThreadBranchController(
         val runId = now.editRunId(messageId) ?: return
         if (!now.canUseControls) return
         cancelJobs()
-        edit = ThreadBranchEdit(messageId, runId, TextFieldValue(draft, TextRange(draft.length)))
+        val (text, secretNames) = ComposerSecretReferences.strip(draft)
+        edit = ThreadBranchEdit(messageId, runId, TextFieldValue(text, TextRange(text.length)), secretNames = secretNames)
         checkpointJob = scope.launch {
             // The computer can say that it restores files while the sheet is already open.
             val parent = state.first { it.availability.canRestoreFiles }.messages.parentOf(messageId) ?: return@launch
@@ -176,7 +184,10 @@ internal class ThreadBranchController(
 
     fun updateDraft(next: TextFieldValue) {
         if (mutating.value) return
-        edit = edit?.let { it.copy(draft = ComposerMentionLinks.keepWhole(it.draft, next)) }
+        edit = edit?.let {
+            val (draft, names) = takeKeysIntoEdit(threadKey, it.draft, ComposerMentionLinks.keepWhole(it.draft, next), it.secretNames)
+            it.copy(draft = draft, secretNames = names)
+        }
     }
 
     fun cancelEdit() {
@@ -216,14 +227,15 @@ internal class ThreadBranchController(
         if (refusal != null || result.status != "planned" || hash == null) {
             return ThreadBranchFilePlan.Refused(refusal?.optString("message").orEmpty().ifBlank { text(R.string.b23_branch_plan_failed) })
         }
-        return ThreadBranchFilePlan.Ready(hash, result.created, result.modified, result.deleted, plan?.optJSONArray("dirtyConflicts")?.length() ?: 0)
+        return ThreadBranchFilePlan.Ready(hash, result.created, result.modified, result.deleted, plan?.optJSONArray("dirtyConflicts")?.length() ?: 0,
+            files = plan?.let(ThreadRestoreFiles::of).orEmpty())
     }
 
     /** The turn being edited was already replaced, for example by a send whose answer got lost. Sending again would run it twice. */
     fun isReplaced(state: ThreadBranchUiState, edit: ThreadBranchEdit): Boolean = state.projection.isAbandoned(edit.runId)
 
     /** Send waits for a file plan that was asked for, so files are never restored or skipped behind the person's back. */
-    fun canSend(state: ThreadBranchUiState, edit: ThreadBranchEdit): Boolean = state.canUseControls && edit.draft.text.isNotBlank() &&
+    fun canSend(state: ThreadBranchUiState, edit: ThreadBranchEdit): Boolean = state.canUseControls && (edit.draft.text.isNotBlank() || edit.secretNames.isNotEmpty()) &&
         !isReplaced(state, edit) &&
         (!edit.restoresFiles || (state.availability.canRestoreFiles && edit.restore != null))
 
@@ -232,7 +244,7 @@ internal class ThreadBranchController(
         if (!canSend(state.value, current) || !mutating.compareAndSet(expect = false, update = true)) return
         edit = current.copy(error = null)
         dispatcher.editAndResend(
-            current.runId, ComposerContextWireCodec.expandCapabilityMentionsForSend(current.draft.text.trim()), current.restore,
+            current.runId, ComposerContextWireCodec.expandCapabilityMentionsForSend(ComposerSecretReferences.outgoingText(current.draft.text.trim(), current.secretNames)), current.restore,
         ) { outcome ->
             mutating.value = false
             when {
@@ -289,7 +301,7 @@ internal class ThreadBranchController(
             if (coreClient.loadOlderThreadHistory(threadKey) != CoreActionResult.Accepted) return
             // Another load of the same page answers at once, so wait until a page arrived.
             withTimeoutOrNull(PAGE_TIMEOUT_MS) {
-                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size }
+                coreClient.observeThread(threadKey).first { it == null || !it.hasMoreHistory || it.items.size != before.items.size || it.oldestSeq != before.oldestSeq }
             } ?: return
         }
     }

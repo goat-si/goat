@@ -692,15 +692,15 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
             }]),
             workspace_strategy: Some(WorkspaceStrategy::Root { branch: None }),
             context_records: Some(vec![
-                ComposerContextRecord::Thread {
-                    mention_id: "m_thread".into(),
-                    thread_id: "thr_other".into(),
-                    title: Some("Other thread".into()),
-                    machine: Some(MachineRef {
+                ComposerContextRecord::thread(
+                    "m_thread",
+                    "thr_other",
+                    Some("Other thread"),
+                    Some(MachineRef {
                         node_id: "mbp-hub".into(),
                         name: "jun's MacBook Pro".into(),
                     }),
-                },
+                ),
                 ComposerContextRecord::Tab {
                     mention_id: "m_tab".into(),
                     tab_id: "tab_1".into(),

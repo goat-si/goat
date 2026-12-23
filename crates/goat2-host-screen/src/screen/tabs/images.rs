@@ -1,6 +1,8 @@
 //! Screenshot image handling for tab calls: PNG/JPEG dimensions and storing the image for the cell.
 
+use super::shot_map::captured_size;
 use super::*;
+use crate::screen::image_ingest::ingest_or_keep;
 
 pub(super) fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || bytes.get(..8)? != PNG_SIGNATURE || bytes.get(12..16)? != b"IHDR" {
@@ -47,24 +49,37 @@ pub(super) fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// One screenshot held for the cell: what the cell sees of it, and how its pixels map to the page.
+pub(super) struct StoredShot {
+    pub meta: Value,
+    pub map: ShotMap,
+}
+
+pub(super) fn parse_shot(args: &Value) -> Result<ShotOptions, Value> {
+    ShotOptions::parse(args).map_err(|e| invalid_arg(e.message, e.next_step))
+}
+
+fn unusable(message: &str) -> Value {
+    refused("invalid_image", message, "Take the screenshot again.")
+}
+
+/// Sizes and encodes a captured picture ([crate::screen::image_ingest]) and holds it for the cell.
 pub(super) fn store_screenshot_image(
     value: &Value,
     images: &Mutex<Vec<AppImage>>,
     image_bytes: usize,
     observation_id: String,
-) -> Result<Value, Value> {
+    generation: u64,
+    options: &ShotOptions,
+) -> Result<StoredShot, Value> {
     let Some(encoded) = value.get("base64").and_then(Value::as_str) else {
-        return Err(refused(
-            "invalid_image",
+        return Err(unusable(
             "The desktop returned a screenshot without image data.",
-            "Take the screenshot again.",
         ));
     };
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-        return Err(refused(
-            "invalid_image",
+        return Err(unusable(
             "The desktop returned a screenshot that could not be decoded.",
-            "Take the screenshot again.",
         ));
     };
     let (mime_type, dims) = if bytes.starts_with(&PNG_SIGNATURE) {
@@ -72,67 +87,58 @@ pub(super) fn store_screenshot_image(
     } else if bytes.starts_with(&[0xFF, 0xD8]) {
         ("image/jpeg", jpeg_dimensions(&bytes))
     } else {
-        return Err(refused(
-            "invalid_image",
+        return Err(unusable(
             "The desktop returned a screenshot that is not a valid PNG or JPEG.",
-            "Take the screenshot again.",
         ));
     };
-    let pixel_width = value
-        .get("pixelWidth")
-        .and_then(Value::as_u64)
-        .or_else(|| dims.map(|(w, _)| u64::from(w)))
-        .or_else(|| value.get("width").and_then(Value::as_u64));
-    let pixel_height = value
-        .get("pixelHeight")
-        .and_then(Value::as_u64)
-        .or_else(|| dims.map(|(_, h)| u64::from(h)))
-        .or_else(|| value.get("height").and_then(Value::as_u64));
-    let width = value.get("width").and_then(Value::as_u64).or(pixel_width);
-    let height = value.get("height").and_then(Value::as_u64).or(pixel_height);
-    let scale = value
-        .get("scale")
-        .and_then(Value::as_f64)
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .or_else(|| match (pixel_width, width) {
-            (Some(pw), Some(cw)) if cw > 0 => Some(pw as f64 / cw as f64),
-            _ => None,
-        })
-        .unwrap_or(1.0);
-
-    let mut held = images.lock().unwrap();
-    let total: usize = held.iter().map(|i| i.bytes.len()).sum();
-    if total.saturating_add(bytes.len()) > image_bytes {
-        return Err(refused(
-            "image_too_large",
-            "The screenshot exceeded the cell's image limit.",
-            "Raise the cell's imageBytes limit or take fewer screenshots.",
+    let Some(size) = captured_size(value, dims) else {
+        return Err(unusable(
+            "The desktop returned a screenshot without a size.",
         ));
-    }
-    let image_ref = crate::util::new_id("img");
-    held.push(AppImage {
-        image_ref: image_ref.clone(),
-        mime_type,
+    };
+    let frame = CaptureFrame::read(value, options.region.as_ref(), size);
+    let shown = ingest_or_keep(
         bytes,
-    });
+        mime_type,
+        (size.0.round() as u32, size.1.round() as u32),
+        &options.ingest(frame.per_css.0),
+    )
+    .map_err(|_| unusable("The desktop returned a screenshot that could not be resized."))?;
+    let map = ShotMap {
+        region_id: crate::util::new_id("reg"),
+        generation,
+        frame,
+        source: (
+            f64::from(shown.source_width),
+            f64::from(shown.source_height),
+        ),
+        image: (f64::from(shown.width), f64::from(shown.height)),
+    };
+    let per_pixel = map.css_per_pixel();
+    let round = |n: f64| (n * 10_000.0).round() / 10_000.0;
     let mut meta = json!({
-        "imageRef": image_ref,
-        "mimeType": mime_type,
+        "mimeType": shown.mime_type,
         "observationId": observation_id,
-        "regionId": crate::util::new_id("reg"),
-        "scale": scale,
+        "regionId": map.region_id.clone(),
+        "width": shown.width,
+        "height": shown.height,
+        "pixelWidth": shown.width,
+        "pixelHeight": shown.height,
+        "imageWidth": shown.width,
+        "imageHeight": shown.height,
+        "sourceWidth": shown.source_width,
+        "sourceHeight": shown.source_height,
+        "scale": round(1.0 / per_pixel.0),
+        "pointsPerPixel": {"x": round(per_pixel.0), "y": round(per_pixel.1)},
+        "hash": shown.hash,
     });
-    if let Some(w) = width {
-        meta["width"] = json!(w);
-    }
-    if let Some(h) = height {
-        meta["height"] = json!(h);
-    }
-    if let Some(pw) = pixel_width {
-        meta["pixelWidth"] = json!(pw);
-    }
-    if let Some(ph) = pixel_height {
-        meta["pixelHeight"] = json!(ph);
+    if options.region.is_some() {
+        meta["crop"] = json!({
+            "x": round(frame.origin.0),
+            "y": round(frame.origin.1),
+            "width": round(map.image.0 * per_pixel.0),
+            "height": round(map.image.1 * per_pixel.1),
+        });
     }
     for key in ["cssWidth", "cssHeight", "dpr", "pageScaleFactor"] {
         if let Some(v) = value
@@ -146,5 +152,30 @@ pub(super) fn store_screenshot_image(
     if let Some(vp) = value.get("visualViewport").and_then(Value::as_object) {
         meta["visualViewport"] = Value::Object(vp.clone());
     }
-    Ok(meta)
+    let mut held = images.lock().unwrap_or_else(|e| e.into_inner());
+    // The same picture twice in a cell is held, and attached, once.
+    if let Some(at) = held.iter().position(|image| image.bytes == shown.bytes) {
+        // It is the latest capture again: a cell that names no picture attaches the last one.
+        let same = held.remove(at);
+        meta["imageRef"] = json!(same.image_ref);
+        held.push(same);
+        meta["sameAsBefore"] = json!(true);
+        return Ok(StoredShot { meta, map });
+    }
+    let total: usize = held.iter().map(|i| i.bytes.len()).sum();
+    if total.saturating_add(shown.bytes.len()) > image_bytes {
+        return Err(refused(
+            "image_too_large",
+            "The screenshot exceeded the cell's image limit.",
+            "Pass scale: 0.5 or a crop, raise the cell's imageBytes limit, or take fewer screenshots.",
+        ));
+    }
+    let image_ref = crate::util::new_id("img");
+    held.push(AppImage {
+        image_ref: image_ref.clone(),
+        mime_type: shown.mime_type,
+        bytes: shown.bytes,
+    });
+    meta["imageRef"] = json!(image_ref);
+    Ok(StoredShot { meta, map })
 }

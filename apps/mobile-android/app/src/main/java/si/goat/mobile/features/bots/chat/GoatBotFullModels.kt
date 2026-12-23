@@ -391,6 +391,8 @@ data class GoatBotFullSnapshot(
     val routinesKnown: Boolean = true,
     /** Why the routine list could not be read. The routines shown then are the last ones that were. */
     val routinesError: String? = null,
+    /** The computer is connected but did not send its newest messages. [entries] then holds what the phone already had. */
+    val historyFailed: Boolean = false,
     /** A message written while the computer is away is kept on this phone and sent when it is back. */
     val canQueueOffline: Boolean = false,
     /** What a message does while a turn runs, from Settings. */
@@ -601,7 +603,9 @@ enum class GoatBotComposerMenuAction(
 /** Resolves available `+` menu actions per RN availability rules (`GoatBotComposerMenu.tsx:37-82`). */
 object GoatBotComposerMenuResolver {
     fun actions(snapshot: GoatBotFullSnapshot?): List<GoatBotComposerMenuAction> {
-        if (snapshot == null || !snapshot.isOnline) return emptyList()
+        if (snapshot == null) return emptyList()
+        val writesOffline = !snapshot.isOnline && snapshot.keepsUnsent("", 0)
+        if (!snapshot.isOnline && !writesOffline) return emptyList()
         return buildList {
             if (snapshot.attachmentsSupported) {
                 add(GoatBotComposerMenuAction.PHOTO_LIBRARY)
@@ -610,6 +614,7 @@ object GoatBotComposerMenuResolver {
                     add(GoatBotComposerMenuAction.CHOOSE_FILES)
                 }
             }
+            if (writesOffline) return@buildList
             add(GoatBotComposerMenuAction.NEW_ROUTINE)
             if (snapshot.canResetSession) {
                 add(GoatBotComposerMenuAction.RESET_SESSION)

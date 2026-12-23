@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
 import type { Observation } from "../preview/automation/Observation.ts";
+import { zoomedViewport } from "../preview/screencastCrop.ts";
 import { formatInlinePdfFallback, isLikelyPdfUrl, isPdfContentType } from "./InlinePdfRead.ts";
 import { PDF_TEXT_LIMITS } from "./PdfText.ts";
 
@@ -289,17 +290,10 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
     ...(typeof quality === "number" ? { quality } : {}),
   });
   if (isRefusal(captured)) return refused(captured.reason);
-  if (region === undefined) {
-    recordScreenshotScale(
-      port,
-      tabRef,
-      captured.width,
-      captured.height,
-      captured.cssWidth,
-      captured.cssHeight,
-      captured.visualViewport,
-    );
-  }
+  // A region without its place keeps the last whole capture's scale: the host then places it by its rectangle.
+  const { source, visualViewport } = captured;
+  const whole = source ?? (region === undefined ? captured : undefined);
+  if (whole) recordScreenshotScale(port, tabRef, whole.width, whole.height, whole.cssWidth, whole.cssHeight, visualViewport);
   const pixelWidth = captured.width;
   const pixelHeight = captured.height;
   const cssWidth = captured.cssWidth ?? pixelWidth;
@@ -327,6 +321,16 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
     dpr,
     pageScaleFactor,
     ...(captured.visualViewport !== undefined ? { visualViewport: captured.visualViewport } : {}),
+    ...(source !== undefined
+      ? {
+          sourceWidth: source.width,
+          sourceHeight: source.height,
+          sourceCssWidth: zoomedViewport(visualViewport)?.width ?? source.cssWidth,
+          sourceCssHeight: zoomedViewport(visualViewport)?.height ?? source.cssHeight,
+          cropX: source.cropX,
+          cropY: source.cropY,
+        }
+      : {}),
   };
   return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
 }

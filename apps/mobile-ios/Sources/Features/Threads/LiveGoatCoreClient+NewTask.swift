@@ -126,6 +126,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func loadNewTaskContext() async throws -> NewTaskContextSnapshot {
         // Runs at every launch and after every connection change.
         recoverInterruptedUploads()
+        sweepQueuedNewTaskFiles()
         let (pairedEnvs, seenIDs) = lock.withLock { () -> ([NewTaskEnvironmentOption], Set<String>) in
             var seen = Set<String>()
             let opts = machineOrder.compactMap { envID -> NewTaskEnvironmentOption? in
@@ -147,7 +148,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         var envs = pairedEnvs + peers
         let defaultID = await defaultNewTaskEnvironmentID(among: envs)
         for index in envs.indices { envs[index].isDefault = envs[index].id == defaultID }
-        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: 10, isAwaitingMachines: isAwaitingFirstMachineAnswer)
+        return NewTaskContextSnapshot(environments: envs, projects: frames.catalog.liveProjects().map(Self.projectOption), modelsByEnvironment: frames.catalog.liveModelsByEnvironment(), supportsAttachmentImport: envs.contains(where: \.isConnected), maxAttachments: Self.maxAttachmentsPerInput, isAwaitingMachines: isAwaitingFirstMachineAnswer)
     }
 
     /// The machine New thread opens on: the "Default machine" setting, read from the computer Settings saves it on (RN
@@ -176,7 +177,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     /// The machine the last used one is remembered under, shared with the New terminal sheet.
     private var executionPrimaryID: String? { lock.withLock { activeMachineID ?? machineOrder.first } }
 
-    private func rememberExecutionMachine(_ environmentID: String) async {
+    func rememberExecutionMachine(_ environmentID: String) async {
         await LastExecutionMachineStore.shared.remember(primary: executionPrimaryID, environmentId: environmentID)
     }
 
@@ -217,37 +218,16 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func switchNewTaskBranch(environmentId: String, cwd: String, refName: String) async throws -> String? {
         let (transportEnvID, remote) = try resolveNewTaskTransport(for: environmentId)
         var params: [String: Any] = ["cwd": cwd, "branch": refName]; if let remote { params["machine"] = remote.wireObject }
-        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString)
+        let raw = try await performCanonicalRPC(environmentID: transportEnvID, method: "git_checkout_branch", paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: UUID().uuidString, timeoutMs: Self.newTaskCheckoutTimeoutMs)
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else { return nil }
         return (((root["gitCheckoutBranch"] as? [String: Any]) ?? root)["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
-        if let existing = try await newThreadEnqueueStatus(messageId: request.messageId) { return existing }
-        let envID = try requireExplicitEnvironmentID(request.environmentId)
-        let isOnline = lock.withLock { socketIDByEnv[envID] != nil }
-        let normalized = Self.normalizeNewTaskDraft(NewTaskDraftNormalizationRequest(draftID: request.threadId, text: request.text, attachmentIDs: request.attachments.map(\.id)))
-        var uploaded: [NewTaskUploadedAttachment] = []
-        if isOnline {
-            for item in request.attachments { uploaded.append(try await uploadDraftAttachment(transportEnvironmentId: envID, attachment: item, progress: { _ in })) }
-        } else if !request.attachments.isEmpty { throw GoatCoreError.environmentOffline(environmentID: envID) }
-
-        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(try buildStartThreadParams(
-            environmentID: envID, transportEnvironmentID: envID, remoteMachine: nil, projectId: request.projectId, cwd: request.cwd,
-            workspace: request.workspace, configuration: request.configuration, text: normalized.trimmedText, uploadedAttachments: uploaded
-        ))
-        let resolvedTID: String
-        if isOnline {
-            resolvedTID = Self.extractThreadID(from: try await performCanonicalRPC(environmentID: envID, method: "start_thread", paramsJSON: payloadJSON, clientRequestID: request.commandId)) ?? request.threadId
-        } else {
-            _ = try bridge.enqueueOutbox(entryID: Self.newThreadOutboxEntryID(messageId: request.messageId), clientRequestID: request.commandId, environmentID: envID, scopeID: request.threadId, kind: .threadMessage, payloadJSON: payloadJSON, attachmentPaths: [])
-            invalidateOutboxEmptyCache(for: envID); resolvedTID = request.threadId
+        do { return try await enqueueNewThread(request, willStart: { _ in }) }
+        catch let refused as NewTaskStartRefused {
+            throw (refused.reason as? LiveStructuredRPCError).map { GoatCoreError.rpcFailure(message: $0.message) } ?? refused.reason
         }
-        let ref = GoatThreadRef(environmentId: envID, threadId: resolvedTID)
-        cacheStartedThread(ref: ref, messageID: request.messageId, configuration: request.configuration)
-        if isOnline { await rememberExecutionMachine(envID) } else { notifyPendingOutboxChanged() }
-        notifyWorkspaceChanged()
-        return ref
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
@@ -296,6 +276,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             )
         }
         frames.catalog.recordOpenedFleetProjects(details, forNodeID: peer.nodeID)
+        frames.threadList.facts.recordProjectDefaults((opts["projects"] as? [[String: Any]]) ?? [], environmentID: peer.nodeID)
         if let providers = opts["providers"] as? [[String: Any]], !providers.isEmpty {
             let p: [String: Any] = ["providers": providers, "machine": remote.wireObject]
             frames.catalog.updateProviders(from: p, environmentID: peer.transportEnvironmentID); _ = frames.threadList.updateProviders(from: p, environmentID: peer.transportEnvironmentID)
@@ -340,7 +321,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
                 unread: false, openAsks: 0, isWorking: true, isWaiting: false, needsInput: false, hasOpenApprovalOrOtherRequest: false, hasChildAttention: false, isQueuedOnHost: false,
                 needsYouAtMs: nil, latestFailedAtMs: nil, latestUserMessageAtMs: nil, latestRunCompletedAtMs: nil, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000.0),
                 branch: request.workspace.branch?.name, remoteMachineNodeID: remoteNodeID, remoteMachineName: remoteLabel, autoSettleDisabled: false,
-                providerInstanceID: frames.catalog.providerInstanceID(forModelID: request.configuration.modelID, environmentID: remoteNodeID)
+                providerInstanceID: frames.catalog.providerInstanceID(forModelID: request.configuration.modelID, preferredInstanceID: request.configuration.providerInstanceID, environmentID: remoteNodeID)
             ), forScopedID: HostScopedThreadID.format(environmentID: remoteNodeID, threadID: resolvedID))
             cacheStartedThread(ref: ref, messageID: nil, configuration: request.configuration)
             await rememberExecutionMachine(remoteNodeID)
@@ -373,7 +354,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         throw GoatCoreError.environmentOffline(environmentID: envID)
     }
 
-    private func cacheStartedThread(ref: GoatThreadRef, messageID: String?, configuration: ComposerConfiguration) {
+    func cacheStartedThread(ref: GoatThreadRef, messageID: String?, configuration: ComposerConfiguration) {
         let scoped = HostScopedThreadID.format(environmentID: ref.environmentId, threadID: ref.threadId)
         let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: frames.catalog.liveModelsByEnvironment()[ref.environmentId]?.models ?? [])
         lock.withLock { if let messageID { newThreadEnqueuedByMessageID[messageID] = ref }; composerConfigByScopedThread[scoped] = enriched }
@@ -448,7 +429,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         return edited
     }
 
-    private func buildStartThreadParams(
+    func buildStartThreadParams(
         environmentID: String, transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?, projectId: String, cwd: String?,
         workspace: NewTaskWorkspaceSelection, configuration: ComposerConfiguration, text: String, uploadedAttachments: [NewTaskUploadedAttachment]
     ) throws -> [String: Any] {
@@ -470,7 +451,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         if !projectId.isEmpty && projectId != newTaskNoProjectStartLocationID { params["projectId"] = projectId }
         if let resolvedCwd = (workspace.worktreePath ?? cwd)?.trimmedNonEmpty { params["cwd"] = resolvedCwd }
         if !configuration.modelID.isEmpty, configuration.modelID != "default" {
-            var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
+            var sel: [String: Any] = ["instanceId": frames.catalog.providerInstanceID(forModelID: configuration.modelID, preferredInstanceID: configuration.providerInstanceID, environmentID: remoteMachine?.nodeID ?? environmentID) ?? "default", "model": configuration.modelID]
             if !configuration.optionSelections.isEmpty {
                 sel["options"] = configuration.optionSelections.map { opt -> [String: Any] in ["id": opt.id, "value": { switch opt.value { case .string(let s): s as Any; case .bool(let b): b as Any } }()] }
             }
@@ -500,7 +481,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         let mode: NewTaskWorkspaceMode? = switch p.threadEnvMode { case .worktree: .worktree; case .local: .local; case .inherit: nil }
         return NewTaskProjectOption(id: p.id, environmentId: p.environmentID, title: p.title, workspaceRoot: p.workspaceRoot, isGitRepository: p.isGitRepository, repositoryIdentity: p.repositoryIdentity, isPinned: p.isPinned, isScratch: p.isScratch, isArchived: p.isArchived, cloneState: .none, defaultModelID: p.defaultModelID, defaultWorkspaceMode: mode)
     }
-    private static func extractThreadID(from rawJSON: String?) -> String? {
+    static func extractThreadID(from rawJSON: String?) -> String? {
         guard let r = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         return (r["threadId"] as? String)?.trimmedNonEmpty ?? ((r["thread"] as? [String: Any])?["id"] as? String)?.trimmedNonEmpty ?? (r["id"] as? String)?.trimmedNonEmpty
     }

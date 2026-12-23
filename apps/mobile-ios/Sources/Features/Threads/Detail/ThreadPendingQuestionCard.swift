@@ -25,6 +25,8 @@ struct ThreadPendingQuestionCard: View {
     var tapTargets: ThreadQuestionCardTapTargets? = nil
     /// A tap on the card that nothing on it takes.
     var onCloseKeyboard: () -> Void = {}
+    /// Where the card is shown. A child's question can be on two screens at once, each with its own typed answer.
+    var place = "thread"
     @FocusState private var focusedQuestionID: String?
     @State private var ownTapTargets = ThreadQuestionCardTapTargets()
 
@@ -180,6 +182,17 @@ struct ThreadPendingQuestionCard: View {
             }
         }
         .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
+        .modifier(SecretTextWarning(
+            scope: secretScope, text: { answers.map(SecretAnswerText.joined) ?? "" },
+            onHide: { for (id, draft) in drafts { drafts[id]?.customAnswer = SecretAnswerText.withoutKeys(draft.customAnswer) } },
+            onSend: { if let answers { submit(answers) } }
+        ))
+    }
+
+    private var secretScope: String { SecretAnswerText.scope(request.decisionID, in: place) }
+
+    private func submit(_ answers: [String: ThreadUserInputAnswer]) {
+        if SecretAnswerText.allows(answers, in: secretScope) { onSubmit(answers) }
     }
 
     @ViewBuilder
@@ -187,7 +200,7 @@ struct ThreadPendingQuestionCard: View {
         let colors = answers == nil
             ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
-        Button { if let answers { onSubmit(answers) } } label: {
+        Button { if let answers { submit(answers) } } label: {
             Text("Submit answers")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(colors.foreground.color)

@@ -1,13 +1,10 @@
 import * as DateTime from "effect/DateTime";
 import type { PluggableList } from "unified";
 import type { Root, RootContent } from "mdast";
-import {
-  computerUseAppToolIcon,
-  computerUseObservedApp,
-  computerUseRun,
-} from "@goat2/client-runtime/work-log/computer-use";
-import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
-import { resolveWorkEntryToolPresentation } from "@goat2/client-runtime/work-log/presentation";
+import { computerUseAppToolIcon, computerUseObservedApp } from "@goat2/client/work-log";
+import { computerUseRun } from "@goat2/client/runtime/work-log/computerUse";
+import { notificationChildThreadId } from "@goat2/client/runtime/state/threadExecution";
+import { resolveWorkEntryToolPresentation } from "@goat2/client/runtime/work-log/presentation";
 import { formatDuration } from "@goat2/shared/orchestrationTiming";
 import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
 import {

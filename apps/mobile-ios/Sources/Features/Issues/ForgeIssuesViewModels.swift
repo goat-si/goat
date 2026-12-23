@@ -281,6 +281,9 @@ public final class ForgeIssueDetailViewModel {
 
     public var draftComment: String = ""
 
+    public private(set) var editCandidates: ForgeIssueWriteCandidates?
+    private var editCandidatesGeneration: UInt64 = 0
+
     private var commentPages: [(page: Int, items: [ForgeIssueComment])] = []
     private var loadGeneration: UInt64 = 0
     private var commentsGeneration: UInt64 = 0
@@ -471,12 +474,50 @@ public final class ForgeIssueDetailViewModel {
         }
     }
 
+    var linkContext: ForgeLinkContext {
+        let projects = client.availableIssueProjects()
+        let current = projects.first { $0.environmentId == environmentID && $0.workspaceRoot == cwd }
+        return ForgeLinkContext(
+            environmentID: environmentID, projectID: current?.projectId, host: issueRef.host, threadID: threadID, projects: projects
+        )
+    }
+
+    /// The host replaces the whole set and takes at most 30 names, so saving more would drop the rest.
+    public var hasTooMuchMetadata: Bool {
+        guard let detail else { return false }
+        return max(detail.labels.count, detail.assignees.count) > ForgeIssueCandidateChips.limit
+    }
+
+    public var canEditMetadata: Bool {
+        guard let caps = capabilities, detail != nil else { return false }
+        return caps.update && caps.metadata && !hasTooMuchMetadata
+    }
+
+    public func loadEditCandidates(query: String? = nil) async {
+        guard canEditMetadata, let caps = capabilities else { return }
+        editCandidatesGeneration &+= 1
+        let gen = editCandidatesGeneration
+        actionErrorMessage = nil
+        do {
+            let found = try await client.loadForgeIssueWriteCandidates(
+                environmentID: environmentID, cwd: cwd, issue: issueRef, expectedAccountID: caps.accountId,
+                query: query, threadID: threadID
+            )
+            guard gen == editCandidatesGeneration, !Task.isCancelled else { return }
+            editCandidates = found
+        } catch {
+            guard gen == editCandidatesGeneration, !Task.isCancelled else { return }
+            actionErrorMessage = error.localizedDescription
+        }
+    }
+
     @discardableResult
-    public func update(title: String?, body: String?) async -> Bool {
+    public func update(title: String?, body: String?, labels: [String]? = nil, assignees: [String]? = nil) async -> Bool {
         guard let caps = capabilities, caps.update, !isSubmitting else { return false }
+        guard (labels == nil && assignees == nil) || canEditMetadata else { return false }
         // Never overwrite a truncated issue body from a partial client prefix.
         let safeBody: String? = (detail?.bodyTruncated == true) ? nil : body
-        guard title != nil || safeBody != nil else { return false }
+        guard title != nil || safeBody != nil || labels != nil || assignees != nil else { return false }
         isSubmitting = true
         actionErrorMessage = nil
         defer { isSubmitting = false }
@@ -488,8 +529,8 @@ public final class ForgeIssueDetailViewModel {
                 expectedAccountID: caps.accountId,
                 title: title,
                 body: safeBody,
-                labels: nil,
-                assignees: nil,
+                labels: labels,
+                assignees: assignees,
                 threadID: threadID
             )
             await loadAll()

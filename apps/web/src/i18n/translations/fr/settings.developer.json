@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Non communiqué",
   "settings.developer.offForNewThreads": "Désactivé pour les nouveaux fils",
   "settings.developer.outboxQueue": "File d’envoi",
+  "settings.developer.penRuns": "Les connexions de cette machine passent par {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Projets",
   "settings.developer.providerTotals": "{enabled} activés / {total} au total",
   "settings.developer.providersEmpty": "Aucune instance de fournisseur signalée pour l’instant.",

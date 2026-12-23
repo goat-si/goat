@@ -59,8 +59,9 @@ pub enum PenOpenError {
     /// it received nothing but the check line, and no pipe is started.
     #[error("{0}")]
     ImplCheck(String),
-    /// A default-path host met a Rust daemon: it refused the dial before any effect (`impl_unverified`), marked its
-    /// answer, or the supervisor reports one for this node (the pipe is paused). Nothing was dialed through it.
+    /// A host on Go met a Rust daemon: it marked its answer (since Phase 4b the stream was opened and is dropped here,
+    /// nothing was sent through it), refused the dial (`impl_unverified`, one from before Phase 4b), or the supervisor
+    /// reports one for this node (the pipe is paused).
     #[error("the Pen 2 node is goat2-pen-rust, which this host does not drive")]
     ImplRefused,
 }

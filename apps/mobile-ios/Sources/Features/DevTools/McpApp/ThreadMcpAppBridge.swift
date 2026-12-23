@@ -107,6 +107,8 @@ final class ThreadMcpAppBridge {
     func options(sandbox: [String: Any], post: @escaping @MainActor (Data) -> Void,
                  context: @escaping @MainActor () -> [String: Any],
                  sizeChanged: @escaping @MainActor (Double?, Double?) -> Void,
+                 isUserActive: @escaping @MainActor () -> Bool,
+                 requestDisplayMode: @escaping @MainActor (ThreadMcpAppDisplayMode) async -> ThreadMcpAppDisplayMode,
                  teardown: @escaping @MainActor () -> Void) -> ThreadMcpAppHostOptions {
         ThreadMcpAppHostOptions(
             hostVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0",
@@ -116,9 +118,9 @@ final class ThreadMcpAppBridge {
             openLink: { try await self.openLink($0) },
             sendMessage: { try await self.sendMessage($0) },
             updateModelContext: { try await self.updateContext(content: $0, structured: $1) },
-            requestDisplayMode: { _ in .inline },
+            requestDisplayMode: requestDisplayMode,
             downloadFile: { try await self.download($0) },
-            onRequestTeardown: teardown, onSizeChanged: sizeChanged
+            onRequestTeardown: teardown, onSizeChanged: sizeChanged, isUserActive: isUserActive
         )
     }
 }

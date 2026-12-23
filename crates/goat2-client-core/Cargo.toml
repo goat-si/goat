@@ -11,10 +11,13 @@ publish = false
 [dependencies]
 goat2-client-markdown.workspace = true
 goat2-contracts.workspace = true
+# Sealed push (src/notifications/sealed_push.rs). ring stays out of the Apple archive (check-apple-deps.sh).
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
-ring.workspace = true
+hmac.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 url.workspace = true
 zeroize.workspace = true

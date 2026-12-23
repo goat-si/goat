@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_a9_too_large">너무 커서 미리 볼 수 없어요. 최대 %1$s까지 볼 수 있어요. 소스에서 전체 내용을 확인할 수 있어요.</string>
+    <string name="b25_a9_size_mb">%1$d MB</string>
+    <string name="b25_a9_size_kb">%1$d KB</string>
+</resources>

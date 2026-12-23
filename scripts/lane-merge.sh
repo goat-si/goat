@@ -256,7 +256,7 @@ NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/
 # The TS packages, the desktop app (src, Electron scripts, the Swift helpers it builds), the bundled skill, the
 # workflows and the root *.md files were checked the same way (owner 2026-12-05: TS-only and docs-only goat2 moves must
 # not restart Rust tests); crates mention some of them only in comments.
-RUST_FREE='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/|packages/shared/|packages/client-runtime/|packages/pen-protocol/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+RUST_FREE='^(apps/web/|apps/mobile-ios/|apps/mobile-android/|apps/desktop/|packages/shared/|packages/pen-protocol/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|\.agents/skills/|\.github/|[^/]+\.md$|docs/|design/|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 # Resumable desk rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed). With
 # --batch, every stage that passes is recorded on this machine under GOAT2_MERGE_CACHE_DIR, keyed by what it read:
@@ -318,7 +318,7 @@ pen_gate() {
 # packages/goat2-client: pnpm -r typecheck below already covers it; this adds its own suite (about a second) when the
 # candidate changes it, the packages it reads or the shared pnpm manifests. Native iOS/Android builds stay in their lanes.
 client_gate() {
-  grep -Eq '^(packages/(contracts|contracts-rs|shared|client-runtime|pen-protocol|goat2-client)/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  grep -Eq '^(packages/(contracts|contracts-rs|shared|pen-protocol|goat2-client)/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   pnpm --filter @goat2/client test
 }
 # The web flat check (apps/web/scripts/check-web-flat.mjs, CI Repo Hygiene) when apps/web changes: no lift folder, v1

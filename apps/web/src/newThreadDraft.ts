@@ -6,7 +6,7 @@
 // useProjects (seam state/entities) lists them with the scratch project.
 import { executionMachineBlocksStart, type ResolvedExecutionMachine } from "@goat2/client";
 import { withoutPersistence } from "@goat2/client/persistence";
-import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

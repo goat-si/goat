@@ -638,8 +638,8 @@ mod originator_tests {
     use super::*;
 
     #[test]
-    fn app_server_keeps_t3_code_originator() {
-        assert_eq!(CODEX_ORIGINATOR, "T3 Code");
+    fn app_server_sends_the_goat2_originator() {
+        assert_eq!(CODEX_ORIGINATOR, "goat2");
         let launch = base_launch(
             &CodexEngineOptions::default(),
             Path::new("codex"),
@@ -647,7 +647,7 @@ mod originator_tests {
             None,
         );
         assert!(launch.env_set.iter().any(|(key, value)| {
-            key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "T3 Code"
+            key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "goat2"
         }));
     }
 }

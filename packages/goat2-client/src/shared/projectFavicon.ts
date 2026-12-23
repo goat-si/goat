@@ -3,8 +3,6 @@ import { WORKSPACE_IMAGE_PREVIEW_EXTENSIONS } from "./mediaPreview.ts";
 
 declare const URL: new (input: string, base?: string) => { pathname: string };
 
-export const PROJECT_FAVICON_FALLBACK_MARKER = "project-favicon-missing";
-
 // Favicons render in every client's <img>, and Chromium cannot decode HEIC/HEIF.
 export const PROJECT_FAVICON_EXTENSIONS = [
   ...WORKSPACE_IMAGE_PREVIEW_EXTENSIONS.filter(
@@ -12,14 +10,6 @@ export const PROJECT_FAVICON_EXTENSIONS = [
   ),
   ".icns",
 ] as const;
-
-export function getProjectFaviconResourceKey(
-  environmentId: string,
-  workspaceRoot: string,
-  faviconPath?: string | null,
-) {
-  return JSON.stringify([environmentId, workspaceRoot, faviconPath || null]);
-}
 
 export function getProjectFaviconCacheKey(
   environmentId: string,
@@ -34,17 +24,6 @@ export function getProjectFaviconCacheKey(
   } catch {}
 
   return JSON.stringify([environmentId, workspaceRoot, revision]);
-}
-
-export function isProjectFaviconFallbackUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-
-  try {
-    const pathname = new URL(url, "https://goat.invalid").pathname;
-    return pathname.slice(pathname.lastIndexOf("/") + 1) === PROJECT_FAVICON_FALLBACK_MARKER;
-  } catch {
-    return false;
-  }
 }
 
 /** Largest repository logo a client shows (GOAT 2 project logo, owner 2026-12-11); bigger files fall back to the folder. */

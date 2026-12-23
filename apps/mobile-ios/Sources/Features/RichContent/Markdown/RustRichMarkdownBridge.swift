@@ -297,6 +297,13 @@ public enum RustRichMarkdownBridge {
         return richText.mathRanges[index].tex
     }
 
+    /// The feed's own link to a thread. The id is encoded, so that reading the link gives the same id back.
+    static func threadReferenceURL(_ threadID: String) -> String {
+        "goat-thread://v1/" + (threadID.addingPercentEncoding(withAllowedCharacters: threadIDCharacters) ?? threadID)
+    }
+
+    private static let threadIDCharacters = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: ":")).subtracting(CharacterSet(charactersIn: "/"))
+
     private static func resolveLinkSpan(
         label: String,
         link: RustRichMarkdownLinkDTO,
@@ -310,7 +317,7 @@ public enum RustRichMarkdownBridge {
         case .blocked:
             return nil
         case .thread(let threadID):
-            let urlString = link.href.lowercased().hasPrefix("goat-thread://") ? link.href : "goat-thread://v1/\(threadID)"
+            let urlString = link.href.lowercased().hasPrefix("goat-thread://") ? link.href : threadReferenceURL(threadID)
             return .threadReference(label: label, urlString: urlString)
         case .web(let url):
             return makeLink(url)

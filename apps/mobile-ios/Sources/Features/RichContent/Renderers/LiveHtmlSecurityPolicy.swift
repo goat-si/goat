@@ -19,7 +19,10 @@ public enum LiveHtmlSecurityPolicy {
     public static let minContentHeight: CGFloat = 64
     public static let defaultMaxContentHeight: CGFloat = 640
     public static let defaultInitialHeight: CGFloat = 220
+    /// The most a visual inside a conversation may hold. A larger one is not drawn (`LiveHtmlOversizeNotice`) and never cut.
     public static let maxFragmentBytes: Int = 256 * 1024
+    /// The most an artifact holds (ARTIFACT_MAX_TEXT_BYTES, crates/goat2-contracts/src/artifact.rs), so every stored one previews.
+    public static let maxArtifactBytes: Int = 1_048_576
 
     public static let heightHandlerName = "goatHeight"
     public static let readyHandlerName = "goatVisualReady"
@@ -90,18 +93,7 @@ public enum LiveHtmlSecurityPolicy {
         value.filter { !";{}<>".contains($0) }
     }
 
-    public static func truncateToUTF8Budget(_ raw: String, maxBytes: Int = maxFragmentBytes) -> String {
-        guard raw.utf8.count > maxBytes else { return raw }
-        var byteCount = 0, endIndex = raw.startIndex
-        for scalarIndex in raw.unicodeScalars.indices {
-            let scalarLength = raw.unicodeScalars[scalarIndex].utf8.count
-            if byteCount + scalarLength > maxBytes { break }
-            byteCount += scalarLength
-            endIndex = raw.unicodeScalars.index(after: scalarIndex)
-        }
-        return String(raw[..<endIndex])
-    }
-
+    /// Never shortens the text: a page cut inside a script breaks. `LiveHtmlWebView` does not draw an oversized one.
     public static func sanitizeFragment(_ rawFragment: String, mode: LiveHtmlRenderMode, stripScripts: Bool = false) -> String {
         var counter = MarkdownScanCounter()
         return sanitizeFragment(rawFragment, mode: mode, stripScripts: stripScripts, counter: &counter)
@@ -110,8 +102,7 @@ public enum LiveHtmlSecurityPolicy {
     static func sanitizeFragment(
         _ rawFragment: String, mode: LiveHtmlRenderMode, stripScripts: Bool, counter: inout MarkdownScanCounter
     ) -> String {
-        var output = truncateToUTF8Budget(rawFragment)
-        output = LiveHtmlTagStripper.removeTags(output, name: "base", counter: &counter)
+        var output = LiveHtmlTagStripper.removeTags(rawFragment, name: "base", counter: &counter)
         output = LiveHtmlTagStripper.removeTags(output, name: "meta", attribute: "http-equiv", counter: &counter)
         output = LiveHtmlTagStripper.removeElements(output, name: "iframe", counter: &counter)
         output = LiveHtmlTagStripper.removeSelfClosing(output, name: "iframe", counter: &counter)

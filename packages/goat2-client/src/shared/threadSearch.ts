@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/domains/conversation_find/find_text.rs
 // A typed straight apostrophe finds a curly one: iOS keyboards type "’".
 const foldCharacters = (text: string) => text.replace(/ς/g, "σ").replace(/[‘’]/g, "'");
 

@@ -1,5 +1,5 @@
-import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
-import { effectiveSnoozed } from "@goat2/client-runtime/state/thread-settled";
+import { paletteListedThreads } from "@goat2/client/runtime/state/launchFold";
+import { effectiveSnoozed } from "@goat2/client/runtime/state/threadSettled";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { Thread } from "../../types";
 

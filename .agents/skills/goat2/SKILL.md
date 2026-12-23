@@ -24,6 +24,7 @@ capability runs the wiring check below before it claims done.
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
 | **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile-ios`, `apps/mobile-android`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared` or Inline Visualize (`crates/goat2-host-assets`) | root [DESIGN.md](../../../DESIGN.md) (§1.3 `PHIL-01..07` review questions first) and [MOTION.md](../../../docs/MOTION.md), then the module | [design system](references/design-system.md) |
+| **Website** | Changing trygoat.ai, or changing something here that the site shows: release names, app links, menu names, architecture, the GOAT face | the site repository's `DESIGN.md` | [website](references/site.md) |
 | **Mobile E2E** | Simulator or emulator proof for a native app change: isolated seeded GOAT Dev host, real pairing, target screen | `node scripts/mobile-paired-e2e.ts --platform ios --open-thread fix` | [test-goat-mobile](../test-goat-mobile/SKILL.md) |
 | **Wiring check** | A new capability, flag or screen, before it is called done | the four layers below | this file |
 

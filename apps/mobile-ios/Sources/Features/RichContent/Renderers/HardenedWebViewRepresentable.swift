@@ -23,6 +23,11 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     var onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     var onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)?
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)?
+    /// The shared core's answer for an artifact: its page, or a refusal.
+    var artifactEnvelope: (String, GoatColorPalette, ColorScheme) -> String? = {
+        RustRichContentBridge.artifactEnvelope(html: $0, palette: $1, colorScheme: $2)
+    }
 
     private var rulesInstalled: Bool = false
     private var rulesFailed: Bool = false
@@ -41,6 +46,7 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     private var lastThemeSignature: String = ""
     private var streamingPatchTask: Task<Void, Never>?
     private var lastStreamingPatchAt: Date?
+    private var showsDocument = false
     static let streamingPatchCoalesceIntervalMs: UInt64 = 64
 
     func cancelPendingStreamingPatch() {
@@ -117,9 +123,11 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         mode: LiveHtmlRenderMode,
         isFinal: Bool,
         fullscreen: Bool,
-        reloadGeneration: Int
+        reloadGeneration: Int,
+        isDocument: Bool = false
     ) {
         guard !rulesFailed else { return }
+        showsDocument = isDocument
         latestPalette = palette
         latestColorScheme = colorScheme
 
@@ -128,6 +136,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
             || lastLoadedMode != mode
             || lastLoadedSourceURL != sourceURL
             || lastLoadedGeneration != reloadGeneration
+            // A page of its own is loaded, never patched into a shell.
+            || (isDocument && lastFragment != fragment)
 
         if needsFullLoad {
             didFinishNavigation = false
@@ -163,6 +173,17 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
                         return
                     }
                     webView.load(URLRequest(url: uri))
+                } else if isDocument {
+                    let answer = self.artifactEnvelope(capturedFragment, capturedPalette, capturedScheme)
+                    let corePage = answer.flatMap { LiveHtmlDocumentBuilder.corePage($0, for: capturedFragment) }
+                    // Refused is refused: building the page here anyway would go around the limit.
+                    if corePage == nil, let refusal = answer.flatMap(RustRichContentBridge.decodeSizeRefusal) {
+                        // A later load runs while SwiftUI updates the view, where its state must not change.
+                        Task { @MainActor [weak self] in self?.onSizeRefused?(refusal) }
+                        return
+                    }
+                    let page = corePage ?? LiveHtmlDocumentBuilder.buildArtifactDocument(html: capturedFragment, colorScheme: capturedScheme)
+                    webView.loadHTMLString(page, baseURL: URL(string: "about:blank"))
                 } else {
                     // Load inert bootstrap shell first and funnel all content (initial + streaming + finalization)
                     // through the single DOM-reconciling patch path on `didFinish` so non-final frames never run
@@ -205,6 +226,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
         // Reload-free Light/Dark theme synchronization (queued if navigation is still in-flight).
         if lastThemeSignature != themeSignature {
             lastThemeSignature = themeSignature
+            // An artifact keeps its own colors, as on the web. It can follow `prefers-color-scheme`.
+            if isDocument { return }
             if didFinishNavigation {
                 let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(palette: palette, colorScheme: colorScheme)
                 webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
@@ -264,6 +287,8 @@ final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDele
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         didFinishNavigation = true
+        // The bridge says so too, unless the page wrote itself anew while it loaded and took the bridge's listeners with it.
+        if showsDocument { onReady() }
 
         // Always sync initial theme into asset-backed `html.render` / `mcp-app` documents on load finish.
         if sourceURL != nil {
@@ -411,6 +436,8 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     let fullscreen: Bool
     let bridgeSecret: String
     let reloadGeneration: Int
+    /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
+    var isDocument = false
     let allowedFrameDomains: [String]
     let mcpChannel: LiveHtmlMcpChannel?
     let onHeightChange: (CGFloat) -> Void
@@ -419,6 +446,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
     let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     let onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)? = nil
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)? = nil
 
     func makeCoordinator() -> LiveHtmlWebViewCoordinator {
         LiveHtmlWebViewCoordinator(
@@ -440,16 +468,20 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
             coordinator: context.coordinator,
             bridgeSecret: bridgeSecret,
             mode: mode,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            isDocument: isDocument
         )
         configuration.allowsInlineMediaPlayback = true
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
+        // A page of its own is drawn on a browser's canvas: one without a background must not show the app's behind its text.
+        if !isDocument {
+            webView.isOpaque = false
+            webView.backgroundColor = .clear
+            webView.scrollView.backgroundColor = .clear
+        }
         webView.scrollView.bounces = fullscreen
         webView.allowsBackForwardNavigationGestures = false
         mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
@@ -477,6 +509,7 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
         coordinator.onMcpAppMessage = onMcpAppMessage
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
+        coordinator.onSizeRefused = onSizeRefused
 
         coordinator.sync(
             webView: webView,
@@ -487,7 +520,8 @@ struct HardenedWebViewRepresentable: UIViewRepresentable {
             mode: mode,
             isFinal: isFinal,
             fullscreen: fullscreen,
-            reloadGeneration: reloadGeneration
+            reloadGeneration: reloadGeneration,
+            isDocument: isDocument
         )
     }
 
@@ -507,6 +541,8 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     let fullscreen: Bool
     let bridgeSecret: String
     let reloadGeneration: Int
+    /// The fragment is a page of its own (`LiveHtmlChromeStyle.document`).
+    var isDocument = false
     let allowedFrameDomains: [String]
     let mcpChannel: LiveHtmlMcpChannel?
     let onHeightChange: (CGFloat) -> Void
@@ -515,6 +551,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
     let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
     let onProcessTerminated: () -> Void
     var onRuntimeError: ((String) -> Void)? = nil
+    var onSizeRefused: ((RichRustSizeRefusal) -> Void)? = nil
 
     func makeCoordinator() -> LiveHtmlWebViewCoordinator {
         LiveHtmlWebViewCoordinator(
@@ -536,13 +573,14 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
             coordinator: context.coordinator,
             bridgeSecret: bridgeSecret,
             mode: mode,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            isDocument: isDocument
         )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.setValue(false, forKey: "drawsBackground")
+        if !isDocument { webView.setValue(false, forKey: "drawsBackground") }
         mcpChannel?.attach(id: context.coordinator.mcpAttachmentID) { [weak webView] script in
             webView?.evaluateJavaScript(script, in: nil, in: .page)
         }
@@ -568,6 +606,7 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
         coordinator.onMcpAppMessage = onMcpAppMessage
         coordinator.onProcessTerminated = onProcessTerminated
         coordinator.onRuntimeError = onRuntimeError
+        coordinator.onSizeRefused = onSizeRefused
 
         coordinator.sync(
             webView: webView,
@@ -578,7 +617,8 @@ struct HardenedWebViewRepresentable: NSViewRepresentable {
             mode: mode,
             isFinal: isFinal,
             fullscreen: fullscreen,
-            reloadGeneration: reloadGeneration
+            reloadGeneration: reloadGeneration,
+            isDocument: isDocument
         )
     }
 

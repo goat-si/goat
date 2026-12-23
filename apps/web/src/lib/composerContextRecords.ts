@@ -1,4 +1,4 @@
-import { capitalizeTerm, sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { capitalizeTerm, sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,

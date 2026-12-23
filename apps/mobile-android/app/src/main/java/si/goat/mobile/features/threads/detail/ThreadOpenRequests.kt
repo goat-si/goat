@@ -90,10 +90,9 @@ internal suspend fun ThreadFeedController.findMessageRow(messageId: String): Int
         }
         if (!state.hasMoreHistory) return null
         loadOlderHistory()
-        val loaded = withTimeoutOrNull(JUMP_PAGE_TIMEOUT_MS) {
-            uiState.first { it.olderHistory != ThreadOlderHistory.LOADING && (it.rows != rows || !it.hasMoreHistory || it.olderHistory == ThreadOlderHistory.FAILED) }
-        }
-        if (loaded == null || loaded.olderHistory == ThreadOlderHistory.FAILED) return null
+        // Each page can bring the message. How long one may take, and when to give up, is up to the load.
+        val next = uiState.first { it.olderLoads != state.olderLoads || it.historyStart != state.historyStart }
+        if (next.olderHistory == ThreadOlderHistory.FAILED) return null
     }
     return null
 }

@@ -173,12 +173,25 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         let trimmedRepo = repository.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedProvider = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let expectedAccount = Self.extractExpectedAccount(fromRepository: trimmedRepo),
+        guard Self.namesOwner(repository: trimmedRepo),
               !trimmedProvider.isEmpty,
               !trimmedCwd.isEmpty else {
             throw GoatCoreError.rpcFailure(
                 message: "Repository must specify an account/owner (e.g. 'owner/repo') to publish."
             )
+        }
+        // The owner can be an organisation. The host publishes as the person signed in there and compares that account.
+        let providers = try await core.performCanonicalRPC(
+            environmentID: envID,
+            method: "forge_providers",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["cwd": trimmedCwd]),
+            clientRequestID: UUID().uuidString
+        )
+        let account = LiveGoatCoreClient.parseGitPublishAccount(
+            LiveGoatCoreClientProjections.parseJSONObject(providers) ?? [:], provider: trimmedProvider
+        )
+        guard let expectedAccount = account.login else {
+            throw GoatCoreError.rpcFailure(message: ForgeText.publishNeedsSignIn.string())
         }
         _ = try await core.performCanonicalRPC(
             environmentID: envID,
@@ -191,8 +204,10 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
                 "visibility": "private",
                 "remoteName": "origin",
                 "protocol": "https",
+                "cwdOnlyIntent": GitCwdOnlyIntentKind.project.rawValue,
             ]),
-            clientRequestID: UUID().uuidString
+            clientRequestID: UUID().uuidString,
+            timeoutMs: LiveGoatCoreClient.slowGitTimeoutMs
         )
     }
 
@@ -281,13 +296,12 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
         return (envID, groupID)
     }
 
-    private static func extractExpectedAccount(fromRepository repository: String) -> String? {
+    private static func namesOwner(repository: String) -> Bool {
         let parts = repository.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
+        guard parts.count == 2 else { return false }
         let owner = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
         let repoName = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !owner.isEmpty, owner.count <= 100, !repoName.isEmpty else { return nil }
-        return owner
+        return !owner.isEmpty && owner.count <= 100 && !repoName.isEmpty
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {

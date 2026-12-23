@@ -35,13 +35,13 @@ describe("relativeLintPath", () => {
 });
 
 describe("isUnderPrefix", () => {
-  const prefixes = ["apps/web/src/", "./packages/client-runtime/"];
+  const prefixes = ["apps/web/src/", "./packages/goat2-client/"];
 
   it("matches relative and absolute paths on both platforms", () => {
     assert.equal(isUnderPrefix("apps/web/src/lib/a.ts", prefixes), true);
     assert.equal(isUnderPrefix("apps\\web\\src\\lib\\a.ts", prefixes), true);
-    assert.equal(isUnderPrefix("C:/work/goat/packages/client-runtime/src/a.ts", prefixes), true);
-    assert.equal(isUnderPrefix("C:\\work\\goat\\packages\\client-runtime\\src\\a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("C:/work/goat/packages/goat2-client/src/a.ts", prefixes), true);
+    assert.equal(isUnderPrefix("C:\\work\\goat\\packages\\goat2-client\\src\\a.ts", prefixes), true);
   });
 
   it("matches whole path segments only", () => {
@@ -61,10 +61,10 @@ describe("isTestPath", () => {
       "apps/web/src/a.test.tsx",
       "apps/web/src/a.browser.test.tsx",
       "apps/web/e2e/real.spec.ts",
-      "packages/client-runtime/src/rpc/client.testkit.ts",
+      "packages/goat2-client/src/rpc/client.testkit.ts",
       "apps/web/src/host/client.test-utils.ts",
       "apps/web/src/features/goat-bot/useMobileGoatBotSession.testHarness.tsx",
-      "packages/client-runtime/src/rpc/sessionTestHarness.ts",
+      "packages/goat2-client/src/rpc/sessionTestHarness.ts",
       "apps/web/src/testing/memoryNativeHarness.tsx",
       "apps\\web\\src\\__tests__\\a.ts",
       "tools/oxlint-plugin-goat2/tests/helpers.js",
@@ -74,7 +74,7 @@ describe("isTestPath", () => {
   });
 
   it("leaves shipping code alone", () => {
-    for (const path of ["apps/web/src/latest.ts", "apps/web/src/contest/Board.tsx", "packages/client-runtime/src/rpc/client.ts"]) {
+    for (const path of ["apps/web/src/latest.ts", "apps/web/src/contest/Board.tsx", "packages/goat2-client/src/rpc/client.ts"]) {
       assert.equal(isTestPath(path), false, path);
     }
   });

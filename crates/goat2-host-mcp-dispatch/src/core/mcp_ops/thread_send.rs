@@ -2,7 +2,47 @@
 
 use super::*;
 
+/// `messagePreview` of a `thread.send` result. The host's whole redaction (registered values too) reads
+/// the full text before the cut: a cut value no longer matches.
+pub(crate) fn sent_message_preview(host: &Host, text: &str) -> Option<String> {
+    goat2_contracts::message_preview(&McpSurface::of(host).redact_text(text))
+}
+
 impl McpSurface {
+    /// Whom a delivered message reached and what it said, added to a `thread.send` result for the
+    /// clients' cards. The target's title and bot are what `thread.read` shows, so a caller that may
+    /// not read other threads gets the preview of its own text only. Only a bot's own chat names a
+    /// bot: a card's `botId` alone also marks threads a bot started.
+    async fn add_send_target(
+        &self,
+        caller: &Caller,
+        value: &mut Value,
+        target: &goat2_contracts::ThreadCard,
+        preview: Option<&str>,
+    ) {
+        if let Some(preview) = preview {
+            value["messagePreview"] = json!(preview);
+        }
+        if crate::core::cross_thread_access::authorize_history_access(
+            self, caller, &target.id, false, false,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+        value["title"] = json!(target.title);
+        value["targetKind"] = json!(target.kind);
+        if target.kind == ThreadKind::Bot
+            && let Some(bot_id) = &target.bot_id
+        {
+            value["targetBotId"] = json!(bot_id);
+            if let Some(bot) = self.bot(bot_id) {
+                value["targetBotName"] = json!(bot.name);
+            }
+        }
+    }
+
     /// Whether a person's inputs started the run. A log that cannot be read refuses.
     async fn started_by_person(&self, thread: &ThreadId, run: &goat2_contracts::RunId) -> bool {
         let (host, thread, run) = (self.0.clone(), thread.clone(), run.clone());
@@ -409,6 +449,7 @@ impl McpSurface {
                 return refused;
             }
         }
+        let preview = sent_message_preview(self, &args.text);
         // Keyed per (parent thread, key): a retry after a lost reply or a host restart finds the
         // input it already made.
         let key = args
@@ -429,6 +470,8 @@ impl McpSurface {
                 "messageId": input_id,
                 "deduplicated": true,
             });
+            self.add_send_target(caller, &mut value, &child, preview.as_deref())
+                .await;
             self.add_baseline(&mut value, &child.id, &input_id, 0).await;
             // S3: a retry (after a lost answer or a restart that dropped the watch) watches the
             // message if nothing does, and says where its reply stands.
@@ -729,6 +772,8 @@ impl McpSurface {
                     "steeredInto": run_id,
                     "runId": run_id,
                 });
+                self.add_send_target(caller, &mut value, &child, preview.as_deref())
+                    .await;
                 self.add_baseline(&mut value, &child.id, &input_id, before_send)
                     .await;
                 // S3: an outside client's message gets its reply filed in that client's inbox.

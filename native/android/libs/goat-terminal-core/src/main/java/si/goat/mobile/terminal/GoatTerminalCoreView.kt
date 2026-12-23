@@ -58,10 +58,10 @@ open class GoatTerminalCoreView(
     if (terminalHandle == 0L) "" else TerminalFrame.decode(bridge.nativeSnapshot(terminalHandle))?.screenText().orEmpty()
 
   /**
-   * Set by an app that reads the keyboard itself. Taps go there with the tapped row's text and the character under the
-   * finger, and this view never takes focus or moves the keyboard.
+   * Set by an app that reads the keyboard itself. Taps go there with what they hit, and this view never takes focus or
+   * moves the keyboard.
    */
-  var onTap: ((line: String, index: Int) -> Unit)? = null
+  var onTap: ((TerminalTap) -> Unit)? = null
     set(value) {
       field = value
       val ownsKeyboard = value == null
@@ -78,6 +78,28 @@ open class GoatTerminalCoreView(
     set(value) {
       terminalCanvas.composingText = value
     }
+
+  /** Text a program puts on the clipboard (OSC 52). Only new output counts, and only while the terminal is on screen. */
+  var onClipboardWrite: ((String) -> Unit)? = null
+  private val clipboardScanner = TerminalOsc52Scanner()
+  private val scrollEncoder = TerminalScrollEncoder()
+
+  /** Moves the history, or tells the program that has the screen. Positive [delta] is toward newer text. */
+  private fun scrollRows(delta: Int, col: Int, row: Int) {
+    if (terminalHandle == 0L) return
+    val cellWidth = terminalCanvas.cellWidthPx.toInt()
+    val cellHeight = terminalCanvas.cellHeightPx.toInt()
+    val sent = scrollEncoder.encode(bridge.nativeModes(terminalHandle), delta, col, row, cellWidth, cellHeight)
+    if (sent == null) {
+      bridge.nativeScroll(terminalHandle, delta)
+      renderSnapshot()
+    } else if (sent.isNotEmpty() && !readOnly) {
+      onInput?.invoke(mapOf("data" to sent))
+    }
+  }
+
+  private fun programScrolls(): Boolean =
+    terminalHandle != 0L && bridge.nativeModes(terminalHandle) and (TerminalModes.MOUSE or TerminalModes.ALTERNATE_SCREEN) != 0
 
   fun scrollToBottom() {
     if (terminalHandle == 0L) return
@@ -222,14 +244,12 @@ open class GoatTerminalCoreView(
     terminalCanvas.fontSizeSp = fontSize
     terminalCanvas.onRequestKeyboard = { requestKeyboardFocus() }
     terminalCanvas.onTapCell = { col, row ->
-      onTap?.let { tap -> terminalCanvas.textAt(col, row)?.let { (line, index) -> tap(line, index) } }
-    }
-    terminalCanvas.onScrollRows = { delta ->
       if (terminalHandle != 0L) {
-        bridge.nativeScroll(terminalHandle, delta)
-        renderSnapshot()
+        onTap?.let { tap -> bridge.nativeTapTarget(terminalHandle, col, row)?.let(TerminalTap::decode)?.let(tap) }
       }
     }
+    terminalCanvas.onScrollRows = ::scrollRows
+    terminalCanvas.scrollsWithMomentum = { !programScrolls() }
     terminalCanvas.onCellMetricsChanged = { emitResize() }
     terminalCanvas.selectionDelegate = object : TerminalSelectionDelegate {
       override fun selectWordAt(col: Int, row: Int): Boolean {
@@ -523,6 +543,12 @@ open class GoatTerminalCoreView(
     val bytes = data.toByteArray(Charsets.UTF_8)
     output.write(bytes, reset)
     streamedOutput = output
+    // What the host repeats was copied long ago. Copying it again would replace what the person copied since.
+    if (reset || replay) clipboardScanner.reset()
+    else if (onClipboardWrite != null) {
+      val copied = clipboardScanner.scan(data).lastOrNull()
+      if (copied != null && !readOnly && renderScheduler.visible) onClipboardWrite?.invoke(copied)
+    }
     if (reset) {
       recreateTerminal()
     } else if (terminalHandle != 0L) {

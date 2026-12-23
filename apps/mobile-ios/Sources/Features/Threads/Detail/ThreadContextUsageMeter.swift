@@ -57,7 +57,8 @@ struct ThreadContextUsage: Sendable, Equatable {
         let liveAt = LiveGoatCoreClientProjections.parseDates(["at": live.updatedAt ?? ""]).createdAt
         guard let current = Self(usage: (root["usage"] as? [String: Any]) ?? root, updatedAt: liveAt) else { return logged }
         if let newest = [clearedAt, logged?.updatedAt].compactMap({ $0 }).max() {
-            guard let liveAt, liveAt >= newest else { return logged }
+            // `<` only: the iOS 27.2 beta has no `Date >=`.
+            guard let liveAt, !(liveAt < newest) else { return logged }
         }
         return current
     }

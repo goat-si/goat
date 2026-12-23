@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod console;
+use console::Console;
 mod engine;
 mod evaluate;
 mod transport;
@@ -201,9 +203,7 @@ struct Bridge {
     journal: Vec<Json>,
     journal_bytes: usize,
     journal_truncated: bool,
-    console: Vec<String>,
-    console_bytes: usize,
-    console_truncated: bool,
+    console: Console,
     notify_count: u32,
     notify_bytes: usize,
     notifications_truncated: bool,

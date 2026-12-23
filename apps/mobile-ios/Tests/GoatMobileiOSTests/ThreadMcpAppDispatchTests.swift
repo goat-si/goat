@@ -44,7 +44,7 @@ final class ThreadMcpAppDispatchTests: XCTestCase {
                 share: { _, name, _ in effects.append(name); return true })
             var replies: [Data] = []
             let host = ThreadMcpAppHost(options: bridge.options(sandbox: [:], post: { replies.append($0) },
-                context: { [:] }, sizeChanged: { _, _ in }, teardown: {}))
+                context: { [:] }, sizeChanged: { _, _ in }, isUserActive: { true }, requestDisplayMode: { _ in .inline }, teardown: {}))
             let coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: "test", generation: 1,
                 onMessage: { data, _ in host.receive(data) }, onNavigated: {}, onTerminated: {})
             for (id, label, action, detail) in [

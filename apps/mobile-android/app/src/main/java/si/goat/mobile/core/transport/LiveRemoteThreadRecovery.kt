@@ -13,7 +13,7 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
  * Keeps an open thread of a relayed machine alive across that machine's reboot. The hub gives up on the thread's
  * subscription after a few seconds and answers remote_unreachable; the phone then subscribes again from its cursor
  * after 1 s, 2 s, 4 s ... up to 30 s, and at once when the machine is linked again. Twin of React Native's
- * packages/goat2-client/src/remoteThreadRecovery.ts.
+ * packages/goat2-client/src/remoteThreadRecovery.ts. Any other error that ends the subscription of a thread is met the same way.
  */
 internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntime) {
     private class Waiting(var attempts: Int = 0, var timer: Job? = null)
@@ -28,7 +28,16 @@ internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntim
             "error" -> {
                 val frame = parse(rawJson) ?: return
                 val scopedId = threadOf(environmentId, frame.optString("subId")) ?: return
-                if (frame.optString("code") == REMOTE_UNREACHABLE) retryLater(scopedId) else forget(scopedId)
+                when (frame.optString("code")) {
+                    // The computer skipped one line and goes on. Only an inherited history that is too large ends it (ws/replay.rs).
+                    PAYLOAD_TOO_LARGE -> if (INHERITED in frame.optString("message") && rt.withoutInherited.add(scopedId)) resume(scopedId)
+                    OWNER_STREAM_LAGGED -> Unit
+                    REMOTE_OUTDATED -> forget(scopedId) // Only an update of that computer helps.
+                    else -> {
+                        rt.frames.coverage.replayFailed(scopedId)
+                        retryLater(scopedId)
+                    }
+                }
             }
             "thread_caught_up" -> if (hasWaiting()) {
                 threadOf(environmentId, parse(rawJson)?.optString("subId").orEmpty())?.let(::forget)
@@ -119,7 +128,10 @@ internal class LiveRemoteThreadRecovery(private val rt: LiveGoatCoreClientRuntim
     }
 
     private companion object {
-        const val REMOTE_UNREACHABLE = "remote_unreachable"
+        const val REMOTE_OUTDATED = "remote_outdated"
+        const val PAYLOAD_TOO_LARGE = "payload_too_large"
+        const val OWNER_STREAM_LAGGED = "owner_stream_lagged"
+        const val INHERITED = "inherited history"
         const val BASE_PAUSE_MS = 1_000L
         const val MAX_PAUSE_MS = 30_000L
         const val MAX_SHIFT = 5

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.artifacts
 
+import si.goat.mobile.features.richcontent.mermaid.MermaidCodeBlock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,8 +51,8 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.media.ArtifactVersionRecord
 import si.goat.mobile.features.richcontent.chart.NativeChartCard
-import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
-import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
+import si.goat.mobile.features.richcontent.livehtml.ARTIFACT_PREVIEW_MAX_BYTES
+import si.goat.mobile.features.richcontent.livehtml.LiveVisualTooLargeNotice
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -320,6 +321,7 @@ internal fun ArtifactViewerBody(
     connected: Boolean,
     connecting: Boolean,
     machineLabel: String,
+    onShowSource: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     val content: @Composable () -> Unit = {
@@ -385,13 +387,8 @@ internal fun ArtifactViewerBody(
                 } else {
                     when (mode) {
                         ArtifactViewerKind.SANDBOXED_HTML -> {
-                            LiveVisualCard(
-                                id = "artifact:$versionId",
-                                html = sandboxDocument(viewer.artifact.kind, textState.text),
-                                isFinal = true,
-                                mode = LiveVisualMode.WIDE,
-                                title = viewer.artifact.title,
-                            )
+                            // HTML within the limit fills the screen instead (artifactFullBody).
+                            LiveVisualTooLargeNotice(maxBytes = ARTIFACT_PREVIEW_MAX_BYTES, onShowSource = onShowSource)
                         }
                         ArtifactViewerKind.CHART -> {
                             NativeChartCard(
@@ -406,6 +403,7 @@ internal fun ArtifactViewerBody(
                                 visualScopeId = "artifact:$versionId",
                             )
                         }
+                        ArtifactViewerKind.MERMAID -> MermaidCodeBlock(code = textState.text)
                         ArtifactViewerKind.SOURCE -> {
                             ArtifactSourceText(
                                 text = textState.text,
@@ -419,8 +417,8 @@ internal fun ArtifactViewerBody(
         }
     }
 
-    // Unwrap self-framed renderers (NativeChartCard and LiveVisualCard) to avoid card-in-card (PHIL-01).
-    val isSelfFramed = (mode == ArtifactViewerKind.CHART || mode == ArtifactViewerKind.SANDBOXED_HTML) &&
+    // Unwrap self-framed renderers (NativeChartCard, LiveVisualTooLargeNotice and MermaidCodeBlock) to avoid card-in-card (PHIL-01).
+    val isSelfFramed = (mode == ArtifactViewerKind.CHART || mode == ArtifactViewerKind.SANDBOXED_HTML || mode == ArtifactViewerKind.MERMAID) &&
         !showSource &&
         viewer.text is ArtifactTextState.Ready
     if (isSelfFramed) {

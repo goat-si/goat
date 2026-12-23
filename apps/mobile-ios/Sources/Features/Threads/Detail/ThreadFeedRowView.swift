@@ -175,13 +175,15 @@ public struct ThreadFeedRowView: View {
                     ForEach(model.rows) { row in
                         if let detail = row.activity.detail,
                            !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            ThreadMarkdownRendererView(
-                                blocks: MarkdownBlockParser.parseCached(detail),
-                                isMutedProse: true,
-                                trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
-                                    && ThreadRichFenceRoute.endsInsideOpenFence(detail)
-                            )
-                            .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            ThreadLiveReasoningText(liveItemID: row.activity.liveReasoningItemID, text: detail) { detail in
+                                ThreadMarkdownRendererView(
+                                    blocks: MarkdownBlockParser.parseCached(detail),
+                                    isMutedProse: true,
+                                    trailingFenceOpen: (row.activity.isStreaming || row.activity.lifecycle == .inProgress)
+                                        && ThreadRichFenceRoute.endsInsideOpenFence(detail)
+                                )
+                                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
+                            }
                         }
                     }
                 }
@@ -212,6 +214,21 @@ public struct ThreadFeedRowView: View {
         } else if let failure = row.activity.extras?.preparation {
             ThreadWorkspacePreparationRowView(activity: row.activity, failure: failure, viewModel: viewModel)
         } else {
+            if let checkpoint = row.activity.extras?.checkpoint {
+                VStack(alignment: .leading, spacing: 6) {
+                    workActivityRow(row)
+                    ThreadTurnDiffStatView(checkpoint: checkpoint, onOpen: onOpenTurnDiff)
+                }
+            } else {
+                workActivityRow(row)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workActivityRow(_ row: ThreadWorkActivityRow) -> some View {
+        // Values the row reads. A builder needs them in a scope of their own.
+        Group {
             let isExpanded = feedState.isRowExpanded(row.id)
             let needsLazyInlineDiff = isExpanded
                 && row.activity.kind == .fileChange

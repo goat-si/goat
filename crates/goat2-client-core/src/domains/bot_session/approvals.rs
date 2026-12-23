@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/approvalKind.ts
 //! Pending approval card projections from thread page `LogLine`s and live `thread_event*` /
 //! `request.*` frames.
 

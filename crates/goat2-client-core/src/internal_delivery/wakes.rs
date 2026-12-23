@@ -1,3 +1,7 @@
+// Parity-Pair: packages/goat2-client/src/childSubagents.ts
+// Parity-Pair: packages/goat2-client/src/subagents.ts
+// Parity-Pair: packages/goat2-client/src/prWatchWake.ts
+// Parity-Pair: packages/goat2-client/runtime/userMessage.ts
 //! Canonical parsers for PR watch wakes (`prWatchWake.ts`), board wakes (`threadBoardEntry.ts`),
 //! child-completion wake headers (`childSubagents.ts`), legacy scheduled-task automation prefixes
 //! (`userMessage.ts`), and `gate_script.rs:102` untrusted pre-check output frames.

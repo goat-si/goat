@@ -1,3 +1,6 @@
+// Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
+// Parity-Pair: packages/goat2-client/src/remoteSettingsFeeds.ts
+// Parity-Pair: packages/goat2-client/src/remoteStorageCleanup.ts
 //! Remote command capability gates and exhaustive `ClientFrame` remote-routing taxonomy (`R-19A`).
 //!
 //! 1:1 Rust port of `packages/goat2-client/src/remoteCommandGates.ts`: decides which commands

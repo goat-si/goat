@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/botNotifyDedup.ts
 //! Leaked turn echoes after a silent marker (`NO_REPLY`, then `user`, `<USER_REQUEST>...`).
 //!
 //! Matches `packages/goat2-client/src/botNotifyDedup.ts` and `goat2-host-kit` `push::silence`; the

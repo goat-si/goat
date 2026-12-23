@@ -11,6 +11,8 @@ final class ComposerKeyTextView: UITextView {
     var onPasteImages: (([ComposerPastedImagePayload]) -> Void)?
     /// Asked with pasted text and the selected UTF-16 length before the text view inserts it.
     var onPasteText: ((_ text: String, _ selectionLength: Int) -> ComposerPasteHandling)?
+    /// Where the picked references stand in a text.
+    var mentionRanges: (String) -> [NSRange] = { _ in [] }
     /// False while the composer slot is hidden: no focus (hardware Tab included), no typing, no Return key commands.
     var acceptsInput = true {
         didSet {
@@ -18,6 +20,13 @@ final class ComposerKeyTextView: UITextView {
             isEditable = acceptsInput
             if !acceptsInput, isFirstResponder { resignFirstResponder() }
         }
+    }
+
+    override func deleteBackward() {
+        if markedTextRange == nil, let whole = ComposerMentionText.deletion(selection: selectedRange, mentions: mentionRanges(text ?? "")) {
+            selectedRange = whole
+        }
+        super.deleteBackward()
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -69,6 +78,9 @@ final class ComposerKeyTextView: UITextView {
             case .insert:
                 break
             case .refused:
+                return
+            case .replace(let clean):
+                insertText(clean)
                 return
             case .attached:
                 if let selected = selectedTextRange, !selected.isEmpty {

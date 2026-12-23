@@ -3,7 +3,7 @@
 import type { ScopedProjectRef } from "@goat2/contracts";
 import type { SidebarProjectGroupingMode } from "@goat2/contracts/settings";
 import { trimFolder, type MachineRef } from "@goat2/contracts-rs";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { deriveProjectGroupingOverrideKey } from "../logicalProject.ts";

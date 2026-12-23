@@ -29,6 +29,8 @@ public struct ThreadComposerBarView: View {
     @State private var measuredEditorHeight: CGFloat = 0
     @State private var cursorUTF16: Int = 0
     @State private var cursorRequest: Int?
+    /// What the person chose for the last send. The key warning goes on with it.
+    @State var lastSendAction = ComposerSendAction.primary
     @State private var externalMutationRevision: UInt64 = 0
     @State private var draftOriginTracker = ComposerDraftOriginTracker()
     @State private var skillCatalog = ComposerSkillCatalogController()
@@ -193,6 +195,7 @@ public struct ThreadComposerBarView: View {
                 externalMutationRevision &+= 1
             }
         }
+        .modifier(ComposerSecretSupport(viewModel: viewModel) { send(lastSendAction) })
         .modifier(
             ComposerAttachmentPickers(
                 viewModel: viewModel,
@@ -236,18 +239,18 @@ public struct ThreadComposerBarView: View {
     private var attachmentMenuItems: [ComposerAttachmentMenuModel.Item] {
         let model = resolvedModelOption
         let descriptors = model?.optionDescriptors ?? []
-        return ComposerAttachmentMenuModel.items(
-            ComposerAttachmentMenuModel.Context(
-                fileAttachments: viewModel.attachmentCapabilities.fileAttachments,
-                isDraft: false,
-                hasMediaStudio: mediaStudioAction != nil,
-                offersPersistence: ComposerProviderOptions.showsPersistence(descriptors),
-                persistenceEnabled: ComposerProviderOptions.isPersistent(
-                    descriptors: descriptors,
-                    selections: viewModel.composerConfig.optionSelections
-                )
+        var context = ComposerAttachmentMenuModel.Context(
+            fileAttachments: viewModel.attachmentCapabilities.fileAttachments,
+            isDraft: false,
+            hasMediaStudio: mediaStudioAction != nil,
+            offersPersistence: ComposerProviderOptions.showsPersistence(descriptors),
+            persistenceEnabled: ComposerProviderOptions.isPersistent(
+                descriptors: descriptors,
+                selections: viewModel.composerConfig.optionSelections
             )
         )
+        context.offersSecret = true
+        return ComposerAttachmentMenuModel.items(context)
     }
 
     private func handleAttachmentAction(_ action: ComposerAttachmentAction) {
@@ -274,6 +277,8 @@ public struct ThreadComposerBarView: View {
             }
         case .chooseFiles:
             isFileImporterPresented = true
+        case .secret:
+            ComposerSecretState.shared.addSheetScope = viewModel.draftKey
         case .mediaStudio:
             mediaStudioAction?()
         case .persistence:
@@ -433,7 +438,8 @@ public struct ThreadComposerBarView: View {
         let style = capsuleStyle
         let isExpanded = layoutMode == .expandedTwoRow
 
-        let contextChips = ComposerContextSerializer.extractChips(from: viewModel.draftText)
+        // Picked references stand in the text itself. Only what the text leaves out is a chip.
+        let contextChips = ComposerReviewComments.chips(in: viewModel.draftText)
         return VStack(alignment: .leading, spacing: 0) {
             if !contextChips.isEmpty {
                 ComposerContextChipsStripView(chips: contextChips) { chip in
@@ -445,6 +451,7 @@ public struct ThreadComposerBarView: View {
                     cursorRequest = clamped
                 }
             }
+            ComposerSecretChipStrip(viewModel: viewModel)
             if !viewModel.composerAttachments.isEmpty {
                 stagedAttachmentsStrip
             }
@@ -524,6 +531,7 @@ public struct ThreadComposerBarView: View {
                 viewModel.stageComposerPastedImages(payloads)
             },
             onPasteText: { viewModel.handlePastedText($0, selectionLength: $1) },
+            mentionRanges: { viewModel.mentionRanges(inShown: $0) },
             onSubmit: { alternate in
                 guard viewModel.canSendDraft else { return }
                 send(alternate ? .alternate : .primary)

@@ -72,6 +72,11 @@ extension GoatBotFullViewModel {
                 guard let self, self.generation == opened, self.chatCanSend else { return }
                 let text = GenUiValidator.jsTrimmed(prompt)
                 guard !text.isEmpty else { return }
+                // A card has its own fields and no way to ask first.
+                guard !ComposerSecretScanner.containsSecret(text) else {
+                    self.banner = SecretVaultL10n.cardHoldsKey()
+                    return
+                }
                 self.enqueueMessage(text, attachments: [])
             },
             composerPrefill: { [weak self] command in

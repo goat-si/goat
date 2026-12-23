@@ -1,4 +1,4 @@
-import { presentThreadShell } from "@goat2/client-runtime/state/models";
+import { presentThreadShell } from "@goat2/client/runtime/state/models";
 import {
   EnvironmentId,
   MessageId,

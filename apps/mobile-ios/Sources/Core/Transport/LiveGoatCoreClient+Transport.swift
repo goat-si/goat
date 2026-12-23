@@ -94,13 +94,25 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func dispatchSubscriptionBatch(
+    func dispatchSubscriptionBatch(
         _ entries: [(topic: String, paramsJSON: String?, cursor: String?)],
         environmentID: String,
         socketID: String
     ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
         var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
         for entry in entries {
+            var threadKey: String?
+            if entry.topic == "subscribe_thread", let obj = entry.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
+               let rawThreadID = obj["threadId"] as? String {
+                threadKey = Self.threadSubscriptionKey(
+                    rawThreadID: rawThreadID, remoteNodeID: (obj["machine"] as? [String: Any])?["nodeId"] as? String
+                )
+            }
+            threadOpens.subscriptionOrder.lock()
+            defer { threadOpens.subscriptionOrder.unlock() }
+            // The person may have opened this thread on the new socket already.
+            if let threadKey, !lock.withLock({ subscribedThreadsByEnv[environmentID, default: []].insert(threadKey).inserted }) { continue }
+            if let threadKey { frames.botSettings.runtimeStore.beginReplay(environmentID: environmentID, subscriptionKey: threadKey) }
             let effectiveParams = LiveHostRpcSessionCoordinator.offeringReplayGap(
                 topic: entry.topic,
                 paramsJSON: Self.sanitizedSubscriptionParamsJSON(topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: entry.cursor),
@@ -108,15 +120,12 @@ extension LiveGoatCoreClient {
             )
             do {
                 try bridge.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: entry.topic, paramsJSON: effectiveParams, cursor: entry.cursor)
-                if entry.topic == "subscribe_thread",
-                   let obj = entry.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
-                   let rawThreadID = obj["threadId"] as? String {
-                    let remoteNode = (obj["machine"] as? [String: Any])?["nodeId"] as? String
-                    let key = (remoteNode?.isEmpty == false) ? "\(remoteNode!)::\(rawThreadID)" : rawThreadID
-                    lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
+                if let threadKey {
+                    noteThreadFeed(environmentID: environmentID, key: threadKey, socketID: socketID, sentParamsJSON: effectiveParams ?? "{}")
                 }
             } catch {
                 GoatCoreLog.warning("subscribeTopic failed env=\(environmentID) socketId=\(socketID) topic=\(entry.topic): \(error)")
+                if let threadKey { lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(threadKey) } }
                 failed.append(entry)
             }
         }
@@ -228,6 +237,10 @@ extension LiveGoatCoreClient {
         if let deltaText { userInfo["deltaText"] = deltaText }
         if let deltaIsFinal { userInfo["deltaIsFinal"] = deltaIsFinal }
         if let deltaRevision { userInfo["deltaRevision"] = deltaRevision }
+        // A machine can be paired under an ID that is not its node ID. Frames through a hub name the node.
+        if let paired = frames.catalog.transportEnvironmentID(forLocalNodeID: environmentID), paired != environmentID {
+            userInfo["pairedEnvironmentId"] = paired
+        }
         NotificationCenter.default.post(name: .goatLiveThreadDidChange, object: nil, userInfo: userInfo)
     }
 
@@ -283,26 +296,18 @@ extension LiveGoatCoreClient {
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
-        let focused: (envID: String, rawThreadID: String)? = surfaceLock.withLock {
-            guard case .thread(let envID, let raw) = focusedThreadSurface, !raw.isEmpty else { return nil }
-            return (envID, raw)
-        }
-        guard let focused else { return }
-        if let target = try? resolveReadPageTarget(threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID), machineID: focused.envID) {
-            guard target.transportEnvironmentID == environmentID else { return }
-            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire)
-            let notifyEnv = (target.remoteMachineWire?["nodeId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? focused.envID
-            notifyThreadChanged(environmentID: notifyEnv, rawThreadID: target.wireThreadID)
-        } else if focused.envID == environmentID {
-            ensureThreadSubscribed(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
-            notifyThreadChanged(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
-        }
+        guard let target = focusedThreadTarget(), target.transportEnvironmentID == environmentID else { return }
+        // The thread may be reached another way than when it was opened, directly instead of through the hub.
+        publishFocusedThreadSurface()
+        ensureThreadSubscribed(environmentID: environmentID, rawThreadID: target.wireThreadID, remoteMachineWire: target.remoteMachineWire)
+        notifyThreadChanged(environmentID: target.ownerNodeID, rawThreadID: target.wireThreadID)
     }
 
     /// While a thread waits for its first page only the load itself subscribes (`afterFirstPage`), once the page settled. Any
-    /// other caller's request waits for the end of the load.
+    /// other caller's request waits for the end of the load. `cursor` limits the replay to the lines after it.
     func ensureThreadSubscribed(
-        environmentID: String, rawThreadID: String, remoteMachineWire: [String: Any]? = nil, afterFirstPage: Bool = false
+        environmentID: String, rawThreadID: String, remoteMachineWire: [String: Any]? = nil, afterFirstPage: Bool = false,
+        cursor: ThreadFeedCursor? = nil
     ) {
         let subKey = Self.threadSubscriptionKey(rawThreadID: rawThreadID, remoteNodeID: remoteMachineWire?["nodeId"] as? String)
         if !afterFirstPage, threadOpens.defersSubscription(environmentID: environmentID, key: subKey) { return }
@@ -310,6 +315,8 @@ extension LiveGoatCoreClient {
         // One at a time: ending an evicted thread must not overtake the same thread being subscribed again.
         threadOpens.subscriptionOrder.lock()
         defer { threadOpens.subscriptionOrder.unlock() }
+        // Read under the lock: a feed that just ended is forgotten first, and its retry is noted right after.
+        if connectionRecovery.holdsThread(environmentID: environmentID, key: subKey) { return }
         guard let socketID: String = lock.withLock({
             guard let sock = socketIDByEnv[environmentID], subscribedThreadsByEnv[environmentID, default: []].insert(subKey).inserted else { return nil }
             return sock
@@ -318,9 +325,15 @@ extension LiveGoatCoreClient {
         var payload: [String: Any] = ["threadId": rawThreadID, "compactWindow": true, "acceptBatches": true]
         if let remoteMachineWire { payload["machine"] = remoteMachineWire }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+        let sent = LiveHostRpcSessionCoordinator.offeringReplayGap(topic: "subscribe_thread", paramsJSON: params, cursor: cursor?.json) ?? params
         threadOpens.beginReplay(environmentID: environmentID, key: subKey)
+        frames.botSettings.runtimeStore.beginReplay(environmentID: environmentID, subscriptionKey: subKey)
         do {
-            try bridge.subscribeTopic(socketID: socketID, environmentID: environmentID, topic: "subscribe_thread", paramsJSON: params, cursor: nil)
+            try bridge.subscribeTopic(
+                socketID: socketID, environmentID: environmentID, topic: "subscribe_thread", paramsJSON: sent, cursor: cursor?.json
+            )
+            noteThreadFeed(environmentID: environmentID, key: subKey, socketID: socketID, sentParamsJSON: sent)
+            // Kept without the cursor: the next connection asks for the last turns, not for everything since this moment.
             _ = try? frames.rpcSession.registerSubscription(
                 scopeID: scopeID, environmentID: environmentID, socketID: socketID, topic: "subscribe_thread", paramsJSON: params, cursor: nil,
                 keepingScopes: focusedThreadSubscriptionScopes(environmentID: environmentID),

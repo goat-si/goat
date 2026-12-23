@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/remoteCommandGates.ts
 //! Sorted static contract tables for `remote_gates` and `envelope` (`R-19A`).
 //!
 //! - The six `REMOTE_*_COMMAND_TYPES` tables are a 1:1 port of

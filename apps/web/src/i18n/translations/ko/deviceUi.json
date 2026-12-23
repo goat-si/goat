@@ -68,6 +68,7 @@
   "deviceUi.remoteStatusWorking": "에이전트 작업 중",
   "deviceUi.remoteThreadDevices": "이 스레드의 기기",
   "deviceUi.remoteTitle": "{machine}의 기기",
+  "deviceUi.removeFromThread": "스레드에서 제거",
   "deviceUi.reopenAuth": "{device}에서 작업 필요",
   "deviceUi.reset3d": "3D 보기 복원",
   "deviceUi.resetStream": "스트림 초기화",

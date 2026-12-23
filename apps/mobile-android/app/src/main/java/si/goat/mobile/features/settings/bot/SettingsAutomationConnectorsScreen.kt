@@ -50,6 +50,11 @@ import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsSuiteUiState
 import si.goat.mobile.features.settings.SettingsSuiteViewModel
 import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.features.settings.AttachedLiveSettings
+import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.runtime.rememberCoroutineScope
 
 /**
  * Interactive Connectors settings screen matching RN SettingsConnectors--default.png and
@@ -76,28 +81,16 @@ internal fun SettingsConnectorsScreen(
         ConnectorOAuthReturns.consume(returned)
         viewModel.load(preserveStatus = true)
     }
-    var oauthFallbackOpen by remember { mutableStateOf(false) }
-    var oauthStateInput by remember { mutableStateOf("") }
-    var oauthCodeInput by remember { mutableStateOf("") }
-    var oauthFeedback by remember { mutableStateOf<String?>(null) }
-    var pendingOAuthComplete by remember { mutableStateOf(false) }
-    var sawOAuthCompleteBusy by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.isMutating, pendingOAuthComplete) {
-        if (pendingOAuthComplete) {
-            if (state.isMutating) {
-                sawOAuthCompleteBusy = true
-            } else if (sawOAuthCompleteBusy) {
-                oauthFeedback = if (state.actionErrorMessage == null) {
-                    "OAuth callback completed."
-                } else {
-                    null
-                }
-                pendingOAuthComplete = false
-                sawOAuthCompleteBusy = false
-            }
-        }
+    val service = AttachedLiveSettings.service
+    // Connector changes go to this computer, which need not be the one the person looked at last.
+    val environmentId = service?.targetEnvironmentId()
+    val computer = snapshot.environments.firstOrNull { it.id == environmentId }?.label
+    val scope = rememberCoroutineScope()
+    val controller = remember(service, environmentId) {
+        if (service == null || environmentId == null) null else ConnectorDetailsController(service, environmentId, scope) { viewModel.load(preserveStatus = true) }
     }
+    val allDetails by remember(service) { service?.let { ConnectorDetailsStore.of(it).all } ?: MutableStateFlow(emptyMap()) }.collectAsStateWithLifecycle()
+    val details = allDetails[environmentId]
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -112,6 +105,12 @@ internal fun SettingsConnectorsScreen(
                 )
             }
             return@LazyColumn
+        }
+
+        computer?.takeIf { it.isNotBlank() }?.let { name ->
+            item(key = "computer") {
+                Text(stringResource(R.string.b25_conn_computer, name), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            }
         }
 
         oauthNotice?.let { outcome ->
@@ -235,9 +234,14 @@ internal fun SettingsConnectorsScreen(
                         onSaveSecret = { slot, value ->
                             viewModel.apply(SettingsMutation.SaveConnectorSecret(connector.id, slot, value))
                         },
+                        details = if (details == null || controller == null) null else ({ ConnectorDetailsSection(connector.id, details, controller) }),
                     )
                 }
             }
+        }
+
+        if (details != null && controller != null && snapshot.connectors.isNotEmpty()) {
+            item(key = "default-write-tier") { DefaultWriteTierSection(details, controller) }
         }
 
         if (snapshot.connectorGrants.isNotEmpty()) {
@@ -261,7 +265,7 @@ internal fun SettingsConnectorsScreen(
 
         item { ConnectorSectionLabel(localizedSettingsText("BUILT-IN INTEGRATIONS")) }
 
-        val builtInIntegrations = builtInIntegrationsFor(snapshot)
+        val builtInIntegrations = builtInIntegrationsFor(snapshot, details?.githubConnected)
         builtInIntegrations.forEach { integration ->
             item(key = "builtin-${integration.id}") {
                 val target = SettingsTarget.Page(integration.route)
@@ -284,57 +288,7 @@ internal fun SettingsConnectorsScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = localizedSettingsText("Manual OAuth callback fallback"),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                            color = colors.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AutomationPillButton(
-                            label = localizedSettingsText(if (oauthFallbackOpen) "Hide" else "Open"),
-                            onClick = { oauthFallbackOpen = !oauthFallbackOpen },
-                        )
-                    }
-                    if (oauthFallbackOpen) {
-                        OutlinedTextField(
-                            value = oauthStateInput,
-                            onValueChange = { oauthStateInput = it; oauthFeedback = null },
-                            label = { Text(localizedSettingsText("OAuth state")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = oauthCodeInput,
-                            onValueChange = { oauthCodeInput = it; oauthFeedback = null },
-                            label = { Text(localizedSettingsText("Authorization code")) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        oauthFeedback?.let { msg ->
-                            Text(localizedSettingsText(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                        }
-                        AutomationPillButton(
-                            label = localizedSettingsText("Complete sign-in"),
-                            primary = true,
-                            enabled = !state.isMutating && oauthStateInput.trim().isNotEmpty() && oauthCodeInput.trim().isNotEmpty(),
-                            onClick = {
-                                val submittedState = oauthStateInput.trim()
-                                val submittedCode = oauthCodeInput.trim()
-                                oauthFeedback = "Submitting OAuth callback\u2026"
-                                pendingOAuthComplete = true
-                                oauthStateInput = ""
-                                oauthCodeInput = ""
-                                viewModel.apply(SettingsMutation.CompleteConnectorOAuth(submittedState, submittedCode))
-                            },
-                        )
-                    }
-                }
+                ) { FinishSignInSection(controller) }
             }
         }
     }
@@ -348,11 +302,12 @@ internal data class BuiltInIntegrationItem(
     val route: SettingsRoute,
 )
 
-internal fun builtInIntegrationsFor(snapshot: SettingsSuiteSnapshot): List<BuiltInIntegrationItem> {
+/** [github] is the computer's own word on its GitHub sign-in, which is no connector. */
+internal fun builtInIntegrationsFor(snapshot: SettingsSuiteSnapshot, github: Boolean? = null): List<BuiltInIntegrationItem> {
     fun channelConnected(platform: SettingsChannelPlatform): Boolean =
         snapshot.channels.any { it.platform == platform && it.connected && it.status != SettingsChannelStatus.DISABLED }
 
-    val githubConnected = snapshot.connectors.any {
+    val githubConnected = github ?: snapshot.connectors.any {
         it.id.contains("github", ignoreCase = true) && it.status == SettingsConnectorStatus.CONNECTED
     }
     return listOf(
@@ -439,6 +394,7 @@ private fun ConnectorCard(
     onOAuthLogin: () -> Unit,
     onSignOut: () -> Unit,
     onSaveSecret: (slotName: String, value: String) -> Unit,
+    details: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val isPending = connector.status == SettingsConnectorStatus.PENDING_APPROVAL
@@ -570,6 +526,7 @@ private fun ConnectorCard(
                     )
                 }
             }
+            details?.invoke()
         }
     }
 }

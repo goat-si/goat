@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOT_MAP_CONTEXT_READERS, hotMapContextReaderStaleFindings, liftedPerfSafetyFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
-import { deepRelativePackageFindings, importReaderMisses, isReexportShim, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
+import { deepRelativePackageFindings, importReaderMisses, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
 import { analyzeSource, type RatchetId } from "./ratchets.ts";
 import { isBudgetedFile } from "./ratchet-source.ts";
 
@@ -232,7 +232,7 @@ test("react-effect-hooks-justified counts the effect hooks a reason comment take
   assert.deepEqual(byRatchet("apps/web/src/A.test.tsx"), []);
 });
 
-test("structural countdowns: runtime-overrides, components and non-shim client-runtime production files", () => {
+test("structural countdowns: runtime-overrides, components and the deleted client-runtime", () => {
   const files = [
     "apps/web/src/runtime-overrides/a.ts",
     "apps/web/src/runtime-overrides/b.tsx",
@@ -244,27 +244,14 @@ test("structural countdowns: runtime-overrides, components and non-shim client-r
     "apps/web/src/components/__tests__/x.ts",
     "packages/client-runtime/src/clock.ts",
     "packages/client-runtime/src/real.ts",
-    "packages/client-runtime/src/barrel.ts",
     "packages/client-runtime/src/real.test.ts",
     "packages/client-runtime/package.json",
   ];
-  const texts: Record<string, string> = {
-    "packages/client-runtime/src/clock.ts": 'export * from "@goat2/client/clock";\n',
-    "packages/client-runtime/src/real.ts": 'import { a } from "@goat2/client";\nexport const b = a + 1;\n',
-    "packages/client-runtime/src/barrel.ts": 'export * from "./real.ts";\n',
-  };
-  const found = structuralCountFindings(files, (file) => texts[file] ?? "export const x = 1;\n");
+  const found = structuralCountFindings(files);
   const byRatchet = (id: RatchetId) => found.filter((f) => f.ratchet === id).map((f) => f.file);
   assert.deepEqual(byRatchet("web-runtime-overrides"), ["apps/web/src/runtime-overrides/a.ts", "apps/web/src/runtime-overrides/b.tsx"]);
   assert.deepEqual(byRatchet("web-components-dir-files"), ["apps/web/src/components/ChatView.tsx", "apps/web/src/components/ui/button.tsx"]);
-  assert.deepEqual(byRatchet("client-runtime-nonshim-prod-files"), ["packages/client-runtime/src/real.ts", "packages/client-runtime/src/barrel.ts"]);
-  assert.equal(isReexportShim('/** Moved to @goat2/client. */\nexport { a, type B } from "@goat2/client/a";\nexport * from "@goat2/client/b";\n'), true);
-  assert.equal(isReexportShim('import { a } from "@goat2/client/a";\nexport { a };\n'), false);
-  assert.equal(isReexportShim('export type { A } from "@goat2/contracts-rs";\n'), true);
-  assert.equal(isReexportShim('export * from "@goat2/client-runtime/state";\n'), false, "its own package is not another package");
-  assert.equal(isReexportShim('export * from "./local";\n'), false);
-  assert.equal(isReexportShim('export * from "@goat2/client/a";\nexport const b = 1;\n'), false);
-  assert.equal(isReexportShim(""), false);
+  assert.deepEqual(byRatchet("client-runtime-nonshim-prod-files"), ["packages/client-runtime/src/clock.ts", "packages/client-runtime/src/real.ts"], "a forwarder counts too");
 });
 
 test("deep-relative-package: relative imports that reach into another package's or app's folder", () => {
@@ -273,14 +260,14 @@ test("deep-relative-package: relative imports that reach into another package's 
     'export * from "../../../packages/contracts/src/b.ts";',
     'import { c } from "./c";',
     'import { d } from "@goat2/shared";',
-    'const e = () => import("../../../packages/client-runtime/src/e");',
+    'const e = () => import("../../../packages/pen-protocol/src/e");',
     'type F = typeof import("../../../packages/contracts-rs/src/f");',
     'import { g } from "../../desktop/src/g";',
     'import { h } from "../src/h";',
   ].join("\n");
   const found = (file: string, text = source) => deepRelativePackageFindings(file, text).map((f) => [f.line, f.detail]);
   assert.deepEqual(found("apps/web/src/x.ts"), [
-    [1, "packages/shared"], [2, "packages/contracts"], [5, "packages/client-runtime"], [6, "packages/contracts-rs"], [7, "apps/desktop"],
+    [1, "packages/shared"], [2, "packages/contracts"], [5, "packages/pen-protocol"], [6, "packages/contracts-rs"], [7, "apps/desktop"],
   ]);
   assert.deepEqual(found("packages/shared/src/x/y.ts", 'import { a } from "../../../shared/src/a";\nimport { b } from "../../../client/src/b";\n'), [[2, "packages/client"]]);
   assert.deepEqual(found("apps/web/src/x.test.ts"), []);
@@ -288,9 +275,9 @@ test("deep-relative-package: relative imports that reach into another package's 
 });
 
 test("lifted v1 packages: only the frozen file list leaves the code budget; a new or split file is budgeted", () => {
-  assert.equal(isBudgetedFile("packages/client-runtime/src/state/shell.ts"), false);
+  assert.equal(isBudgetedFile("packages/shared/src/searchRanking.ts"), false);
   assert.equal(isBudgetedFile("packages/shared/src/git.ts"), false);
-  assert.equal(isBudgetedFile("packages/client-runtime/src/state/shellPart2.ts"), true);
+  assert.equal(isBudgetedFile("packages/shared/src/searchRankingPart2.ts"), true);
   assert.equal(isBudgetedFile("packages/contracts/src/brandNew.ts"), true);
   assert.equal(isBudgetedFile("packages/pen-protocol/src/brandNew.ts"), true);
   const stale = liftedPackageStaleFindings(new Set(["packages/shared/src/git.ts", "packages/shared/src/gone.ts"]), (file) => file !== "packages/shared/src/gone.ts");
@@ -300,13 +287,13 @@ test("lifted v1 packages: only the frozen file list leaves the code budget; a ne
 
 test("the perf and safety scanners also read the lifted v1 package files the code budget leaves out", () => {
   const loop = 'export function f(xs: string[]) {\n  let out = "";\n  for (const x of xs) out += x;\n  return out;\n}\n';
-  const files: Record<string, string> = { "packages/client-runtime/src/state/a.ts": loop, "packages/shared/src/b.ts": loop };
+  const files: Record<string, string> = { "packages/pen-protocol/src/a.ts": loop, "packages/shared/src/b.ts": loop };
   const found = liftedPerfSafetyFindings(
-    ["packages/client-runtime/src/state/a.ts", "packages/shared/src/b.ts", "packages/shared/src/gone.ts"],
+    ["packages/pen-protocol/src/a.ts", "packages/shared/src/b.ts", "packages/shared/src/gone.ts"],
     new Set(["packages/shared/src/b.ts"]),
     (file) => files[file],
   );
-  assert.deepEqual(found.map((f) => [f.ratchet, f.file, f.line]), [["loop-string-concat", "packages/client-runtime/src/state/a.ts", 3]]);
+  assert.deepEqual(found.map((f) => [f.ratchet, f.file, f.line]), [["loop-string-concat", "packages/pen-protocol/src/a.ts", 3]]);
 });
 
 test("the TypeScript backstop reports a workspace import the Python reader missed, and nothing when they agree", () => {
