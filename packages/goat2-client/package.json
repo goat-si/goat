@@ -92,6 +92,10 @@
       "types": "./src/shared/remoteReports.ts",
       "import": "./src/shared/remoteReports.ts"
     },
+    "./inbox-requests": {
+      "types": "./src/inboxRequests.ts",
+      "import": "./src/inboxRequests.ts"
+    },
     "./user-input-draft": {
       "types": "./src/shared/userInputDraft.ts",
       "import": "./src/shared/userInputDraft.ts"

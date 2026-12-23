@@ -294,3 +294,48 @@ jobs:
             args+=(--hotfix-override "$HOTFIX_OVERRIDE")
           fi
           node "${args[@]}"
+
+  mirror_public:
+    name: Sync promoted Stable release on goat-si/goat
+    needs: [publish_promotion]
+    if: >-
+      !cancelled() && needs.publish_promotion.result == 'success' &&
+      inputs.to_stage == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: goat2-public-mirror
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted mirror script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Update public release mirror to promoted Stable
+        continue-on-error: true
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+        run: |
+          set -euo pipefail
+          if ! node scripts/release/mirror-public-release.ts \
+            --source-repo goat-si/goat2-releases \
+            --target-repo goat-si/goat \
+            --tag "$SOURCE_TAG" \
+            --version "${SOURCE_TAG#goat2-v}" \
+            --channel stable; then
+            echo "::warning::Public release mirror sync to goat-si/goat failed for ${SOURCE_TAG}; canonical goat-si/goat2-releases promotion succeeded."
+            exit 1
+          fi

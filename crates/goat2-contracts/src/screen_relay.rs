@@ -344,6 +344,7 @@ const KNOWN_OPS: &[&str] = &[
     "route",
     "unroute",
     "clear_storage",
+    "dom_settle",
 ];
 
 /// An unrecognised op and its uninterpreted fields.

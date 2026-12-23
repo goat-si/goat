@@ -2,6 +2,7 @@
 // payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
 import { CODEX_HOOKS_REQUEST_SUMMARY_PREFIX } from "@goat2/client";
+import { inboxRequestKind, matchOpenRequest } from "@goat2/client/inbox-requests";
 import type { DecisionItem as HostDecisionItem, MachineRef } from "@goat2/contracts-rs";
 import type { DecisionItem } from "../lib/decisionInboxAtoms";
 import type { HostClient } from "../host/client.ts";
@@ -185,17 +186,16 @@ export function liveRequestForItem(
   if (own) return own;
   const { hostItem } = meta;
   if (item.kind === "handoff" || hostItem === undefined || hasAuthoritativeHostRequestId(hostItem)) return null;
-  const sameKind = open.filter((r) => r.kind === hostItem.kind);
-  return (
-    sameKind.find((r) => r.requestId === shownRequestId) ??
-    sameKind.findLast((r) => r.summary.trim() === hostItem.title.trim()) ??
-    sameKind.at(-1) ??
-    null
+  const kind = inboxRequestKind(hostItem.kind ?? "");
+  if (kind === null) return null;
+  const sameKind = open.filter((request) => request.kind === hostItem.kind);
+  const match = matchOpenRequest(
+    { requestId: null, kind, words: [hostItem.title] },
+    sameKind.map((request) => ({ requestId: request.requestId, kind, texts: [request.summary], request })),
+    shownRequestId,
   );
+  return match?.request ?? null;
 }
-
-/** A full-access escalation (host bot/escalation.rs): only a person in the app of the asking machine may answer it. */
-export const isOwnerMachineOnlyRequest = (requestId: string): boolean => requestId.startsWith("escalation_");
 
 export function cardRowCategory(
   row: InboxCardRow,
