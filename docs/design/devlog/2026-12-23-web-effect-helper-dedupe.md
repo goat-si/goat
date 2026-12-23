@@ -28,7 +28,7 @@ and lower the `react-effect-hooks` ratchet to the count actually reached.
   (`apps/web/scripts/check-web-flat.mjs`), so `forge/pullRequestAnchor.ts` and
   `components/device/useDocumentVisible.ts` stay as one-line re-exports instead of being deleted.
 - `host/steerHandoff.ts` keeps its timer effect. Moving it to `useDeadlinePassed` (`9aac5d38ef`) broke
-  `src/threads/steerFlash.test.tsx` (7/7 runs, reported by the verification task on the Mac mini): when the grace ends,
+  `src/threads/steerFlash.test.tsx` (7/7 runs, reported by a remote verification run): when the grace ends,
   the forced re-render reads the next deadline's store, whose snapshot is `false` like the last one, so React bails out
   and drops the render that moves the steer to the queue banner. Reverted in `4f57487a1a`.
 - `@goat2/client` exports `findPane` only internally, so the two `containsPane` copies stay (the package is not edited).
@@ -62,7 +62,7 @@ take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
 - `pnpm lint:oxlint` -> exit 0.
 - `node apps/web/scripts/check-web-flat.mjs` -> exit 1 with the same two Tailwind findings on the base and the head
   (`ComposerSecretChipStrip.tsx`, `deferredPreviewSessionStack.tsx`, files this change does not touch).
-- `cd apps/web && pnpm typecheck` on `6979fbee36` -> exit 0 (verification task on the Mac mini, Node 22).
+- `cd apps/web && pnpm typecheck` on `6979fbee36` -> exit 0 (remote macOS verification host, Node 22).
 - `cd apps/web && pnpm test` on `6979fbee36` -> 9986 passed, 6 failed, 1 skipped (1448 files). The 6 also fail on
   `612f3c7dc0` (same task, earlier run): `developerSettings.test.tsx` x4, `timeline/ProofTimelineCard.test.tsx` x1,
   `voice/liveVoiceV2.test.ts` x1. `threads/steerFlash.test.tsx` passes (it failed 7/7 on `9aac5d38ef`).
@@ -83,5 +83,5 @@ take `react-effect-hooks-justified` from 395 to 393 (ceiling left as is).
 - Independent review (P0/P1, on `9aac5d38ef`): one P0 (the `cloudAccountCodec` exports, fixed in `5ffe0a6ebb`) and
   one P1 (the steer handoff, reverted in `4f57487a1a`); no other P0/P1, no new import cycles.
 - Diff `612f3c7dc0...6979fbee36` in `apps/web/src`: 93 files, +427 / -899 (net -472 lines).
-- NOT RUN: browser vitest projects (the Mac mini lacks Playwright's chromium_headless_shell 1259; this Mac's memory was
+- NOT RUN: browser vitest projects (the remote host lacks Playwright's chromium_headless_shell 1259; the local machine's memory was
   critical), Playwright e2e, a visual comparison. The PR's `ci:web` jobs run the browser projects.
