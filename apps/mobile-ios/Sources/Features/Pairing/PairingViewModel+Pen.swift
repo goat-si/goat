@@ -62,9 +62,33 @@ extension PairingViewModel {
         if penAttempt == attempt { penHeldInvite = nil }
     }
 
+    /// Add route for one computer: why this invite or saved attempt must not be dialled. Nil on every other screen.
+    private func routeRefusal(_ input: PenInput) async -> String? {
+        guard let target = route.routeFor else { return nil }
+        await refreshPairedMachines()
+        let nodeID: String
+        switch input {
+        case .resume(let node): nodeID = node
+        case .payload(let payload):
+            do { nodeID = try services.inviteNodeID(payload) } catch {
+                return PairingCopy.penError(error as? PenPairingFailure ?? .message((error as? any LocalizedError)?.errorDescription ?? PairingFailureReason.codeDamaged.message()))
+            }
+        }
+        return PairingRouteCheck.refusal(
+            target: target, inviteNodeID: nodeID, paired: pairedMachines, label: pairedMachines.first { $0.environmentId == target }?.label
+        )
+    }
+
     private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
         let pen = services.pen
         await pendingPenCancel?.value
+        guard isCurrentPen(attempt) else { return }
+        if let refusal = await routeRefusal(input) {
+            releaseInvite(attempt)
+            guard isCurrentPen(attempt) else { return }
+            showPenError(refusal)
+            return
+        }
         guard isCurrentPen(attempt) else { return }
 
         let onView: @MainActor (PenPairingView) -> Void = { [weak self] view in

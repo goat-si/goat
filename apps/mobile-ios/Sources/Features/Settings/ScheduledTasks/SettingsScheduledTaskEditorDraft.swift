@@ -43,6 +43,11 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
     public var weekdays: [Int]
     public var intervalMinutes: String
     public var notificationPolicy: String
+    public var threadMode = GoatScheduledTaskThreadMode.newThread
+    /// The bot whose chat gets every run. Only a new routine can choose one.
+    public var botThreadID: String?
+    /// The thread a new routine continues.
+    public var conversationID: String?
     public var enabled: Bool
 
     public static func create(environmentID: String, projectID: String?) -> Self {
@@ -91,6 +96,7 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
             weekdays: weekdays,
             intervalMinutes: intervalMinutes,
             notificationPolicy: task.notificationPolicy,
+            threadMode: task.threadMode,
             enabled: task.enabled
         )
     }

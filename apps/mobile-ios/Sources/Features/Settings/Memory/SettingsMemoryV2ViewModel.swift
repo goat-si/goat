@@ -377,6 +377,13 @@ public final class SettingsMemoryV2ViewModel {
         searchLoading = false; searchError = false; searchIncomplete = false; serverSearchHits = []
     }
 
+    /// Shows a page that was just saved, also when an earlier removal still hides its path.
+    func showSavedFile(path: String) {
+        removedPaths.removeAll { $0 == path }
+        confirmRemovePath = nil
+        selectedPath = path
+    }
+
     public func requestRemove(path: String) { confirmRemovePath = path }
     public func cancelRemove() { confirmRemovePath = nil }
 

@@ -212,7 +212,9 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 id: machine.id,
                 label: machine.label,
                 projects: result.projects,
-                timeZone: result.timeZone
+                timeZone: result.timeZone,
+                bots: result.bots,
+                conversations: result.conversations
             ))
         }
         guard let first = eligible.first else { return nil }
@@ -225,7 +227,9 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 timeZone: first.timeZone,
                 mobileRoutineCrud: true,
                 canWrite: true,
-                availableEnvironments: eligible
+                availableEnvironments: eligible,
+                bots: first.bots,
+                conversations: first.conversations
             ),
             client: client,
             onDidMutate: nil

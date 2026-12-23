@@ -12,6 +12,8 @@ public final class SettingsScheduledTaskEditorModel {
     public private(set) var environmentLabel: String
     public private(set) var availableEnvironments: [SettingsScheduledTaskEditorEnvironment]
     public private(set) var projects: [GoatScheduledTaskProject]
+    public private(set) var bots: [GoatScheduledTaskBot]
+    public private(set) var conversations: [GoatScheduledTaskConversation]
     public private(set) var timeZone: String?
     public private(set) var mobileRoutineCrud: Bool?
     public private(set) var canWrite: Bool
@@ -98,6 +100,8 @@ public final class SettingsScheduledTaskEditorModel {
         self.environmentLabel = session.environmentLabel
         self.availableEnvironments = session.availableEnvironments
         self.projects = session.projects
+        self.bots = session.bots
+        self.conversations = session.conversations
         self.timeZone = session.timeZone
         self.mobileRoutineCrud = session.mobileRoutineCrud
         self.canWrite = session.canWrite
@@ -168,7 +172,7 @@ public final class SettingsScheduledTaskEditorModel {
 
     public var availableNotificationPolicies: [GoatScheduledTaskNotificationPolicy] {
         var list: [GoatScheduledTaskNotificationPolicy] = [.allRuns, .failedRunsOnly]
-        if baselineTask?.threadID != nil || draft.notificationPolicy == GoatScheduledTaskNotificationPolicy.importantUpdates.rawValue {
+        if draft.threadMode != .newThread || draft.notificationPolicy == GoatScheduledTaskNotificationPolicy.importantUpdates.rawValue {
             list.append(.importantUpdates)
         }
         return list
@@ -283,6 +287,10 @@ public final class SettingsScheduledTaskEditorModel {
         environmentLabel = target.label
         projects = target.projects
         timeZone = target.timeZone
+        bots = target.bots
+        conversations = target.conversations
+        selectBot(nil)
+        selectThreadMode(.newThread)
         draft.projectID = target.projects.first?.id
     }
 
@@ -360,6 +368,8 @@ public final class SettingsScheduledTaskEditorModel {
                     projects = loaded.projects
                 }
                 timeZone = loaded.timeZone
+                if !loaded.bots.isEmpty { bots = loaded.bots }
+                if !loaded.conversations.isEmpty { conversations = loaded.conversations }
             }
             needsAccessRecovery = false
             lastAccessErrorAt = nil
@@ -510,6 +520,8 @@ public final class SettingsScheduledTaskEditorModel {
     public func selectProject(_ id: String) {
         guard !isProjectLocked else { return }
         draft.projectID = id
+        // A conversation belongs to its project.
+        if !projectConversations.contains(where: { $0.id == draft.conversationID }) { draft.conversationID = nil }
     }
 
     public func selectEveryDay() {
@@ -626,34 +638,6 @@ public final class SettingsScheduledTaskEditorModel {
         }
     }
 
-    /// Formats a webhook secret rotation error without leaking raw Swift/NSError dumps, internal bridge text,
-    /// stack frames, or secret material (RN `settingsErrorCopy.ts` + `scheduled_tasks_rotate_signing_secret_failed`).
-    public static func formatRotationError(_ error: any Error) -> String {
-        let fallback = GoatL10n.string(.scheduledTasksRotateSigningSecretFailed)
-        let candidateRaw: String?
-        if let coreError = error as? GoatCoreError {
-            switch coreError {
-            case let .rpcFailure(message):
-                candidateRaw = message
-            case .environmentOffline, .authExpired, .remoteOutdated, .transportBackpressure:
-                candidateRaw = coreError.errorDescription
-            case .coreBindingNotAttached, .invalidPairingInput, .mcpAppRefused:
-                return fallback
-            }
-        } else {
-            // Never read raw `error.localizedDescription` for arbitrary Error/NSError types.
-            candidateRaw = (error as? any LocalizedError)?.errorDescription
-        }
-        guard let raw = candidateRaw else { return fallback }
-        let sanitized = ReviewAndDecisionsFormatting.settingsErrorMessage(raw: raw, fallback: fallback)
-        guard sanitized != fallback else { return fallback }
-        let rawRuntimeOrSecret = #"(?i)(The\s+operation\s+couldn[’']t\s+be\s+completed|Error\s+Domain=|NSURLError|NSCocoaError|POSIXError|CFNetwork|whsec_|Bearer\s+\S|secret\s*=|token\s*=)"#
-        if sanitized.range(of: rawRuntimeOrSecret, options: .regularExpression) != nil {
-            return fallback
-        }
-        return sanitized
-    }
-
     public func copyWebhookSecret() {
         guard let secret = webhookSecretOnce else { return }
         _ = copyText(secret)
@@ -708,6 +692,13 @@ public final class SettingsScheduledTaskEditorModel {
             return
         }
 
+        if needsConversation {
+            alertError = SettingsScheduledTaskAlertError(
+                title: SettingsScheduledTaskL10n.chooseConversation, message: SettingsScheduledTaskL10n.chooseConversationDetail
+            )
+            return
+        }
+
         let sentPolicy: String? = isKnownNotificationPolicy ? draft.notificationPolicy : nil
         isSaving = true
         defer { isSaving = false }
@@ -720,7 +711,8 @@ public final class SettingsScheduledTaskEditorModel {
                     prompt: trimmedPrompt,
                     schedule: schedule,
                     enabled: draft.enabled,
-                    notificationPolicy: sentPolicy
+                    notificationPolicy: sentPolicy,
+                    freshSession: draft.threadMode == .freshSession
                 )
                 savedTask = try await updateTask(draft.environmentID, updateInput)
             } else {
@@ -730,7 +722,9 @@ public final class SettingsScheduledTaskEditorModel {
                     prompt: trimmedPrompt,
                     schedule: schedule,
                     enabled: draft.enabled,
-                    notificationPolicy: sentPolicy
+                    notificationPolicy: sentPolicy,
+                    boundThreadID: boundThreadID,
+                    freshSession: draft.threadMode == .freshSession
                 )
                 savedTask = try await createTask(draft.environmentID, createInput)
             }

@@ -6,6 +6,8 @@ public struct SettingsProjectOverviewPage: View {
     @Bindable var model: SettingsProjectOverviewModel
     let scopeMenu: SettingsPageScopeSource
     @State private var confirmRemovalInFlight = false
+    @State private var editSheet: SettingsProjectEditSheet?
+    @State private var editRemoval: SettingsProjectEditRemoval?
 
     init(model: SettingsProjectOverviewModel, scopeMenu: SettingsPageScopeSource) {
         self.model = model
@@ -72,6 +74,8 @@ public struct SettingsProjectOverviewPage: View {
             model.syncScopeIdentity()
             Task { await model.loadActionsFilesForSelectedMembers() }
         }
+        .task(id: model.editableMembers.map(\.id)) { await model.editing.load(model.editableMembers) }
+        .modifier(SettingsProjectEditPresentation(model: model, sheet: $editSheet, removal: $editRemoval))
         .onAppear { model.setPageFocused(true) }
         .onDisappear { model.setPageFocused(false) }
         .alert(alertTitle, isPresented: alertPresented) {
@@ -92,7 +96,8 @@ public struct SettingsProjectOverviewPage: View {
             organizeSection(group: group)
         }
         checkoutsSection(members: members)
-        SettingsProjectOverviewActionsSection(model: model)
+        SettingsProjectEditSections(model: model, sheet: $editSheet, removal: $editRemoval)
+        SettingsProjectOverviewActionsSection(model: model, sheet: $editSheet, removal: $editRemoval)
         dangerSection(checkoutCount: members.count)
     }
 
@@ -100,15 +105,7 @@ public struct SettingsProjectOverviewPage: View {
     private func headerSection(displayName: String, checkoutCount: Int) -> some View {
         Section {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.recessedTray.color)
-                    Image(systemName: "folder")
-                        .font(.title3)
-                        .foregroundStyle(palette.icon.color)
-                }
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
+                SettingsProjectIconTile(icon: projectIcon, title: displayName)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(displayName)
@@ -157,7 +154,29 @@ public struct SettingsProjectOverviewPage: View {
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
             }
             .listRowBackground(palette.groupedCard.color)
+
+            if model.editableMembers.contains(where: { model.editing.record(for: $0) != nil }) {
+                Button { editSheet = .icon } label: {
+                    HStack(spacing: 12) {
+                        Text(SettingsProjectEditL10n.projectIcon).foregroundStyle(palette.foreground.color)
+                        Spacer(minLength: 8)
+                        SettingsProjectIconTile(icon: projectIcon, title: displayName, side: 28)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(palette.groupedCard.color)
+            }
         }
+    }
+
+    private var projectIcon: SettingsProjectIcon? {
+        model.editableMembers.lazy.compactMap { model.editing.record(for: $0)?.icon }.first
     }
 
     // RN: SettingsProjectOverviewRouteScreen.tsx:375-401.

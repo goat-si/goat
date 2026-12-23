@@ -24,6 +24,8 @@ public final class SettingsProjectOverviewModel {
     @ObservationIgnored private let client: any GoatCoreClientProtocol
     @ObservationIgnored public let scopeStore: SettingsScopeStore
     @ObservationIgnored public var onLeavePage: @MainActor () -> Void
+    /// The records behind the edit controls.
+    @ObservationIgnored public let editing: SettingsProjectEditingModel
 
     public private(set) var snapshot: SettingsProjectOverviewSnapshot?
     public private(set) var isLoading = false
@@ -49,11 +51,30 @@ public final class SettingsProjectOverviewModel {
     public init(
         client: any GoatCoreClientProtocol,
         scopeStore: SettingsScopeStore = SettingsScopeStore(),
+        editing: SettingsProjectEditingModel? = nil,
         onLeavePage: @escaping @MainActor () -> Void = {}
     ) {
+        self.editing = editing ?? SettingsProjectEditingModel(
+            service: LiveSettingsProjectEditing(client: client), folders: LiveProjectFolderBrowsingClient(client: client)
+        )
         self.client = client
         self.scopeStore = scopeStore
         self.onLeavePage = onLeavePage
+        self.editing.onSaved = { [weak self] in
+            guard let self else { return }
+            await self.reloadSnapshotIfCurrent(generation: self.nextRequestGeneration(), loadActions: true)
+        }
+    }
+
+    /// The shown checkouts this phone may change. A hub's other machines have to be paired directly first.
+    public var editableMembers: [SettingsProjectOverviewMember] {
+        selectedMembers.filter { canOperate(environmentID: $0.environmentID) }
+    }
+
+    /// Actions and folders choose what the computer runs, so its host also asks for settings:write.
+    func canEditActions(_ member: SettingsProjectOverviewMember) -> Bool {
+        guard let environment = environment(for: member.environmentID) else { return false }
+        return environment.isConnected && environment.canOperate && environment.canWriteSettings
     }
 
     // MARK: - Derived Scope & Selection (RN settings-environment-filter.tsx + RouteScreen.tsx:88-94)

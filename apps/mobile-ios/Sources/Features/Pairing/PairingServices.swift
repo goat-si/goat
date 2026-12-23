@@ -198,6 +198,8 @@ public struct PairingServices {
     public var isNetworkOffline: @MainActor () -> Bool
     /// Alert permission for the page's notification card. Nil where the system has none.
     public var notifications: (any LocalNotificationControlling)?
+    /// The node ID inside a Pen invite. Nothing is dialled to read it.
+    public var inviteNodeID: @MainActor (String) throws -> String
 
     public init(
         pen: any PenPairingService,
@@ -206,7 +208,8 @@ public struct PairingServices {
         clipboard: any PairingClipboard,
         hubStore: any PairingHubStore,
         isNetworkOffline: @escaping @MainActor () -> Bool,
-        notifications: (any LocalNotificationControlling)? = nil
+        notifications: (any LocalNotificationControlling)? = nil,
+        inviteNodeID: @escaping @MainActor (String) throws -> String = PairingRouteCheck.nodeID
     ) {
         self.pen = pen
         self.approvalScan = approvalScan
@@ -215,6 +218,7 @@ public struct PairingServices {
         self.hubStore = hubStore
         self.isNetworkOffline = isNetworkOffline
         self.notifications = notifications
+        self.inviteNodeID = inviteNodeID
     }
 
     /// Shipping defaults: the system camera, clipboard and network path; Pen pairing and the hub store fail closed
