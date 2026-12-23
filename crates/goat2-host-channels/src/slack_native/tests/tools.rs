@@ -565,6 +565,19 @@ async fn channel_tools_validate_and_page() {
         .await;
     assert_eq!(channels["channels"][0]["kind"], "public");
     assert_eq!(channels["truncated"], false);
+    // The bot's own channels come from another method, which does not repeat that it is in them.
+    h.mock.answer(
+        "users.conversations",
+        Answer::json(json!({"ok":true,"channels":[{"id":"C0B","name":"ops"}]})),
+    );
+    let mine = h
+        .ok(
+            "slack/channels_list",
+            leased(json!({"types":"public_channel","joinedOnly":true})),
+        )
+        .await;
+    assert_eq!(mine["channels"][0]["id"], "C0B");
+    assert_eq!(mine["channels"][0]["isMember"], true);
     // A direct message whose partner's name cannot be resolved stays in a filtered list, marked.
     h.mock.answer(
         "conversations.list",

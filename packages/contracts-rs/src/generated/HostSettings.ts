@@ -13,6 +13,7 @@ import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { RemoteLiveAccess } from "./RemoteLiveAccess.ts";
+import type { RunningSessionSwitchPolicy } from "./RunningSessionSwitchPolicy.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
@@ -358,6 +359,40 @@ proactiveBot?: ProactiveBotSettings,
  * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
  */
 allowedModelProviders?: Array<string>,
+/**
+ * The account (provider instance id) each driver uses when a new session names none. A person's setting.
+ * This and the account settings below are left out of the JSON at their defaults.
+ */
+driverDefaultAccounts?: { [key in string]: string },
+/**
+ * Per driver, the order its other accounts are tried in when the default cannot take work.
+ */
+providerAccountOrder?: { [key in string]: Array<string> },
+/**
+ * Per driver, the accounts a person paused: never chosen for a session that names no account.
+ */
+pausedAccounts?: { [key in string]: Array<string> },
+/**
+ * Let GOAT move work off an account that cannot take it. Default true (owner 2026-12-23).
+ */
+automaticAccountSwitching?: boolean,
+/**
+ * Never choose an account that signs in with an API key in place of a closed one, since it bills per
+ * use. Default true.
+ */
+excludeApiKeysFromAutoSwitch?: boolean,
+/**
+ * Let Codex go on with paid credits after the plan's own limits are used up. Default false.
+ */
+codexAllowExtraCredits?: boolean,
+/**
+ * What running sessions do when a person switches their driver's account; absent while not chosen.
+ */
+runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
+/**
+ * Let GOAT read Claude usage with the account's own sign-in when a person asks for it. Default false.
+ */
+claudeOAuthUsageChecks?: boolean,
 /**
  * The https address senders on the internet use to reach this host's webhooks, shown in webhook addresses
  * ([crate::public_webhook_base_url]). None: not set. A person's setting; the host never connects to it.

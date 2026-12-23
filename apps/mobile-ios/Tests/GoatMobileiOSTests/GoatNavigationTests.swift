@@ -58,6 +58,8 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertGreaterThan(rnNames.count, 90, "RN route scan found too few routes")
         // Home is the workspace root; ComponentCatalog is dev-only; NotFound is the link fallback.
         rnNames.subtract(["Home", "ComponentCatalog", "NotFound"])
+        // Native only: RN shows an issue inside its Issues list.
+        rnNames.insert("IssueDetail")
         XCTAssertEqual(Set(GoatRouteName.allCases.map(\.rawValue)), rnNames)
     }
 

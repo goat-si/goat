@@ -71,10 +71,11 @@ extension LiveGoatCoreClient {
                     SettingsProjectActionScript(id: $0.id, name: $0.name, command: $0.command)
                 }
             let scriptOverride: SettingsProjectScriptOverride
-            if proj.repositoryActionsEnabled == false {
-                scriptOverride = .override([])
-            } else if !storedScripts.isEmpty {
+            // repositoryActionsEnabled covers only the actions of goat.json. The project's own list always runs.
+            if !storedScripts.isEmpty {
                 scriptOverride = .override(storedScripts)
+            } else if proj.repositoryActionsEnabled == false {
+                scriptOverride = .override([])
             } else {
                 scriptOverride = .none
             }

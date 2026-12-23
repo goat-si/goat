@@ -320,7 +320,7 @@ public struct PullRequestReactionsBarView: View {
                         .background(palette.groupedCard.color)
                         .clipShape(Circle())
                 }
-                .accessibilityLabel("Add a reaction")
+                .accessibilityLabel(ForgeText.addReaction.string())
             }
         }
     }
@@ -355,7 +355,7 @@ public struct PullRequestCompletionSuggestionsView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .tint(palette.primary.color)
-                    Text("Searching…")
+                    Text(ForgeText.searchingMentions.string())
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -366,7 +366,7 @@ public struct PullRequestCompletionSuggestionsView: View {
                     .foregroundStyle(palette.danger.color)
                     .padding(10)
             } else if items.isEmpty {
-                Text(triggerPrefix == "@" ? "No matching people." : "No matching references.")
+                Text(triggerPrefix == "@" ? ForgeText.noPeople.string() : ForgeText.noReferences.string())
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .padding(10)

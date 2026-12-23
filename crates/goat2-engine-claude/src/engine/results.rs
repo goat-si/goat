@@ -31,6 +31,44 @@ pub(super) fn is_billing_failure(message: &Value, assistant_billing_error: bool)
     }
 }
 
+/// What a failed result says about the account. Read only from Claude's own API failures: the text of
+/// another failed turn can quote anything.
+pub(super) fn account_signal(
+    message: &Value,
+    auth_failure: bool,
+    billing_failure: bool,
+    now_ms: i64,
+) -> Option<goat2_engine_api::AccountSignal> {
+    use goat2_engine_api::{AccountErrorCode, AccountSignal};
+    let status = message
+        .get("api_error_status")
+        .and_then(Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok());
+    let text = message.get("result").and_then(Value::as_str).unwrap_or("");
+    let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
+    let api_failure =
+        status.is_some() || auth_failure || (is_error && text.starts_with("API Error"));
+    let read = api_failure
+        .then(|| {
+            let mut texts = vec![text];
+            texts.extend(
+                message
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            );
+            let status = status.or(auth_failure.then_some(401));
+            AccountSignal::from_error(status, &texts, None, now_ms)
+        })
+        .flatten();
+    if billing_failure && read.as_ref().is_none_or(|s| s.code.is_none()) {
+        return Some(AccountSignal::of(AccountErrorCode::BillingRequired));
+    }
+    read
+}
+
 /// v1 `terminalStatusFromResult` + `providerFailureFromResult` message choice.
 pub(super) fn result_outcome(
     message: &Value,

@@ -15,6 +15,11 @@ extension ThreadDetailViewModel {
                              "A private key can only go with a normal message. Remove it, or send it separately.")
     }
 
+    static var keyNeedsConnection: String {
+        SecretVaultL10n.pick("컴퓨터가 오프라인이라 비공개 키가 든 메시지는 보내지 않았어요. 연결된 뒤 다시 보내 주세요.",
+                             "The computer is offline, so a message with a private key was not sent. Send it again once connected.")
+    }
+
     /// While a queued message is edited, the chips are the ones it was queued with.
     var composerSecretChips: [PendingComposerSecretChip] {
         editingQueuedEntry == nil ? secretStore.chips(in: draftKey) : []
@@ -31,10 +36,7 @@ extension ThreadDetailViewModel {
         let chips = secretStore.chips(in: draftKey)
         guard !chips.isEmpty else { return text }
         if isMachineOffline, secretStore.hasValueChips(in: draftKey) {
-            sendErrorMessage = SecretVaultL10n.pick(
-                "컴퓨터가 오프라인이라 비공개 키가 든 메시지는 보내지 않았어요. 연결된 뒤 다시 보내 주세요.",
-                "The computer is offline, so a message with a private key was not sent. Send it again once connected."
-            )
+            sendErrorMessage = Self.keyNeedsConnection
             return nil
         }
         return SentSecretReferences.joined(text, trailing: chips.map(\.messageToken).joined(separator: " "))

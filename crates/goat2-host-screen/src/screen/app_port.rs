@@ -570,6 +570,10 @@ pub trait AppEngine: Send + Sync {
         args: Value,
     ) -> Result<AppReply, AppError>;
 
+    /// The value a completed cell returned, as the agent reads it. An engine may treat a tree it
+    /// finds there as seen, and answer a later read of that window with only its changes.
+    async fn note_cell_shown(&self, _thread: &ThreadId, _value: &Value) {}
+
     /// Preflights a grouped desktop input batch (`Promise.all`) before any member is dispatched.
     /// Returns `Some(errors)` keyed by `call_id` if any member is refused so the entire group is
     /// rejected atomically (the failing call with its error, all siblings with `not_run`), or

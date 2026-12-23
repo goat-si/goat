@@ -31,6 +31,9 @@ final class LiveBotWorkBroker: @unchecked Sendable {
         var poolBrain: GoatBotPoolBrain?
         var executionMachineDefaults = false
         var turnEconomy = false
+        var botTools = false
+        var skillsDenylist = false
+        var cacheKeepwarm = false
         var boards = false
         var remoteBoards = false
     }
@@ -49,7 +52,7 @@ final class LiveBotWorkBroker: @unchecked Sendable {
     func subscribe(environmentID: String, botID: String) -> AsyncStream<BotWorkLiveState> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let id = UUID()
-            continuation.onTermination = { [weak self] _ in self?.unsubscribe(id) }
+            continuation.onTermination = { [weak self] _ in StreamEnd.handle { [weak self] in self?.unsubscribe(id) } }
             lock.withLock {
                 subscribers[id] = Subscriber(environmentID: environmentID, botID: botID, continuation: continuation)
                 continuation.yield(stateLocked(environmentID: environmentID, botID: botID))
@@ -72,6 +75,9 @@ final class LiveBotWorkBroker: @unchecked Sendable {
             $0.poolBrain = GoatBotPoolBrain(wire: root["poolBrain"], isAutomaticHub: root["poolOwner"] is [String: Any])
             $0.executionMachineDefaults = (root["executionMachineDefaults"] as? Bool) ?? false
             $0.turnEconomy = (root["botTurnEconomy"] as? Bool) ?? false
+            $0.botTools = (root["botTools"] as? Bool) ?? false
+            $0.skillsDenylist = (root["botSkillsDenylist"] as? Bool) ?? false
+            $0.cacheKeepwarm = (root["botCacheKeepwarm"] as? Bool) ?? false
             $0.boards = (root["boardWs"] as? Bool) ?? false
             $0.remoteBoards = (root["remoteBoard"] as? Bool) ?? false
         }
@@ -84,6 +90,10 @@ final class LiveBotWorkBroker: @unchecked Sendable {
 
     /// Whether the host keeps a bot's fast replies (`host_status.botTurnEconomy`). An older one drops the setting.
     func keepsFastReplies(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.turnEconomy ?? false } }
+
+    func keepsBotTools(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.botTools ?? false } }
+    func keepsSkillDenylist(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.skillsDenylist ?? false } }
+    func keepsCacheWarm(environmentID: String) -> Bool { lock.withLock { hosts[environmentID]?.cacheKeepwarm ?? false } }
 
     /// Whether the host has boards, and for a bot on a further computer whether it passes board calls on.
     func offersBoards(environmentID: String, isRelayed: Bool) -> Bool {

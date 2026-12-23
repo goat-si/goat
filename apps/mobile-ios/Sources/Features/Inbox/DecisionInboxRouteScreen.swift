@@ -124,13 +124,20 @@ public struct DecisionInboxRouteScreen: View {
                 )
             }
         case .history:
-            DecisionHistoryScreenView(
-                viewModel: viewModel,
-                onPairMachine: pairMachine,
-                onOpenThread: openThread,
-                reloadTrigger: machineStatusSignature
-            )
+            history
         }
+    }
+
+    private var history: DecisionHistoryScreenView {
+        var screen = DecisionHistoryScreenView(
+            viewModel: viewModel,
+            onPairMachine: pairMachine,
+            onOpenThread: openThread,
+            reloadTrigger: machineStatusSignature
+        )
+        let routes = InboxRoutes.workspaceDefault(workspace)
+        screen.links = { InboxMarkdownLinks(routes: routes, threadID: $0.threadID, machineID: $0.machineID) }
+        return screen
     }
 
     /// The same screen chrome DecisionHistoryScreenView draws (title, inline bar, screen background).

@@ -336,6 +336,7 @@ struct GoatBotHomeWorkSectionView: View {
             ? palette.foreground.color
             : (GoatBotHomeWorkItem(thread: thread).isWaiting ? palette.warning.color : palette.iconMuted.color)
         let title = BotL10n.threadTitle(thread.title, effectiveLocale)
+        let presentation = GoatBotHomeWorkRowPresentation(thread, clock: viewModel.clock, locale: effectiveLocale)
         return Button {
             openThread(thread)
         } label: {
@@ -349,11 +350,25 @@ struct GoatBotHomeWorkSectionView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
-                    if !thread.machineName.isEmpty {
-                        Text(thread.machineName)
+                    HStack(spacing: 6) {
+                        if presentation.isFailed {
+                            Image(systemName: "exclamationmark.octagon")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.danger.color)
+                                .accessibilityLabel(presentation.statusLabel)
+                        }
+                        Text(presentation.detail)
                             .font(.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
+                            .foregroundStyle(presentation.isFailed ? palette.danger.color : palette.foregroundMuted.color)
                             .lineLimit(1)
+                        if let kindLabel = presentation.kindLabel {
+                            Text(kindLabel)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.recessedTray.color, in: Capsule())
+                        }
                     }
                 }
                 Spacer(minLength: 8)
@@ -366,6 +381,7 @@ struct GoatBotHomeWorkSectionView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(title). \(presentation.accessibilityLabel)")
     }
 
     private func openThread(_ thread: ThreadSummary) {

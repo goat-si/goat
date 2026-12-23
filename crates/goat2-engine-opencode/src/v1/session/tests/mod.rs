@@ -109,6 +109,7 @@ enum Ev {
 /// The sink double: records every call in order.
 #[derive(Default)]
 struct RecordingSink {
+    accounts: Mutex<Vec<goat2_engine_api::AccountSignal>>,
     events: Mutex<Vec<Ev>>,
     logs: Mutex<Vec<(LogLevel, String)>>,
     secrets: Mutex<Vec<String>>,
@@ -292,6 +293,9 @@ impl Sink for RecordingSink {
             message: message.into(),
             reset_at: reset_at.map(str::to_owned),
         });
+    }
+    fn account_signal(&self, signal: goat2_engine_api::AccountSignal) {
+        self.accounts.lock().unwrap().push(signal);
     }
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.record(Ev::Usage {

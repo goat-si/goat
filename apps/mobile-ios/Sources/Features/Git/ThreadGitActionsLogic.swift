@@ -148,6 +148,12 @@ public enum ThreadGitActionsLogic {
         status?.sourceControlProviderKind != .unknown
     }
 
+    /// A folder can be published while it has a branch and no remote. The host refuses anything else.
+    public static func canPublish(_ status: ThreadGitStatusSnapshot?) -> Bool {
+        guard let status else { return false }
+        return status.isRepo && !status.hasPrimaryRemote && status.refName != nil && status.capabilities.canWriteSourceControl
+    }
+
     public static func changeRequestTerminology(for status: ThreadGitStatusSnapshot?) -> ChangeRequestTerminology {
         ChangeRequestTerminology.forProvider(status?.sourceControlProviderKind)
     }

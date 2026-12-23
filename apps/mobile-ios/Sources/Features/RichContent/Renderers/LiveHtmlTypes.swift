@@ -36,6 +36,8 @@ public enum LiveHtmlChromeStyle: Sendable, Equatable {
     case card
     /// Borderless embedded frame hosted inside another card (e.g. `MermaidDiagramView`); still obeys LRU pool.
     case embedded
+    /// A page of its own that fills its container and scrolls itself (an HTML artifact): no card, no height cap, no LRU pool.
+    case document
 }
 
 /// Fail-closed navigation decision for sandboxed WebView requests.

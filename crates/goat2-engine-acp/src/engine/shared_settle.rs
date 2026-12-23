@@ -963,6 +963,10 @@ impl Shared {
                 && matches!(outcome, TurnOutcome::Failed { .. })
                 && let Some((message, reset_at)) = usage_limit
             {
+                // A failed prompt reported its account where its error was read (shared_prompt.rs).
+                if result.is_ok() {
+                    out.push(crate::usage_limit::rate_limited_event(reset_at.as_deref()));
+                }
                 out.push(EngineEvent::UsageLimited {
                     turn_id: Some(turn_id.to_owned()),
                     message,

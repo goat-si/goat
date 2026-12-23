@@ -18,6 +18,7 @@ import { DEVICE_CARD_EXPANDED_WIDTH, DEVICE_CARD_WIDTH_PX, deviceSessionsToPrevi
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { stopDesktopComputerUse } from "./surfaceStopControls.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
+import type { DeviceServiceState } from "@goat2/contracts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const container = document.createElement("div");
@@ -725,5 +726,74 @@ it("lets a popover or dialog above an expanded card answer Escape first, and col
     expect(article().getAttribute("data-expanded")).toBe("false");
   } finally {
     container.remove();
+  }
+});
+
+const phoneState = (overrides: Partial<DeviceServiceState> = {}): DeviceServiceState => ({
+  hosts: [], hostStatus: "ready", hostStatuses: {}, devices: [], onboardingCompleted: true, agentAccessEnabled: true,
+  hubBasePath: "/api/device-hub", revision: 1,
+  sessions: [{ threadId: "t-phone" as never, hostId: "local" as never, deviceId: "SIM-1" as never, platform: "ios", openedAt: "2026-12-06T00:00:00Z" }],
+  ...overrides,
+});
+const phoneCards = (state: DeviceServiceState) => deviceSessionsToPreviewCards({ state, threadTitleById: () => "Mobile checkout" });
+const sim = { hostId: "local", id: "SIM-1", platform: "ios", name: "iPhone 18 Pro", version: "27", booted: true, physical: false } as DeviceServiceState["devices"][number];
+
+it("a missing device is not working, and has ended only when its host listed every device", () => {
+  expect(phoneCards(phoneState({ devices: [sim] }))[0]).toMatchObject({ status: "working", target: "iPhone 18 Pro" });
+  expect(phoneCards(phoneState())[0]).toMatchObject({ status: "stopped", ended: true });
+  const unsure: Partial<DeviceServiceState>[] = [
+    { hostStatus: "starting" },
+    { hostStatuses: { ["local" as never]: { status: "failed" } } },
+    { hostStatuses: { ["local" as never]: { status: "ready", incompletePlatforms: ["ios"] } } },
+  ];
+  for (const state of unsure) {
+    const [card] = phoneCards(phoneState(state));
+    expect(card?.status, JSON.stringify(state)).toBe("stopped");
+    expect(card?.ended, JSON.stringify(state)).toBeUndefined();
+  }
+});
+
+it("fades an ended device card after 1.5 s, keeps a pinned one, and brings the card back with its device", async () => {
+  vi.useFakeTimers();
+  usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+  const render = (state: DeviceServiceState) => act(async () => root.render(<PreviewSessionCards {...props} threadId="t-phone" cards={phoneCards(state)} />));
+  const articles = () => container.querySelectorAll("article");
+  try {
+    await render(phoneState());
+    expect(articles()[0]?.getAttribute("data-auto-dismissing")).toBe("true");
+    expect(container.querySelector('[aria-label="Open"]')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1_400); });
+    expect(articles()).toHaveLength(1);
+    await act(async () => { vi.advanceTimersByTime(150); });
+    expect(articles()).toHaveLength(0);
+
+    await render(phoneState({ devices: [sim] }));
+    expect(articles()).toHaveLength(1);
+    expect(usePreviewSessionStack.getState().hidden["t-phone"]).toEqual([]);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+    await render(phoneState());
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(articles()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+  }
+});
+
+it("does not fade a stopped device card whose host could not list every device, or bring back a card the person closed", async () => {
+  vi.useFakeTimers();
+  usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
+  const render = (state: DeviceServiceState) => act(async () => root.render(<PreviewSessionCards {...props} threadId="t-phone" cards={phoneCards(state)} />));
+  try {
+    await render(phoneState({ hostStatus: "starting" }));
+    await act(async () => { vi.advanceTimersByTime(5_000); });
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')?.click());
+    await render(phoneState({ devices: [sim] }));
+    expect(container.querySelectorAll("article")).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, faded: {}, expanded: {}, pinned: {}, narrow: false });
   }
 });

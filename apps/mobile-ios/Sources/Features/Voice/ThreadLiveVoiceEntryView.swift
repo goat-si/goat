@@ -181,7 +181,7 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     let store: ThreadLiveVoiceSessionStore
     let presenterID: UUID
-    /// Ends the call when the app goes to the background. The root overlay does that from the app's own window.
+    /// Follows the app into the background and back. The root overlay does that from the app's own window.
     let ownsLifecycle: Bool
     /// Set only by a composer that owns its call: switching to another thread then ends it.
     var boundThreadID: String?
@@ -190,8 +190,9 @@ struct ThreadLiveVoicePresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         presenting(content)
             .onChange(of: scenePhase) { _, next in
-                guard next == .background, ownsLifecycle else { return }
-                Task { await store.handleBackgroundTransition() }
+                guard ownsLifecycle else { return }
+                if next == .background { Task { await store.handleBackgroundTransition() } }
+                if next == .active { Task { await store.handleForegroundTransition() } }
             }
             .onChange(of: store.controller?.phase) { previous, next in
                 // A new call begins idle too, in the place of one that had dropped.

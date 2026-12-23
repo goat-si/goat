@@ -120,6 +120,8 @@ public final class WorkspaceViewModel {
     /// RN `usePendingNewTasks` drafts (`HomeScreen.tsx:809-812`, `pending-new-tasks-model.ts:125-170`): the unsent New
     /// thread drafts the Threads tab lists under Unsent. Set by the New thread lane.
     public var pendingNewTaskDrafts: NewTaskPendingDraftList?
+    /// The Threads tab's list, kept here so the iPad's keyboard commands reach its rows and its search.
+    @ObservationIgnored lazy var threadsListModel: ThreadsViewModel = ThreadsTabView.makeViewModel(for: self)
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
 
