@@ -263,6 +263,8 @@ pub struct PeerRpcClient {
     pub supports_ui_delete_archive: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS].
     pub supports_ui_secret_answers: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SECRET_ENVELOPES].
+    pub supports_ui_secret_envelopes: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
     pub supports_ui_assets: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS] (GOAT Artifacts P1-C).

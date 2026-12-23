@@ -51,6 +51,7 @@ mod providers;
 mod refresh;
 pub(super) mod reset_bot_memory;
 mod routing;
+pub(crate) mod secret_intake;
 mod secrets;
 mod send;
 pub(in crate::core) mod send_owner;

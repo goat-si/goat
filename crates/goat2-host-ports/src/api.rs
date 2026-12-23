@@ -104,6 +104,17 @@ pub trait ChannelOAuthCallbackApi: Send + Sync + 'static {
     ) -> Result<String, ChannelOAuthCallbackError>;
 }
 
+/// Who sent a sealed secret frame, as the connection authenticated it.
+#[derive(Debug, Clone)]
+pub enum SealedSender {
+    /// A window on this computer or a browser session: it has no device key.
+    WithoutKey,
+    Phone {
+        id: String,
+        noise_pub: String,
+    },
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -264,6 +275,15 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> CommandReply {
         let _ = (conn_id, conn_alive);
         self.command(command).await
+    }
+    /// open_secret_intake and answer_secret_envelope, with the sender that the connection authenticated. The other
+    /// command entries refuse both frames, because they do not know it.
+    async fn sealed_secret_command(&self, sender: SealedSender, command: Command) -> CommandReply {
+        let _ = (sender, command);
+        Err(command_error(
+            Reason::NotAvailable,
+            "sealed answers are not available on this machine",
+        ))
     }
     /// Phone commands carry a trusted transport identity, never a client-supplied flag.
     /// Hosts that do not implement phone workspace authorization fail closed for rebinds.

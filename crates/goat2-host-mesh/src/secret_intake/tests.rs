@@ -311,7 +311,7 @@ fn a_failed_decryption_uses_the_request_up() {
         host.receive(&ids.submission(envelope), &phone("phone_3"), NOW)
             .unwrap_err()
     };
-    assert_eq!(refused(&bad), SealError::Decrypt.into());
+    assert_eq!(refused(&bad), IntakeError::Unreadable);
     assert_eq!(refused(&good), IntakeError::AlreadyUsed);
 }
 
@@ -380,7 +380,7 @@ fn a_ledger_that_cannot_be_written_ends_the_offer_without_decrypting() {
         .lock()
         .execute_batch("PRAGMA query_only=ON")
         .unwrap();
-    assert_eq!(send(), IntakeError::LedgerUnavailable);
+    assert_eq!(send(), IntakeError::BurnUncertain);
     host.ledger()
         .lock()
         .execute_batch("PRAGMA query_only=OFF")

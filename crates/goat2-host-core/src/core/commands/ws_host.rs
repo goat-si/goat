@@ -439,6 +439,14 @@ impl WsHost for Host {
         result
     }
 
+    async fn sealed_secret_command(
+        &self,
+        sender: crate::api::SealedSender,
+        command: Command,
+    ) -> CommandReply {
+        Box::pin(secret_intake::from_connection(self, sender, command)).await
+    }
+
     async fn command_from_phone_connection(
         &self,
         conn_id: u64,

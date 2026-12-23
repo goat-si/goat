@@ -1,0 +1,380 @@
+//! open_secret_intake and answer_secret_envelope through two hosts: the phone is paired with A, the asking run is on B,
+//! and A passes the sealed answer on without being able to read it.
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use goat2_contracts::{RequestId, SealedSecretEnvelope, SecretIntakeOffer};
+use goat2_host::api::SealedSender;
+use goat2_host::phones::Phones;
+use goat2_host_mesh::secret_intake::{
+    BurnId, BurnLedger, BurnSource, IntakeKeys, RevokedSource, SecretIntake,
+};
+use goat2_pen_proto::identity::PenIdentity;
+use goat2_pen_proto::secret_seal::{self, Expected, Meta, Offer};
+
+use super::*;
+
+const HUB_PHONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OWN_PHONE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn identity(seed: u8) -> PenIdentity {
+    PenIdentity::from_seeds([seed; 32], [seed + 100; 32]).unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn bytes<const N: usize>(text: &str) -> [u8; N] {
+    URL_SAFE_NO_PAD.decode(text).unwrap().try_into().unwrap()
+}
+
+/// B's keys: its Pen identity, and its one own phone.
+struct Keys;
+
+impl IntakeKeys for Keys {
+    fn host_identity(&self) -> Option<PenIdentity> {
+        Some(identity(1))
+    }
+    fn device_sign_pub(&self, id: &str, noise_pub: &str) -> Option<String> {
+        (id == OWN_PHONE && noise_pub == text(identity(3).noise_pub()))
+            .then(|| text(identity(3).sign_pub()))
+    }
+}
+
+struct Asked {
+    mesh: Mesh,
+    intake: Arc<SecretIntake>,
+    thread: ThreadId,
+    caller: Caller,
+    input: RequestSecretInput,
+    request: RequestId,
+}
+
+async fn asked() -> Asked {
+    let mesh = Mesh::new().await;
+    let phones = json!({"phones": [{
+        "id": HUB_PHONE, "noisePub": text(identity(2).noise_pub()), "signPub": text(identity(2).sign_pub()),
+        "name": "Phone", "platform": "ios", "pairedAt": "2026-12-01T00:00:00Z",
+    }]});
+    let a_dir = mesh.a._dir.path();
+    std::fs::create_dir_all(a_dir.join("mesh")).unwrap();
+    std::fs::write(a_dir.join("mesh/phones.json"), phones.to_string()).unwrap();
+    let listed = mesh.a.host.phones_or_init(|| Arc::new(Phones::load(a_dir)));
+    assert!(listed.lists(HUB_PHONE, &text(identity(2).noise_pub())));
+
+    let ledger = BurnLedger::open(mesh.b._dir.path()).unwrap();
+    let intake = Arc::new(SecretIntake::new(Box::new(Keys), ledger));
+    assert!(mesh.b.host.set_secret_intake(intake.clone()));
+
+    let (thread, caller) = running_thread_with_caller(&mesh.b).await;
+    let input = RequestSecretInput {
+        kind: Some(SecretRequestKindKnown::Secret),
+        label: "Webhook secret".into(),
+        reason: "Required for task.".into(),
+        placeholder: None,
+        delivery: Some(RequestSecretDelivery::File),
+        origin: None,
+        timeout_ms: Some(30_000),
+        client_request_id: Some("sealed-1".into()),
+        wait: Some(false),
+    };
+    let request = match mesh
+        .b
+        .host
+        .mcp()
+        .handoff_create(&caller, input.clone())
+        .await
+    {
+        SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id.to_string().into(),
+        other => panic!("expected needs_human, got {other:?}"),
+    };
+    Asked {
+        mesh,
+        intake,
+        thread,
+        caller,
+        input,
+        request,
+    }
+}
+
+impl Asked {
+    /// The phone paired with A, sending to B through A.
+    fn through_hub(&self) -> (&Host, SealedSender, Option<Value>) {
+        (&self.mesh.a.host, phone(HUB_PHONE, 2), Some(remote()))
+    }
+
+    /// B's own phone, connected to B.
+    fn direct(&self) -> (&Host, SealedSender, Option<Value>) {
+        (&self.mesh.b.host, phone(OWN_PHONE, 3), None)
+    }
+
+    async fn send(
+        &self,
+        (host, sender, machine): (&Host, SealedSender, Option<Value>),
+        kind: &str,
+        envelope: Option<&SealedSecretEnvelope>,
+    ) -> CommandReply {
+        let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": self.thread,
+            "requestId": self.request});
+        if let Some(machine) = machine {
+            frame["machine"] = machine;
+        }
+        if let Some(envelope) = envelope {
+            frame["envelope"] = json!(envelope);
+        }
+        host.sealed_secret_command(sender, serde_json::from_value(frame).unwrap())
+            .await
+    }
+
+    async fn offer(&self, from: (&Host, SealedSender, Option<Value>)) -> SecretIntakeOffer {
+        let reply = self.send(from, "open_secret_intake", None).await.unwrap();
+        reply.secret_intake.unwrap().offer.unwrap()
+    }
+
+    fn is_open(&self) -> bool {
+        let fold = self.mesh.b.host.store().fold(&self.thread).unwrap();
+        fold.open_requests
+            .iter()
+            .any(|open| open.request_id == self.request)
+    }
+
+    /// The text of every file of both hosts must stay free of the value, except the delivered file.
+    async fn close_and_search(self, delivered: Option<&std::path::Path>) {
+        let dirs = [&self.mesh.a, &self.mesh.b].map(|host| host._dir.path().to_path_buf());
+        self.mesh.close().await;
+        let delivered = delivered.and_then(|file| file.canonicalize().ok());
+        for dir in dirs {
+            for file in files_containing(&dir, SECRET_CANARY) {
+                assert_eq!(file.canonicalize().ok(), delivered, "{}", file.display());
+            }
+        }
+    }
+}
+
+fn phone(id: &str, seed: u8) -> SealedSender {
+    SealedSender::Phone {
+        id: id.into(),
+        noise_pub: text(identity(seed).noise_pub()),
+    }
+}
+
+/// What a phone app does: check the offer against B's known id, seal and sign.
+fn seal(
+    asked: &Asked,
+    offer: &SecretIntakeOffer,
+    device: &str,
+    seed: u8,
+    plain: &str,
+) -> SealedSecretEnvelope {
+    let meta = &offer.meta;
+    let plain_offer = Offer {
+        meta: Meta {
+            version: meta.version,
+            suite: meta.suite.clone(),
+            host_id: meta.host_id.clone(),
+            thread_id: meta.thread_id.to_string(),
+            request_id: meta.request_id.to_string(),
+            kind: meta.kind.as_str().into(),
+            delivery: meta.delivery.as_ref().map(|d| d.as_str().into()),
+            canonical_origin: meta.canonical_origin.clone(),
+            expires_at: meta.expires_at,
+            intake_pub: bytes(&meta.intake_pub),
+        },
+        host_sign_pub: bytes(&offer.host_sign_pub),
+        host_sig: bytes(&offer.host_sig),
+    };
+    let expected = Expected {
+        host_id: &identity(1).node_id(),
+        thread_id: asked.thread.as_str(),
+        request_id: asked.request.as_str(),
+        kind: "secret",
+        delivery: Some("file"),
+        canonical_origin: None,
+        now_ms: asked.mesh.b.host.secret_now_ms(),
+    };
+    let checked = secret_seal::verify_offer(plain_offer, &expected).unwrap();
+    let signer = identity(seed);
+    let sealed = secret_seal::seal(
+        &checked,
+        device,
+        signer.sign_pub(),
+        plain.as_bytes(),
+        |signed| Ok(signer.sign_ed25519(signed)?),
+    )
+    .unwrap();
+    SealedSecretEnvelope {
+        meta: meta.clone(),
+        device_id: sealed.device_id,
+        device_key_id: text(&sealed.device_key_id),
+        ephemeral_pub: text(&sealed.ephemeral_pub),
+        nonce: text(&sealed.nonce),
+        ciphertext: text(&sealed.ciphertext),
+        device_sig: text(&sealed.device_sig),
+    }
+}
+
+fn save() -> String {
+    json!({"type": "save", "secret": SECRET_CANARY}).to_string()
+}
+
+fn refused(reply: CommandReply) -> String {
+    let error = reply.unwrap_err();
+    assert!(!format!("{error:?}").contains(SECRET_CANARY), "{error:?}");
+    error.reason
+}
+
+#[tokio::test]
+async fn a_sealed_answer_passes_through_a_hub_and_reaches_the_run_once() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.through_hub()).await;
+    let envelope = seal(&asked, &offer, HUB_PHONE, 2, &save());
+    let reply = asked
+        .send(
+            asked.through_hub(),
+            "answer_secret_envelope",
+            Some(&envelope),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply.secret_receipt.as_ref().unwrap().request_id,
+        asked.request
+    );
+    assert!(!format!("{reply:?}").contains(SECRET_CANARY));
+
+    let again = asked
+        .send(
+            asked.through_hub(),
+            "answer_secret_envelope",
+            Some(&envelope),
+        )
+        .await;
+    assert_eq!(refused(again), "secret_request_not_open");
+
+    let input = asked.input.clone();
+    let delivered = match asked
+        .mesh
+        .b
+        .host
+        .mcp()
+        .handoff_create(&asked.caller, input)
+        .await
+    {
+        SurfaceResult::Ok { value, .. } => {
+            std::path::PathBuf::from(value["file"].as_str().unwrap())
+        }
+        other => panic!("expected the saved file, got {other:?}"),
+    };
+    assert_eq!(std::fs::read_to_string(&delivered).unwrap(), SECRET_CANARY);
+    // The record names A by the id its connection proved.
+    let now = asked.mesh.b.host.secret_now_ms();
+    assert_eq!(
+        asked.intake.revoke(RevokedSource::Node("node-a"), now),
+        Ok(1)
+    );
+    asked.close_and_search(Some(&delivered)).await;
+    let _ = std::fs::remove_file(&delivered);
+}
+
+#[tokio::test]
+async fn a_phone_of_this_machine_answers_directly() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    let reply = asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await;
+    assert!(reply.unwrap().secret_receipt.is_some());
+    assert!(!asked.is_open());
+    asked.mesh.close().await;
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_used_closes_the_request_and_is_not_quoted() {
+    let reference = json!({"type": "reference", "reference": {"provider": "1password", "reference": "op://v/i/f"}});
+    let unknown = json!({"type": SECRET_CANARY});
+    for plain in [
+        SECRET_CANARY.to_owned(),
+        unknown.to_string(),
+        reference.to_string(),
+    ] {
+        let asked = asked().await;
+        let offer = asked.offer(asked.through_hub()).await;
+        let envelope = seal(&asked, &offer, HUB_PHONE, 2, &plain);
+        let reply = asked
+            .send(
+                asked.through_hub(),
+                "answer_secret_envelope",
+                Some(&envelope),
+            )
+            .await;
+        assert_eq!(refused(reply), "invalid_request");
+        assert!(!asked.is_open(), "the agent can ask again");
+        asked.close_and_search(None).await;
+    }
+}
+
+#[tokio::test]
+async fn an_envelope_that_lost_to_another_answer_leaves_the_request_open() {
+    let asked = asked().await;
+    let offer = asked.offer(asked.direct()).await;
+    let envelope = seal(&asked, &offer, OWN_PHONE, 3, &save());
+    let host_id = identity(1).node_id();
+    let id = BurnId {
+        request_id: asked.request.as_str(),
+        thread_id: asked.thread.as_str(),
+        target_node_id: &host_id,
+        canonical_origin: None,
+    };
+    let other = BurnSource {
+        device: "other",
+        key: "key",
+        node: None,
+    };
+    asked
+        .intake
+        .ledger()
+        .check_and_burn(&id, "scope", &other, 1)
+        .unwrap();
+    let reply = asked
+        .send(asked.direct(), "answer_secret_envelope", Some(&envelope))
+        .await;
+    assert_eq!(refused(reply), "already_answered");
+    assert!(asked.is_open(), "the first answer may still be on its way");
+    asked.mesh.close().await;
+}
+
+#[tokio::test]
+async fn only_a_listed_phone_with_a_key_gets_an_offer() {
+    let asked = asked().await;
+    let (a, b) = (&asked.mesh.a.host, &asked.mesh.b.host);
+    for (host, sender, machine) in [
+        (b, SealedSender::WithoutKey, None),
+        (a, SealedSender::WithoutKey, Some(remote())),
+        (b, phone(HUB_PHONE, 2), None),
+        (b, phone(OWN_PHONE, 2), None),
+        (a, phone(OWN_PHONE, 3), Some(remote())),
+    ] {
+        let reply = asked
+            .send((host, sender, machine), "open_secret_intake", None)
+            .await;
+        assert_eq!(refused(reply), "not_allowed");
+    }
+    // A has no intake of its own.
+    let here = asked
+        .send((a, phone(HUB_PHONE, 2), None), "open_secret_intake", None)
+        .await;
+    assert_eq!(refused(here), "not_available");
+
+    // The window on this computer comes in through the WebSocket.
+    let mut ws = asked.mesh.connect().await;
+    let frame = json!({"type": "open_secret_intake", "reqId": "ui", "clientRequestId": "ui", "threadId": asked.thread,
+        "machine": remote(), "requestId": asked.request});
+    send(&mut ws, frame).await;
+    let reply = command_result(&mut ws, "ui").await;
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    drop(ws);
+    asked.mesh.close().await;
+}

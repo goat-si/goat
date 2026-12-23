@@ -595,6 +595,17 @@ async fn start_inner(
     let overflow = mesh_test.then(|| host.overflow_trigger_or_init());
     // This machine's paired phones (R-D phones slice 3b), sent to the node on every registration.
     let phones = host.phones_or_init(|| Arc::new(crate::phones::Phones::load(&data_dir)));
+    // Without its record of used requests this host takes no sealed answers (open has logged why).
+    if let Ok(ledger) = goat2_host_mesh::secret_intake::BurnLedger::open(&data_dir) {
+        let keys = goat2_host_mesh::secret_intake::HostKeys {
+            pen_home: crate::pen_service::pen_node(&data_dir).dir,
+            phones: phones.clone(),
+        };
+        host.set_secret_intake(Arc::new(goat2_host_mesh::secret_intake::SecretIntake::new(
+            Box::new(keys),
+            ledger,
+        )));
+    }
     // Fresh real hosts form an automatic solo. A failed identity lookup must never
     // make the display fallback "local" a voter.
     let control_machine_id =

@@ -34,9 +34,14 @@ const MAX_OFFERS_PER_NODE: usize = 4;
 pub enum IntakeError {
     #[error("this secret request was already answered")]
     AlreadyUsed,
-    /// Nothing was decrypted. After a failed commit the request may still count as used.
     #[error("the record of used secret requests is not available")]
     LedgerUnavailable,
+    /// Nothing was decrypted, and the request may count as used.
+    #[error("the answer could not be recorded, so this secret request is closed")]
+    BurnUncertain,
+    /// The request is used, and its answer could not be opened.
+    #[error("the answer could not be opened, so this secret request is closed")]
+    Unreadable,
     #[error("this machine has no Pen identity")]
     NoIdentity,
     #[error("this device has no registered signing key")]
@@ -51,6 +56,14 @@ pub enum IntakeError {
     TooManyOffers,
     #[error(transparent)]
     Envelope(#[from] SealError),
+}
+
+impl IntakeError {
+    /// Whether the refused call itself used the request up. It is false for [Self::AlreadyUsed]: another call did that,
+    /// and its answer may be on its way.
+    pub fn used_up(self) -> bool {
+        matches!(self, Self::BurnUncertain | Self::Unreadable)
+    }
 }
 
 /// Who sent a frame, as the authenticated connection states it and never as the frame itself does.
@@ -243,11 +256,12 @@ impl SecretIntake {
             .remove(&at)
             .and_then(|mut slots| slots.remove(&slot))
             .map(|open| open.key);
-        burned?;
-        Ok(secret_seal::open(
-            key.ok_or(IntakeError::NotOpen)?,
-            &verified,
-        )?)
+        burned.map_err(|error| match error {
+            IntakeError::LedgerUnavailable => IntakeError::BurnUncertain,
+            other => other,
+        })?;
+        key.and_then(|key| secret_seal::open(key, &verified).ok())
+            .ok_or(IntakeError::Unreadable)
     }
 
     /// Ends the open offers of a revoked phone or machine and blocks the values it sent. The caller then removes the

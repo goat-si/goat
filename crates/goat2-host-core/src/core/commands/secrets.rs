@@ -11,28 +11,7 @@ pub(super) async fn answer_secret_request(
     request_id: goat2_contracts::RequestId,
     answer: goat2_contracts::SecretRequestAnswer,
 ) -> CommandReply {
-    if host.is_shutting_down() {
-        return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-    }
-    if host
-        .inner
-        .runtime
-        .lock()
-        .expect("runtime")
-        .get(&thread_id)
-        .is_some_and(|rt| rt.fenced.is_some())
-    {
-        return Err(command_error(
-            Reason::RestartRequired,
-            "the thread log failed to write; restart the host before answering",
-        ));
-    }
-    let Some(secrets) = host.secret_requests().cloned() else {
-        return Err(command_error(
-            Reason::NotAvailable,
-            "secret store is not available on this host",
-        ));
-    };
+    let secrets = ready_for_answer(host, &thread_id)?;
     let _in_flight = host.begin_secret_answer(&thread_id, &request_id);
     secrets
         .answer(goat2_contracts::SecretRequestAnswerInput {
@@ -43,6 +22,36 @@ pub(super) async fn answer_secret_request(
         .await
         .map(|()| CommandValue::default())
         .map_err(crate::core::secret_ledger::secret_request_command_error)
+}
+
+/// The secret service, when this host can take an answer for the thread now.
+#[allow(clippy::result_large_err)] // reason: CommandError is the command router's wire error type
+pub(super) fn ready_for_answer(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> Result<Arc<crate::secrets::SecretRequests>, CommandError> {
+    if host.is_shutting_down() {
+        return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+    }
+    if host
+        .inner
+        .runtime
+        .lock()
+        .expect("runtime")
+        .get(thread_id)
+        .is_some_and(|rt| rt.fenced.is_some())
+    {
+        return Err(command_error(
+            Reason::RestartRequired,
+            "the thread log failed to write; restart the host before answering",
+        ));
+    }
+    host.secret_requests().cloned().ok_or_else(|| {
+        command_error(
+            Reason::NotAvailable,
+            "secret store is not available on this host",
+        )
+    })
 }
 
 pub(super) fn vault_command_error(err: crate::secrets::VaultError) -> CommandError {

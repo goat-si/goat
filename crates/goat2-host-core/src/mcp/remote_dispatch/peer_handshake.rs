@@ -145,6 +145,7 @@ pub(super) async fn open_scoped_peer_rpc(
     let supports_ui_attachments = has(MESH_CAP_UI_ATTACHMENTS);
     let supports_ui_thread_commands = has(goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS);
     let supports_ui_secret_answers = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ANSWERS);
+    let supports_ui_secret_envelopes = has(goat2_host_peer::peer::MESH_CAP_UI_SECRET_ENVELOPES);
 
     Ok(PeerRpcClient {
         socket,
@@ -293,6 +294,7 @@ pub(super) async fn open_scoped_peer_rpc(
             .iter()
             .any(|c| c == MESH_CAP_UI_DELETE_ARCHIVE),
         supports_ui_secret_answers,
+        supports_ui_secret_envelopes,
         supports_ui_remote_skills: hello
             .hello
             .capabilities

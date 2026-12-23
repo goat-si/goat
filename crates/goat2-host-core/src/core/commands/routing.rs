@@ -760,7 +760,7 @@ pub(super) async fn remote_control_command(
     {
         send_owner::check_forwarded_owner(host, &machine.node_id, expected)?;
     }
-    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone)
+    crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame, from_phone, None)
         .await
         .map_err(Refused::passing_error)
 }
