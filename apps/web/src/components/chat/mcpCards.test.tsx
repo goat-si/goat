@@ -380,7 +380,7 @@ describe("SecretRequestCard", () => {
 
     // Preserves exact typed secret bytes without trimming (matching GOAT 1 secretRequest.ts:116).
     expect(onSubmit).toHaveBeenCalledWith({ type: "save", secret: "  sk-test-token-123  " });
-    expect(container.textContent).toContain("Saved securely");
+    expect(container.textContent).toContain("Delivered to this device for this request.");
     expect(container.querySelector("input")).toBeNull();
   });
 
@@ -416,7 +416,7 @@ describe("SecretRequestCard", () => {
       requestId: "sec-1",
       answer: { type: "decline" },
     });
-    expect(declineView.container.textContent).toContain("Declined");
+    expect(declineView.container.textContent).toContain("Skipped");
     expect(declineView.container.querySelector("input")).toBeNull();
 
     const resolvedView = mount(
@@ -426,7 +426,7 @@ describe("SecretRequestCard", () => {
         visibility="local"
       />,
     );
-    expect(resolvedView.container.textContent).toContain("Saved securely");
+    expect(resolvedView.container.textContent).toContain("Delivered to this device for this request.");
     expect(resolvedView.container.querySelector("input")).toBeNull();
   });
 });

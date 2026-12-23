@@ -30,7 +30,8 @@ pub(crate) struct Context {
     pub(crate) ephemeral: bool,
     pub(crate) grants: LoopbackGrants,
     /// The context's own egress proxy (loopback only while the agent opened a loopback page here).
-    pub(crate) _proxy: EgressProxy,
+    /// None for an external browser: it was not started with our proxy, so nothing would use one.
+    pub(crate) _proxy: Option<EgressProxy>,
 }
 
 impl std::fmt::Debug for Context {
@@ -132,6 +133,8 @@ pub(crate) struct TabEntry {
     pub(crate) world: Option<(String, i64)>,
     /// Raw backendNodeIds of non-sensitive closed-shadow nodes admitted by the latest observe().
     pub(crate) pierced_closed_nodes: HashSet<u64>,
+    /// Child frames whose elements were handed out, by element id range (oopif.rs).
+    pub(crate) oopif: super::oopif::OopifFrames,
     /// Intercepted file chooser event while `Page.setInterceptFileChooserDialog` is armed.
     pub(crate) pending_file_chooser: Option<FileChooserEvent>,
     /// Latest screenshot pixel -> CSS viewport mapping `(scale_x, scale_y, offset_x, offset_y)`.
@@ -149,6 +152,25 @@ impl TabEntry {
     /// The wire tab ref.
     pub(crate) fn tab_ref(&self) -> Value {
         json!({"threadId": self.thread_key, "tabId": self.tab_id, "generation": self.generation})
+    }
+
+    /// The main frame shows another document: everything tied to the old one is void.
+    pub(crate) fn invalidate_document(&mut self) {
+        self.doc_generation = self.doc_generation.saturating_add(1);
+        self.surface_generation = self.surface_generation.saturating_add(1);
+        self.world = None;
+        self.pierced_closed_nodes.clear();
+        self.oopif.clear();
+        self.pending_file_chooser = None;
+        self.screenshot_scale = None;
+        self.paint_state.mark_unpainted();
+    }
+
+    /// [Self::invalidate_document] when only the tab strip reported the change. The new document may
+    /// also live in another main frame (a prerendered page that was shown), so its id is read again.
+    pub(crate) fn invalidate_external_document(&mut self) {
+        self.invalidate_document();
+        self.main_frame_id = UNRESOLVED_MAIN_FRAME.to_owned();
     }
 
     /// The debugger left the tab, and its routes and the ends of its open requests went with it.
@@ -221,6 +243,8 @@ impl TabEntry {
 pub(crate) struct Frames {
     pub(crate) url: HashMap<String, String>,
     pub(crate) parent: HashMap<String, String>,
+    /// The session that last reported a navigation of the frame, and the document (CDP loader id).
+    pub(crate) loader: HashMap<String, (String, String)>,
 }
 
 impl Frames {
@@ -230,6 +254,7 @@ impl Frames {
         if self.url.len() >= Self::MAX && !self.url.contains_key(frame_id) {
             self.url.clear();
             self.parent.clear();
+            self.loader.clear();
         }
         self.url.insert(frame_id.to_owned(), url.to_owned());
         if let Some(parent) = parent {
@@ -246,6 +271,7 @@ impl Frames {
     pub(crate) fn detached(&mut self, frame_id: &str) {
         self.url.remove(frame_id);
         self.parent.remove(frame_id);
+        self.loader.remove(frame_id);
     }
 
     pub(crate) fn parent_url(&self, frame_id: &str) -> Option<&str> {
@@ -277,6 +303,18 @@ impl From<CdpError> for OpError {
     }
 }
 
+/// The main frame id of an external tab until the browser reported the real one.
+pub(crate) const UNRESOLVED_MAIN_FRAME: &str = "main";
+
+/// One document of an admitted cross-origin child frame, and the CDP session that serves it: the
+/// frame's own, or the one of the page around it when both run in one process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FrameScope {
+    pub(crate) frame_id: String,
+    pub(crate) session_id: String,
+    pub(crate) loader_id: String,
+}
+
 /// What ops hold while they run on one tab (the tab's op lock is held by the caller).
 #[derive(Clone)]
 pub(crate) struct TabHandle {
@@ -286,11 +324,28 @@ pub(crate) struct TabHandle {
     pub(crate) external_tab_id: Option<i64>,
     pub(crate) request_id: String,
     pub(crate) deadline: Instant,
+    /// Set for an op inside a cross-origin child frame: every call goes to that frame's session,
+    /// and points are in that frame's own viewport.
+    pub(crate) frame: Option<FrameScope>,
 }
 
 impl TabHandle {
-    /// Primary CDP target for this tab (headless flattened session or Chrome MV3 tab target).
+    /// This handle with every call going to the child frame `scope` (admitted by oopif.rs).
+    pub(crate) fn scoped(&self, scope: FrameScope) -> Self {
+        Self {
+            frame: Some(scope),
+            ..self.clone()
+        }
+    }
+
+    /// Primary CDP target of this handle: the tab (headless flattened session or Chrome MV3 tab
+    /// target), or the child frame session it is scoped to.
     pub(crate) fn target(&self) -> CdpTarget {
+        if let Some(scope) = &self.frame
+            && self.with_tab(|t| t.session_id == scope.session_id) != Some(true)
+        {
+            return self.child_target(&scope.session_id);
+        }
         match self.external_tab_id {
             Some(id) => CdpTarget::chrome_tab(id, None),
             None => {
@@ -302,17 +357,20 @@ impl TabHandle {
         }
     }
 
-    /// CDP target for a specific child frame (uses flattened child session when present).
-    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
-    pub fn frame_target(&self, frame_id: &str) -> CdpTarget {
-        let child_session = self
-            .with_tab(|t| t.frame_sessions.get(frame_id).cloned())
-            .flatten();
-        match (self.external_tab_id, child_session) {
-            (Some(id), child) => CdpTarget::chrome_tab(id, child),
-            (None, Some(child)) => CdpTarget::session(child),
-            (None, None) => self.target(),
+    fn child_target(&self, session_id: &str) -> CdpTarget {
+        match self.external_tab_id {
+            Some(id) => CdpTarget::chrome_tab(id, Some(session_id.to_owned())),
+            None => CdpTarget::session(session_id.to_owned()),
         }
+    }
+
+    /// CDP target of a child frame that has its own session. None for any other frame: a call meant
+    /// for a frame that detached must not reach the tab's main document instead.
+    pub(crate) fn frame_target(&self, frame_id: &str) -> Option<CdpTarget> {
+        let session = self
+            .with_tab(|t| t.frame_sessions.get(frame_id).cloned())
+            .flatten()?;
+        Some(self.child_target(&session))
     }
 
     /// Runs `fut` under an optional [`CallFence`], immediately returning `CdpError::Timeout` if the
@@ -353,6 +411,20 @@ impl TabHandle {
         let until = until.min(self.deadline);
         if Instant::now() >= until {
             return Err(CdpError::Timeout);
+        }
+        if let Some(scope) = &self.frame {
+            // No re-attach here: that recovers the tab's own session, never a child frame's.
+            super::oopif::scope_is_open(self, scope).map_err(|_| CdpError::Protocol {
+                code: -32001,
+                message: "child frame is gone or closed to agents".to_owned(),
+            })?;
+            return Self::run_under_fence(
+                fence.as_ref(),
+                self.browser
+                    .transport
+                    .call(&self.target(), method, params, until),
+            )
+            .await;
         }
         let target = self.target();
         let first_attempt = Self::run_under_fence(
@@ -414,8 +486,7 @@ impl TabHandle {
     }
 
     /// One CDP call routed to a specific child frame session (OOPIF-aware), enforcing `CallFence`.
-    #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
-    pub async fn cdp_frame(
+    pub(crate) async fn cdp_frame(
         &self,
         frame_id: &str,
         method: &str,
@@ -425,7 +496,7 @@ impl TabHandle {
             return Err(OpError::Expired);
         }
         let fence = self.browser.call_fences.get(&self.request_id);
-        let target = self.frame_target(frame_id);
+        let target = self.frame_target(frame_id).ok_or(OpError::Failed)?;
         Ok(Self::run_under_fence(
             fence.as_ref(),
             self.browser
@@ -440,9 +511,46 @@ impl TabHandle {
         self.browser.with_tab(&self.tab_id, f)
     }
 
+    async fn create_world(&self, frame_id: &str) -> Result<i64, OpError> {
+        let created = self
+            .cdp(
+                "Page.createIsolatedWorld",
+                json!({"frameId": frame_id, "worldName": WORLD_NAME, "grantUniveralAccess": false}),
+            )
+            .await?;
+        created
+            .get("executionContextId")
+            .and_then(Value::as_i64)
+            .ok_or(OpError::Failed)
+    }
+
+    /// An external tab is registered before its frame tree is known. The browser refuses the
+    /// placeholder id, so the real main frame id is read before the first isolated world is made.
+    async fn resolve_main_frame(&self) -> Result<(), OpError> {
+        let unresolved = self.external_tab_id.is_some()
+            && self.with_tab(|t| t.main_frame_id == UNRESOLVED_MAIN_FRAME) == Some(true);
+        if !unresolved {
+            return Ok(());
+        }
+        let tree = self.cdp("Page.getFrameTree", json!({})).await?;
+        if let Some(id) = tree.pointer("/frameTree/frame/id").and_then(Value::as_str) {
+            self.with_tab(|t| {
+                if t.main_frame_id == UNRESOLVED_MAIN_FRAME {
+                    t.main_frame_id = id.to_owned();
+                }
+            });
+        }
+        Ok(())
+    }
+
     /// The isolated-world execution context of the current main-frame document (created once per
-    /// document; same world name reuses the world, so per-document element ids stay stable).
+    /// document; same world name reuses the world, so per-document element ids stay stable), or of
+    /// the child frame this handle is scoped to.
     pub(crate) async fn world(&self) -> Result<i64, OpError> {
+        if let Some(scope) = &self.frame {
+            return self.create_world(&scope.frame_id).await;
+        }
+        self.resolve_main_frame().await?;
         let (frame_id, loader, cached) = self
             .with_tab(|t| {
                 (
@@ -458,16 +566,7 @@ impl TabHandle {
         {
             return Ok(id);
         }
-        let created = self
-            .cdp(
-                "Page.createIsolatedWorld",
-                json!({"frameId": frame_id, "worldName": WORLD_NAME, "grantUniveralAccess": false}),
-            )
-            .await?;
-        let id = created
-            .get("executionContextId")
-            .and_then(Value::as_i64)
-            .ok_or(OpError::Failed)?;
+        let id = self.create_world(&frame_id).await?;
         self.with_tab(|t| t.world = Some((loader, id)));
         Ok(id)
     }
@@ -506,8 +605,9 @@ impl TabHandle {
                         .cloned()
                         .unwrap_or(Value::Null));
                 }
-                // The document changed under us: make the world again once.
-                Err(OpError::Failed) if attempt == 0 => {
+                // The document changed under us: make the world again once. A child frame's ids and
+                // admission belong to the document that is gone, so an op there ends instead.
+                Err(OpError::Failed) if attempt == 0 && self.frame.is_none() => {
                     self.with_tab(|t| t.world = None);
                 }
                 Err(error) => return Err(error),

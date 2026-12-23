@@ -184,9 +184,28 @@ impl BrowserPresenceLeaseRegistry {
                 "holder_id must not be empty",
             ));
         }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.acquire_locked(
+            &mut state,
+            (thread_id, tab_id),
+            holder_id,
+            owner_kind,
+            ttl,
+            now,
+        )
+    }
+
+    fn acquire_locked(
+        &self,
+        state: &mut RegistryState,
+        (thread_id, tab_id): (&str, &str),
+        holder_id: &str,
+        owner_kind: LeaseOwnerKind,
+        ttl: Option<Duration>,
+        now: Instant,
+    ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
         let duration = self.config.clamp_ttl(ttl);
         let key = (thread_id.to_owned(), tab_id.to_owned());
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 
         if let Some(existing) = state.leases.get_mut(&key) {
             if existing.is_live_at(now) {
@@ -240,6 +259,86 @@ impl BrowserPresenceLeaseRegistry {
             ttl,
             Instant::now(),
         )
+    }
+
+    /// Acquires (or renews) a person's lease at `now`. A live agent lease gives way at once, because a
+    /// person may always take a tab; another person's live lease still conflicts.
+    pub fn acquire_for_person_at(
+        &self,
+        thread_id: &str,
+        tab_id: &str,
+        holder_id: &str,
+        owner_kind: LeaseOwnerKind,
+        now: Instant,
+    ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
+        validate_key(thread_id, tab_id)?;
+        if holder_id.trim().is_empty() || !owner_kind.is_human() {
+            return Err(PresenceLeaseError::InvalidInput(
+                "a person's lease needs a holder_id and a human owner_kind",
+            ));
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (thread_id.to_owned(), tab_id.to_owned());
+        if state
+            .leases
+            .get(&key)
+            .is_some_and(|l| l.owner_kind == LeaseOwnerKind::Agent)
+        {
+            state.leases.remove(&key);
+        }
+        self.acquire_locked(
+            &mut state,
+            (thread_id, tab_id),
+            holder_id,
+            owner_kind,
+            None,
+            now,
+        )
+    }
+
+    /// Acquires (or renews) `thread_id`'s agent lease on a tab that several threads can name (a
+    /// person's Chrome tab), failing with [PresenceLeaseError::Conflict] while any other thread holds
+    /// a live lease on it.
+    pub fn acquire_shared_tab_at(
+        &self,
+        thread_id: &str,
+        tab_id: &str,
+        ttl: Option<Duration>,
+        now: Instant,
+    ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
+        validate_key(thread_id, tab_id)?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(other) = state.leases.values().find(|lease| {
+            lease.tab_id == tab_id && lease.thread_id != thread_id && lease.is_live_at(now)
+        }) {
+            return Err(conflict_error(other, now));
+        }
+        self.acquire_locked(
+            &mut state,
+            (thread_id, tab_id),
+            thread_id,
+            LeaseOwnerKind::Agent,
+            ttl,
+            now,
+        )
+    }
+
+    /// Wall-clock convenience wrapper around [`Self::acquire_shared_tab_at`].
+    pub fn acquire_shared_tab(
+        &self,
+        thread_id: &str,
+        tab_id: &str,
+        ttl: Option<Duration>,
+    ) -> Result<BrowserPresenceLease, PresenceLeaseError> {
+        self.acquire_shared_tab_at(thread_id, tab_id, ttl, Instant::now())
+    }
+
+    /// Ends every agent lease of `thread_id` (its turn ended), so other threads need not wait for them.
+    pub fn release_agent_thread(&self, thread_id: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.leases.retain(|(thread, _), lease| {
+            thread != thread_id || lease.owner_kind != LeaseOwnerKind::Agent
+        });
     }
 
     /// Explicitly renews an unexpired lease owned by `(lease_id, holder_id)` at `now`.

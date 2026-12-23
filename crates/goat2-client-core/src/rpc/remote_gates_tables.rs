@@ -238,6 +238,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "memory_turn_receipt",
     "memory_write_file",
     "merge_back",
+    "offload_thread",
     "open_project_folder",
     "open_secret_intake",
     "patch_mcp_server",

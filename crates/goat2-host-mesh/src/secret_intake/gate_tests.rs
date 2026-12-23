@@ -338,6 +338,28 @@ fn without_a_sealed_answer_a_lost_ledger_blocks_nothing() {
     let unopened = host(dir.path());
     assert!(unopened.ledger().is_err());
     assert_eq!(unopened.check_scope(SCOPE, real_now()), Ok(()));
+
+    // It disappears while the host runs.
+    let dir = tempfile::tempdir().unwrap();
+    let running = host(dir.path());
+    std::fs::remove_dir_all(BurnLedger::path(dir.path()).parent().unwrap()).unwrap();
+    assert_eq!(running.check_scope(SCOPE, real_now()), Ok(()));
+}
+
+#[test]
+fn a_ledger_that_never_opens_again_blocks_until_the_last_answer_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    burn_now(&start(dir.path()));
+    let answered = real_now();
+    let path = BurnLedger::path(dir.path());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    for _ in 0..2 {
+        let unopened = start(dir.path());
+        assert!(unopened.ledger().is_err());
+        assert!(unopened.check_scope(SCOPE, answered + DAY_MS).is_err());
+        assert_eq!(unopened.check_scope(SCOPE, answered + LIFE_MS), Ok(()));
+    }
 }
 
 #[test]

@@ -23,6 +23,10 @@ export type TerminalGridSize = { readonly cols: number; readonly rows: number };
 /** A command value the host must answer, or the host's command error. */
 export type CommandAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: CommandError };
 
+/** Above the host's own limit for a repository read across the Windows and WSL bridge (CROSS_MOUNT_TOTAL, 50 s,
+ * goat2-host-assets files/git_status.rs), so the host's answer arrives first. */
+const WORKSPACE_GIT_STATUS_TIMEOUT_MS = 60_000;
+
 /** How a platform tells whether a card is a worktree card from an older host, and the folder a current card works in. */
 export interface LegacyWorktreeRules {
   readonly isLegacy: (card: ThreadCard) => boolean;
@@ -131,7 +135,7 @@ export function createWorkspaceCommands(port: WorkspaceCommandPort): WorkspaceCo
   return {
     workspaceListEntries: (cwd, directoryPath, scope) => send({ type: "workspace_list_entries", cwd, directoryPath, ...port.workspaceScope(scope) }),
     workspaceGitStatus: (cwd, scope) =>
-      send({ type: "workspace_git_status", cwd, ...port.workspaceScope(scope) }, { readOnly: true, timeoutMs: port.vcsTimeoutMs() }),
+      send({ type: "workspace_git_status", cwd, ...port.workspaceScope(scope) }, { readOnly: true, timeoutMs: Math.max(port.vcsTimeoutMs(), WORKSPACE_GIT_STATUS_TIMEOUT_MS) }),
     workspaceSearchEntries: (input, scope) => send({ type: "workspace_search_entries", input, ...port.workspaceScope(scope) }),
     workspaceSearchContents: (input, scope) => send({ type: "workspace_search_contents", input, ...port.workspaceScope(scope) }),
     workspaceReadFile: (input) => {

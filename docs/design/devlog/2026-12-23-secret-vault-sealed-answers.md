@@ -32,13 +32,14 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 ## Decisions
 
 - No app sends sealed answers yet, and the host does not announce the feature (`host_status.secretIntake` stays absent).
-  The phone apps get it in a later change. Until then a hub can read what a phone sends through it. The secret cards
-  in this branch do not say that.
+  The phone apps get it in a later change. Until then a hub can read what a phone sends through it. The web card
+  says so and stays locked until the person trusts the hub.
 - A phone may take the target's id only from its own pairing with that machine or from a person who compares it. An id
   that a hub reports is never trusted.
 - A route to another machine is reported as `pen_relay_sealed` even when the link that is up now is direct, because the
   answer opens its own stream, which may take a relay.
-- Every session counts as unfenced for now, so GOAT must not use a saved secret on its own.
+- Every session counts as unfenced for now, so GOAT must not use a saved secret on its own. `secret.fetch` uses one only
+  after a person approves that request.
 
 ## Known limits
 
@@ -48,6 +49,8 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 - Revoked values are blocked, and removed from disk only once `SecretRequests::discard_answer` from the Vault storage change
   is connected (`SecretIntake::set_remove_answer`). Until then they expire after 24 hours.
 - A value the agent already read cannot be taken back.
+- A ledger file from before a crash that is put back next to its newer `-wal` file is not noticed, and neither is a deleted
+  marker together with a ledger that does not open.
 - An older copy of the whole data folder looks like the current one. Sealed answers from after the copy are then missing
   in the ledger and in the stored secrets alike.
 
@@ -59,6 +62,7 @@ Independent reviews of each part. Findings and fixes are in the commits.
 - Revoke gate, route report and caller checks: failed at `55e680687c` with 3 High findings, all reproduced by the reviewer.
   Passed at `6947ee7881` in the second round, with 3 Medium findings in rare cases.
 - Whole branch before the PR: failed at `6947ee7881` with 1 High finding. A copied data folder blocked new secret answers for
-  25 hours, also on a machine that never got a sealed one. Fixed since, together with the Medium findings about the ledger.
+  25 hours, also on a machine that never got a sealed one. Fixed since, together with the Medium findings about the ledger. Passed at `59cc7f791c` in the second round. Its two
+  new Medium findings about the length of a block are fixed too, without another review.
 - Vault fence: failed twice. The second round has 3 High findings open. They are in the follow-up, and nothing uses the
   fence.

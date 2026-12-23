@@ -78,8 +78,10 @@ Not checked: Windows, the desktop app's own browser, helper ports of `device.*`,
 - [ ] Let people pick a saved item for a request. No host sends the list or resolves `local_vault` yet.
 
 Shipping the launcher also makes `workflow.run` work in packaged builds. It failed before, unless a launcher was on the
-`PATH`. On macOS a run with `loopback_only` and no port list can reach the host's port (route 20). A person approves every run.
-Linux refuses `loopback_only`.
+`PATH`. On macOS a run with `loopback_only` and no port list can reach the host's port (route 20). A list of ports may name
+it too. Outside full access a person approves each run. In full access, the default, it runs without asking unless it asks
+for paths outside the workspace. Such an agent is not fenced and can reach that port without `workflow.run` as well. Linux
+and Windows refuse `loopback_only`.
 
 Unfinished code for the engine start, the agent listener and the crash dump protection is on the branch
 `feat/secret-vault-6-agent-fence`. It is not reviewed.

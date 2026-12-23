@@ -35,6 +35,9 @@ pub enum ThreadCommandKind {
     Workspace,
     /// Managed worktree removal requires owner trust.
     RemoveWorktree,
+    /// offload_thread: `ui_thread_control.offload/1`; the owner also needs ManageThreads, since a
+    /// move stops and archives the thread there.
+    Offload,
     /// Person merge and fresh memory receipt reads.
     MergeReceipts,
     /// approve_worktree_script: `ui_thread_control.worktree_scripts/1`; the owner also needs the
@@ -56,6 +59,7 @@ pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
             | ClientFrame::ArchiveThread { .. }
             | ClientFrame::SetThreadParent { .. }
             | ClientFrame::RemoveWorktree { .. }
+            | ClientFrame::OffloadThread { .. }
             | ClientFrame::ApproveWorktreeScript { .. }
     )
 }
@@ -120,6 +124,7 @@ macro_rules! forwarded {
             ClientFrame::RemoveWorktree { machine: $bind, .. } => {
                 $body(ThreadCommandKind::RemoveWorktree)
             }
+            ClientFrame::OffloadThread { machine: $bind, .. } => $body(ThreadCommandKind::Offload),
             ClientFrame::ApproveWorktreeScript { machine: $bind, .. } => {
                 $body(ThreadCommandKind::WorktreeScript)
             }
@@ -258,6 +263,10 @@ mod tests {
             (
                 serde_json::json!({"type":"change_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"workspaceStrategy":{"type":"root"}}),
                 ThreadCommandKind::Workspace,
+            ),
+            (
+                serde_json::json!({"type":"offload_thread","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"sourceNodeId":"mbp-hub"}),
+                ThreadCommandKind::Offload,
             ),
             (
                 serde_json::json!({"type":"handoff_worktree","reqId":"r","clientRequestId":"c","threadId":"t","machine":machine,"branch":"topic"}),

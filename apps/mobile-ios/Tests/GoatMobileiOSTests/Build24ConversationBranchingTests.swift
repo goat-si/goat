@@ -420,6 +420,22 @@ final class Build24ConversationBranchingTests: XCTestCase {
         }
     }
 
+    func testAnEditWithAKeyIsSentOnlyAfterThePersonAgrees() async throws {
+        let (host, vm, task) = try await openEdit(flags: ["conversationBranching": true]) { _, _ in nil }
+        defer { task.cancel() }
+        let secrets = ComposerSecretState.shared, text = "Use sk-" + ["Ab3De5Gh", "7Jk9Mn2P"].joined()
+        vm.branchState.rewindEditedText = text
+        let refused = await vm.sendRewindEdit()
+        XCTAssertNil(refused)
+        XCTAssertEqual(secrets.warning(in: vm.rewindSecretScope), .found)
+        XCTAssertTrue(host.calls("rewind_branch").isEmpty)
+        XCTAssertEqual(vm.branchState.rewindEditedText, text)
+        secrets.approve(text, in: vm.rewindSecretScope)
+        let sent = await vm.sendRewindEdit()
+        XCTAssertNotNil(sent)
+        XCTAssertEqual(host.calls("rewind_branch").count, 1)
+    }
+
     func testRestoringFilesSendsTheTurnAndTheHashOfThePlanThatWasShown() async throws {
         let (host, vm, task) = try await openEdit(flags: Self.restoring) { _, _ in nil }
         defer { task.cancel() }

@@ -1,1 +1,1 @@
-../../../../../../../apps/mobile/modules/goat-highlights/cpp/generated/id_ranges.inc
+../../../../../../goat-highlights/cpp/generated/id_ranges.inc

@@ -9,7 +9,7 @@ import {
   NATIVE_MOBILE_RATCHET_IDS,
   analyzeNativeMobileSource,
 } from './ratchet-native-mobile.ts';
-import { analyzeMobileSource, rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
+import { rustModuleDeclarations, rustTestOnlyFiles } from './ratchet-source.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
@@ -35,22 +35,6 @@ test('use-render-phase-calls counts useRenderPhase calls in production web code 
   assert.deepEqual(lines('apps/web/src/a/useA.ts', source), [2, 3]);
   assert.deepEqual(lines('apps/web/src/a/useA.test.ts', source), []);
   assert.deepEqual(lines('apps/web/src/lib/renderPhase.ts', 'export function useRenderPhase<T>(run: () => T): T {\n  return run();\n}\n'), []);
-});
-
-test('mobile-file-lines-over-1000 counts production apps/mobile/src files over 1000 lines, never tests or generated files', () => {
-  const check = (file: string, lines: number) => analyzeMobileSource(file, 'export const a = 1;\n'.repeat(lines)).map(x => [x.ratchet, x.line]);
-  assert.deepEqual(check('apps/mobile/src/foo.ts', 1001), [['mobile-file-lines-over-1000', 1001]]);
-  assert.deepEqual(check('apps/mobile/src/foo.ts', 1000), []);
-  for (const file of ['apps/mobile/src/a/B.tsx', 'apps/mobile/src/c.js', 'apps/mobile/src/d.jsx']) {
-    assert.equal(check(file, 1001).length, 1, file);
-  }
-  for (const file of [
-    'apps/mobile/src/foo.test.ts', 'apps/mobile/src/foo.spec.tsx', 'apps/mobile/src/__tests__/foo.ts',
-    'apps/mobile/src/generated/foo.ts', 'apps/mobile/src/foo.gen.ts', 'apps/mobile/src/foo.d.ts',
-    'apps/mobile/modules/goat-pen-rs/index.ts', 'apps/web/src/foo.ts', 'apps/mobile/src/foo.json',
-  ]) {
-    assert.deepEqual(check(file, 1001), [], file);
-  }
 });
 
 test('rust-production-unwrap-expect counts unwrap and expect calls in production code only', () => {
@@ -250,14 +234,10 @@ test('a listed runtime wait state is exempt once, in its own file, on the line t
   assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', bounds)), [1], 'the same sentence elsewhere counts');
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + bounds)), [2], 'a second copy counts');
   assert.deepEqual(placeholders(analyzeRustSource(cua, bounds + 'const S: &str = "Remote zoom is not available yet";\n')), [2], 'another refusal in the file counts');
-  const hint = 'const h = canOpen ? "Opens this agent\'s thread" : "Its thread is not available yet";\nconst x = "Exports are not available yet";\n';
-  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', hint)), [2]);
-  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/Other.tsx', hint)), [1, 2]);
   // The exemption covers only the match inside the listed sentence, in the text the detector reads: a comment or a
   // stub earlier on the same line never borrows it.
   assert.deepEqual(placeholders(analyzeRustSource(cua, 'let _ = "Remote zoom is not available yet"; // Window bounds are not available yet for pointer input.\n')), [1]);
   assert.deepEqual(placeholders(analyzeRustSource(cua, 'let _ = "Remote zoom is not available yet. Window bounds are not available yet for pointer input.";\n')), [1]);
-  assert.deepEqual(placeholders(analyzePlaceholderSource('apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx', 'export const h = "Exports are not available yet"; // Its thread is not available yet\n')), [1]);
 });
 test('an Unshipped refusal counts at every use, and its message literals in goat2-host-ports do not', () => {
   const placeholders = (findings: readonly { ratchet: string; line: number }[]) =>
@@ -277,12 +257,11 @@ test('an Unshipped refusal counts at every use, and its message literals in goat
   assert.deepEqual(placeholders(analyzeRustSource('crates/a/src/lib.rs', 'use goat2_host_ports::unshipped::Unshipped;\nfn a() { Unshipped::Feed.surface(); }\nfn b() { Other.message(); }\n')), [2]);
 });
 test('a placeholder wait-state entry whose file or sentence is gone is a finding', () => {
-  const files: Record<string, string> = {
-    'crates/goat2-host-cua/src/cua/live_control/plan.rs': 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n',
-    'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx': 'const h = "Exports are not available yet"; // Its thread is not available yet\n',
-  };
-  const stale = stalePlaceholderWaitStateFindings('.', file => files[file]).map(x => x.file);
-  assert.deepEqual(stale, ['apps/mobile/src/features/agent-awareness/remoteRegistration.ts', 'apps/mobile/src/features/threads/ThreadWorkflowGroup.tsx']);
+  const plan = 'crates/goat2-host-cua/src/cua/live_control/plan.rs';
+  const stale = (files: Record<string, string>) => stalePlaceholderWaitStateFindings('.', file => files[file]).map(x => x.file);
+  assert.deepEqual(stale({ [plan]: 'fn b() { let _ = "Window bounds are not available yet for pointer input."; }\n' }), []);
+  assert.deepEqual(stale({ [plan]: 'fn b() { let _ = "Remote zoom is not available yet"; } // Window bounds are not available yet for pointer input.\n' }), [plan]);
+  assert.deepEqual(stale({}), [plan]);
   assert.deepEqual(stalePlaceholderWaitStateFindings(process.cwd()), [], 'the live list matches the code exactly');
 });
 test('pre_exec hooks count in production Rust outside the allowlist cap, never in tests or comments', () => {

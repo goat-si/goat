@@ -23,7 +23,6 @@ import {
   macroPartVariants,
   NATIVE_ONLY_CLIENT_FRAMES,
   PEER_ONLY_HOST_FRAMES,
-  STAGED_CLIENT_FRAMES,
   isShippedClientCode,
   updateBaseline,
   variantTag,
@@ -138,7 +137,7 @@ test("builtin-skill-core-wiring reads the BUILT_IN_SKILL_REGISTRY slugs through 
 
 // ---------- Seam C ----------
 
-const exemptClientTags = [...Object.keys(NATIVE_ONLY_CLIENT_FRAMES), ...Object.keys(STAGED_CLIENT_FRAMES)];
+const exemptClientTags = Object.keys(NATIVE_ONLY_CLIENT_FRAMES);
 const exemptClientVariants = exemptClientTags.map((tag) => tag.replace(/(?:^|_)(\w)/gu, (_, c: string) => c.toUpperCase()));
 
 const frameFiles = (rust: string, ts: string): Record<string, string> => ({
@@ -198,7 +197,7 @@ test("a peer-only host frame needs no shipped TS use but still needs production 
 });
 
 test("an exempt client frame needs production Rust, and its exemption ends when the frame goes or shipped TS uses it", () => {
-  for (const reason of [...Object.values(NATIVE_ONLY_CLIENT_FRAMES), ...Object.values(STAGED_CLIENT_FRAMES)]) assert.ok(reason.length > 0);
+  for (const reason of Object.values(NATIVE_ONLY_CLIENT_FRAMES)) assert.ok(reason.length > 0);
   const rust = " fn s() { let _ = DeviceActionInput::Shake { device_id: d }; let _ = ClientFrame::Hello {}; }";
   const ts = " act({ type: \"shake\" }); send({ type: \"hello_there\" });";
   assert.deepEqual(auditDeviceActionAndFrameParity(repoOf(frameFiles(rust, ts))), []);

@@ -43,23 +43,24 @@ final class InboxTabWiringTests: XCTestCase {
         XCTAssertFalse(after.inboxItems.contains { $0.id == item.id })
     }
 
-    /// Secret values never render as plain text (RN SecretTextInput / secureTextEntry, SecretRequestCard.tsx:170-226).
-    func testSecretInputsUseSecureFields() throws {
-        let file = URL(fileURLWithPath: #filePath)
+    /// The Inbox takes no secret values: they are typed in the thread, where the site and the connection are checked.
+    func testTheInboxHasNoSecretInputs() throws {
+        let folder = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Inbox/InboxRowBodies.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
-        let start = try XCTUnwrap(source.range(of: "private func secretFields"))
-        let secretSection = String(source[start.lowerBound...])
-        XCTAssertFalse(secretSection.contains("InboxCustomAnswerField("), "Secret fields must not use the plain answer field")
-        XCTAssertTrue(secretSection.contains("isSecure: true"), "Secret values must use SecureField")
-        let components = try String(
-            contentsOf: file.deletingLastPathComponent().appendingPathComponent("InboxComponents.swift"),
-            encoding: .utf8
-        )
-        XCTAssertTrue(components.contains("SecureField(placeholder, text: $text)"))
+            .appendingPathComponent("Sources/Features/Inbox")
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(source.contains("SecureField("), file.lastPathComponent)
+            XCTAssertFalse(source.contains("declined: false)"), file.lastPathComponent)
+            guard file.lastPathComponent != "InboxViewModel.swift" else { continue }
+            for store in ["secretValues", "secretPasswords", "secretCardFields", "secretAuthenticators"] {
+                XCTAssertFalse(source.contains(store), "\(file.lastPathComponent) binds \(store)")
+            }
+        }
+        let body = try String(contentsOf: folder.appendingPathComponent("InboxRowBodies.swift"), encoding: .utf8)
+        XCTAssertTrue(body.contains("SecretInboxThreadNote(openThread: onOpenThread)"))
     }
 
     /// RN Focus buttons are the app's secondary buttons; a system-tinted bordered style would paint them blue.

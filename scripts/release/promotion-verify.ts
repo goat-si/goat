@@ -35,7 +35,6 @@ export const REQUIRED_CI_JOBS = [
   "Pen (Go)",
   "Web & Desktop",
   "Web browser",
-  "Mobile",
   "Repo Hygiene",
 ] as const;
 

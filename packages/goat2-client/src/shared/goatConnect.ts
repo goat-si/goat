@@ -22,11 +22,3 @@ export const GOAT_CONNECT_COMING_SOON = {
   description: "Connect with Tailscale for now.",
   guideUrl: GOAT_CONNECT_TAILSCALE_GUIDE_URL,
 } as const;
-
-export function isGoatConnectPushEnabled(): boolean {
-  return false;
-}
-
-export function isGoatConnectPushAvailable(): boolean {
-  return isGoatConnectEnabled() && isGoatConnectPushEnabled();
-}

@@ -104,6 +104,7 @@ impl Fixture {
             external_tab_id: None,
             request_id: "req-1".to_owned(),
             deadline: Instant::now() + Duration::from_secs(10),
+            frame: None,
         };
         Self {
             transport,

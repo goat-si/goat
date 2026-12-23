@@ -15,7 +15,7 @@ import {
   resolveModelSwitchChange,
   type HandoffEndpoints,
   type HandoffTimelineRun,
-} from "@goat2/client-runtime/handoff";
+} from "@goat2/client/runtime/handoff";
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
@@ -70,7 +70,7 @@ import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { useTimelineConversationLink } from "../../timeline/threadContext.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
 
-export type { HandoffTimelineRun } from "@goat2/client-runtime/handoff";
+export type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";
 
 const LIFECYCLE_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
   "run_interrupt_request",

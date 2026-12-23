@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -77,6 +78,8 @@ pub struct BurnLedger {
     marker: PathBuf,
     /// The file that was opened. Another one under the same path has another history.
     file: FileId,
+    /// Whether it ever had an answer or a loss. If not, a file that disappears takes nothing with it.
+    held: AtomicBool,
 }
 
 impl BurnLedger {
@@ -84,13 +87,13 @@ impl BurnLedger {
         data_dir.join("mesh").join("secret-burn.sqlite")
     }
 
-    /// Whether a sealed answer may be stored although its ledger does not open. The marker is written before a value is
-    /// decrypted, so without one there is none.
-    pub fn may_hold_answers(data_dir: &Path) -> bool {
+    /// When the last sealed answer may have been stored, for a ledger that does not open. The marker is written before a
+    /// value is decrypted, so without one there is none, unless somebody deleted it.
+    pub fn last_marked_answer(data_dir: &Path) -> Option<i64> {
         match Marked::read(&marker(data_dir)) {
-            Ok(Marked::Never) => false,
-            Ok(Marked::As(marker)) => marker.last_answer.is_some(),
-            Ok(Marked::Unreadable) | Err(_) => true,
+            Ok(Marked::Never) => None,
+            Ok(Marked::As(marker)) => marker.last_answer,
+            Ok(Marked::Unreadable) | Err(_) => Some(real_now_ms()),
         }
     }
 
@@ -110,11 +113,13 @@ impl BurnLedger {
             tracing::warn!(%error, "the record of used secret requests did not open");
             IntakeError::LedgerUnavailable
         })?;
+        let held = last_answer(&conn).map_err(unavailable)?.is_some();
         Ok(Self {
             conn: Mutex::new(conn),
             path,
             marker: marker(data_dir),
             file,
+            held: AtomicBool::new(held),
         })
     }
 
@@ -126,6 +131,9 @@ impl BurnLedger {
         source: &BurnSource<'_>,
         now_ms: i64,
     ) -> Result<(), IntakeError> {
+        self.require_same_file()?;
+        // Before the write, because one that reports an error may still be on disk.
+        self.held.store(true, Ordering::SeqCst);
         let inserted = self.write(|tx| {
             tx.execute(
                 "INSERT INTO burned(request_id, thread_id, target_node_id, canonical_origin,
@@ -257,7 +265,7 @@ impl BurnLedger {
     ) -> Result<bool, IntakeError> {
         // A time in the future also counts as recent: the clock was set back.
         let recent = now_ms.saturating_sub(VALUE_LIFE_MS);
-        self.read(|conn| {
+        let blocked = self.read(|conn| {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM lost WHERE at > ?4) OR EXISTS(SELECT 1 FROM burned
                  WHERE scope = ?1 AND discarded_at IS NULL AND burned_at > ?4 AND (revoked_at IS NOT NULL
@@ -265,7 +273,11 @@ impl BurnLedger {
                 params![scope, phones_compared, nodes_compared, recent],
                 |row| row.get(0),
             )
-        })
+        });
+        if blocked.is_err() && !self.held.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        blocked
     }
 
     /// Runs one change, which returns how many rows it changed. The marker follows before this returns, so a copy of the
@@ -451,16 +463,21 @@ fn last_answer(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     )
 }
 
+fn real_now_ms() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX)
+}
+
+/// Whether a value from that time may still be stored. A time in the future counts: the clock was set back.
+pub(super) fn may_be_stored(at_ms: i64, now_ms: i64) -> bool {
+    at_ms > now_ms.saturating_sub(VALUE_LIFE_MS)
+}
+
 /// Since when values may be stored that this ledger does not know, or None.
 fn lost_since(
     marked: &Marked,
     known: Option<&(String, i64)>,
     last_answer: Option<i64>,
 ) -> Option<i64> {
-    let now = || {
-        i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
-            .unwrap_or(i64::MAX)
-    };
     match (marked, known) {
         // The ledger may be ahead, when the host ended before it wrote the marker.
         (Marked::As(marker), Some((id, changes)))
@@ -469,8 +486,8 @@ fn lost_since(
             None
         }
         (Marked::As(marker), _) => marker.last_answer,
-        (Marked::Unreadable, _) => Some(now()),
-        (Marked::Never, _) => last_answer.map(|_| now()),
+        (Marked::Unreadable, _) => Some(real_now_ms()),
+        (Marked::Never, _) => last_answer.map(|_| real_now_ms()),
     }
 }
 

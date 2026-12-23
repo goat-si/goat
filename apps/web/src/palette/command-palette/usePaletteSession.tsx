@@ -5,7 +5,7 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   resolveThreadReferenceCopyTarget,
   threadChipCopyTarget,
-} from "@goat2/client-runtime/thread-reference";
+} from "@goat2/client/runtime/threadReference";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 import { type EnvironmentId } from "@goat2/contracts";
 import { useLocation, useNavigate } from "~/npm-shims/tanstack-react-router.tsx";

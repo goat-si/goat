@@ -115,7 +115,7 @@ pub(super) async fn make_test_browser<T: CdpTransport + 'static>(
         thread_key: "thread-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     browser
         .state
@@ -172,6 +172,7 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
             emulation: None,
             world: None,
             pierced_closed_nodes: Default::default(),
+            oopif: Default::default(),
             pending_file_chooser: None,
             screenshot_scale: None,
             op_lock: Arc::new(tokio::sync::Mutex::new(())),

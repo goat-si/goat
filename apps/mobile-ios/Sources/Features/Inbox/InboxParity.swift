@@ -255,7 +255,7 @@ public func inboxActionLabels(for item: InboxDecisionItem) -> [String] {
     case .decision:
         return ["Submit decision"]
     case .secret:
-        return ["Save securely", "Decline"]
+        return ["Open in thread", "Decline"]
     case .handoff:
         var labels = ["Review request", "Decline"]
         if item.handoff?.canCancel == true {

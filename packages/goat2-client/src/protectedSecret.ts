@@ -122,14 +122,3 @@ export function sanitizeAccessibleSecretLabel(
   }
   return trimmed;
 }
-
-/**
- * Sensitive text surfaces containing non-empty secret material should stay concealed from passive
- * assistive tree scraping regardless of visual reveal state.
- */
-export function shouldConcealFromAssistiveTree(
-  _revealed: boolean,
-  hasSensitiveValue: boolean,
-): boolean {
-  return hasSensitiveValue;
-}

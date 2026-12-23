@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadOffloadPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "checking",
+            "stopping",
+            "transferring",
+            "starting",
+            "moved",
+            "failed",
+            "abandoned"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`offload_thread`'s answer. A move outlives one request: sending the frame again reads its phase.",
+  "properties": {
+    "message": {
+      "description": "Why it failed, or what to know about an unknown outcome.",
+      "type": "string"
+    },
+    "newThreadId": {
+      "$ref": "#/$defs/ThreadId",
+      "description": "The continuation on the target, once `moved`."
+    },
+    "phase": {
+      "$ref": "#/$defs/ThreadOffloadPhase"
+    },
+    "targetNodeId": {
+      "type": "string"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId",
+    "targetNodeId",
+    "phase"
+  ],
+  "title": "ThreadOffloadResult",
+  "type": "object"
+}

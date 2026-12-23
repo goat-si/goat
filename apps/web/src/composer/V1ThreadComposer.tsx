@@ -591,6 +591,7 @@ export function V1ThreadComposer(props: {
                               <ComposerAttachAction
                                 addComposerAttachments={addComposerAttachments}
                                 focusComposer={focusEditor}
+                                {...(props.editorRef ? { onAddSecret: () => props.editorRef?.current?.openAddSecret?.() } : {})}
                               />
                             ) : (
                               <span inert className="inline-flex">

@@ -36,15 +36,6 @@ export function getGoat2PromptSuggestion(environmentId: string, threadId: string
   return suggestion;
 }
 
-/** Hides the thread's current suggestion for the run it follows (x, typing, or taking it into the composer). */
-export function dismissGoat2PromptSuggestion(environmentId: string, threadId: string): void {
-  const key = keyOf(environmentId, threadId);
-  const suggestion = suggestions.get(key);
-  if (suggestion === undefined || dismissedRunIds.get(key) === suggestion.sourceRunId) return;
-  dismissedRunIds.set(key, suggestion.sourceRunId);
-  notify();
-}
-
 export function subscribeGoat2PromptSuggestions(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

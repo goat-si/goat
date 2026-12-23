@@ -405,6 +405,13 @@ pub trait EngineSession: Send + Sync {
     fn process_group_id(&self) -> Option<i32> {
         None
     }
+    /// The first process of this session, for reading what its process tree uses. On Unix it leads
+    /// the group. A driver that keeps no group on Windows still names its process here.
+    fn root_process_id(&self) -> Option<u32> {
+        self.process_group_id()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid > 0)
+    }
     /// The program this session's process was started with, recorded at spawn (no I/O):
     /// its display path (a path inside an instance's private home is redacted) and the version
     /// the engine reported when it started. None (default): the driver does not track it. The

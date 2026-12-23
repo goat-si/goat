@@ -25,10 +25,11 @@ impl SecretIntake {
     /// Refuses while the scope may hold a value from a revoked source. Reads the disk.
     pub fn check_scope(&self, scope: &str, now_ms: i64) -> Result<(), IntakeError> {
         let Some(burn) = &self.burn else {
-            return if self.may_hold_answers {
-                Err(IntakeError::SourceUnknown)
-            } else {
-                Ok(())
+            return match self.unopened_since {
+                Some(last) if super::burn::may_be_stored(last, now_ms) => {
+                    Err(IntakeError::SourceUnknown)
+                }
+                _ => Ok(()),
             };
         };
         let phones = self.compared.phones.load(Ordering::SeqCst);

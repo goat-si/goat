@@ -4,7 +4,7 @@
 // same command, get_turn_item (goat2-contracts subscribe.rs:199 -> CommandValue.turnItem), answered by the host from the
 // log line, its blob, or the engine's read_item. One request per (thread, item, revision) while the row is open.
 import { OrchestrationV2TurnItem, type OrchestrationV2GetTurnItemResult } from "@goat2/contracts";
-import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/shared/toolOutput";
+import { readToolOutputImage, toolOutputImageBlocks } from "@goat2/client/runtime/shared/toolOutput";
 import { hostItemRef } from "./itemKeys.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { OUTPUT_EMPTY, OUTPUT_NOT_KEPT, OUTPUT_OMITTED_DISK_PRESSURE, OUTPUT_OMITTED_TOO_LARGE } from "../components/chat/OutputLoadError.tsx";

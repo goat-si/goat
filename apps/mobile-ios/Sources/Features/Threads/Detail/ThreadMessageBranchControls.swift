@@ -291,6 +291,11 @@ struct ThreadBranchEditSheetView: View {
         }
         .tint(palette.foreground.color)
         .interactiveDismissDisabled(state.isBranchMutating)
+        .modifier(SecretTextWarning(
+            scope: viewModel.rewindSecretScope, text: { state.rewindEditedText },
+            onHide: { state.rewindEditedText = ComposerSecretScanner.replacingSecrets(in: state.rewindEditedText) { $0.suggestedName } },
+            onSend: { Task { await viewModel.sendRewindEdit() } }
+        ))
         .onAppear { isEditing = true }
         .task(id: "\(state.pendingRewindRunID ?? "")|\(viewModel.canRestoreFilesWithRewind)") { await viewModel.loadRewindCheckpoint() }
     }

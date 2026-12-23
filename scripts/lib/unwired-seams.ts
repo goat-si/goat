@@ -339,14 +339,6 @@ export const NATIVE_ONLY_CLIENT_FRAMES: Readonly<Record<string, string>> = {
     "and the desktop app have no such key and answer with answer_secret_request.",
 };
 
-/**
- * ClientFrame tags whose TS sender lands in a later PR. Same rules as NATIVE_ONLY_CLIENT_FRAMES: the PR that adds the
- * sender must remove the entry, because this check fails otherwise.
- */
-export const STAGED_CLIENT_FRAMES: Readonly<Record<string, string>> = {
-  open_secret_intake: "Secret Vault: the web request card (lane SV-3) sends it to learn the route to the asking machine.",
-};
-
 export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   const device = rustEnumVariants(must(repo, DEVICE_TYPES), "DeviceActionInput");
   if (device.length === 0) throw new Error("audit-unwired-seams: no DeviceActionInput enum in " + DEVICE_TYPES);
@@ -397,7 +389,7 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
       if (!rustUses[kind]?.has(variant.name) && !stringTagUse(tag)) items.push("rust:" + prefix + ":" + variant.name);
       const exempt =
         (kind === "HostFrame" && Object.hasOwn(PEER_ONLY_HOST_FRAMES, tag)) ||
-        (kind === "ClientFrame" && (Object.hasOwn(NATIVE_ONLY_CLIENT_FRAMES, tag) || Object.hasOwn(STAGED_CLIENT_FRAMES, tag)));
+        (kind === "ClientFrame" && Object.hasOwn(NATIVE_ONLY_CLIENT_FRAMES, tag));
       if (!exempt && !tsLiterals.has(tag)) items.push("ts:" + prefix + ":" + tag);
     }
   };
@@ -407,7 +399,7 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
   const hostTags = new Set(frames.HostFrame.map((v) => variantTag(v, "snake")));
   for (const tag of Object.keys(PEER_ONLY_HOST_FRAMES)) if (!hostTags.has(tag)) items.push("stale:host_frame:" + tag);
   const clientTags = new Set(frames.ClientFrame.map((v) => variantTag(v, "snake")));
-  for (const tag of [...Object.keys(NATIVE_ONLY_CLIENT_FRAMES), ...Object.keys(STAGED_CLIENT_FRAMES)])
+  for (const tag of Object.keys(NATIVE_ONLY_CLIENT_FRAMES))
     if (!clientTags.has(tag) || tsLiterals.has(tag)) items.push("stale:client_frame:" + tag);
   return items;
 }

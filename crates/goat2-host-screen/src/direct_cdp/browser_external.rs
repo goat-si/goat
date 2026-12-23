@@ -2,8 +2,7 @@
 
 use super::browser::{Browser, SessionRole};
 use super::lifecycle::{ExternalTabSummary, LifecycleError};
-use super::socks::{EgressProxy, ProxyConfig};
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState};
+use super::tab::{Context, Controller, TabEntry, TabLifecycleState, UNRESOLVED_MAIN_FRAME};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,8 +13,9 @@ impl Browser {
     /// Registers an external Chrome MV3 tab (opened via `open_tab` or claimed in-place via
     /// `claim_user_tab`) into this `Browser`'s shared `direct_cdp` tab table.
     ///
-    /// Idempotent when the same `(thread_key, external_tab_id)` is already registered.
-    pub(crate) async fn register_external_tab(
+    /// Idempotent when the same `(thread_key, external_tab_id)` is already registered. A tab another
+    /// thread had is taken over from it, unless a person holds it in that thread's live view.
+    pub(crate) fn register_external_tab(
         &self,
         thread_key: &str,
         tab_id: String,
@@ -48,22 +48,13 @@ impl Browser {
         let context = match existing_context {
             Some(ctx) => ctx,
             None => {
-                let grants = super::guard::LoopbackGrants::default();
-                let proxy = EgressProxy::start(ProxyConfig {
-                    allow_loopback: self.egress.allow_loopback,
-                    authorize_loopback: Some(grants.proxy_authorizer()),
-                    policy: self.policy.clone(),
-                    lookup: None,
-                })
-                .await
-                .map_err(|_| "unavailable")?;
                 let ctx_id = format!("chrome-ctx:{thread_key}");
                 let ctx = Arc::new(Context {
                     id: ctx_id.clone(),
                     thread_key: thread_key.to_owned(),
                     ephemeral: false,
-                    grants,
-                    _proxy: proxy,
+                    grants: super::guard::LoopbackGrants::default(),
+                    _proxy: None,
                 });
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state
@@ -76,6 +67,15 @@ impl Browser {
 
         let synthetic_id = format!("ext:{}", summary.external_tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut frame_sessions = HashMap::new();
+        if let Some(previous) = state.tabs.get_mut(&tab_id) {
+            if previous.live.active {
+                return Err("user_in_control");
+            }
+            // The debugger may still be attached, and Chrome does not announce its frames again.
+            frame_sessions = std::mem::take(&mut previous.frame_sessions);
+            previous.changed.notify_waiters();
+        }
         state
             .sessions
             .insert(synthetic_id.clone(), SessionRole::Tab(tab_id.clone()));
@@ -91,8 +91,8 @@ impl Browser {
                 agent_owned,
                 lifecycle_state: TabLifecycleState::DetachedIdle,
                 must_look_again: false,
-                frame_sessions: HashMap::new(),
-                main_frame_id: "main".to_owned(),
+                frame_sessions,
+                main_frame_id: UNRESOLVED_MAIN_FRAME.to_owned(),
                 context,
                 url: summary.url.clone(),
                 title: summary.title.clone(),
@@ -119,6 +119,7 @@ impl Browser {
                 emulation: None,
                 world: None,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),

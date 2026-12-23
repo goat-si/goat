@@ -2472,6 +2472,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
  "zstd",
 ]
@@ -3073,8 +3074,12 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "rand 0.9.5",
+ "rcgen",
  "regex",
+ "reqwest",
  "ring",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sha1",
@@ -3082,6 +3087,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
@@ -3329,6 +3335,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",
@@ -3628,17 +3635,6 @@ dependencies = [
  "url",
  "webpki-roots 0.26.11",
  "zeroize",
-]
-
-[[package]]
-name = "goat2-pen-rs"
-version = "0.0.0"
-dependencies = [
- "goat2-client-ffi",
- "goat2-contracts",
- "goat2-mobile-transport",
- "serde_json",
- "zstd",
 ]
 
 [[package]]

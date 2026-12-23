@@ -1,10 +1,10 @@
 // @ts-check
 // goat2/no-raw-host-wire-bypass: feature code reaches the host through HostClient / commandDispatch only.
 //
-// Under apps/web/src/features/ and apps/mobile/src/features/ (the feature units of the frontend lattice) a feature
+// Under apps/web/src/features/ (the feature units of the frontend lattice) a feature
 // must not open its own socket to a host (new WebSocket(...)) or import the command-channel transport under the host
 // client: the ws package, the client-runtime RPC session and protocol, the GOAT 2 and Pen wire codecs, the Pen socket
-// transports, the web host transport and the phone's Pen socket. Those paths skip the host client's reconnect,
+// transports and the web host transport. Those paths skip the host client's reconnect,
 // ordering, fencing and tracing. HTTP helpers are a separate data plane and stay allowed: the client-runtime RPC
 // barrel is checked by imported name, so its HTTP exports (rpc/http.ts) pass and its session API does not. Type-only
 // imports are fine. forbiddenImports lists regular expressions over the import specifier (forward slashes); an entry
@@ -29,7 +29,7 @@ const RPC_HTTP_EXPORTS = [
 ];
 
 const DEFAULTS = {
-  paths: ["apps/web/src/features/", "apps/mobile/src/features/"],
+  paths: ["apps/web/src/features/"],
   forbiddenImports: /** @type {ForbiddenImport[]} */ ([
     "^(?:ws|isomorphic-ws)$",
     { module: "^@goat2/client-runtime/rpc$", allowNames: RPC_HTTP_EXPORTS },

@@ -9,7 +9,7 @@ use std::process::Command;
 
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh")
+        .join("../../native/goat-pen-rs/scripts/build-goat-pen-rs.sh")
 }
 
 /// The definition of a top-level shell function.
