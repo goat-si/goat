@@ -138,6 +138,12 @@ extension SettingsBotConnectorsModel {
 
     func isClosedGoogleApp(_ connectorID: String) -> Bool { isGoogle(connectorID) && !offersGoogleApps }
 
+    func installsClosedGoogleApp(approvalID: String) -> Bool {
+        guard case let .detailed(_, _, _, approvals, _, _) = snapshot, let approval = approvals.first(where: { $0.id == approvalID }),
+              case .install = approval.details else { return false }
+        return isClosedGoogleApp(approval.connectorID)
+    }
+
     private func isGoogle(_ connectorID: String) -> Bool {
         ConnectAppsGoogle.isWorkspaceApp(connectorID: connectorID, presetID: connectors.first { $0.id == connectorID }?.catalogPresetID)
     }

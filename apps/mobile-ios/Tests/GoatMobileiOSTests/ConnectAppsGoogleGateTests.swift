@@ -30,6 +30,8 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
         var catalog: SettingsConnectorCatalog
         var sent: [SettingsConnectorAction] = []
         var toggled: [String] = []
+        var details: [SettingsConnectorDetailAction] = []
+        var approvals: [SettingsConnectorApproval] = []
         var opened: [URL] = []
         var address = ConnectAppsGoogleGateTests.google
         init(_ connectors: [SettingsBotConnector], _ catalog: SettingsConnectorCatalog) { self.connectors = connectors; self.catalog = catalog }
@@ -46,13 +48,13 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             }
         }
         let model = SettingsBotConnectorsModel(
-            load: { .detailed(connectors: computer.connectors, bots: [], grants: [], approvals: [], builtIns: [], catalog: computer.catalog) },
+            load: { .detailed(connectors: computer.connectors, bots: [], grants: [], approvals: computer.approvals, builtIns: [], catalog: computer.catalog) },
             canOpen: { _ in true }, onOpen: { _ in }, setEnabled: { id, _ in computer.toggled.append(id) },
             perform: { action in
                 computer.sent.append(action)
                 if case .startOAuth = action { return URL(string: computer.address) }
                 return nil
-            }, openURL: { computer.opened.append($0) }, signIn: flow
+            }, openURL: { computer.opened.append($0) }, performDetail: { computer.details.append($0) }, signIn: flow
         )
         await model.refresh()
         return model
@@ -159,6 +161,38 @@ final class ConnectAppsGoogleGateTests: XCTestCase {
             await model.signIn(to: "team-mail")
             XCTAssertEqual(computer.opened.count, 1, "its own sign-in page is no Google page")
         }
+    }
+
+    /// A bot asked for the app. Saying no still works.
+    func testAnInstallABotAskedForWaitsToo() async {
+        let computer = Computer([], closed[0].1)
+        computer.approvals = [F.installApproval("gmail")]
+        let model = await page(computer)
+        let approved = await model.perform(.decideApproval(id: "ap", hash: "h", approve: true))
+        XCTAssertFalse(approved)
+        XCTAssertTrue(computer.sent.isEmpty)
+        XCTAssertEqual(model.error, ConnectAppsText.stateNotReleased.string())
+        await model.perform(.decideApproval(id: "ap", hash: "h", approve: false))
+        XCTAssertEqual(computer.sent, [.decideApproval(id: "ap", hash: "h", approve: false)])
+        computer.approvals = [F.installApproval("notion")]
+        await model.refresh()
+        await model.perform(.decideApproval(id: "ap", hash: "h", approve: true))
+        XCTAssertEqual(computer.sent.last, .decideApproval(id: "ap", hash: "h", approve: true))
+    }
+
+    /// A cancelled try can be finished with a pasted address. After the gate closed, that address goes nowhere.
+    func testAPastedAddressDoesNotFinishAnOlderTry() async {
+        let computer = Computer([fresh("gmail")], catalog(named, purges: true)), model = await page(computer)
+        model.signIn.authorize = { _ in throw SettingsChannelAuthorizationError.cancelled }
+        await model.signIn(to: "gmail")
+        await model.agreeToGoogleConsent("gmail", to: named)
+        XCTAssertNotNil(model.signIn.notice?.attempt)
+        computer.catalog = catalog(named, purges: false)
+        await model.refresh(preservingSnapshotOnFailure: true)
+        let done = await model.submitCallbackURL("http://127.0.0.1:4123/cb?state=s1&code=c")
+        XCTAssertFalse(done)
+        XCTAssertTrue(computer.details.isEmpty, "no code reaches the computer")
+        XCTAssertEqual(model.error, ConnectAppsText.stateNotReleased.string())
     }
 
     /// The computer went back to an older version while the question was on screen.

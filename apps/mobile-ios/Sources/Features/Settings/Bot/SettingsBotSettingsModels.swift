@@ -560,9 +560,9 @@ final class SettingsBotConnectorsModel {
                 await withdrawGoogleConsent(server)
                 guard revision == actionRevision else { return false }
             }
-            if case .startOAuth = action {
+            if case let .startOAuth(server, _) = action {
                 let address = try SettingsConnectorSignInAddress(url)
-                if !offersGoogleApps, ConnectAppsGoogle.isSignInPage(address.url) {
+                if !offersGoogleApps, sendsGoogleData(server, address) {
                     refuseGoogleApp()
                     return false
                 }
@@ -590,6 +590,7 @@ final class SettingsBotConnectorsModel {
     private func opensClosedGoogleApp(_ action: SettingsConnectorAction) -> Bool {
         switch action {
         case .startOAuth(let id, _), .install(let id), .reconsent(let id, _): isClosedGoogleApp(id)
+        case .decideApproval(let id, _, true): installsClosedGoogleApp(approvalID: id)
         default: false
         }
     }
@@ -679,7 +680,11 @@ final class SettingsBotConnectorsModel {
             return false
         }
         // The try it belongs to knows its app, and asks about Google data where that is needed.
-        if signIn.notice?.attempt?.address.accepts(rawURL) == true { finishWithAddress() }
+        if signIn.notice?.attempt?.address.accepts(rawURL) == true {
+            finishWithAddress()
+            // The question about Google data is on screen, or the app is closed. The address waits.
+            if signIn.attempt == nil { return false }
+        }
         if signIn.attempt?.isGuided == true, signIn.attempt?.address.accepts(rawURL) == true { return await submitGuideAddress(rawURL) }
         guard !callback.isFromGoogle else {
             error = ConnectAppsText.guideWrongAddress.string()
