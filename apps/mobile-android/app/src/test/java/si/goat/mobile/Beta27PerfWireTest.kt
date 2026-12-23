@@ -115,7 +115,7 @@ class Beta27PerfWireTest {
             val meta = frames.inboxResolutionMeta("req-1")!!
             assertEquals("$order", "owner", meta.environmentId)
             assertNull("$order", meta.remoteMachineNodeId)
-            assertEquals("The hub's card keeps its own record", "hub", frames.inboxResolutionMeta("inb-1:remote-node")!!.environmentId)
+            assertEquals("The hub's summary leads there too", "owner", frames.inboxResolutionMeta("inb-1:remote-node")!!.environmentId)
             frames.handleInboundFrame("hub", "s", inbox())
             assertEquals("$order, after the hub's card is gone", "owner", frames.inboxResolutionMeta("req-1")!!.environmentId)
             frames.handleInboundFrame("hub", "s", inbox(hubsSummary))
