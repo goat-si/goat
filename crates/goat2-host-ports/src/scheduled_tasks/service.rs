@@ -116,6 +116,13 @@ impl ScheduledTaskService {
     }
 
     /// The whole address a relay serves for the routine. It lets anyone in who has it.
+    pub(super) fn webhook_signing_secret(
+        &self,
+        task_id: &str,
+    ) -> Option<super::webhook_scrub::WebhookSecret> {
+        self.webhook_sync.get()?.signing_secret(task_id)
+    }
+
     pub(super) fn public_webhook_address(&self, record: &TaskRecord) -> Option<String> {
         let sync = self.webhook_sync.get()?;
         sync.public_address(record).map(|address| address.0)

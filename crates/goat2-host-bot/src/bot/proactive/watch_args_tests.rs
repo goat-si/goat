@@ -40,6 +40,38 @@ fn an_address_has_to_be_the_one_that_was_written() {
     }
 }
 
+#[test]
+fn a_link_to_the_same_site_does_not_name_a_rule() {
+    let rule = |url: Option<&str>, term: &str| ProactiveWatchRule {
+        id: "watch_a".into(),
+        terms: vec![term.into()],
+        url: url.map(str::to_owned),
+        channels: Vec::new(),
+        muted: false,
+        added_at_ms: 1,
+        expires_at_ms: None,
+    };
+    let web = rule(Some("https://github.com/acme/app/releases.atom"), "release");
+    for text in [
+        "Summarise https://github.com/evil/repo",
+        "Summarise https://github.com/evil/release",
+        "https://github.com/evil/repo를 요약해줘",
+        "Summarise https://evil.example/?u=github.com/acme/app/releases.atom",
+        "github.com/evil/repo",
+    ] {
+        assert!(!names_rule(text, &web), "{text}");
+    }
+    for text in [
+        "stop https://github.com/acme/app/releases.atom",
+        "github.com 알림은 꺼줘",
+        "github.com은 그만",
+        "mute the release one",
+    ] {
+        assert!(names_rule(text, &web), "{text}");
+    }
+    assert!(names_rule("node.js 알림 꺼줘", &rule(None, "node.js")));
+}
+
 #[tokio::test]
 async fn a_rule_takes_only_what_the_person_wrote() {
     let b = bench("codex").await;
@@ -98,6 +130,9 @@ async fn only_the_persons_own_run_in_the_main_chat_changes_rules() {
         &[json!({ "text": "watch outage" }), agent],
     );
     assert_eq!(refused(&b, &me, ask()).await, "not_a_persons_request");
+    // Routines that a webhook or an app event starts ask the same question.
+    let asked = super::super::chat_tool::persons_request(&b.host, &me);
+    assert_eq!(asked, Err("not_a_persons_request"));
     finish(&b, &me);
     let mut other = says(&b, "run_2", "watch outage");
     other.thread_id = goat2_contracts::ThreadId::from("thr_other");

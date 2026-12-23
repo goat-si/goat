@@ -63,6 +63,17 @@ impl ProactiveStore {
         tx.commit().map_err(failed)
     }
 
+    #[cfg(test)]
+    pub(crate) fn count_active_for_test(&self) -> i64 {
+        let conn = self.connect().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM proactive_dedup_ledger WHERE status = 'active'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
     /// Drops what a muted, removed or ended rule had found and was not sent yet, and forgets the reading
     /// position of a rule that is gone.
     pub(crate) fn retire_watches(

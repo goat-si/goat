@@ -101,8 +101,9 @@ Commands: `cargo test` for `goat2-contracts`, `goat2-host-ports`, `goat2-host-sc
 - A page that prints the time or a counter on every load reports often. Words on the rule narrow it.
 - Pages that build their text with JavaScript show little or nothing to the reader.
 - Mobile Settings does not show the rules yet, and a phone shows a web match under its thread label.
-- A page the bot reads in the same run can still influence how it words a webhook or app event routine the person asked for. The
-  bot has to say what it set up.
+- For webhook and app event routines the check proves that only the person's own messages started the run. It does not prove what
+  they asked for. A page the bot reads in that run could still talk it into creating, changing or deleting one of the routines
+  it may reach. The bot has to say what it set up. Watch rules are stricter: their words, address or name must be in the message.
 - An agent with a shell can use the `goat2 schedule` command, which acts as the owner of the machine. That is not new.
 - A private feed link with its key in the path is a secret. Addresses with a credential in the query are refused, others are not.
 - A routine with an end does not follow the bot to another machine.
@@ -124,6 +125,22 @@ accepted and folded into the decisions above.
 | 7, 8, 10, 11, 12, 13, 14, 16 | Folded into D4, D5, D7, D8, D10, D12, D16 |
 | 9, 15 | Known limits |
 | 17 | The person check runs before the approval card, the refusal names the valid connections, new code goes into new files |
+
+Security review of the final diff, 2026-12-23, independent Opus 5.6 (high), read-only, on `c8f4325122`: NO-GO, no P0, 2 P1.
+
+| Finding | Result |
+|---|---|
+| P1 A link to another page of a watched site named the rule | Fixed. An address names a rule only as a whole, a site only when it is written alone |
+| P1 A token inside a base64 text survived the scrub | Fixed. All three alignments, both alphabets |
+| P2 The routine check proves who started the run, not what was asked | Kept as decided in D13. Known limits now says what that means |
+| P2 The ticker could spin on an end it cannot apply | Fixed. Locked routines are left out, and a failure waits for the next ordinary wake-up |
+| P2 Settings could not turn an ended routine on | Fixed. Turning it on there removes the end that passed. Settings does not show or edit the end yet |
+| P2 Long lines were cut before they were compared | Fixed. Only the shown text is cut |
+| P2 Short signing secrets stayed in a body | Fixed for the routine's own deliveries |
+| P2 Phone scopes disagreed | Fixed. Rule actions need `settings:write` |
+| P3 Two additions at once could lose a first read | Fixed |
+| P3 More work per redaction | Accepted |
+| Missing tests | Added for app and MCP events past their end, the scrub without a gateway, short secrets, the classifier's reason and items of a muted rule. Not added: a name that resolves to a private address, and a message that joins between the gate and the write of a routine |
 
 ## Build notes
 

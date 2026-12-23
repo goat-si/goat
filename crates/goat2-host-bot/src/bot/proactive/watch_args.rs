@@ -12,6 +12,7 @@ use goat2_host_gateway::gateway::outbound_webhooks::NetGuard;
 use super::channels::{Refusal, names_channel};
 use super::run_words::Words;
 use super::watches::{self, Change, Draft};
+use super::web_watch;
 use crate::api::{BotProactiveUpdateArgs, ProactiveWatchAdd};
 
 const MAX_PER_CALL: usize = 10;
@@ -46,18 +47,47 @@ fn address_key(raw: &str) -> Option<String> {
     ))
 }
 
-/// The addresses written in a message. A Korean particle may follow one without a space.
-fn addresses(text: &str) -> impl Iterator<Item = String> + '_ {
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || "<>()[]{}\"'`「」『』“”‘’,|".contains(c))
-        .flat_map(|token| {
-            let ascii = token
-                .split(|c: char| !c.is_ascii())
-                .next()
-                .unwrap_or_default();
-            [token, ascii]
-        })
+}
+
+/// A token without its last punctuation, whole and up to its first letter of another script: a Korean particle
+/// may follow an address without a space.
+fn readings(token: &str) -> impl Iterator<Item = &str> {
+    let ascii = token
+        .split(|c: char| !c.is_ascii())
+        .next()
+        .unwrap_or_default();
+    [token, ascii]
+        .into_iter()
         .map(|token| token.trim_end_matches(['.', ';', ':', '!', '?', '…', '。']))
-        .filter_map(address_key)
+}
+
+/// The addresses written in a message.
+fn addresses(text: &str) -> impl Iterator<Item = String> + '_ {
+    tokens(text).flat_map(readings).filter_map(address_key)
+}
+
+/// Whether `text` names the rule: its whole address, its site written alone, or one of its words outside of any
+/// address. A link to another page of the same site does not, or a request about that page could change the rule.
+fn names_rule(text: &str, rule: &ProactiveWatchRule) -> bool {
+    let address = rule.url.as_deref().and_then(address_key);
+    let site = rule.url.as_deref().and_then(web_watch::site);
+    let mut words = String::new();
+    for token in tokens(text) {
+        let written: Vec<String> = readings(token).filter_map(address_key).collect();
+        if written.is_empty() {
+            words.push_str(token);
+        } else if written.iter().any(|key| Some(key) == address.as_ref())
+            || readings(token).any(|alone| {
+                (site.iter().chain(&rule.terms)).any(|name| alone.eq_ignore_ascii_case(name))
+            })
+        {
+            return true;
+        }
+        words.push(' ');
+    }
+    (rule.terms.iter()).any(|term| names_channel(&words, "", term))
 }
 
 fn unnamed(message: String) -> Refusal {
@@ -151,7 +181,7 @@ pub(super) fn changes(
                     "no rule has that id; call without fields for the list",
                 )
             })?;
-        if words.said().any(|text| watches::names_rule(text, rule)) {
+        if words.said().any(|text| names_rule(text, rule)) {
             return Ok(());
         }
         Err(unnamed(format!(

@@ -114,6 +114,10 @@ impl WebhookEndpointSync for GatewayRoutineSync {
             .map_err(|e| e.to_string())
     }
 
+    fn signing_secret(&self, task_id: &str) -> Option<webhooks::WebhookSecret> {
+        self.webhooks.signing_secret(task_id)
+    }
+
     fn public_address(&self, task: &TaskRecord) -> Option<WebhookPath> {
         let route = match self.db.public_route(&task.id) {
             Ok(route) => route?,

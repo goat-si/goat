@@ -12,7 +12,7 @@ use goat2_contracts::{
 use goat2_host_core::core::Host;
 use goat2_host_gateway::gateway::outbound_webhooks::NetGuard;
 
-use super::channels::{Refusal, names_channel};
+use super::channels::Refusal;
 use super::web_watch;
 use crate::bot::HostBots;
 
@@ -175,15 +175,6 @@ pub(super) fn label(rule: &ProactiveWatchRule) -> String {
     }
 }
 
-/// Whether `text` names the rule: one of its words, or its site.
-pub(super) fn names_rule(text: &str, rule: &ProactiveWatchRule) -> bool {
-    let site = rule.url.as_deref().and_then(web_watch::site);
-    rule.terms
-        .iter()
-        .chain(&site)
-        .any(|name| names_channel(text, "", name))
-}
-
 /// Whether `term` stands in `text`. A term of Latin letters and digits is a whole word there; other scripts
 /// write particles on, so for them it may be part of one.
 pub(super) fn contains_term(text: &str, term: &str) -> bool {
@@ -334,23 +325,20 @@ pub(super) fn save(
     if let Some(why) = why_not {
         return Err(why);
     }
-    let saved = saved.map_err(|why| Refusal::new("not_saved", why))?;
+    saved.map_err(|why| Refusal::new("not_saved", why))?;
     let reads: Vec<_> = read.into_iter().collect();
-    after_save(host, &saved.proactive_bot, &reads, now_ms);
+    after_save(host, &reads, now_ms);
     Ok(())
 }
 
-pub(super) fn after_save(
-    host: &Host,
-    saved: &ProactiveBotSettings,
-    reads: &[web_watch::Read],
-    now_ms: i64,
-) {
+pub(super) fn after_save(host: &Host, reads: &[web_watch::Read], now_ms: i64) {
     let Ok(store) = host.bot_services().proactive.store(host) else {
         return;
     };
+    // As they are now: a rule that was added at the same moment keeps what its first read found.
+    let saved = host.settings_store().get().proactive_bot;
     let kept = (reads.iter()).try_for_each(|read| store.upsert_watermark(&read.mark));
-    if let Err(error) = kept.and_then(|()| store.retire_watches(saved, now_ms)) {
+    if let Err(error) = kept.and_then(|()| store.retire_watches(&saved, now_ms)) {
         tracing::debug!(%error, "left for the next check");
     }
 }

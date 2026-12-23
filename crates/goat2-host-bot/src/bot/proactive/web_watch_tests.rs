@@ -111,8 +111,6 @@ async fn private_addresses_are_never_read() {
 
 #[tokio::test]
 async fn a_redirect_is_checked_like_the_first_address() {
-    let inside = site(vec![page("", "secret")]).await;
-    // Port 0 of a private network: the guard has to refuse it before anything is connected.
     for to in [
         "http://10.0.0.1/",
         "http://169.254.169.254/",
@@ -124,7 +122,6 @@ async fn a_redirect_is_checked_like_the_first_address() {
             "{to}"
         );
     }
-    assert!(inside.asked.lock().unwrap().is_empty());
     let round = site(vec![reply("302 Found", "location: /again\r\n", "")]).await;
     assert_eq!(miss(&local(), &round.base).await, Miss::Redirects);
     assert_eq!(round.asked.lock().unwrap().len(), MAX_REDIRECTS + 1);
@@ -205,6 +202,15 @@ async fn only_what_is_new_is_told_once() {
     assert!(!asked[0].contains("if-none-match"));
     assert!(asked[1].contains("if-none-match: \"v1\""));
     assert!(asked[1].contains("if-modified-since: wed, 23 dec 2026"));
+}
+
+#[test]
+fn a_change_far_into_a_long_line_counts() {
+    let filler = "word ".repeat(200);
+    let line = |end: &str| web_text::entries(&format!("{filler}{end}")).remove(0);
+    let (old, new) = (line("nothing"), line("release"));
+    assert_ne!(old.key, new.key);
+    assert!(contains_term(&new.text, "release") && new.shown.len() < new.text.len());
 }
 
 #[test]
@@ -332,6 +338,30 @@ async fn a_check_reads_the_page_without_the_lock_and_tells_what_is_new() {
     b.cycle(kind, "m3", now + EVERY_MS + 1).await;
     let said = b.said().join("\n");
     assert!(said.contains("New on 127.0.0.1"), "{said}");
+
+    // Found but not sent yet, then muted: it is not sent any more, and other items stay.
+    let mut batch = HarvestBatch::default();
+    let read = Read {
+        rule_id: rule.id.clone(),
+        mark: SourceWatermark::default(),
+        new: vec!["Release 9".into()],
+        failed: false,
+    };
+    take(
+        &mut batch,
+        &b.host.settings_store().get().proactive_bot,
+        vec![read],
+        now,
+    );
+    let mut other = batch.items[0].clone();
+    (other.watch, other.cause_key) = (None, "other".into());
+    b.found(&[batch.items[0].clone(), other]);
+    b.settings(|s| s.sources.watches[0].muted = true);
+    let settings = b.host.settings_store().get().proactive_bot;
+    let waiting = || b.store().count_active_for_test();
+    let before = waiting();
+    b.store().retire_watches(&settings, now).unwrap();
+    assert_eq!(waiting(), before - 1);
 
     // A site that does not answer: the lock stays free, and a rule removed meanwhile finds nothing.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

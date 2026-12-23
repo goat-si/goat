@@ -44,11 +44,12 @@ pub(super) fn check_expiry(task: &TaskRecord, now_ms: i64) -> Result<(), Schedul
 }
 
 impl ScheduleStore {
-    /// The earliest end of a routine that is on, so the ticker wakes for it.
+    /// The earliest end of a routine that [Self::expire_tasks] can turn off, so the ticker wakes for it.
     pub fn earliest_expiry_ms(&self) -> Result<Option<i64>, ScheduleError> {
         self.conn
             .query_row(
-                "SELECT MIN(expires_at_ms) FROM scheduled_tasks WHERE enabled = 1",
+                "SELECT MIN(expires_at_ms) FROM scheduled_tasks WHERE enabled = 1
+                   AND NOT EXISTS (SELECT 1 FROM webhook_transfer_locks WHERE task_id = scheduled_tasks.id)",
                 [],
                 |r| r.get(0),
             )

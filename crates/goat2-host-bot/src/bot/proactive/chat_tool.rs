@@ -782,7 +782,7 @@ pub async fn finish(host: &Host, caller: &Caller, request: Request) -> SurfaceRe
         None => true,
     };
     if !rules.is_empty() {
-        watches::after_save(host, &saved, &reads, now);
+        watches::after_save(host, &reads, now);
     }
     let store = host.bot_services().proactive.opened();
     if let Some(store) = &store {

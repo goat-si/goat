@@ -256,6 +256,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_loses_the_routines_own_signing_secret_whatever_its_length() {
+        let rig = rig().await;
+        for secret in ["short", "ten-chars!", "a-signing-secret-of-usual-length"] {
+            let signature =
+                serde_json::from_value(serde_json::json!({ "header": "x-sig" })).unwrap();
+            let id = create(&rig.host, webhook(Some(signature), false), Some(secret));
+            let svc = rig.host.scheduled_tasks();
+            let task = svc.get_task(&id).unwrap().unwrap();
+            let delivery = crate::gateway::store::PendingWebhook {
+                delivery_id: "d".into(),
+                webhook_id: id,
+                body: format!("{{\"config\":\"{secret}\",\"zen\":1}}").into_bytes(),
+                headers: Default::default(),
+                path: String::new(),
+                query: String::new(),
+                received_at_ms: 0,
+            };
+            let clean = String::from_utf8(svc.scrub_delivery(Some(&task), &delivery).body).unwrap();
+            assert!(!clean.contains(secret) && clean.contains("zen"), "{clean}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_expired_webhook_routine_runs_nothing_before_the_ticker_saw_its_end() {
         let rig = rig().await;
         let id = create(&rig.host, webhook(None, false), None);

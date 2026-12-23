@@ -225,7 +225,8 @@ impl Runner {
             }
 
             // Before the claim: an expired routine is never due.
-            if let Err(err) = self.expire_due() {
+            let expired = self.expire_due();
+            if let Err(err) = &expired {
                 tracing::warn!(%err, "expired scheduled tasks were not turned off");
             }
             let (earliest, first_end) = {
@@ -298,7 +299,8 @@ impl Runner {
             }
 
             error_backoff = None;
-            let next_end = first_end.ok().flatten();
+            // After a failure the next ordinary wake-up tries again, not a past end at once.
+            let next_end = expired.and(first_end).ok().flatten();
             let sleep_dur = match earliest.into_iter().chain(next_end).min() {
                 Some(next_ms) => {
                     let delta_ms = next_ms.saturating_sub(now_ms).max(1) as u64;

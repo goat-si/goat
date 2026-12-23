@@ -92,6 +92,15 @@ fn proactive_privileged_actions_and_settings_require_settings_write() {
         proactive_frame(ProactiveAction::UpdateDiscordToken {
             token: Some("secret".into()),
         }),
+        proactive_frame(ProactiveAction::AddWatch {
+            terms: Vec::new(),
+            url: Some("https://example.com/feed".into()),
+            channels: Vec::new(),
+            expires_at_ms: None,
+        }),
+        proactive_frame(ProactiveAction::RemoveWatch {
+            watch_id: "watch_1".into(),
+        }),
     ];
     let without_settings_write = ["orchestration:read", "orchestration:operate"];
     for frame in &privileged {

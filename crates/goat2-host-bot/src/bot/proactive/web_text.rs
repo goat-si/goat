@@ -236,14 +236,15 @@ pub(super) fn entries(body: &str) -> Vec<Entry> {
     } else {
         unescape(&plain(body))
     };
+    // Compared and matched whole; only what is shown is cut.
     text.lines()
-        .map(flat)
+        .map(flat_all)
         .filter(|line| line.chars().filter(|c| c.is_alphanumeric()).count() >= 3)
         .take(MAX_ENTRIES)
         .map(|line| Entry {
             key: line.clone(),
             text: line.clone(),
-            shown: line,
+            shown: flat(&line),
         })
         .collect()
 }
