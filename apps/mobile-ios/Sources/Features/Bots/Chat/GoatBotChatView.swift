@@ -15,6 +15,7 @@ public struct GoatBotChatView: View {
     /// The briefing's, approvals', questions' and proposals' own heights, measured; each caps its scroll so it never takes more than it needs.
     @State private var briefingHeight: CGFloat = 0
     @State private var approvalsHeight: CGFloat = 0
+    @State private var personRequestsHeight: CGFloat = 0
     @State private var questionsHeight: CGFloat = 0
     @State private var proposalsHeight: CGFloat = 0
     @State private var isFindOpen = false
@@ -63,6 +64,7 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             isViewAppeared = true
             viewModel.setScreenVisibility(focused: scenePhase != .background, reading: scenePhase == .active && !isCoveredBySheet)
+            viewModel.setOnScreen(true)
             viewModel.resumeStreamingIfNeeded()
         }
         .onDisappear {
@@ -70,6 +72,7 @@ public struct GoatBotChatView: View {
             isViewAppeared = false
             scrollTracker.lastDividerFrame = nil
             viewModel.setScreenVisibility(focused: false, reading: false)
+            viewModel.setOnScreen(false)
             scrollTracker.cancelPendingScroll()
             scrollTracker.cancelDisclosureSettle()
             viewModel.cancelAllTasks()
@@ -110,11 +113,7 @@ public struct GoatBotChatView: View {
         } message: {
             Text(GoatBotChatCopy.resetMemoryMessage(viewModel.bot?.name ?? ""))
         }
-        .modifier(SecretTextWarning(
-            scope: viewModel.secretScope, text: { viewModel.composerText },
-            onHide: { viewModel.composerText = ComposerSecretScanner.replacingSecrets(in: viewModel.composerText) { $0.suggestedName } },
-            onSend: { viewModel.sendAfterKeyWarning() }
-        ))
+        .modifier(viewModel.composerKeyWarning)
         .alert(item: Binding(get: { viewModel.alert }, set: { if $0 == nil { viewModel.dismissAlert() } })) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
         }
@@ -190,6 +189,7 @@ public struct GoatBotChatView: View {
             }
             feedArea
                 .frame(maxHeight: .infinity)
+            if viewModel.isShowingSavedMessages { GoatBotSavedMessagesRow() }
             if viewModel.showsChatChrome {
                 GoatBotStallDockContainerView(viewModel: viewModel)
             }
@@ -228,6 +228,15 @@ public struct GoatBotChatView: View {
                 .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, questionsHeight > 0 ? questionsHeight : .infinity))
                 .layoutPriority(1)
             }
+            if !viewModel.personRequests.isEmpty {
+                ScrollView(.vertical) {
+                    GoatBotPersonRequestCardsStack(viewModel: viewModel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { personRequestsHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(GoatBotFullMetrics.approvalsMaxHeight + 80, personRequestsHeight > 0 ? personRequestsHeight : .infinity))
+                .layoutPriority(1)
+            }
             if !viewModel.standaloneProposals.isEmpty {
                 ScrollView(.vertical) {
                     GoatBotProposalCardsStack(viewModel: viewModel)
@@ -261,6 +270,7 @@ public struct GoatBotChatView: View {
             if !viewModel.approvals.isEmpty { approvalCards }
             GoatBotChildApprovalsStack(viewModel: viewModel, staticLayout: true)
             if !viewModel.questions.isEmpty { GoatBotQuestionCardsStack(viewModel: viewModel, staticLayout: true) }
+            if !viewModel.personRequests.isEmpty { GoatBotPersonRequestCardsStack(viewModel: viewModel) }
             if !viewModel.standaloneProposals.isEmpty { GoatBotProposalCardsStack(viewModel: viewModel) }
             GoatBotStopNotice(viewModel: viewModel)
             GoatBotQueuedTray(viewModel: viewModel)

@@ -1054,12 +1054,12 @@ async fn ui_thread_control_forwards_send_input_with_context_records_and_model_ov
         node_id: RECEIVER_ID.into(),
         name: "cc-09".into(),
     };
-    let sample_context = vec![ComposerContextRecord::Thread {
-        mention_id: "m_1".into(),
-        thread_id: thread_id.as_str().to_owned(),
-        title: Some("Remote thread".into()),
-        machine: Some(remote_machine.clone()),
-    }];
+    let sample_context = vec![ComposerContextRecord::thread(
+        "m_1",
+        thread_id.as_str().to_owned(),
+        Some("Remote thread"),
+        Some(remote_machine.clone()),
+    )];
     let sample_override = Box::new(ReplyModelOverride {
         selection: ModelSelection {
             instance_id: "fake".into(),

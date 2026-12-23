@@ -7,6 +7,8 @@ final class SettingsBotChannelsModel {
     private let callbackScheme: String
     private let load: @MainActor () async throws -> SettingsBotChannelsSnapshot
     private let perform: @MainActor (SettingsBotChannelOperation) async throws -> SettingsBotChannelOperationResult
+    private let listScopes: @MainActor (SettingsBotChannelPlatform, String) async throws -> [SettingsBotChannelScopeOption]
+    private let listBots: @MainActor () async throws -> [SettingsBotChannelBotOption]
     private var authorize: @MainActor (URL) async throws -> URL = { _ in throw GoatCoreError.rpcFailure(message: "System authentication unavailable") }
     private var openTelegram: @MainActor (URL) async throws -> Void = { _ in throw GoatCoreError.rpcFailure(message: "Telegram unavailable") }
     private(set) var actionError: String?
@@ -75,8 +77,19 @@ final class SettingsBotChannelsModel {
          run: @escaping @MainActor (SettingsBotChannelOperation) async throws -> SettingsBotChannelOperationResult = { _ in
              throw GoatCoreError.coreBindingNotAttached(operation: "performBotChannelOperation")
          },
-         acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true }) {
-        self.load = load; self.perform = run; self.callbackScheme = callbackScheme; self.acceptsScheme = acceptsScheme
+         acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true },
+         listScopes: @escaping @MainActor (SettingsBotChannelPlatform, String) async throws -> [SettingsBotChannelScopeOption] = { _, _ in
+             throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelScopes")
+         },
+         listBots: @escaping @MainActor () async throws -> [SettingsBotChannelBotOption] = {
+             throw GoatCoreError.coreBindingNotAttached(operation: "listBotChannelBots")
+         }) {
+        self.load = load
+        self.perform = run
+        self.callbackScheme = callbackScheme
+        self.acceptsScheme = acceptsScheme
+        self.listScopes = listScopes
+        self.listBots = listBots
     }
     /// Whether this build registers a URL scheme (P12U-02: the one check for every return URL). The Settings builders
     /// pass GoatDeepLink.acceptsScheme; tests pass the set they need. The channels bridge accepts goat2-native and
@@ -133,6 +146,17 @@ final class SettingsBotChannelsModel {
     func setAuthorizationHandlers(authorize: @escaping @MainActor (URL) async throws -> URL,
                                   openTelegram: @escaping @MainActor (URL) async throws -> Void) {
         self.authorize = authorize; self.openTelegram = openTelegram
+    }
+
+    func loadChannelScopes(
+        platform: SettingsBotChannelPlatform,
+        connectionID: String
+    ) async throws -> [SettingsBotChannelScopeOption] {
+        try await listScopes(platform, connectionID)
+    }
+
+    func loadBotOptions() async throws -> [SettingsBotChannelBotOption] {
+        try await listBots()
     }
     func canConnect(_ platform: SettingsBotChannelPlatform) -> Bool {
         platform == .telegram || acceptsScheme(callbackScheme)
@@ -386,15 +410,17 @@ final class SettingsBotHomeModel {
     let models: (@MainActor (String) -> SettingsBotModelsModel)?
     let proactive: (@MainActor (String) -> SettingsBotProactiveModel)?
     let api: (@MainActor (String) -> SettingsBotApiModel)?
+    let tools: (@MainActor (String) -> SettingsBotToolsModel)?
     init(load: @escaping @MainActor () async throws -> SettingsBotHomeSnapshot,
          changeHome: @escaping @MainActor (String) async throws -> Void,
          alerts: SettingsBotAlertsModel? = nil,
          profile: (@MainActor (String) -> SettingsBotProfileModel)? = nil,
          models: (@MainActor (String) -> SettingsBotModelsModel)? = nil,
          proactive: (@MainActor (String) -> SettingsBotProactiveModel)? = nil,
-         api: (@MainActor (String) -> SettingsBotApiModel)? = nil) {
+         api: (@MainActor (String) -> SettingsBotApiModel)? = nil,
+         tools: (@MainActor (String) -> SettingsBotToolsModel)? = nil) {
         self.load = load; self.changeHome = changeHome; self.alerts = alerts; self.profile = profile
-        self.models = models; self.proactive = proactive; self.api = api
+        self.models = models; self.proactive = proactive; self.api = api; self.tools = tools
     }
     var targets: [SettingsBotHomeTarget] { snapshot?.targets.filter { $0.supportsHome && $0.supportsBot } ?? [] }
     static func offlineSwitchTargets(_ snapshot: SettingsBotHomeSnapshot) -> [SettingsBotHomeTarget] {
@@ -439,6 +465,7 @@ final class SettingsBotConnectorsModel {
     private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     private let setEnabled: @MainActor (String, Bool) async throws -> Void
     private let performAction: @MainActor (SettingsConnectorAction) async throws -> URL?
+    private let performDetailAction: @MainActor (SettingsConnectorDetailAction) async throws -> Void
     private var openURL: @MainActor (URL) async throws -> Void
     private(set) var snapshot: SettingsBotConnectorsSnapshot?
     private(set) var error: String?
@@ -450,6 +477,7 @@ final class SettingsBotConnectorsModel {
     private(set) var computers: [SettingsConnectorComputer] = []
     private(set) var selectedComputerID: String?
     @ObservationIgnored private let computerService: (any SettingsConnectorComputersServing)?
+    @ObservationIgnored private let detailService: (any SettingsConnectorDetailsServing)?
     var selectedComputer: SettingsConnectorComputer? { computers.first { $0.id == selectedComputerID } }
     var busy: Bool { loading || busyRevision == revision }
     init(load: @escaping @MainActor () async throws -> SettingsBotConnectorsSnapshot,
@@ -463,9 +491,15 @@ final class SettingsBotConnectorsModel {
          }, openURL: @escaping @MainActor (URL) async throws -> Void = { _ in
              throw GoatCoreError.rpcFailure(message: "System browser unavailable")
          }, acceptsScheme: @escaping @MainActor (String) -> Bool = { _ in true },
-         computerService: (any SettingsConnectorComputersServing)? = nil) {
+         computerService: (any SettingsConnectorComputersServing)? = nil,
+         performDetail: @escaping @MainActor (SettingsConnectorDetailAction) async throws -> Void = { _ in
+             throw GoatCoreError.coreBindingNotAttached(operation: "performSettingsConnectorDetailAction")
+         },
+         detailService: (any SettingsConnectorDetailsServing)? = nil) {
         self.load = load; self.canOpen = canOpen; self.onOpen = onOpen; self.callbackScheme = callbackScheme; self.setEnabled = setEnabled; self.performAction = perform; self.openURL = openURL
+        self.performDetailAction = performDetail
         self.computerService = computerService
+        self.detailService = detailService
         self.acceptsScheme = acceptsScheme
     }
     /// Whether this build registers a URL scheme (P12U-02; the Settings builders pass GoatDeepLink.acceptsScheme). Hosts with goat2 #6717 accept goat2-native and
@@ -534,6 +568,90 @@ final class SettingsBotConnectorsModel {
     }
     var canOpenChannels: Bool { canOpen(.settingsChannels) }
     func openChannels() { if canOpenChannels { onOpen(SettingsRouteRequest(.settingsChannels)) } }
+
+    @discardableResult
+    func performDetail(_ action: SettingsConnectorDetailAction) async -> Bool {
+        guard !busy else { return false }
+        if case let .completeOAuthCallback(callbackURL) = action,
+           SettingsConnectorOAuthReturn.pastedCallbackURL(callbackURL) == nil {
+            error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        let actionRevision = revision
+        busyRevision = actionRevision
+        defer { if busyRevision == actionRevision { busyRevision = nil } }
+        error = nil
+        do {
+            if let detailService, let selectedComputerID {
+                try await detailService.performConnectorDetailAction(environmentID: selectedComputerID, action)
+            } else {
+                try await performDetailAction(action)
+            }
+            guard revision == actionRevision else { return false }
+            let expectedRevision = revision &+ 1
+            await refresh(preservingSnapshotOnFailure: true)
+            if case let .revokeBotReadOnlyAllow(record) = action {
+                removeReadOnlyAllow(record)
+            }
+            return revision == expectedRevision && error == nil
+        } catch {
+            guard revision == actionRevision else { return false }
+            self.error = Self.hostRefusal(error)
+            return false
+        }
+    }
+
+    enum InstructionsSave: Equatable { case saved(String), changedElsewhere(String), failed }
+
+    /// Reads the computer's own text first, so an open page never puts old words back.
+    func saveInstructions(_ text: String, connectorID: String, editedFrom original: String) async -> InstructionsSave {
+        guard !busy else { return .failed }
+        await refresh(preservingSnapshotOnFailure: true)
+        guard error == nil, let current = instructions(of: connectorID) else { return .failed }
+        guard current == original else { return .changedElsewhere(current) }
+        let action = SettingsConnectorDetailAction.updateConnector(connectorID: connectorID, customInstructions: text, accountAction: nil)
+        guard await performDetail(action) else { return .failed }
+        // The computer may trim what it stores.
+        return .saved(instructions(of: connectorID) ?? text)
+    }
+
+    private func instructions(of connectorID: String) -> String? {
+        let connectors: [SettingsBotConnector] = switch snapshot {
+        case .available(let connectors), .detailed(let connectors, _, _, _, _): connectors
+        default: []
+        }
+        return connectors.first { $0.id == connectorID }.map { $0.customInstructions ?? "" }
+    }
+
+    @discardableResult
+    func submitCallbackURL(_ rawURL: String) async -> Bool {
+        guard let callback = SettingsConnectorOAuthReturn.pastedCallbackURL(rawURL) else {
+            error = SettingsConnectorL10n.invalidCallback(GoatL10n.activeLocale)
+            return false
+        }
+        let succeeded = await performDetail(.completeOAuthCallback(callbackURL: callback.url))
+        if callback.hasProviderError {
+            error = SettingsConnectorL10n.providerError(GoatL10n.activeLocale)
+            return false
+        }
+        return succeeded
+    }
+
+    private func removeReadOnlyAllow(_ record: SettingsConnectorBotReadOnlyAllow) {
+        guard case let .detailed(connectors, bots, grants, approvals, builtIns) = snapshot else { return }
+        let updated = connectors.map { connector in
+            guard connector.id == record.connectorID else { return connector }
+            return SettingsBotConnector(
+                id: connector.id, displayName: connector.displayName, enabled: connector.enabled,
+                onboardingState: connector.onboardingState, health: connector.health, healthDetail: connector.healthDetail,
+                oauthSupported: connector.oauthSupported, surfaceHash: connector.surfaceHash, catalogPresetID: connector.catalogPresetID,
+                customInstructions: connector.customInstructions, accounts: connector.accounts, connectorTools: connector.connectorTools,
+                toolTiers: connector.toolTiers, botReadOnlyAllows: connector.botReadOnlyAllows.filter { $0 != record },
+                defaultWriteTier: connector.defaultWriteTier
+            )
+        }
+        snapshot = .detailed(connectors: updated, bots: bots, grants: grants, approvals: approvals, builtIns: builtIns)
+    }
     func refresh(preservingSnapshotOnFailure: Bool = false) async {
         if !preservingSnapshotOnFailure { pendingOAuthState = nil }
         revision &+= 1

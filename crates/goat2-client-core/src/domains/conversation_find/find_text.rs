@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/threadSearch.ts
 //! In-thread plain-text stripping, case/apostrophe folding, UTF-16 highlight spans & excerpts.
 //!
 //! Strictly O(n) linear scanning (zero super-linear regexes) matching:

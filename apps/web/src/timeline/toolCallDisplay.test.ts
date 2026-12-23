@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CLIENT_SETTINGS, type ToolCallVisibility } from "@goat2/contracts/settings";
 import { line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { projectGoat2Thread } from "./projectThread.ts";
+import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../components/chat/MessagesTimeline.logic.ts";
 

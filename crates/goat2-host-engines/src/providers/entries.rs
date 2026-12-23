@@ -30,8 +30,11 @@ impl Providers {
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
     pub fn publish(&self, host: &dyn ProvidersHost) {
-        let state = self.state.lock().expect("providers");
-        self.publish_locked(host, &state);
+        {
+            let state = self.state.lock().expect("providers");
+            self.publish_locked(host, &state);
+        }
+        self.save_account_health();
     }
 
     /// [Providers::publish] with the state the caller already holds.
@@ -166,6 +169,7 @@ impl Providers {
         links: &[crate::SigninLink],
     ) -> Vec<ServerProviderEntry> {
         let mut out = Vec::new();
+        let settings = self.listing_settings();
         for instance in &state.instances {
             if !valid_instance_id(&instance.instance_id) {
                 continue; // Kept in the file, never listed or given a home.
@@ -323,10 +327,12 @@ impl Providers {
             {
                 probe.auth.can_logout = Some(true);
             }
+            let account_health = self.listed_health(state, &settings, instance, &probe.auth);
             let usage = wire_usage_in(state, &instance.instance_id, &instance.driver, &probe);
             let install = (state.installs.get(&instance.driver).cloned())
                 .or_else(|| self.managed_install_state(instance, &probe));
             out.push(ServerProviderEntry {
+                account_health,
                 show_interaction_mode_toggle: plan_mode.supported,
                 plan_mode,
                 workspace_snapshots,

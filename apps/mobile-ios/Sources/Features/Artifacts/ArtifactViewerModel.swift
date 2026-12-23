@@ -41,7 +41,7 @@ public final class ArtifactViewerModel {
         case ready(text: String, source: ArtifactSource)
         case unavailable(message: String?)
     }
-    public enum Sheet: String, Identifiable, Sendable { case more, versions, share; public var id: String { rawValue } }
+    public enum Sheet: String, Identifiable, Sendable { case more, versions, share, edit; public var id: String { rawValue } }
 
     public let route: ArtifactViewerRoute
     public private(set) var gateStatus: GateStatus = .loading
@@ -61,12 +61,14 @@ public final class ArtifactViewerModel {
     public private(set) var renameError = false
     public var confirmDelete = false
     public private(set) var actionBusy = false
+    /// The text being edited (ArtifactViewerModel+Editing.swift).
+    public internal(set) var draft: ArtifactDraft?
     public var actionError: String?
     public private(set) var connected = false
     public private(set) var connecting = false
     public private(set) var cacheEpoch: UInt64 = 0
 
-    private let client: any GoatArtifactsClientProtocol
+    let client: any GoatArtifactsClientProtocol
     private var openGeneration: UInt64 = 0
     private var readGeneration: UInt64 = 0
     private var startGeneration: UInt64 = 0
@@ -170,6 +172,7 @@ public final class ArtifactViewerModel {
         case .denied:
             openGeneration &+= 1
             readGeneration &+= 1
+            draft = nil
             lastSelfWrittenVersion = nil
             sheet = nil
             artifact = nil
@@ -484,7 +487,8 @@ public final class ArtifactViewerModel {
             if event.deleted {
                 openGeneration &+= 1
                 readGeneration &+= 1
-                sheet = nil
+                // Unsaved text stays in the editor, so the person can still copy it.
+                if draft == nil { sheet = nil }
                 closedMessage = ""
                 return
             }
@@ -518,10 +522,24 @@ public final class ArtifactViewerModel {
     /// Updates the viewed artifact text with optimistic concurrency (`expectedVersion`).
     @discardableResult
     public func performUpdate(text newText: String) async -> Bool {
-        guard let artifact, !actionBusy, !pinBusy else { return false }
+        guard let artifact else { return false }
+        actionError = nil
+        switch await writeText(newText, expectedVersion: artifact.latestVersion, requestKey: UUID().uuidString) {
+        case .success:
+            return true
+        case .failure(.versionConflict):
+            actionError = "This artifact changed. Refresh and try again."
+        case .failure(let error):
+            actionError = error.hostMessage ?? "Could not update artifact."
+        }
+        return false
+    }
+
+    /// Writes a new version over `expectedVersion` and shows it.
+    func writeText(_ newText: String, expectedVersion: Int, requestKey: String) async -> Result<Void, ArtifactsClientError> {
+        guard let artifact, !actionBusy, !pinBusy else { return .failure(.unavailable) }
         actionBusy = true
         isWritingVersion = true
-        actionError = nil
         defer {
             isWritingVersion = false
             actionBusy = false
@@ -530,8 +548,9 @@ public final class ArtifactViewerModel {
             let write = try await client.updateArtifact(
                 machineID: route.machineID,
                 artifactID: artifact.artifactId,
-                expectedVersion: artifact.latestVersion,
-                text: newText
+                expectedVersion: expectedVersion,
+                text: newText,
+                requestKey: requestKey
             )
             lastSelfWrittenVersion = write.version.version
             cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: route.machineID))
@@ -544,16 +563,11 @@ public final class ArtifactViewerModel {
                 detailSource = .live
                 version = write.version.version
             }
-            return true
+            return .success(())
         } catch {
             let classified = ArtifactsClientError.classify(error)
-            if case .denied = classified { _ = stop(after: classified); return false }
-            if case .versionConflict = classified {
-                actionError = "This artifact changed. Refresh and try again."
-            } else {
-                actionError = classified.hostMessage ?? "Could not update artifact."
-            }
-            return false
+            if case .denied = classified { _ = stop(after: classified) }
+            return .failure(classified)
         }
     }
 

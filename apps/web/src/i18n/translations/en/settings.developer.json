@@ -42,6 +42,8 @@
   "settings.developer.notReported": "Not reported",
   "settings.developer.offForNewThreads": "Off for new threads",
   "settings.developer.outboxQueue": "Outbox queue",
+  "settings.developer.penRuns": "This machine's connections run on {program}.",
+  "settings.developer.penTitle": "Pen",
   "settings.developer.projects": "Projects",
   "settings.developer.providerTotals": "{enabled} enabled / {total} total",
   "settings.developer.providersEmpty": "No provider instances reported yet.",

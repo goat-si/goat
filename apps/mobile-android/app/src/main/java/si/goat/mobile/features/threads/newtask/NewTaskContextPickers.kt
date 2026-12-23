@@ -116,6 +116,8 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     val checkingOut = draft != null && state?.branchCheckout is BranchCheckout.Running && controller.isCheckingOut(draft.requestId)
     val switching = (state?.branchCheckout as? BranchCheckout.Running)?.branch?.takeIf { checkingOut }
     BackHandler(enabled = checkingOut) {}
+    val createFailed = stringResource(R.string.b25a1_create_branch_failed)
+    val newBranch = newBranchName(query, search, state?.workspaceMode, catalog.environment(project?.environmentId))
     LaunchedEffect(state?.branchCheckout) {
         val requestId = draft?.requestId ?: return@LaunchedEffect
         when (val checkout = state?.branchCheckout) {
@@ -125,7 +127,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
             }
             is BranchCheckout.Failed -> {
                 controller.consumeCheckout(requestId)
-                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert("Could not switch branch", checkout.message)
+                if (checkout.sessionToken == pickerSession) alert = NewTaskAlert(if (checkout.creating) createFailed else "Could not switch branch", checkout.message)
             }
             else -> Unit
         }
@@ -156,6 +158,14 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     }
                 }
                 item("origin-gap") { Spacer(Modifier.height(12.dp)) }
+            }
+            if (newBranch != null && draft != null && project != null) {
+                item("create") {
+                    CreateBranchCard(newBranch, creating = switching == newBranch, enabled = !checkingOut) {
+                        controller.createBranch(draft.requestId, project, newBranch, pickerSession)
+                    }
+                }
+                item("create-gap") { Spacer(Modifier.height(12.dp)) }
             }
             if (branches.isEmpty()) {
                 item("empty") {

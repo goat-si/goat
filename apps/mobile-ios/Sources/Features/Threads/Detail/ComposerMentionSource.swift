@@ -107,6 +107,7 @@ public enum ComposerMentionSource {
         _ threads: [ThreadSummary],
         excludingThreadID: String? = nil
     ) -> [ComposerTriggerCandidate] {
+        let here = excludingThreadID.flatMap(HostScopedThreadID.environmentID(from:))
         let excludedRaw = excludingThreadID.map { ComposerRemoteThreadIDParser.parse($0).rawThreadID }
         return threads.compactMap { thread in
             let parsed = ComposerRemoteThreadIDParser.parse(thread.id)
@@ -128,6 +129,9 @@ public enum ComposerMentionSource {
                 machineID: resolvedMachineID,
                 machineName: machine.isEmpty ? nil : machine
             )
+            // The link names another computer itself, because the registry is empty after a restart.
+            let node = parsed.remoteNodeID ?? resolvedMachineID.flatMap { here == nil || here == $0 ? nil : $0 }
+            let target = node.map { "goat2-remote:\($0):\(rawID)" } ?? rawID
             return ComposerTriggerCandidate(
                 id: "thread:\(thread.id)",
                 kind: .thread,
@@ -135,7 +139,7 @@ public enum ComposerMentionSource {
                 subtitle: subtitle.isEmpty ? nil : subtitle,
                 symbol: "text.bubble",
                 aliases: [rawID, project, machine].filter { !$0.isEmpty },
-                action: .insert("[\(safeLabel)](goat-thread://v1/\(rawID))")
+                action: .insert("[\(safeLabel)](goat-thread://v1/\(target))")
             )
         }
     }

@@ -215,7 +215,7 @@ class Beta22GhosttyTerminalTest {
         val activity = render {
             TerminalSurface(
                 output = shown.value, grid = TerminalDimensions(80, 24), fontSizePt = 12.0, readOnly = false, composingText = "",
-                scrollToBottom = false, onScrolledToBottom = {}, onReply = {}, onGridMeasured = { _, _ -> }, onOpenLink = {},
+                scrollToBottom = false, onScrolledToBottom = {}, onReply = {}, onGridMeasured = { _, _ -> }, onOpenLink = {}, onCopy = {},
                 onRequestKeyboard = null, controller = remember { TerminalSurfaceController() }, modifier = Modifier.fillMaxSize(),
             )
         }

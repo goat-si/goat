@@ -2,7 +2,7 @@ import {
   downscalableImageMimeType,
   fitImageAttachmentSize,
   IMAGE_ATTACHMENT_MAX_EDGE,
-} from "@goat2/client-runtime/image-attachment-size";
+} from "@goat2/client/image-attachment-size";
 import {
   createCanvas,
   type EncodeCanvas,

@@ -29,6 +29,7 @@ import si.goat.mobile.features.threads.agents.ComposerTriggerMenuLogic
 import si.goat.mobile.features.threads.agents.MentionKind
 import si.goat.mobile.features.threads.agents.SlashCommandContext
 import si.goat.mobile.features.threads.detail.ActiveTriggerQuery
+import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerPopoverIcon
 import si.goat.mobile.features.threads.detail.ComposerPopoverRow
 import si.goat.mobile.features.threads.detail.ComposerPopoverSection
@@ -80,20 +81,6 @@ object NewTaskTriggerSupport {
 
     fun detectTrigger(text: String, cursor: Int): ComposerTrigger? =
         ComposerTriggerDetector.detect(text, cursor)
-
-    fun caretAfterEdit(previous: String, next: String): Int {
-        var start = 0
-        while (start < previous.length && start < next.length && previous[start] == next[start]) start += 1
-        var fromEnd = 0
-        while (
-            fromEnd < previous.length - start &&
-            fromEnd < next.length - start &&
-            previous[previous.length - 1 - fromEnd] == next[next.length - 1 - fromEnd]
-        ) {
-            fromEnd += 1
-        }
-        return (next.length - fromEnd).coerceIn(0, next.length)
-    }
 
     private fun buildFleetMachineRef(
         coreClient: GoatCoreClient,
@@ -604,7 +591,8 @@ object NewTaskTriggerSupport {
                         id = "app:${app.bundleId}",
                         title = app.name,
                         description = app.bundleId,
-                        insertText = "@${app.name}",
+                        // The menu adds the space after it.
+                        insertText = ComposerContextWireCodec.formatAppMention(app.name, app.bundleId).trimEnd(),
                         icon = ComposerPopoverIcon.COMPUTER,
                     )
                 }

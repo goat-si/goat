@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Beta .25: files, Git, issues, pull requests and Media Studio. -->
+<resources>
+    <string name="b25_media_relayed">Associez directement %1$s pour modifier ses clés ou ses éléments enregistrés, ou pour créer des retouches et des vidéos.</string>
+    <string name="b25_save">Enregistrer</string>
+    <string name="b25_go">Aller</string>
+    <string name="b25_open_in_browser">Ouvrir dans le navigateur</string>
+    <string name="b25_files_edit">Modifier</string>
+    <string name="b25_files_find">Rechercher dans le fichier</string>
+    <string name="b25_files_go_to_line">Aller à la ligne</string>
+    <string name="b25_files_line_number">Numéro de ligne</string>
+    <string name="b25_files_no_matches">Aucun résultat</string>
+    <string name="b25_files_previous_match">Résultat précédent</string>
+    <string name="b25_files_next_match">Résultat suivant</string>
+    <string name="b25_files_close_find">Fermer la recherche</string>
+    <string name="b25_files_close_editor">Fermer l’éditeur</string>
+    <string name="b25_files_unsaved">Modifications non enregistrées</string>
+    <string name="b25_files_contents_of">Contenu de %1$s</string>
+    <string name="b25_files_discard_title">Abandonner les modifications ?</string>
+    <string name="b25_files_discard_message">Vos modifications de ce fichier ne sont pas enregistrées.</string>
+    <string name="b25_files_discard">Abandonner</string>
+    <string name="b25_files_keep_editing">Continuer la modification</string>
+    <string name="b25_files_changed_title">Ce fichier a changé sur l’ordinateur</string>
+    <string name="b25_files_changed_message">Remplacez-le par votre texte, ou abandonnez votre texte et utilisez la version de l’ordinateur.</string>
+    <string name="b25_files_changed_locked">Il ne peut plus être modifié ici. Copiez votre texte avant de fermer l’éditeur.</string>
+    <string name="b25_files_overwrite">Remplacer</string>
+    <string name="b25_files_use_latest">Utiliser la version de l’ordinateur</string>
+    <string name="b25_files_deleted_title">Ce fichier a été supprimé sur l’ordinateur</string>
+    <string name="b25_files_deleted_message">Recréez-le avec votre texte ou continuez la modification.</string>
+    <string name="b25_files_create_again">Recréer</string>
+    <string name="b25_git_search_branches">Rechercher des branches</string>
+    <string name="b25_git_no_matching_branches">Aucune branche correspondante</string>
+    <string name="b25_git_remote_branches">Branches distantes</string>
+    <string name="b25_git_no_remote_branches">Aucune autre branche distante</string>
+    <string name="b25_git_branch_remote">Uniquement sur le dépôt distant. L’extraire crée une branche locale.</string>
+    <string name="b25_git_pr_title">Titre</string>
+    <string name="b25_git_pr_description">Description</string>
+    <string name="b25_git_pr_base">Branche de base</string>
+    <string name="b25_git_pr_generated">Rédigé automatiquement si vide</string>
+    <string name="b25_git_pr_base_default">Branche par défaut</string>
+    <string name="b25_git_pr_draft">Créer en brouillon</string>
+    <string name="b25_git_pr_create">Pousser et créer</string>
+    <string name="b25_git_publish">Publier sur GitHub</string>
+    <string name="b25_git_publish_hint">Créer un dépôt GitHub et y pousser ce dossier.</string>
+    <string name="b25_git_publish_unfinished">La publication s’est arrêtée en cours. Reprenez-la.</string>
+    <string name="b25_git_publish_checking">Vérification du compte GitHub…</string>
+    <string name="b25_git_publish_sign_in">Cet ordinateur n’est pas connecté à GitHub. Connectez-vous-y d’abord.</string>
+    <string name="b25_git_publish_account">Compte GitHub %1$s</string>
+    <string name="b25_git_publish_repository">Dépôt</string>
+    <string name="b25_git_publish_private">Dépôt privé</string>
+    <string name="b25_git_publish_action">Publier</string>
+    <string name="b25_git_publishing">Publication…</string>
+    <string name="b25_git_publish_resume">Reprendre la publication</string>
+    <string name="b25_git_published">Dépôt publié</string>
+    <string name="b25_git_published_no_commit">Il n’y a pas encore de commit à pousser. Validez, puis poussez.</string>
+    <string-array name="b25_pr_text">
+        <item>\u0020a approuvé</item>
+        <item>\u0020a commenté</item>
+        <item>\u0020a demandé des modifications</item>
+        <item>\u0020a lancé une discussion</item>
+        <item>#{0} · Hors ligne</item>
+        <item>1 fichier modifié</item>
+        <item>1 fichier</item>
+        <item>1 étape</item>
+        <item>1 fichier de test masqué</item>
+        <item>1 fichier visible</item>
+        <item>Un contrat à vérifier</item>
+        <item>Un choix produit</item>
+        <item>Un risque à évaluer</item>
+        <item>Un compromis à peser</item>
+        <item>Action requise</item>
+        <item>Activité</item>
+        <item>L’activité n’est pas disponible sur cet hôte.</item>
+        <item>Type d’activité, {0}</item>
+        <item>Ajouter une réaction</item>
+        <item>Ajouter un commentaire</item>
+        <item>Ajouter des étiquettes</item>
+        <item>Ajoute les commits tels quels. La branche doit contenir la base.</item>
+        <item>Ajoute les commits sans commit de fusion.</item>
+        <item>Traiter les retours</item>
+        <item>Toute l’activité</item>
+        <item>Toutes les vérifications ont réussi</item>
+        <item>Autoriser les modifications des mainteneurs</item>
+        <item>Autoriser l’exécution des workflows de cette merge request ? Vérifiez d’abord leurs modifications.</item>
+        <item>Autoriser l’exécution des workflows de cette pull request ? Vérifiez d’abord leurs modifications.</item>
+        <item>Un choix d’accessibilité</item>
+        <item>Un agent lit la modification et rédige la visite. Vous pouvez partir et revenir quand elle sera prête.</item>
+        <item>Approuver les workflows</item>
+        <item>Approuvée</item>
+        <item>Approuvé avant le dernier commit</item>
+        <item>Approuvé par {0}</item>
+        <item>Fil archivé</item>
+        <item>Poser une question</item>
+        <item>Pièces jointes</item>
+        <item>Fusion automatique en attente</item>
+        <item>Fusion automatique en attente ({0})</item>
+        <item>En attente de relecture</item>
+        <item>Base : {0}. Ouvrez une couche pour la passer en revue ou fusionnez la pile jusqu\'à cette couche.</item>
+        <item>Commentaires des bots</item>
+        <item>Branche</item>
+        <item>Branche, {0}</item>
+        <item>Annulé</item>
+        <item>Fichiers modifiés</item>
+        <item>Modifications demandées</item>
+        <item>Coché</item>
+        <item>Recherche d’un guide enregistré…</item>
+        <item>Vérification de l\'appartenance à la pile…</item>
+        <item>Vérification de la pile…</item>
+        <item>Vérifications terminées</item>
+        <item>Les vérifications requièrent votre attention</item>
+        <item>Vérifications en cours</item>
+        <item>Vérifications, {0}</item>
+        <item>Fermer la merge request</item>
+        <item>Fermer la demande de tirage</item>
+        <item>Fermer cette merge request sans fusionner ses modifications ?</item>
+        <item>Fermer cette pull request sans fusionner ses modifications ?</item>
+        <item>Fermé</item>
+        <item>Code</item>
+        <item>Réduire la description</item>
+        <item>Réduit</item>
+        <item>Combine les commits en un seul.</item>
+        <item>Commenté</item>
+        <item>Commentaires</item>
+        <item>Commits</item>
+        <item>Conflits avec {0}</item>
+        <item>Contexte</item>
+        <item>Continuer le fil</item>
+        <item>Convertir en brouillon</item>
+        <item>Copier la branche de base {0}</item>
+        <item>Copier la branche source {0}</item>
+        <item>Copier le lien</item>
+        <item>Impossible d’actualiser le guide</item>
+        <item>Impossible d’enregistrer l’accès des mainteneurs</item>
+        <item>Impossible d’enregistrer la description</item>
+        <item>Impossible de lancer le guide de relecture.</item>
+        <item>Impossible de rédiger le guide</item>
+        <item>Impossible de vérifier l\'appartenance à la pile. Actualisez avant de fusionner.</item>
+        <item>Impossible de terminer la fusion</item>
+        <item>Impossible de charger cette merge request</item>
+        <item>Impossible de charger cette pull request</item>
+        <item>Impossible d’ouvrir un fil</item>
+        <item>Impossible d’enregistrer la réaction</item>
+        <item>Impossible de mettre à jour cette merge request</item>
+        <item>Impossible de mettre à jour cette pull request</item>
+        <item>Créer un commit de fusion</item>
+        <item>Créer une merge request d\'annulation</item>
+        <item>Créer une pull request d\'annulation</item>
+        <item>Actuel</item>
+        <item>Supprimer la branche</item>
+        <item>Supprimer {0} de {1} ? Les branches locales et les worktrees restent inchangés.</item>
+        <item>Suppression…</item>
+        <item>Description</item>
+        <item>Désactiver la fusion automatique</item>
+        <item>Désactiver la fusion automatique ?</item>
+        <item>Discussion</item>
+        <item>Réponse à la discussion</item>
+        <item>Docs</item>
+        <item>Brouillon</item>
+        <item>Modifier</item>
+        <item>Modifier le commentaire</item>
+        <item>Modifier la description</item>
+        <item>Modifier les étiquettes</item>
+        <item>Modifier le titre</item>
+        <item>Activer la fusion automatique</item>
+        <item>Activer la fusion automatique ?</item>
+        <item>Fin du guide</item>
+        <item>Les extraits sont masqués jusqu’à ce que le guide soit réécrit pour le HEAD actuel.</item>
+        <item>Développer la description</item>
+        <item>Développé</item>
+        <item>Expliquer cette MR</item>
+        <item>Expliquer cette PR</item>
+        <item>Échec</item>
+        <item>Fusion fast-forward</item>
+        <item>Filtrer l’activité, {0} masqués</item>
+        <item>Filtrer les fichiers de la relecture</item>
+        <item>Terminer la relecture</item>
+        <item>Terminer la visite</item>
+        <item>Corriger les vérifications en échec</item>
+        <item>Généré</item>
+        <item>Une visite de la modification, avec des extraits de code et des notes sur ce qui mérite attention.</item>
+        <item>Guide</item>
+        <item>Options du guide</item>
+        <item>Contient des conflits</item>
+        <item>Masquer les fichiers de test</item>
+        <item>Conserve les commits et ajoute un commit de fusion.</item>
+        <item>Charger plus de fichiers</item>
+        <item>Charger plus de réponses</item>
+        <item>Chargement des fichiers modifiés</item>
+        <item>Chargement du guide…</item>
+        <item>Chargement des détails de la pull request</item>
+        <item>Chargement de l’étape…</item>
+        <item>Chargement de {0}…</item>
+        <item>Chargement...</item>
+        <item>Actions de l’agent pour la MR</item>
+        <item>Les responsables peuvent envoyer des modifications sur cette branche. Si votre fork contient des workflows, ils peuvent aussi accéder à ses secrets.</item>
+        <item>Marquez comme prêtes pour relecture toutes les couches à fusionner.</item>
+        <item>Marquer comme prêt pour revue</item>
+        <item>Marquez ce brouillon comme prêt pour revue avant de fusionner.</item>
+        <item>Fusionner</item>
+        <item>Fusionner #{0} dans {1} via {2}.</item>
+        <item>Fusionner #{0} via {1} dès que ses conditions sont remplies. Cela peut se produire immédiatement.</item>
+        <item>Fusionner la merge request</item>
+        <item>Options de fusion</item>
+        <item>Fusionner la demande de tirage</item>
+        <item>État de la merge request, {0}</item>
+        <item>Fusion indisponible</item>
+        <item>Fusionner {0} dans {1} via {2}. Les couches au-dessus de #{3} restent ouvertes.</item>
+        <item>Fusionner {0} couches de la pile ?</item>
+        <item>Fusionné</item>
+        <item>Mocks</item>
+        <item>Plus d’actions</item>
+        <item>D’autres activités sont disponibles chez le fournisseur.</item>
+        <item>Neutre</item>
+        <item>Nouvelles modifications depuis ce guide</item>
+        <item>Plus récents</item>
+        <item>Plus récentes d’abord</item>
+        <item>Étape suivante</item>
+        <item>Suivant · {0} sur {1}</item>
+        <item>Aucune activité ne correspond à ces filtres.</item>
+        <item>Aucune vérification signalée</item>
+        <item>Aucune vérification signalée.</item>
+        <item>Aucun conflit</item>
+        <item>Aucun conflit avec {0}</item>
+        <item>Aucune description fournie.</item>
+        <item>Aucun fichier hors tests chargé pour l’instant</item>
+        <item>Aucune modification de texte.</item>
+        <item>Personne d’assigné</item>
+        <item>Non communiqué</item>
+        <item>Notes sur cette étape</item>
+        <item>Plus anciens</item>
+        <item>Plus anciennes d’abord</item>
+        <item>Seuls des fichiers de test ont changé</item>
+        <item>Ouverte</item>
+        <item>Ouvrir une nouvelle merge request qui annule ces modifications ?</item>
+        <item>Ouvrir une nouvelle pull request qui annule ces modifications ?</item>
+        <item>Ouvrir la pièce jointe {0}</item>
+        <item>Ouvrir les vérifications chez le fournisseur</item>
+        <item>Ouvrir sur {0}</item>
+        <item>Ouvrir la discussion résolue dans {0}</item>
+        <item>Ouvrir la discussion non résolue dans {0}</item>
+        <item>Ouvrir {0} à la ligne {1} dans le diff complet</item>
+        <item>Obsolète</item>
+        <item>Vue d’ensemble</item>
+        <item>Actions de l’agent pour la PR</item>
+        <item>Réussi</item>
+        <item>En attente</item>
+        <item>Publication…</item>
+        <item>État de la pull request, {0}</item>
+        <item>Questions à considérer</item>
+        <item>Connexion en lecture seule</item>
+        <item>Rebaser</item>
+        <item>Rebaser et fusionner</item>
+        <item>Reconnectez-vous ou demandez à une personne ayant un accès en écriture de réessayer.</item>
+        <item>Reconnectez-vous pour supprimer cette branche.</item>
+        <item>Se reconnecter pour fusionner</item>
+        <item>Reconnectez-vous pour fusionner.</item>
+        <item>Actualisez la pile avant de fusionner.</item>
+        <item>Actualisez la pile pour charger ses dernières révisions avant de fusionner.</item>
+        <item>Renommé depuis {0}</item>
+        <item>Rouvrir la merge request</item>
+        <item>Rouvrir la demande de tirage</item>
+        <item>Rouvrez les couches fermées avant de fusionner cette pile.</item>
+        <item>Rouvrez cette merge request avant de fusionner.</item>
+        <item>Rouvrir cette merge request ?</item>
+        <item>Rouvrez cette pull request avant de fusionner.</item>
+        <item>Rouvrir cette pull request ?</item>
+        <item>Répondre</item>
+        <item>Réponse publiée.</item>
+        <item>Répondre…</item>
+        <item>Racine du dépôt</item>
+        <item>Demander une relecture</item>
+        <item>Demander une relecture</item>
+        <item>Résoudre</item>
+        <item>Résoudre les conflits</item>
+        <item>Résoudre les conflits pour fusionner</item>
+        <item>Résolvez les conflits de branche avant de fusionner.</item>
+        <item>Résolue</item>
+        <item>Résolus ou rejetés</item>
+        <item>Recharger les fichiers</item>
+        <item>Réessayer la recherche de pile</item>
+        <item>Guide de relecture</item>
+        <item>Les guides de relecture sont désactivés pour ce serveur.</item>
+        <item>Relectures</item>
+        <item>Relectures approuvées</item>
+        <item>Réécrire le guide</item>
+        <item>Réécriture du guide</item>
+        <item>Réécriture…</item>
+        <item>Enregistrement...</item>
+        <item>Fil réglé</item>
+        <item>Réglé : {0}</item>
+        <item>Partager…</item>
+        <item>Afficher moins</item>
+        <item>Afficher plus</item>
+        <item>Afficher les fichiers de test</item>
+        <item>Ignoré</item>
+        <item>Squash</item>
+        <item>Fusionner en un seul commit</item>
+        <item>Pile</item>
+        <item>Pile, {0} sur {1}</item>
+        <item>Pile, {0} sur {1}, affichage de la pile enregistrée</item>
+        <item>Démarrer un nouveau fil</item>
+        <item>Commencer la visite</item>
+        <item>Démarré le {0}</item>
+        <item>Commencer à travailler depuis cette MR nécessite un accès en écriture au dépôt.</item>
+        <item>Commencer à travailler depuis cette PR nécessite un accès en écriture au dépôt.</item>
+        <item>Empêcher le fournisseur de fusionner automatiquement cette merge request.</item>
+        <item>Empêcher le fournisseur de fusionner automatiquement cette pull request.</item>
+        <item>Étape {0}</item>
+        <item>Étape {0} : {1}</item>
+        <item>Soumettre la relecture</item>
+        <item>Soumettre la relecture · {0}</item>
+        <item>Les fichiers de test sont masqués dans cette relecture.</item>
+        <item>Fichiers de test inclus</item>
+        <item>Tests</item>
+        <item>Le fournisseur n’a pas pu effectuer cette action.</item>
+        <item>Aucune couche ouverte à fusionner jusqu’à cette merge request.</item>
+        <item>Aucune couche ouverte à fusionner jusqu’à cette pull request.</item>
+        <item>Cette discussion n\'est plus disponible.</item>
+        <item>Cet environnement peut afficher les piles mais ne peut pas les fusionner.</item>
+        <item>Cette connexion d\'environnement est en lecture seule.</item>
+        <item>Ce guide a été réécrit. Revenez en arrière pour démarrer la nouvelle visite.</item>
+        <item>Cette merge request a déjà été fusionnée.</item>
+        <item>Cette merge request n’est plus dans la pile. Actualisez-la.</item>
+        <item>Ce fournisseur ne prend pas en charge la fusion ici.</item>
+        <item>Les piles de ce fournisseur ne peuvent pas être fusionnées ici. Fusionnez d’abord la couche ouverte la plus basse.</item>
+        <item>Cette pull request a déjà été fusionnée.</item>
+        <item>Cette pull request n’est plus dans la pile. Actualisez-la.</item>
+        <item>Ce dépôt ne dispose d\'aucune méthode de fusion disponible.</item>
+        <item>Réessayer</item>
+        <item>Réessayez dans un instant.</item>
+        <item>Réessayez.</item>
+        <item>Indisponible</item>
+        <item>Non coché</item>
+        <item>Auteur inconnu</item>
+        <item>Relecteur inconnu</item>
+        <item>Marquer comme non résolu</item>
+        <item>Non résolue</item>
+        <item>À jour</item>
+        <item>Mettre à jour la branche</item>
+        <item>Mettre à jour par fusion</item>
+        <item>Mettre à jour par rebase</item>
+        <item>Mis à jour il y a {0}</item>
+        <item>Mise à jour…</item>
+        <item>Voir le commit {0}, {1}</item>
+        <item>Voir le diff de {0}, {1} ajouts, {2} suppressions</item>
+        <item>Voir le diff de {0}, {1} ajouts, {2} suppressions, vu</item>
+        <item>Afficher le diff du fichier</item>
+        <item>Voir les relecteurs chez le fournisseur</item>
+        <item>Suivre la MR</item>
+        <item>Suivre la PR</item>
+        <item>Retour à la ligne</item>
+        <item>Travailler sur la MR</item>
+        <item>Travailler sur la PR</item>
+        <item>En cours…</item>
+        <item>Rédiger le guide</item>
+        <item>Rédiger un guide nécessite une connexion et un accès en écriture.</item>
+        <item>Rédaction du guide…</item>
+        <item>Vous</item>
+        <item>Vous pouvez continuer à lire ce guide pendant que l’agent rédige la mise à jour.</item>
+        <item>Vous pouvez lire le guide précédent ou le réécrire pour les dernières modifications.</item>
+        <item>Votre compte ne peut pas fusionner cette merge request.</item>
+        <item>Votre compte ne peut pas fusionner cette pull request.</item>
+        <item>en retard sur {0}</item>
+        <item>merge request</item>
+        <item>gestion de versions</item>
+        <item>la vue d’ensemble</item>
+        <item>à travers 1 fichier</item>
+        <item>à travers {0} fichiers</item>
+        <item>pouce baissé</item>
+        <item>pouce levé</item>
+        <item>{0} et {1}</item>
+        <item>{0} approbations</item>
+        <item>{0} en attente d’action</item>
+        <item>{0} en retard sur {1}</item>
+        <item>{0} fichiers modifiés</item>
+        <item>{0} vérification en échec</item>
+        <item>{0} vérifications en échec</item>
+        <item>{0} terminées</item>
+        <item>{0} fichiers</item>
+        <item>{0} masqués</item>
+        <item>{0} requièrent votre attention</item>
+        <item>{0} requiert votre attention</item>
+        <item>{0} sur {1}</item>
+        <item>{0} sur {1} réussies</item>
+        <item>{0} en attente</item>
+        <item>{0} a réagi avec {1}</item>
+        <item>{0} relecteur</item>
+        <item>{0} relecteurs</item>
+        <item>{0} la pile ({1})</item>
+        <item>{0} étapes</item>
+        <item>{0} fichiers de test masqués</item>
+        <item>{0} vus</item>
+        <item>{0} fichiers visibles</item>
+        <item>{0} en attente d’approbation</item>
+        <item>{0} · fusion auto désactivée</item>
+        <item>{0} · fusion auto activée</item>
+        <item>{0}, Relecture demandée</item>
+        <item>{0}:{1}–{2} n’est pas dans le diff chargé.</item>
+    </string-array>
+</resources>

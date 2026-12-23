@@ -79,6 +79,8 @@ public enum ThreadOpenClientResolver {
 
 extension LiveGoatCoreClient.ReadPageTarget {
     var subscriptionKey: String { LiveGoatCoreClient.threadSubscriptionKey(rawThreadID: wireThreadID, remoteNodeID: remoteMachineNodeID) }
+    /// The machine as the thread's frames name it: its node ID when a hub relays it, else the paired environment.
+    var ownerNodeID: String { remoteMachineNodeID ?? logicalEnvironmentID }
 }
 
 extension LiveGoatCoreClient: ThreadOpenClient {
@@ -131,9 +133,15 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             let page = try await loadThread(threadID: threadID, machineID: machineID, limit: limit)
             let missing = ThreadHistoryPageMerger.defaultPageLimit - page.lineCount
             guard page.isFromHost, page.detail.hasMoreHistory, missing > 0,
-                  lacksOpenRequest(target, detail: page.detail) || replaced(heldOldest, target),
-                  let filled = try? await fillThread(threadID: threadID, machineID: machineID, limit: missing) else { return page }
-            return filled
+                  lacksOpenRequest(target, detail: page.detail) || replaced(heldOldest, target) else { return page }
+            // The older lines may take as long as the page did. After a moment the page shows, and they follow as an update.
+            let filling = Task { try? await self.fillThread(threadID: threadID, machineID: machineID, limit: missing) }
+            guard await ThreadRefreshRace.finishes(within: threadOpens.timing.providerWait, { _ = await filling.value }) else {
+                let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
+                Task { if await filling.value != nil { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
+                return page
+            }
+            return await filling.value ?? page
         } catch {
             if isSignInRequired(target) { throw ThreadOpenError.signInRequired }
             throw error
@@ -156,10 +164,12 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     public func fillThread(threadID: String, machineID: String?, limit: Int) async throws -> ThreadOpenPage? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         let scoped = target.cacheScopedID
-        guard limit > 0, let page = historyPages.cachedParsedPage(scopedThreadID: scoped), page.hasMore,
-              let oldest = page.oldestSeq, oldest > 1 else { return nil }
-        let older = try await loadOlderThreadHistory(threadID: threadID, machineID: machineID, beforeSeq: oldest, limit: limit)
-        guard older.loadedLineCount > 0, let merged = historyPages.cachedParsedPage(scopedThreadID: scoped) else { return nil }
+        guard limit > 0, let page = historyPages.cachedParsedPage(scopedThreadID: scoped), page.hasMore else { return nil }
+        let oldest = page.oldestSeq ?? 1
+        let older = try await loadOlderLines(threadID: threadID, machineID: machineID, beforeSeq: oldest, limit: limit, isReader: false)
+        guard let merged = historyPages.cachedParsedPage(scopedThreadID: scoped) else { return nil }
+        // Another request may have brought the same lines meanwhile.
+        guard older.loadedLineCount > 0 || merged.lines.count > page.lines.count else { return nil }
         persistMergedPage(merged, scoped: scoped)
         return ThreadOpenPage(detail: older.detail, savedAt: threadOpens.savedAt(scoped), isFromHost: true, lineCount: merged.lines.count)
     }
@@ -178,7 +188,8 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     // MARK: Loading
 
     /// Reads the newest `limit` lines, then subscribes. The replay of a subscription is far larger than the page and shares
-    /// its socket, so the page goes first. Without a socket this returns what the device has.
+    /// its socket, so the page goes first, but only for a moment: on a slow link the live stream starts beside it. Without a
+    /// socket this returns what the device has.
     func loadThread(threadID: String, machineID: String?, limit: Int) async throws -> ThreadOpenPage {
         recoverInterruptedUploads()
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
@@ -191,17 +202,44 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         seedRelayedLifecycle(target)
         let providers = hydrateProviders(target)
         let pageJSON: String?
+        let wait = threadOpens.timing.subscribeWait
+        let slowPage = Task { [weak self] in
+            try await Task.sleep(for: wait)
+            try Task.checkCancellation()
+            guard let self, let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return }
+            self.subscribe(target)
+        }
+        defer { slowPage.cancel() }
         do {
             pageJSON = try await readNewestPage(target, socketID: socketID, limit: limit)
         } catch {
             // Live updates can still arrive when the page did not.
-            if !(error is CancellationError), !Task.isCancelled, ThreadOpenFailure(error).kind != .deleted { subscribe(target) }
+            if !(error is CancellationError), !Task.isCancelled, ![.deleted, .outdated].contains(ThreadOpenFailure(error).kind) { subscribe(target) }
             throw error
         }
         subscribe(target)
         if let providers { await waitForProviders(providers, target: target) }
-        let page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: pageJSON, requestedLimit: limit)
+        var page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: pageJSON, requestedLimit: limit)
         threadOpens.noteReplyBytes(pageJSON?.utf8.count ?? 0, scoped: target.cacheScopedID)
+        if page.isUndecodable {
+            let newest = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+            let readable = try await readPastUndecodableLines(target, before: newest, limit: limit)
+            page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: readable, requestedLimit: limit)
+        }
+        if historyPages.hasGap(scopedThreadID: target.cacheScopedID) {
+            // What the reader had loaded comes back with the lines between. A slow link does not hold the new messages up: then
+            // the older ones follow as an update.
+            let closing = Task {
+                guard let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
+                return await self.closeGap(target, socketID: socketID)
+            }
+            if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
+                page = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID) ?? page
+            } else {
+                let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
+                Task { if await closing.value { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
+            }
+        }
         return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: true)
     }
 
@@ -215,22 +253,27 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     /// A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread, sets its own
     /// surface only while no screen claimed one. Read and published under the lock a claim takes.
     private func claimSurface(_ target: ReadPageTarget) {
+        publishFocusedThreadSurface()
         surfaceLock.withLock {
             let surface = focusedThreadSurface
-                ?? NativeClientSurface.thread(environmentID: target.logicalEnvironmentID, threadID: target.wireThreadID)
+                ?? NativeClientSurface.thread(environmentID: target.ownerNodeID, threadID: target.wireThreadID)
             bridge.setActiveSurface(surface)
             suspensionParticipant.recordForegroundSurface(surface)
         }
     }
 
-    /// Waits 30 s, or up to 60 s while the socket still delivers frames: a slow link is not a dead one.
     private func readNewestPage(_ target: ReadPageTarget, socketID: String, limit: Int) async throws -> String? {
-        let environmentID = target.transportEnvironmentID, timing = threadOpens.timing, recovery = connectionRecovery
         let params = buildReadPageParamsJSON(
             target: target, before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger), limit: limit,
             // A fork opens with the conversation before it. The host adds nothing for other threads.
             includeInherited: true
         )
+        return try await readPagePatiently(environmentID: target.transportEnvironmentID, socketID: socketID, paramsJSON: params)
+    }
+
+    /// Waits 30 s, or up to 60 s while the socket still delivers frames: a slow link is not a dead one.
+    func readPagePatiently(environmentID: String, socketID: String, paramsJSON params: String) async throws -> String? {
+        let timing = threadOpens.timing, recovery = connectionRecovery
         // The watch below ends the wait; the request's own limit only has to outlast it.
         let requestLimitMs = UInt64(timing.activePageTimeout.milliseconds) + 5_000
         return try await withThrowingTaskGroup(of: String?.self) { group in
@@ -312,11 +355,18 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     // MARK: Replays
 
     /// Notes each `thread_caught_up` after the recovery state read it. The recovery hook is in place since the socket's dial.
-    private func followReplays() {
+    func followReplays() {
         guard let previous = frames.onHostFrameRouted, threadOpens.claimFrameFollow() else { return }
-        let opens = threadOpens
-        frames.onHostFrameRouted = { event in
+        let opens = threadOpens, streams = threadStreams
+        frames.onHostFrameRouted = { [weak self] event in
             previous(event)
+            if event.domain == .threadLifecycle { self?.followCursor(event) }
+            if event.domain == .threadStream || event.domain == .threadLifecycle, let subID = event.subID, let threadID = event.threadID {
+                streams.note(
+                    subID, environmentID: event.environmentID,
+                    key: Self.threadSubscriptionKey(rawThreadID: threadID, remoteNodeID: event.machineNodeID), socketID: event.socketID
+                )
+            }
             guard event.kind == .threadCaughtUp || event.kind == .threadReset, let threadID = event.threadID else { return }
             opens.endReplay(environmentID: event.environmentID, key: threadID)
             if let nodeID = event.machineNodeID {
@@ -343,13 +393,7 @@ extension LiveGoatCoreClient: ThreadOpenClient {
 
     /// The subscription of the thread on screen, which never makes room for another.
     func focusedThreadSubscriptionScopes(environmentID: String) -> Set<String> {
-        let focused: (environmentID: String, threadID: String)? = surfaceLock.withLock {
-            guard case .thread(let env, let raw) = focusedThreadSurface, !raw.isEmpty else { return nil }
-            return (env, raw)
-        }
-        guard let focused, let target = try? resolveReadPageTarget(
-            threadID: HostScopedThreadID.format(environmentID: focused.environmentID, threadID: focused.threadID), machineID: focused.environmentID
-        ), target.transportEnvironmentID == environmentID else { return [] }
+        guard let target = focusedThreadTarget(), target.transportEnvironmentID == environmentID else { return [] }
         return ["\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(target.subscriptionKey)"]
     }
 
@@ -358,19 +402,11 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         for subscription in evicted {
             let environmentID = subscription.environmentID
             let key = String(subscription.scopeID.dropFirst("\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::".count))
-            guard lock.withLock({ () -> Bool in
-                guard socketIDByEnv[environmentID] == socketID else { return false }
-                subscribedThreadsByEnv[environmentID]?.remove(key)
-                return true
-            }) else { continue }
-            threadOpens.endReplay(environmentID: environmentID, key: key)
-            do {
-                try (bridge as? any NativeTopicUnsubscribeBridge)?.unsubscribeTopic(
-                    socketID: socketID, environmentID: environmentID, topic: subscription.topic, paramsJSON: subscription.sentParamsJSON
-                )
-            } catch {
-                GoatCoreLog.warning("unsubscribe failed env=\(environmentID) thread=\(key): \(error)")
-            }
+            endThreadFeed(
+                environmentID: environmentID, key: key, socketID: socketID, topic: subscription.topic, sentParamsJSON: subscription.sentParamsJSON
+            )
+            // Else a failure of the reopened thread, before it caught up again, would look like another thread's.
+            connectionRecovery.forgetThread(environmentID: environmentID, key: key)
         }
     }
 

@@ -8,6 +8,14 @@ struct FilesTreeContent: View {
     /// The row drawn as selected.
     let highlightedPath: String?
     let onOpenFile: (String) -> Void
+    /// Opens a file at the line of a match in its contents.
+    let onOpenMatch: (String, Int) -> Void
+
+    /// A search starts again when its words change or it moves between names and contents.
+    private struct SearchRequest: Equatable {
+        let query: String
+        let mode: FilesSearchMode
+    }
 
     var body: some View {
         content
@@ -18,7 +26,13 @@ struct FilesTreeContent: View {
                 }
                 await viewModel.loadWriteCapability()
             }
-            .task(id: viewModel.searchQuery) {
+            .task(id: viewModel.gitStatusRequest) {
+                guard viewModel.gitStatusRequest > 0 else { return }
+                // A build or checkout reports many changes at once.
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                await viewModel.loadGitStatus()
+            }
+            .task(id: SearchRequest(query: viewModel.searchQuery, mode: viewModel.searchMode)) {
                 let query = viewModel.searchQuery
                 guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     viewModel.clearSearchResults(); return
@@ -29,7 +43,9 @@ struct FilesTreeContent: View {
     }
 
     @ViewBuilder private var content: some View {
-        if viewModel.isSearchActive {
+        if viewModel.isSearchActive, viewModel.searchMode == .contents {
+            FilesContentResults(model: viewModel.contentSearch, onOpen: onOpenMatch)
+        } else if viewModel.isSearchActive {
             if viewModel.isSearching { ProgressView("Searching files") }
             else if viewModel.searchResults.isEmpty {
                 emptyState("Try a different search.")
@@ -116,7 +132,8 @@ struct FilesTreeContent: View {
                                     entry: entry,
                                     baseDepth: viewModel.currentDirectoryPath.split(separator: "/").count,
                                     isSelected: highlightedPath == entry.path,
-                                    isLoading: viewModel.loadingDirectories.contains(entry.path)
+                                    isLoading: viewModel.loadingDirectories.contains(entry.path),
+                                    gitMark: viewModel.gitStatus.mark(for: entry)
                                 ) {
                                     if entry.kind == .directory { Task { await viewModel.toggleDirectory(entry) } }
                                     else { onOpenFile(entry.path) }

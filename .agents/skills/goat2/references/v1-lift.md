@@ -7,7 +7,7 @@ GOAT 2 ports GOAT 1's behaviour; new code only where GOAT 1 has nothing usable o
 - Record copied or adapted GOAT 1 behaviour in `docs/PROVENANCE.md`.
 - Edit lifted files in place: the web ones live in `apps/web/src` beside GOAT 2's own (Stage 3 PR-6 flattened the lift
   folder) and are listed in `apps/web/v1-lift-manifest.json`; the lifted packages are
-  `packages/{contracts,shared,client-runtime,pen-protocol}`. Import by relative path or `~/` (`apps/web/src`).
+  `packages/{contracts,shared,pen-protocol}`. Import by relative path or `~/` (`apps/web/src`).
 - Add a new lifted or seam file to the manifest when it uses v1 Tailwind classes (postcss.config.js scans only the
   manifest) and remove an entry with its file; `node apps/web/scripts/check-web-flat.mjs` (CI Repo Hygiene) and
   `node --test apps/web/scripts/check-web-flat.test.mjs` check it.

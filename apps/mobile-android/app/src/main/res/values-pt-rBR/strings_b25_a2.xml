@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b25_cell_blocked">Chamada bloqueada</string>
+    <string name="b25_cell_blocked_at">Chamada bloqueada, linha %1$d</string>
+    <string name="b25_cell_arguments">Argumentos</string>
+    <string name="b25_cell_done">Já feito</string>
+    <string name="b25_clear_relayed">/clear não funciona aqui porque esta conversa está em um computador acessado por meio de outro.</string>
+    <string name="b25_mention_remove">Remover %1$s</string>
+    <string name="b25_model_switch_waits">%1$s assume quando este turno terminar.</string>
+    <string name="b25_model_switch_now">Trocar agora</string>
+    <string name="b25_model_switch_cancel">Manter o modelo atual</string>
+    <string name="b25_open_browser">Abrir navegador</string>
+    <string name="b25_exit_code">Código de saída %1$d</string>
+    <string name="b25_work_locally_file">Não foi possível ler %1$s, então nada foi movido.</string>
+    <string name="b25_work_locally_failed">Não foi possível iniciar a conversa na pasta do projeto.</string>
+    <string name="b25_restore_created">Novo</string>
+    <string name="b25_restore_modified">Alterado</string>
+    <string name="b25_restore_deleted">Removido</string>
+    <string name="b25_restore_outside">Editado fora do GOAT. Essas edições serão perdidas.</string>
+    <string name="b25_drop_refused">Não foi possível adicionar: %1$s</string>
+    <string name="b25_localhost_elsewhere">%1$s está em execução em %2$s, e este celular não consegue acessá-lo. Abra nesse computador.</string>
+    <string name="b25_work_locally_started">Esta conversa já começou, então as mensagens ficam aqui.</string>
+    <string name="b25_work_locally_maybe">Isso já pode ter começado em uma nova conversa. Confira primeiro em Conversas. Toque de novo em “Work locally” para iniciar mesmo assim.</string>
+    <plurals name="b25_restore_more">
+        <item quantity="one">mais %d arquivo</item>
+        <item quantity="many">mais %d de arquivos</item>
+        <item quantity="other">mais %d arquivos</item>
+    </plurals>
+</resources>

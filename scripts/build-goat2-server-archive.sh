@@ -52,7 +52,7 @@ GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --feature
 echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen
 
-echo "==> goat2-pen-rust (Rust Pen 2 node, opt-in with GOAT_PEN_IMPL=rust or the Labs switch, $VERSION)"
+echo "==> goat2-pen-rust (Rust Pen 2 node, the default; goat2-pen is its fallback, $VERSION)"
 bash scripts/release/build-pen-rust.sh --target host --version "$VERSION" --out target/release/goat2-pen-rust
 
 echo "==> helpers (hoisted, link-free)"

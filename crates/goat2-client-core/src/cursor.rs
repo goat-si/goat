@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/threadSync.ts
 //! UTF-16 addressed text and the thread cursor.
 //!
 //! Wire offsets of a `text_append` count UTF-16 code units (JavaScript `string.length`,

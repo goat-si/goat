@@ -82,10 +82,7 @@ internal class ThreadRefresher(
     }
 
     private fun subscribeAgain(scoped: HostScopedThreadId) {
-        (coreClient as? ClientPresenceClient)?.takeIf { scoped.environmentId.isNotBlank() }?.let { presence ->
-            presence.clearActiveThreadPresence(scoped.environmentId, scoped.threadId)
-            presence.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
-        }
+        (coreClient as? ClientPresenceClient)?.takeIf { scoped.environmentId.isNotBlank() }?.resubscribeThread(scoped.environmentId, scoped.threadId)
         coreClient.observeThread(threadKey)
     }
 

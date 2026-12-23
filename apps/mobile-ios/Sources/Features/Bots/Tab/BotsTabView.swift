@@ -85,6 +85,9 @@ public struct BotsTabView: View {
             }
             armRecovery()
         }
+        .onChange(of: workspace.fleetUI.selectedEnvironmentId) { _, selectedMachineID in
+            viewModel.computerID = selectedMachineID ?? workspace.snapshot?.activeMachine?.id ?? ""
+        }
         .onChange(of: recoveryOffer) { _, _ in
             armRecovery()
         }
@@ -180,6 +183,7 @@ public struct BotsTabView: View {
                         showAll: viewModel.showAllUnpinned,
                         now: context.date,
                         machines: machines,
+                        showMachineName: workspace.fleetUI.selectedEnvironmentId == nil,
                         precomputedMachineNamesByID: machineNamesByID,
                         loadAvatar: avatarLoader,
                         onOpen: { open($0, in: effectiveBots) },
@@ -246,9 +250,14 @@ public struct BotsTabView: View {
 
     private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
         let liveBots = workspace.snapshot?.bots ?? []
-        guard liveBots.isEmpty else { return liveBots }
-        let pairedIDs = Set(machines.map(\.id))
-        return viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
+        let candidates: [BotRosterItem]
+        if liveBots.isEmpty {
+            let pairedIDs = Set(machines.map(\.id))
+            candidates = viewModel.preloadedOfflineBots.filter { pairedIDs.contains($0.machineID) }
+        } else {
+            candidates = liveBots
+        }
+        return BotsRosterScope.filtered(candidates, selectedMachineID: workspace.fleetUI.selectedEnvironmentId)
     }
 
     var bodyState: BotsBodyState {
@@ -298,7 +307,7 @@ public struct BotsTabView: View {
     }
 
     private func syncComputer() {
-        viewModel.computerID = workspace.snapshot?.activeMachine?.id ?? ""
+        viewModel.computerID = workspace.fleetUI.selectedEnvironmentId ?? workspace.snapshot?.activeMachine?.id ?? ""
     }
 
     private var newBotContext: BotsNewBotContext {

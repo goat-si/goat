@@ -94,7 +94,7 @@ public struct ReviewSectionMenu: Sendable, Equatable {
         let turns = sections.filter { $0.kind == .turn && $0.unavailableReason == nil }
         return ReviewSectionMenu(
             workingTree: sections.first { $0.kind == .workingTree },
-            branchChanges: sections.first { $0.kind == .branchRange },
+            branchChanges: sections.first { $0.kind == .branchRange && !$0.isCommit },
             latestTurn: turns.first,
             turns: turns
         )
@@ -220,8 +220,13 @@ public enum ReviewCommentFormatter {
     }
 
     public static func formatCommentContext(target: ReviewCommentTarget, comment: String) -> String {
-        let rangeLabel = formatSelectedRangeLabel(target)
-        let diff = formatSelectedDiff(target)
+        // A comment on a file carries its text as Web sends it: the lines themselves, named L12 to L14.
+        let isFile = target.sectionId == FileLineComment.sectionID(target.filePath)
+        let numbers = isFile ? target.selectedLines.compactMap(\.newLineNumber) : []
+        let fileRange = numbers.first.flatMap { first in numbers.last.map { first...max(first, $0) } }
+        let rangeLabel = fileRange.map(FileLineComment.rangeLabel) ?? formatSelectedRangeLabel(target)
+        let diff = isFile ? target.selectedLines.map(\.content).joined(separator: "\n") : formatSelectedDiff(target)
+        let language = isFile ? FileLineComment.fenceLanguage(target.filePath) : "diff"
         let longestBackticks = longestBacktickRun(in: diff)
         let fence = String(repeating: "`", count: max(3, longestBackticks + 1))
         let openingTag = [
@@ -229,15 +234,15 @@ public enum ReviewCommentFormatter {
             #" sectionId="\#(escapeAttribute(target.sectionId))""#,
             #" sectionTitle="\#(escapeAttribute(target.sectionTitle))""#,
             #" filePath="\#(escapeAttribute(target.filePath))""#,
-            #" startIndex="\#(target.startIndex)""#,
-            #" endIndex="\#(target.endIndex)""#,
+            #" startIndex="\#(fileRange.map { $0.lowerBound - 1 } ?? target.startIndex)""#,
+            #" endIndex="\#(fileRange.map { $0.upperBound - 1 } ?? target.endIndex)""#,
             #" rangeLabel="\#(escapeAttribute(rangeLabel))""#,
             ">",
         ].joined()
         return [
             openingTag,
             comment.trimmingCharacters(in: .whitespacesAndNewlines),
-            "\(fence)diff",
+            "\(fence)\(language)",
             diff,
             fence,
             "</review_comment>",

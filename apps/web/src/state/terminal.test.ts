@@ -8,7 +8,7 @@ import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
   readTerminalOutputBytesUpdate,
   terminalOutputReplay,
-} from "../../../../packages/client-runtime/src/state/terminalSession";
+} from "@goat2/client/runtime/state/terminalOutput";
 import { terminalRuntime } from "../terminal/terminalRuntime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

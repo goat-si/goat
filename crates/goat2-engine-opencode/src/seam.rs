@@ -219,6 +219,8 @@ pub(crate) trait Sink: Send + Sync {
     );
     /// Notify the host of a usage-limit event (including retries carrying an explicit reset time).
     fn usage_limited(&self, _turn_id: Option<&str>, _message: &str, _reset_at: Option<&str>) {}
+    /// Tell the host what a provider error said about the account.
+    fn account_signal(&self, signal: goat2_engine_api::AccountSignal);
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot);
     fn subagent_update(
         &self,

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Beta .25 lane X1: which voice service a call uses, and the Agent Activity widget in the widget picker. -->
+    <string name="b25_voice_automatic">自動</string>
+    <string name="b25_voice_computer_speech">コンピューターの音声認識</string>
+    <string name="b25_voice_needs_webview">このコンピューターのライブ音声は、ChatGPTのサインインまたはOpenAIキーを使います。この通話にはWebRTCが必要ですが、このスマートフォンのAndroid System WebViewは対応していません。Android System WebViewを更新するか、コンピューターでGemini、Grok、またはローカル音声を設定してください。</string>
+    <string name="b25_widget_agent_activity_description">エージェントが進めている作業と、あなたの対応が必要なものを表示します。</string>
+</resources>

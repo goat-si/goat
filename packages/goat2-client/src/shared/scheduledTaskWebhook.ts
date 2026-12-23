@@ -1,5 +1,4 @@
-// The pure half of the scheduled task webhook form: draft rows and their comparison. Parsing the rows (the server's
-// filter schema) and the delivery age limit stay in packages/client-runtime/src/scheduledTaskWebhook.ts.
+// The pure half of the scheduled task webhook form: draft rows and their comparison.
 
 /** The filter operators a webhook schedule accepts (the server's ScheduledTaskWebhookFilter union). */
 export type WebhookFilterOp = "equals" | "notEquals" | "startsWith" | "in" | "exists";

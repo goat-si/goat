@@ -46,6 +46,7 @@ use super::windows::{
     parse_window_list, sheet_parent_id,
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
+pub mod host_diff;
 mod read_steps;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod resilience;
@@ -182,6 +183,7 @@ fn retire(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
 /// for a read the host refused: nothing it produced may be paged, searched or acted on later.
 pub fn forget_reads(bound: &mut BoundWindow, observations: &mut ScreenObservations) {
     retire(bound, observations);
+    bound.shown_tree = None;
     bound.within_pages = None;
 }
 

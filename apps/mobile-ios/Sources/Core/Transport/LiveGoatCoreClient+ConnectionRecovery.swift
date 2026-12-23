@@ -128,7 +128,7 @@ extension LiveGoatCoreClient {
         cancelAllPendingDialsForFreshRace(reason: reason, minimumAge: connectionRecovery.currentIntervals.freshDialGrace)
         retryOfflineMachinesOnReconnectQueue(reason: reason)
         for due in connectionRecovery.takeWaitingThreadRetries(nodeID: nil) {
-            resumeRelayedThread(environmentID: due.environmentID, key: due.key)
+            resumeThread(environmentID: due.environmentID, key: due.key)
         }
         armForegroundReconnectWatchdogIfNeeded()
         armConnectionHeartbeatIfNeeded()
@@ -195,14 +195,22 @@ extension LiveGoatCoreClient {
         let envID = event.environmentID
         switch event.kind {
         case .error:
-            guard event.errorCode == "remote_unreachable", event.reqID == nil, let subID = event.subID else { return }
+            guard let code = event.errorCode, !Self.errorsOfOpenFeeds.contains(code), event.reqID == nil, let subID = event.subID else { return }
             let message = event.errorMessage ?? ""
             reconnectQueue.async { [weak self] in
-                self?.handleRelayedThreadUnreachable(environmentID: envID, socketID: event.socketID, subID: subID, message: message)
+                self?.handleThreadFeedEnded(environmentID: envID, socketID: event.socketID, subID: subID, code: code, message: message)
             }
         case .threadCaughtUp:
-            guard let nodeID = event.machineNodeID, nodeID != envID, let threadID = event.threadID else { return }
-            state.noteThreadLive(environmentID: envID, key: "\(nodeID)::\(threadID)", subID: event.subID)
+            guard let threadID = event.threadID else { return }
+            state.noteThreadLive(environmentID: envID, key: Self.threadKey(threadID: threadID, event: event), subID: event.subID)
+        case .threadReset:
+            // The host ends the feed of a deleted thread with this frame and no error (goat2-host-ws replay.rs do_replay).
+            guard let threadID = event.threadID,
+                  LiveGoatCoreClientProjections.parseJSONObject(event.rawJSON)?["reason"] as? String == "thread_missing" else { return }
+            let key = Self.threadKey(threadID: threadID, event: event)
+            reconnectQueue.async { [weak self] in
+                self?.handleThreadMissing(environmentID: envID, socketID: event.socketID, subID: event.subID, key: key)
+            }
         case .cardsReset:
             guard let nodeID = event.machineNodeID, nodeID != envID else { return }
             reconnectQueue.async { [weak self] in self?.handleRelayedMachineBack(nodeID: nodeID) }
@@ -216,19 +224,45 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// The hub stops redialing a machine after three attempts (goat2-host-ws remote_thread.rs REDIAL_BACKOFF) and ends the
-    /// subscription. Its thread subscribes again after a backoff if it is still on screen.
-    private func handleRelayedThreadUnreachable(environmentID: String, socketID: String, subID: String, message: String) {
+    /// The host reports these on a thread's subscription and keeps it open: one line was too long to send, and the owners of the
+    /// thread's browser tabs are read again (goat2-host-ws thread_feed.rs, remote_thread.rs deliver).
+    private static let errorsOfOpenFeeds: Set<String> = ["payload_too_large", "owner_stream_lagged"]
+    /// Failures that pass on their own. The hub stops redialing a machine after three attempts (remote_thread.rs REDIAL_BACKOFF).
+    private static let passingFeedErrors: Set<String> = ["remote_unreachable", "store_error"]
+    private static let outdatedMachine = "remote_outdated"
+
+    private static func threadKey(threadID: String, event: NormalizedHostFrameEvent) -> String {
+        threadSubscriptionKey(rawThreadID: threadID, remoteNodeID: event.machineNodeID.flatMap { $0 == event.environmentID ? nil : $0 })
+    }
+
+    /// The host ended a subscription. Its thread subscribes again after a backoff if it is still on screen and the reason can
+    /// pass. Otherwise it waits for the person to open it again, for its machine to come back, or for a new connection.
+    private func handleThreadFeedEnded(environmentID: String, socketID: String, subID: String, code: String, message: String) {
+        // Told after the lock is released: a screen may wait for it on the main thread.
+        var outdated: [String] = []
+        defer { outdated.forEach { notifyThreadOfKey($0, environmentID: environmentID) } }
+        // The thread must not be opened anew between finding it and forgetting its feed.
+        threadOpens.subscriptionOrder.lock()
+        defer { threadOpens.subscriptionOrder.unlock() }
         guard let subscribed: Set<String> = lock.withLock({
-            socketIDByEnv[environmentID] == socketID ? (subscribedThreadsByEnv[environmentID] ?? []).filter { $0.contains("::") } : nil
+            socketIDByEnv[environmentID] == socketID ? subscribedThreadsByEnv[environmentID] ?? [] : nil
         }) else { return }
+        let keys = endedThreads(environmentID: environmentID, socketID: socketID, subID: subID, code: code, message: message, subscribed: subscribed)
+        if !keys.isEmpty || code == "remote_unreachable" { forgetRustSubscription(subID) }
         let state = connectionRecovery
-        forgetRustSubscription(subID)
-        for key in failedRelayedThreads(environmentID: environmentID, subID: subID, message: message, subscribed: subscribed) {
-            state.scheduleThreadRetry(environmentID: environmentID, key: key, nodeID: Self.relayedThreadParts(key).nodeID) { token, delay in
+        for key in keys {
+            let nodeID = Self.relayedThreadParts(key).nodeID
+            forgetEndedThread(environmentID: environmentID, key: key)
+            guard Self.passingFeedErrors.contains(code) else {
+                state.noteThreadRefused(environmentID: environmentID, key: key, nodeID: nodeID)
+                // The page read says what is wrong with the machine.
+                if code == Self.outdatedMachine { outdated.append(key) }
+                continue
+            }
+            state.scheduleThreadRetry(environmentID: environmentID, key: key, nodeID: nodeID) { token, delay in
                 let item = DispatchWorkItem { [weak self] in
                     guard state.consumeThreadRetry(environmentID: environmentID, key: key, token: token) else { return }
-                    self?.resumeRelayedThread(environmentID: environmentID, key: key)
+                    self?.resumeThread(environmentID: environmentID, key: key)
                 }
                 reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item)
                 return item
@@ -236,17 +270,49 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// The error names its subscription, which is known once the thread caught up. Before that it is one of the threads
-    /// still waiting, narrowed to the machine the hub's message starts with when that names one of them.
-    private func failedRelayedThreads(environmentID: String, subID: String, message: String, subscribed: Set<String>) -> [String] {
-        let state = connectionRecovery
-        if let known = state.takeLiveThread(environmentID: environmentID, subID: subID) { return subscribed.contains(known) ? [known] : [] }
-        let waiting = subscribed.filter { !state.isThreadLive(environmentID: environmentID, key: $0) }
+    /// The frame itself makes the screen read the thread again, and that read says that the thread is gone. A bot chat subscribes
+    /// before it reads, which would bring the same frame again, so the thread waits until it is opened.
+    private func handleThreadMissing(environmentID: String, socketID: String, subID: String?, key: String) {
+        threadOpens.subscriptionOrder.lock()
+        defer { threadOpens.subscriptionOrder.unlock() }
+        guard lock.withLock({ socketIDByEnv[environmentID] == socketID && subscribedThreadsByEnv[environmentID]?.contains(key) == true }) else { return }
+        if let current = threadStreams.subID(environmentID: environmentID, key: key, socketID: socketID) {
+            guard subID == nil || subID == current else { return }
+            forgetRustSubscription(current)
+        }
+        connectionRecovery.forgetThread(environmentID: environmentID, key: key)
+        forgetEndedThread(environmentID: environmentID, key: key)
+        connectionRecovery.noteThreadRefused(environmentID: environmentID, key: key, nodeID: Self.relayedThreadParts(key).nodeID)
+    }
+
+    private func forgetEndedThread(environmentID: String, key: String) {
+        lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(key) }
+        forgetThreadFeed(environmentID: environmentID, key: key)
+    }
+
+    /// The error names its subscription, which is known when the bridge names feeds as they open, and else once the thread
+    /// caught up. Before that a machine's failure belongs to one of the relayed threads still waiting, narrowed to the machine
+    /// the hub's message starts with when that names one of them. Any other failure may be another kind of feed's.
+    private func endedThreads(
+        environmentID: String, socketID: String, subID: String, code: String, message: String, subscribed: Set<String>
+    ) -> [String] {
+        let state = connectionRecovery, streams = threadStreams
+        let live = state.takeLiveThread(environmentID: environmentID, subID: subID)
+        if let known = streams.key(subID: subID, environmentID: environmentID, socketID: socketID) ?? live {
+            return subscribed.contains(known) ? [known] : []
+        }
+        guard code == "remote_unreachable" || code == Self.outdatedMachine else { return [] }
+        let waiting = subscribed.filter {
+            $0.contains("::") && !state.isThreadLive(environmentID: environmentID, key: $0)
+                && streams.subID(environmentID: environmentID, key: $0, socketID: socketID) == nil
+        }
         let named = waiting.filter {
             guard let label = frames.catalog.fleetPeer(nodeID: Self.relayedThreadParts($0).nodeID)?.label else { return false }
-            return message.hasPrefix("\(label) is ")
+            return message.hasPrefix("\(label) ")
         }
-        return Array(named.isEmpty ? waiting : named)
+        if !named.isEmpty { return Array(named) }
+        // A refusal is not tried again, so a guess must not hit a thread it does not belong to.
+        return code == "remote_unreachable" || waiting.count == 1 ? Array(waiting) : []
     }
 
     private static func relayedThreadParts(_ key: String) -> (nodeID: String, threadID: String) {
@@ -254,39 +320,32 @@ extension LiveGoatCoreClient {
         return (String(key[..<range.lowerBound]), String(key[range.upperBound...]))
     }
 
-    /// The hub already ended it; without this each retry would leave one more record in the Rust core.
+    /// The host already ended it. Without this each retry would leave one more record in the Rust core.
     private func forgetRustSubscription(_ subID: String) {
         #if canImport(GoatClientCore)
         _ = try? (bridge as? UniFFINativeClientBridge)?.handle.rpc().unsubscribe(subscriptionId: subID)
         #endif
     }
 
-    private func resumeRelayedThread(environmentID: String, key: String) {
-        lock.withLock { _ = subscribedThreadsByEnv[environmentID]?.remove(key) }
-        guard !isEffectivelyBackgrounded() else { return }
-        if focusedRelayedThreadKey(environmentID: environmentID) == key {
+    private func resumeThread(environmentID: String, key: String) {
+        guard !isEffectivelyBackgrounded(),
+              lock.withLock({ subscribedThreadsByEnv[environmentID]?.contains(key) != true }) else { return }
+        if let target = focusedThreadTarget(), target.transportEnvironmentID == environmentID, target.subscriptionKey == key {
             resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
         } else {
             // A bot chat on screen reloads on this and subscribes again. Nothing listens for a thread that is not shown.
-            let thread = Self.relayedThreadParts(key)
-            notifyThreadChanged(environmentID: thread.nodeID, rawThreadID: thread.threadID)
+            notifyThreadOfKey(key, environmentID: environmentID)
         }
     }
 
-    private func focusedRelayedThreadKey(environmentID: String) -> String? {
-        let focused: (envID: String, rawThreadID: String)? = surfaceLock.withLock {
-            guard case .thread(let envID, let raw) = focusedThreadSurface, !raw.isEmpty else { return nil }
-            return (envID, raw)
-        }
-        guard let focused, let target = try? resolveReadPageTarget(
-            threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID), machineID: focused.envID
-        ), target.transportEnvironmentID == environmentID, let nodeID = target.remoteMachineNodeID else { return nil }
-        return "\(nodeID)::\(target.wireThreadID)"
+    private func notifyThreadOfKey(_ key: String, environmentID: String) {
+        let thread = Self.relayedThreadParts(key)
+        notifyThreadChanged(environmentID: thread.nodeID.isEmpty ? environmentID : thread.nodeID, rawThreadID: thread.threadID)
     }
 
     private func handleRelayedMachineBack(nodeID: String) {
         for due in connectionRecovery.takeWaitingThreadRetries(nodeID: nodeID) {
-            resumeRelayedThread(environmentID: due.environmentID, key: due.key)
+            resumeThread(environmentID: due.environmentID, key: due.key)
         }
         // The same machine may also be paired directly and waiting for its own backoff.
         guard !isEffectivelyBackgrounded(), let record: PersistedPairedMachineRecord = lock.withLock({

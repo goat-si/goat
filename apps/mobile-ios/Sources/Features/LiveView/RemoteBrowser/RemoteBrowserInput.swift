@@ -28,6 +28,7 @@ public enum RemoteBrowserInputEvent: Equatable, Sendable {
         modifiers: Int
     )
     case wheel(x: Int, y: Int, deltaX: Int, deltaY: Int, modifiers: Int)
+    case key(action: RemoteBrowserKeyAction, key: RemoteBrowserKey)
     case text(String)
     case history(RemoteBrowserHistoryDirection)
     case reload(ignoreCache: Bool?)
@@ -37,6 +38,7 @@ public enum RemoteBrowserInputEvent: Equatable, Sendable {
         switch self {
         case let .mouse(action, _, _, button, _, clickCount, _): "mouse \(action.rawValue) \(button.rawValue) x\(clickCount)"
         case .wheel: "wheel"
+        case let .key(action, _): "key \(action.rawValue)"
         case let .text(text): "text (\(text.unicodeScalars.count) chars)"
         case let .history(direction): "history \(direction.rawValue)"
         case .reload: "reload"

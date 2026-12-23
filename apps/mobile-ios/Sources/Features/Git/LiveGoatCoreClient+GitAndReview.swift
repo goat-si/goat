@@ -45,6 +45,10 @@ final class LiveReviewCommentDraftStore: @unchecked Sendable {
 extension LiveGoatCoreClient {
     // MARK: - Helpers
 
+    /// Git work that can move many files or reach the network. The host keeps going after 15 seconds, so a shorter
+    /// limit here reports a failure for work that then succeeds.
+    static let slowGitTimeoutMs: UInt64 = 120_000
+
     struct GitThreadContext: Sendable {
         let transportEnvID: String
         let logicalEnvID: String
@@ -85,7 +89,7 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private func performGitRPC(
+    func performGitRPC(
         ctx: GitThreadContext,
         method: String,
         payload: [String: Any],
@@ -292,6 +296,10 @@ extension LiveGoatCoreClient {
     }
 
     public func loadThreadGitBranches(thread: GoatThreadRef, cursor: String?) async throws -> ThreadGitBranchPage {
+        try await loadThreadGitBranches(thread: thread, query: nil, cursor: cursor)
+    }
+
+    func loadThreadGitBranches(thread: GoatThreadRef, query: String?, cursor: String?) async throws -> ThreadGitBranchPage {
         let ctx = try resolveGitThreadContext(thread)
         var payload: [String: Any] = [
             "cwd": ctx.cwd,
@@ -301,6 +309,7 @@ extension LiveGoatCoreClient {
         if let cursor, let numeric = UInt32(cursor) {
             payload["cursor"] = Int(numeric)
         }
+        if let query, !query.isEmpty { payload["query"] = String(query.prefix(256)) }
         let raw = try await performGitRPC(
             ctx: ctx,
             method: "list_refs",
@@ -354,6 +363,7 @@ extension LiveGoatCoreClient {
         if let paths = input.filePaths, !paths.isEmpty {
             payload["filePaths"] = paths
         }
+        if let draft = input.pullRequest { payload.merge(draft.wireFields) { _, new in new } }
         let progressToken: UUID? = onProgress.map { callback in
             frames.botSettings.gitProgress.register(environmentID: ctx.transportEnvID, cwd: ctx.cwd) { event in
                 Task { @MainActor in callback(event) }
@@ -368,7 +378,7 @@ extension LiveGoatCoreClient {
             ctx: ctx,
             method: "git_run_action",
             payload: payload,
-            timeoutMs: 120_000
+            timeoutMs: Self.slowGitTimeoutMs
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let actionObj = (root["gitAction"] as? [String: Any]) ?? root
@@ -420,7 +430,8 @@ extension LiveGoatCoreClient {
                 "threadId": ctx.rawThreadID,
                 "branch": branchName,
                 "checkout": true,
-            ]
+            ],
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -434,7 +445,8 @@ extension LiveGoatCoreClient {
                 "cwd": ctx.cwd,
                 "threadId": ctx.rawThreadID,
                 "branch": branchName,
-            ]
+            ],
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -457,7 +469,8 @@ extension LiveGoatCoreClient {
         _ = try await performGitRPC(
             ctx: ctx,
             method: "handoff_worktree",
-            payload: payload
+            payload: payload,
+            timeoutMs: Self.slowGitTimeoutMs
         )
         return try await loadThreadGitStatus(thread: thread)
     }

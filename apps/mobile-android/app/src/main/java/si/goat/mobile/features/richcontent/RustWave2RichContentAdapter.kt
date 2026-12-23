@@ -109,7 +109,14 @@ data class Wave2RichSegmentsExtraction(
     val endsInsideOpenFence: Boolean,
 )
 
+/** What the document is for, which sets its size limit in Rust. A request that names none is a visual in a chat (256 KiB). */
+enum class Wave2LiveHtmlSurface(val wire: String?) {
+    INLINE_FRAGMENT(null),
+    ARTIFACT_DOCUMENT("artifact-document"),
+}
+
 data class Wave2LiveHtmlDocumentRequest(
+    val surface: Wave2LiveHtmlSurface = Wave2LiveHtmlSurface.INLINE_FRAGMENT,
     val mode: Wave2LiveHtmlRenderMode = Wave2LiveHtmlRenderMode.LIVE_HTML,
     val darkTheme: Boolean = true,
     val fontScale: Float = 1f,
@@ -126,6 +133,16 @@ data class Wave2LiveHtmlDocumentOutput(
     val csp: String,
     val isolatedBridgeScript: String? = null,
 )
+
+sealed interface Wave2LiveHtmlDocumentResult {
+    data class Built(val output: Wave2LiveHtmlDocumentOutput) : Wave2LiveHtmlDocumentResult
+
+    /** Rust refused the size. Show the notice with the source. Building the document in Kotlin instead would undo the refusal. */
+    data object TooLarge : Wave2LiveHtmlDocumentResult
+
+    /** Rust is not linked, or its answer cannot be used. */
+    data object Unavailable : Wave2LiveHtmlDocumentResult
+}
 
 sealed interface Wave2NavigationDecision {
     data object Allow : Wave2NavigationDecision
@@ -246,9 +263,15 @@ object RustWave2RichContentAdapter {
     fun buildLiveHtmlDocumentOrNull(
         fragment: String,
         request: Wave2LiveHtmlDocumentRequest,
-    ): Wave2LiveHtmlDocumentOutput? {
+    ): Wave2LiveHtmlDocumentOutput? =
+        (buildLiveHtmlDocument(fragment, request) as? Wave2LiveHtmlDocumentResult.Built)?.output
+
+    fun buildLiveHtmlDocument(
+        fragment: String,
+        request: Wave2LiveHtmlDocumentRequest,
+    ): Wave2LiveHtmlDocumentResult {
         val optionsJson = serializeScriptValue(
-            linkedMapOf(
+            linkedMapOf<String, Any?>(
                 "schemaVersion" to WIRE_RICH_SCHEMA_VERSION,
                 "mode" to request.mode.wire,
                 "theme" to linkedMapOf(
@@ -261,16 +284,16 @@ object RustWave2RichContentAdapter {
                 "compact" to request.compact,
                 "isFinal" to request.isFinal,
                 "includeIsolatedBridgeScript" to request.includeIsolatedBridgeScript,
-            ),
+            ).apply { request.surface.wire?.let { put("surface", it) } },
         )
-        val rawEnvelope = callRaw { it.richBuildLiveHtmlDocumentJson(fragment, optionsJson) } ?: return null
-        val data = decodeOkData(rawEnvelope) ?: return null
-        val html = data.str("html") ?: return null
-        val csp = data.str("csp") ?: return null
-        return Wave2LiveHtmlDocumentOutput(
-            html = html,
-            csp = csp,
-            isolatedBridgeScript = data.str("isolatedBridgeScript"),
+        val envelope = callRaw { it.richBuildLiveHtmlDocumentJson(fragment, optionsJson) }?.let(::parseEnvelope)
+        if ((envelope as? EnvelopeResult.Err)?.code == "too_large") return Wave2LiveHtmlDocumentResult.TooLarge
+        val data = (envelope as? EnvelopeResult.Ok)?.data as? GenUiJsonValue.Obj
+        val html = data?.str("html")
+        val csp = data?.str("csp")
+        if (html == null || csp == null) return Wave2LiveHtmlDocumentResult.Unavailable
+        return Wave2LiveHtmlDocumentResult.Built(
+            Wave2LiveHtmlDocumentOutput(html = html, csp = csp, isolatedBridgeScript = data.str("isolatedBridgeScript")),
         )
     }
 

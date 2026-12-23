@@ -102,6 +102,8 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
     ) async throws -> UInt64
     /// A reply whose tabId differs from the request means the host opened the address in a new tab.
     func navigate(threadId: String, tabId: String?, url: String) async throws -> RemoteBrowserControlState?
+    /// Opens the address in a tab of its own and returns that tab. No lease is needed or given.
+    func openTab(threadId: String, url: String) async throws -> RemoteBrowserControlState?
     func stopBrowserControl(surface: RemoteBrowserSurface, reason: String) async throws
     /// Thread-scoped stop so remote-machine (`goat2-remote:`) live views forward `machine` to the
     /// target peer instead of stopping computer use on the local hub (`P1-26`).
@@ -125,6 +127,10 @@ public extension RemoteBrowserServiceProtocol {
             reason: "not_available",
             message: "Resume computer use is not available on this host."
         )
+    }
+
+    func openTab(threadId: String, url: String) async throws -> RemoteBrowserControlState? {
+        throw RemoteBrowserServiceError.refused(reason: "not_available", message: RemoteBrowserL10n.string(.newTabUnavailable))
     }
 
     func closeTab(threadId: String, tabId: String) async throws {

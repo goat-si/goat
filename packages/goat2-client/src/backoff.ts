@@ -1,6 +1,6 @@
+// Parity-Pair: crates/goat2-client-core/src/supervisor/backoff.rs
 // Exponential retry ladders shared by the Web host transport (apps/web/src/host/transport.ts reconnect, client.ts inbox
-// resync) and the phone runtime (packages/client-runtime connection/reconnectBackoff.ts, loopbackHost.ts and the
-// goat2 thread subscription resync in rpc/client.ts). Each caller keeps its own policy; only the ladder is shared.
+// resync) and, until it was retired, the React Native phone runtime. Each caller keeps its own policy; only the ladder is shared.
 
 /** One ladder: attempt n waits up to min(maxMs, baseMs * 2^n). */
 export interface BackoffPolicy {

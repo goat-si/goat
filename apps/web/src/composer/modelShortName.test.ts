@@ -1,6 +1,6 @@
 // modelShortName.ts: GOAT 1's cases (packages/client-runtime/src/modelShortName.test.ts) and a parity sweep comparing
 // the local copy with the GOAT 1 module over names, drivers and supplied short names.
-import * as v1 from "../../../../packages/client-runtime/src/modelShortName.ts";
+import * as v1 from "@goat2/client/model-short-name";
 import { describe, expect, it } from "vitest";
 import { resolveModelShortName } from "./modelShortName";
 

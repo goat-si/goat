@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell } from "@goat2/contracts";
 import { cardProjectLabel } from "@goat2/contracts-rs";
-import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
+import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { cardEnvironmentId, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));

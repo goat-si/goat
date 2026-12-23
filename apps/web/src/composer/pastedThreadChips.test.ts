@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findPastedThreadLinks } from "@goat2/client-runtime/thread-link-paste";
+import { findPastedThreadLinks } from "@goat2/client/thread-link-paste";
 import { threadKey } from "../host/threadIdentity.ts";
 import { pastedThreadChipAttrs, type PastedThreadCard } from "./pastedThreadChips.ts";
 

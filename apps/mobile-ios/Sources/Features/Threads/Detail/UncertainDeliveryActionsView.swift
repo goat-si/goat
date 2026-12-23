@@ -21,11 +21,11 @@ struct UncertainDeliveryActionsView: View {
     let onResend: (() -> Void)?
 
     var body: some View {
-        let isKorean = GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(spacing: 18) {
-            if let check { button(isKorean ? "확인" : "Check", action: check) }
-            if let onResend { button(isKorean ? "다시 보내기" : "Resend", action: onResend) }
-            if let discard { button(isKorean ? "삭제" : "Discard", isDestructive: true, action: discard) }
+            if let check { button(ThreadDetailCopy.check(locale), action: check) }
+            if let onResend { button(ThreadDetailCopy.resend(locale), action: onResend) }
+            if let discard { button(ThreadDetailCopy.discard(locale), isDestructive: true, action: discard) }
         }
     }
 
@@ -57,7 +57,7 @@ extension ThreadDetailViewModel {
         await refreshFromPull()
         guard outboxEntries.contains(where: { $0.id == id }) else { return }
         guard !isMachineOffline, let live = Self.readyLiveClient(client) else {
-            sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트에 연결되면 다시 확인하세요." : "Check again once the host is connected."
+            sendErrorMessage = ThreadDetailCopy.checkFailed(openMachineName)
             return
         }
         // An edit gives the message a new request ID, so the outbox knows it and the entry's name does not.
@@ -71,9 +71,9 @@ extension ThreadDetailViewModel {
         switch arrived {
         case true?: await cancelOutboxEntry(id: id)
         case nil:
-            sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트가 이 메시지를 받았는지 확인하지 못했습니다." : "Could not confirm whether the host has this message."
+            sendErrorMessage = ThreadDetailCopy.checkFailed(openMachineName)
         case false?:
-            sendErrorMessage = GoatL10n.isKoreanLocale() ? "호스트가 이 메시지를 받지 못했습니다. 다시 보낼 수 있습니다." : "The host did not receive this message. You can resend it."
+            sendErrorMessage = ThreadDetailCopy.notFound()
         }
     }
 }

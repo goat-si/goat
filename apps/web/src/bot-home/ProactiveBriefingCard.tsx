@@ -2,7 +2,7 @@
 // Renders only when the active main bot has an unread briefing. Pure neutral controls with chromatic
 // --signal-needs strictly reserved for the live unread dot and external links (DESIGN.md FE-COLOR-RESTRAINT-01).
 import { SummaryPreview } from "../CardPreview.tsx";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type {
   ProactiveBriefing,
   ProactiveBriefingItem,
@@ -13,11 +13,13 @@ import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { ProactiveControlRow } from "./ProactiveControls.tsx";
-import { ProactiveDraftModal } from "./ProactiveDraftModal.tsx";
 import {
   proactiveSourceLabelKey,
   runProactiveAction,
 } from "./proactiveClient.ts";
+
+// Opens on a click, so the bot chat's first frame does not carry it.
+const ProactiveDraftModal = lazy(() => import("./ProactiveDraftModal.tsx").then((module) => ({ default: module.ProactiveDraftModal })));
 
 export interface ProactiveBriefingCardProps {
   readonly onOpenThread: (threadId: string) => void;
@@ -602,11 +604,13 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
       </section>
 
       {activeDraft ? (
-        <ProactiveDraftModal
-          draft={activeDraft}
-          onClose={() => setActiveDraft(null)}
-          onResolved={handleDraftResolved}
-        />
+        <Suspense fallback={null}>
+          <ProactiveDraftModal
+            draft={activeDraft}
+            onClose={() => setActiveDraft(null)}
+            onResolved={handleDraftResolved}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

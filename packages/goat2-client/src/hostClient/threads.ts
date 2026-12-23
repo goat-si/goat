@@ -293,8 +293,8 @@ export abstract class HostClientThreads extends HostClientCommands {
     };
   }
 
-  private get browserOwnerRegistry(): BrowserOwnerRegistry {
-    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady };
+  protected get browserOwnerRegistry(): BrowserOwnerRegistry {
+    return { watchers: this.browserOwnerWatchers, owners: this.browserOwners, ready: this.browserOwnersReady, unreadable: this.browserOwnersUnreadable };
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

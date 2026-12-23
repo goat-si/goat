@@ -5,6 +5,8 @@ import type { PreviewCard } from "./PreviewSessionStack.tsx";
 type State = {
   shown: Readonly<Record<string, boolean>>;
   hidden: Readonly<Record<string, readonly string[]>>;
+  /** Hidden cards that faded by themselves after their surface ended; one comes back when its surface is live again. */
+  faded: Readonly<Record<string, readonly string[]>>;
   expanded: Readonly<Record<string, string | null>>;
   pinned: Readonly<Record<string, Readonly<Record<string, PreviewCard>>>>;
   narrow: boolean;
@@ -15,6 +17,8 @@ type State = {
   setShown: (thread: string, shown: boolean) => void;
   setNarrow: (narrow: boolean) => void;
   dismiss: (thread: string, id: string) => void;
+  fade: (thread: string, id: string) => void;
+  revive: (thread: string, ids: readonly string[]) => void;
   expand: (thread: string, id: string | null) => void;
   togglePin: (thread: string, card: PreviewCard) => void;
   unpin: (thread: string, id: string) => void;
@@ -48,9 +52,10 @@ function withFlag(flags: Readonly<Record<string, true>>, thread: string, on: boo
   return next;
 }
 
-export const usePreviewSessionStack = create<State>()((set) => ({
+export const usePreviewSessionStack = create<State>()((set, get) => ({
   shown: loadShown(),
   hidden: {},
+  faded: {},
   expanded: {},
   pinned: {},
   narrow: false,
@@ -59,7 +64,10 @@ export const usePreviewSessionStack = create<State>()((set) => ({
   setShown: (thread, shown) => set((state) => {
     const next = { ...state.shown, [thread]: shown };
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Storage is optional. */ }
-    return { shown: next, hidden: shown ? { ...state.hidden, [thread]: [] } : state.hidden };
+    return {
+      shown: next,
+      ...(shown ? { hidden: { ...state.hidden, [thread]: [] }, faded: { ...state.faded, [thread]: [] } } : {}),
+    };
   }),
   setNarrow: (narrow) => set((state) => (state.narrow === narrow ? state : { narrow })),
   dismiss: (thread, id) => set((state) => {
@@ -74,6 +82,19 @@ export const usePreviewSessionStack = create<State>()((set) => ({
       hidden: { ...state.hidden, [thread]: [...new Set([...(state.hidden[thread] ?? []), id])] },
       expanded: { ...state.expanded, [thread]: state.expanded[thread] === id ? null : state.expanded[thread] ?? null },
       pinned: nextPinned,
+    };
+  }),
+  fade: (thread, id) => {
+    get().dismiss(thread, id);
+    set((state) => ({ faded: { ...state.faded, [thread]: [...new Set([...(state.faded[thread] ?? []), id])] } }));
+  },
+  revive: (thread, ids) => set((state) => {
+    const back = new Set((state.faded[thread] ?? []).filter((id) => ids.includes(id)));
+    if (back.size === 0) return state;
+    const without = (list: readonly string[] | undefined) => (list ?? []).filter((id) => !back.has(id));
+    return {
+      hidden: { ...state.hidden, [thread]: without(state.hidden[thread]) },
+      faded: { ...state.faded, [thread]: without(state.faded[thread]) },
     };
   }),
   expand: (thread, id) => set((state) => ({ expanded: { ...state.expanded, [thread]: id } })),

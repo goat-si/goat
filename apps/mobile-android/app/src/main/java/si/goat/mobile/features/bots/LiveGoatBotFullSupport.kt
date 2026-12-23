@@ -25,6 +25,7 @@ import si.goat.mobile.features.bots.chat.GoatBotRoutine
 import si.goat.mobile.features.bots.chat.GoatBotRoutineSchedule
 import si.goat.mobile.features.bots.chat.GoatBotSessionCleared
 import si.goat.mobile.features.bots.chat.GoatBotUserAttachment
+import si.goat.mobile.features.bots.chat.GoatBotWorkKind
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
 import si.goat.mobile.features.bots.chat.GoatBotUserText
 import si.goat.mobile.features.bots.chat.GoatBotWorkTask
@@ -51,6 +52,7 @@ import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.SubagentRunStatus
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.features.threads.resolveApprovalPresentation
 
 internal data class BotTargetRoute(
     val transportEnvId: String?,
@@ -148,7 +150,7 @@ internal object LiveGoatBotFullSupport {
             appName = payload.title,
             detail = payload.command.ifBlank { payload.riskLabel },
             reason = payload.reason.orEmpty(),
-            options = approvalChoices(payload.request?.options),
+            options = approvalChoices(payload.request?.let(::offeredOptions)),
             requiresBiometric = true,
         )
     }
@@ -169,6 +171,10 @@ internal object LiveGoatBotFullSupport {
         return mapPendingApproval(pending)
     }
 
+    /** The host's own answers, or for an app the bot wants to control those the thread's card offers (GP-11). */
+    private fun offeredOptions(pending: PendingApproval): List<ProviderApprovalOption>? =
+        pending.options?.takeIf { it.isNotEmpty() } ?: pending.takeIf { it.computerUseApp != null }?.let { resolveApprovalPresentation(it).options }
+
     private fun mapPendingApproval(pending: PendingApproval): GoatBotApprovalRequest {
         val mappedKind = when (pending.kind) {
             ProviderRequestKind.COMMAND -> GoatBotApprovalKind.COMMAND
@@ -187,7 +193,7 @@ internal object LiveGoatBotFullSupport {
             appName = pending.appName?.takeIf { it.isNotBlank() } ?: summary,
             detail = summary,
             reason = pending.reason.orEmpty(),
-            options = approvalChoices(pending.options),
+            options = approvalChoices(offeredOptions(pending)),
             requiresBiometric = true,
         )
     }
@@ -337,7 +343,10 @@ internal object LiveGoatBotFullSupport {
                             if (errText.isNotBlank()) {
                                 projected.add(GoatBotEntry.Bot(item.id, errText, ts, tone = GoatBotBotTone.FAILURE))
                             }
-                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank()) {
+                        } else if (tool.additions != null || tool.deletions != null || tool.commandOrPath.isNotBlank() ||
+                            // Whatever runs is work, also without a path. Reasoning is not a tool (mobileBotLiveStatus.ts NON_TOOL_ITEM_TYPES).
+                            (tool.status == ToolCallStatus.RUNNING && !item.isReasoning)
+                        ) {
                             projected.add(
                                 GoatBotEntry.WorkLog(
                                     id = "tool-${item.id}",
@@ -565,6 +574,11 @@ internal object LiveGoatBotFullSupport {
                         pinned = t.optBoolean("pinned", false),
                         done = done,
                         attemptLabel = attemptLabel,
+                        workKind = when (t.string("workKind")) {
+                            "coding" -> GoatBotWorkKind.CODING
+                            "general", "chore" -> GoatBotWorkKind.CHORE
+                            else -> null
+                        },
                         remoteHosts = remoteHosts,
                         threads = threads,
                         ownThread = threads.firstOrNull(),

@@ -5,6 +5,9 @@ import SwiftUI
 struct TerminalContextSheet: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    private var language: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
+    private func t(_ key: TerminalL10n.Key) -> String { TerminalL10n.string(key, locale: language) }
     @State var selection: TerminalContextSelection
     let onAttach: (TerminalContextSelection) -> Void
 
@@ -12,7 +15,7 @@ struct TerminalContextSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Tap the first and last line to select a range.")
+                    Text(t(.tapTheFirstAndLastLineToSelectARange))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                     LazyVStack(spacing: 0) {
@@ -29,12 +32,12 @@ struct TerminalContextSheet: View {
             }
             .safeAreaInset(edge: .bottom) { footer }
             .background(palette.sheet.color)
-            .navigationTitle("Terminal output")
+            .navigationTitle(t(.terminalOutput))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.string(.actionClose, locale: language)) { dismiss() } }
             }
         }
     }
@@ -61,21 +64,21 @@ struct TerminalContextSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Line \(index + 1): \(line)")
+        .accessibilityLabel(TerminalL10n.format(.lineLabel, locale: language, Int64(index + 1), line))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var footer: some View {
         VStack(spacing: 12) {
             if selection.isTooLarge {
-                Text("Select fewer lines to fit the context limit.")
+                Text(t(.selectFewerLinesToFitTheContextLimit))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
             Button {
                 onAttach(selection)
             } label: {
-                Text("Attach selected output").frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                Text(t(.attachSelectedOutput)).frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
             }
             .buttonStyle(.borderedProminent)
             .disabled(!selection.canAttach)

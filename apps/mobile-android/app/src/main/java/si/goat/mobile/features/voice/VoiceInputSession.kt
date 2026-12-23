@@ -253,6 +253,10 @@ internal class HostedVoiceInputSession(
                 return
             }
             capturedDraft = recaptured
+            active.setMeterListener { db ->
+                // The recorder has a thread of its own, and the session's state belongs to this one.
+                teardownScope.launch { if (isCurrent(op) && currentPhase == VoicePhase.RECORDING) onMeterForOwner(target.ownerKey, db) }
+            }
             try {
                 active.record(VOICE_RECORDING_LIMIT_SECONDS)
             } catch (error: CancellationException) {
@@ -383,6 +387,7 @@ internal class HostedVoiceInputSession(
 
     private fun releaseRecording(active: VoiceTranscriber, uri: String?) {
         try {
+            active.setMeterListener(null)
             active.release(uri)
         } catch (error: CancellationException) {
             throw error

@@ -414,6 +414,13 @@ pub trait NodeReady: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(std::future::ready(()))
     }
+
+    /// Waits (bounded) until the daemon a failed restart started answers no more, before its definition is put back.
+    fn wait_gone<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 struct NoStopWait;
@@ -726,6 +733,9 @@ pub use switch::*;
 #[path = "pen_node_owner.rs"]
 mod owner;
 pub use owner::*;
+#[path = "pen_node_start.rs"]
+mod start;
+pub use start::*;
 
 #[cfg(test)]
 #[path = "pen_node_owner_tests.rs"]

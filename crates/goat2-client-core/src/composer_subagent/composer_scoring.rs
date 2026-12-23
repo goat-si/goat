@@ -1,3 +1,4 @@
+// Parity-Pair: packages/goat2-client/src/shared/searchRanking.ts
 //! Composer search scoring: Unicode folding, Hangul choseong, exact, prefix, boundary, acronym and fuzzy matches over a
 //! primary text, its aliases and any number of weighted fields, plus the ranking on top of it.
 //!

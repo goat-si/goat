@@ -1,7 +1,7 @@
 import {
   formatProviderSubagentStatus,
   type ProviderSubagentStatus,
-} from "@goat2/client-runtime/state/thread-execution";
+} from "@goat2/client/runtime/state/threadExecution";
 import { isOrchestrationV2WorkActive } from "@goat2/contracts";
 import { ArrowUpLeftIcon } from "~/components/solar";
 import type { ReactNode } from "react";

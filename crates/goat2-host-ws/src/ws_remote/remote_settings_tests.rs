@@ -1070,7 +1070,8 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
             );
             let size = std::mem::size_of_val(&settings);
             eprintln!("peer settings future: {size} bytes");
-            assert!(size <= 16 * 1024, "peer settings future is {size} bytes");
+            // The command runs on the heap, so a new settings field does not grow this future.
+            assert!(size <= 4 * 1024, "peer settings future is {size} bytes");
             settings.await.unwrap();
             host.shutdown().await;
         });

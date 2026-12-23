@@ -98,7 +98,7 @@ const NOTICE_TEXT_EXTENSIONS = new Set([
   ".txt",
   ".unlicense",
 ]);
-// GOAT 1 workspace packages are @goat/*, GOAT 2 ones @goat2/* (M-B: client-runtime now depends on @goat2/contracts-rs).
+// GOAT 1 workspace packages are @goat/*, GOAT 2 ones @goat2/*.
 const FIRST_PARTY_PACKAGE_PREFIXES = ["@goat/", "@goat2/"] as const;
 const isFirstPartyPackage = (name: string) => FIRST_PARTY_PACKAGE_PREFIXES.some((prefix) => name.startsWith(prefix));
 

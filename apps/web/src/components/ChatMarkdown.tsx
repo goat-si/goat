@@ -142,10 +142,10 @@ import { filesystemEnvironment } from "../state/filesystem";
 import {
   claimWorkspaceBasenameLookup,
   workspaceLinkLookupQuery,
-} from "@goat2/client-runtime/workspace-basename-lookup";
+} from "@goat2/client/workspace-basename-lookup";
 import { findChatFileLinkMatch, resolveCrossProjectLocalMediaCwd } from "./chatMarkdownFileLinks";
-import { resolvePullRequestPreviewTarget } from "@goat2/client-runtime/change-request-links";
-import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
+import { resolvePullRequestPreviewTarget } from "@goat2/client/runtime/changeRequestLinks";
+import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { useOpenChangeRequestLink } from "~/forge/openPullRequestLink";
 import { useOpenLink } from "../browser/useOpenLink";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";

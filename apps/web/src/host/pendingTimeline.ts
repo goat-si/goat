@@ -9,7 +9,8 @@ export interface PendingOutboxActionMeta {
   readonly error: string | null;
   readonly connected: boolean;
   readonly onRetry?: (() => void) | undefined;
-  readonly onCopyToComposer: () => void;
+  /** Absent when the composer beside the timeline cannot take the message back as it was. */
+  readonly onCopyToComposer?: (() => void) | undefined;
   readonly onDiscard: () => void;
 }
 
@@ -40,6 +41,7 @@ export function buildPendingTimelineMessages(params: {
   readonly onRetry: (clientRequestId: string) => void;
   readonly onCopyToComposer: (entry: OutboxEntry) => void;
   readonly onDiscard: (clientRequestId: string) => void;
+  readonly canCopy?: ((entry: OutboxEntry) => boolean) | undefined;
 }): PendingTimelineInput[] {
   const startingItems = params.fenced ? [] : params.starting;
   const steeringItems = params.fenced ? [] : (params.steering ?? []);
@@ -75,7 +77,7 @@ export function buildPendingTimelineMessages(params: {
           error: o.error,
           connected: params.connection === "open",
           ...(o.retryable === false ? {} : { onRetry: () => params.onRetry(o.clientRequestId) }),
-          onCopyToComposer: () => params.onCopyToComposer(o),
+          ...(params.canCopy?.(o) === false ? {} : { onCopyToComposer: () => params.onCopyToComposer(o) }),
           onDiscard: () => params.onDiscard(o.clientRequestId),
         },
       })),

@@ -152,16 +152,35 @@ public struct SettingsScheduledTasksPage: View {
                     get: { task.enabled }, set: { value in Task { await model.setEnabled(value, target: target, task: task) } }
                 )).labelsHidden().disabled(!result.canToggle || model.isToggling(target, task))
             }
-            if task.schedule != .webhook {
-                Button(model.isRunning(target, task) ? "Starting…" : "Run now") {
-                    confirmation = PendingRun(target: target, task: task)
-                }.accessibilityLabel("Run now \(task.title)")
-                    .disabled(!result.canRunNow || model.isRunning(target, task))
+            HStack(spacing: 20) {
+                if task.canStartNow {
+                    Button(model.isRunning(target, task) ? "Starting…" : "Run now") {
+                        confirmation = PendingRun(target: target, task: task)
+                    }.accessibilityLabel("Run now \(task.title)")
+                        .disabled(!result.canRunNow || model.isRunning(target, task))
+                }
+                if let thread = model.lastRunThread(target: target, task: task) {
+                    SettingsScheduledTaskLastRunButton(thread: thread)
+                }
             }
             if let error = model.actionError(target, task) {
                 Text(error).font(.footnote).foregroundStyle(palette.danger.color)
             }
         }.buttonStyle(.settingsRowAction)
+    }
+}
+
+/// Opens the thread of the last run in the app navigator. Without one there is nowhere to go, so the action stays out.
+private struct SettingsScheduledTaskLastRunButton: View {
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    let thread: GoatThreadRef
+
+    var body: some View {
+        if let navigator {
+            Button(SettingsScheduledTaskL10n.openLastRun) {
+                navigator.openThreadPreservingBotOrigin(.thread(.existing(thread)))
+            }
+        }
     }
 }
 
@@ -191,9 +210,11 @@ struct SettingsScheduledTaskCrudRow: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private var canEdit: Bool { model.canEdit(target, task) }
+    private var canDelete: Bool { model.canDelete(target, task) }
+    private var isAppEvent: Bool { task.appEvent != nil }
+
     var body: some View {
-        let canEdit = model.canEditRow(target)
-        let canDelete = model.canDeleteRow(target)
         HStack(alignment: .top, spacing: 8) {
             Button {
                 model.startEditTask(target: target, task: task)
@@ -213,35 +234,21 @@ struct SettingsScheduledTaskCrudRow: View {
                             .foregroundStyle(palette.danger.color)
                             .lineLimit(2)
                     }
+                    if isAppEvent {
+                        Text(SettingsScheduledTaskL10n.appEventReadOnly)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.leading)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.settingsRowAction)
             .disabled(!canEdit)
-            .accessibilityLabel("Edit \(task.title)")
+            .accessibilityLabel(isAppEvent ? task.title : "Edit \(task.title)")
 
             Menu {
-                Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
-                    model.startEditTask(target: target, task: task)
-                }
-                .disabled(!canEdit)
-
-                Button(task.enabled ? GoatL10n.string(.fleetPause, locale: effectiveLocale) : GoatL10n.string(.fleetResume, locale: effectiveLocale)) {
-                    Task { await model.setEnabled(!task.enabled, target: target, task: task) }
-                }
-                .disabled(!result.canToggle || model.isToggling(target, task))
-
-                if task.schedule != .webhook {
-                    Button(GoatL10n.string(.fleetRunNow, locale: effectiveLocale)) {
-                        Task { await model.runNow(target: target, task: task) }
-                    }
-                    .disabled(!result.canRunNow || model.isRunning(target, task))
-                }
-
-                Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
-                    model.requestDelete(target: target, task: task)
-                }
-                .disabled(!canDelete || model.isDeleting(target, task))
+                menuItems
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(palette.icon.color)
@@ -251,6 +258,38 @@ struct SettingsScheduledTaskCrudRow: View {
             .menuStyle(.button)
             .buttonStyle(.borderless)
             .accessibilityLabel("Actions for \(task.title)")
+        }
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        if !isAppEvent {
+            Button(GoatL10n.string(.actionEdit, locale: effectiveLocale)) {
+                model.startEditTask(target: target, task: task)
+            }
+            .disabled(!canEdit)
+        }
+
+        Button(task.enabled ? GoatL10n.string(.fleetPause, locale: effectiveLocale) : GoatL10n.string(.fleetResume, locale: effectiveLocale)) {
+            Task { await model.setEnabled(!task.enabled, target: target, task: task) }
+        }
+        .disabled(!result.canToggle || model.isToggling(target, task))
+
+        if task.canStartNow {
+            Button(GoatL10n.string(.fleetRunNow, locale: effectiveLocale)) {
+                Task { await model.runNow(target: target, task: task) }
+            }
+            .disabled(!result.canRunNow || model.isRunning(target, task))
+        }
+
+        if let thread = model.lastRunThread(target: target, task: task) {
+            SettingsScheduledTaskLastRunButton(thread: thread)
+        }
+
+        if !isAppEvent {
+            Button(GoatL10n.string(.actionDelete, locale: effectiveLocale), role: .destructive) {
+                model.requestDelete(target: target, task: task)
+            }
+            .disabled(!canDelete || model.isDeleting(target, task))
         }
     }
 }

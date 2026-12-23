@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { penDiagnostics } from "./settings/machines/PenImplLabsRow.tsx";
 import { SETTINGS_DEVELOPER_PATH } from "./settings/SettingsMode.tsx";
 import { recordSendTrace, sendTraceDigest } from "./host/sendTrace.ts";
 import { SETTINGS_GROUPS, settingsSection } from "./settings/SettingsNav.tsx";
@@ -126,6 +127,21 @@ function renderDeveloperScreen(
 }
 
 describe("Settings › Developer", () => {
+  it("names the Pen this machine runs and why it fell back, and keeps the detail out of the copied snapshot", () => {
+    const status = { active: "go", source: "default", fallbackReason: "binaryMissing", fallbackDetail: "goat2-pen-rust not found in /x/bin" } as const;
+    const data = makeSampleData({ pen: penDiagnostics(status) });
+    const row = renderDeveloperScreen(data).querySelector("#developer-pen");
+    expect(row?.textContent).toContain("This machine's connections run on goat2-pen.");
+    expect(row?.textContent).toContain("This machine fell back to the Go version of Pen: this copy of GOAT has no Rust version");
+    expect(row?.textContent).toContain("goat2-pen-rust not found in /x/bin");
+    expect(serializeRedactedDiagnosticSnapshot(data)).not.toContain("/x/bin");
+    cleanup?.();
+    // a healthy default and an opt-out only name the program; without a report from the host there is no row
+    expect(penDiagnostics({ active: "rust", source: "default" })).toEqual({ program: "goat2-pen-rust", noteKey: null, detail: null });
+    expect(penDiagnostics({ active: "go", source: "setting" })).toEqual({ program: "goat2-pen", noteKey: null, detail: null });
+    expect(renderDeveloperScreen(makeSampleData({})).querySelector("#developer-pen")).toBeNull();
+  });
+
   it("resolves /settings/developer to live Security & System in SettingsNav and keeps it searchable in CommandPalette", () => {
     const entry = settingsSection(SETTINGS_DEVELOPER_PATH);
     expect(entry).not.toBeNull();

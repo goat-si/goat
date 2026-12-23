@@ -254,8 +254,11 @@ public enum LiveHtmlDocumentBuilder {
           if(text.indexOf("ResizeObserver loop")!==-1)return;
           if(errorHandler){try{errorHandler.postMessage({secret:secret,message:text.slice(0,500)});}catch(_e){}}
         }
-        window.addEventListener("error",function(e){reportError(e&&(e.message||String(e.error||"")));});
-        window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;reportError(r&&r.message?r.message:String(r||"Unhandled rejection"));});
+        if(!window.__goatErrorsHooked){
+          window.__goatErrorsHooked=true;
+          window.addEventListener("error",function(e){reportError(e&&(e.message||String(e.error||"")));});
+          window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;reportError(r&&r.message?r.message:String(r||"Unhandled rejection"));});
+        }
         window.addEventListener("message",function(ev){
           if(ev.source!==window)return;
           var d=ev.data;
@@ -330,7 +333,8 @@ public enum LiveHtmlDocumentBuilder {
         let chartNeeded = mode != .svg && needsChartRuntime(fragment)
         let preprocessed = mode == .svg ? fragment : rewriteExternalChartScripts(fragment)
         #if canImport(GoatClientCore)
-        if let built = RustRichContentBridge.buildLiveHtmlDocument(
+        // The shared core cuts a longer fragment, so a visual saved as an artifact past that size is built below.
+        if preprocessed.utf8.count <= LiveHtmlSecurityPolicy.maxFragmentBytes, let built = RustRichContentBridge.buildLiveHtmlDocument(
             fragment: preprocessed,
             mode: mode,
             palette: palette,

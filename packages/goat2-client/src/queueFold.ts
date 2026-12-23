@@ -1,3 +1,4 @@
+// Parity-Pair: crates/goat2-client-core/src/thread_control/resend_fold.rs
 // Fold-level queue reducer: a line-for-line TypeScript port of the queue arms of crates/goat2-thread-store/src/fold.rs
 // (apply + apply_event) over the generated contracts-rs Fold. It is the one client queue state machine: the phone's
 // tracker (queueTracker.ts) and the web's deriveThread fold through it, so both show what the host's fold holds

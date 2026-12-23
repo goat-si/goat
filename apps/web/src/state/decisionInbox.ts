@@ -11,7 +11,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat2/contracts";
 import { createDecisionInboxAtoms } from "../lib/decisionInboxAtoms";
-import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { PendingThreadRequests } from "~/lib/threadRequests.ts";
 import type { EnvironmentThreadStatus } from "~/lib/threadState.ts";
 import type { EnvironmentCatalogState } from "../lib/environmentCatalog.ts";

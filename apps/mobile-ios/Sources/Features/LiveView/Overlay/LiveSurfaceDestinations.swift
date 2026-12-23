@@ -62,6 +62,8 @@ public enum LivePreviewFocus: Sendable, Hashable {
     /// RN tabId and surface (ThreadDetailScreen.tsx:355-361, thread-work-log.tsx:1114-1140, ThreadBrowserFloat.tsx:117-118,
     /// BrowserPreviewRouteScreen.tsx:75-87): a running desktop or window cell opens the desktop surface.
     case browser(tabId: String?, surface: RemoteBrowserSurface)
+    /// An address to open in a new tab on the thread's computer, such as a localhost link from its terminal.
+    case page(url: String)
 }
 
 /// Launch focus bound to the presented layer the navigator created for it, consumed once by that layer's screen
@@ -196,6 +198,12 @@ public struct LiveSurfaceActions {
     @discardableResult
     public func openBrowserPreview() -> Bool {
         open(.threadBrowserPreview(thread), focus: .browser(tabId: nil, surface: .browser))
+    }
+
+    /// Opens an address in a browser tab on the thread's computer and shows it.
+    @discardableResult
+    public func openPage(_ url: String) -> Bool {
+        open(.threadBrowserPreview(thread), focus: .page(url: url))
     }
 
     /// Maximize device in the inspector: the full-screen route on the selected device.

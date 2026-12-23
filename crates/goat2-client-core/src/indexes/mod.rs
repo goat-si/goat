@@ -1,8 +1,8 @@
 //! Incremental card indexes: each parent's child-card list, kept card by card, and which bots follow which threads.
 //!
-//! A port of the child-card indexes in `packages/client-runtime/src/goat2/threadRegistry.ts` (P12-4, #5461), kept equal by
-//! shared golden vectors (`tests/fixtures/card-indexes.json`, written and checked by
-//! `packages/client-runtime/src/goat2/threadRegistryGolden.test.ts` and replayed by `tests/indexes_parity.rs`):
+//! A port of the child-card indexes of the phone's former TypeScript runtime (`threadRegistry.ts`, P12-4, #5461), held to
+//! its behaviour by the golden vectors that runtime wrote (`tests/fixtures/card-indexes.json`, replayed by
+//! `tests/indexes_parity.rs`):
 //!
 //! | index | maps |
 //! |---|---|

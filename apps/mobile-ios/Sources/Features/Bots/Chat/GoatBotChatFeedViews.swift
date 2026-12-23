@@ -19,6 +19,8 @@ struct GoatBotChatFeedRows: View {
             feedItemView(item)
         }
         .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+        .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
+        .goatBotChatLinks(viewModel)
     }
 
     @ViewBuilder
@@ -293,12 +295,13 @@ struct GoatBotBotReplyView: View {
     @ViewBuilder
     private func prose(ink: Color) -> some View {
         if row.isFailure {
-            let blocks = viewModel.markdownByRowID[row.id] ?? MarkdownBlockParser.parseCached(row.text)
+            let text = GoatBotThreadLinks.native(row.text, namingMachine: true)
+            let blocks = (text == row.text ? viewModel.markdownByRowID[row.id] : nil) ?? MarkdownBlockParser.parseCached(text)
             if !blocks.isEmpty {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
                 Text(ThreadInlineMarkdownRenderer.attributedString(
-                    for: row.text,
+                    for: text,
                     palette: palette,
                     baseFont: .callout,
                     baseColor: ink
@@ -505,11 +508,6 @@ struct GoatBotUserBubbleView: View {
             .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
             .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
             .tint(colors.ink)
-            .environment(\.openURL, OpenURLAction { url in
-                let open = ThreadInlineMarkdownRenderer.resolveOpenURL(url) { viewModel.navigation.openThread($0) }
-                if case .handledInternally = open { return .handled }
-                return .discarded
-            })
             .accessibilityLabel(BotL10n.youSaid(row.plainText, at: viewModel.clock.time(row.createdAt), effectiveLocale))
     }
 
