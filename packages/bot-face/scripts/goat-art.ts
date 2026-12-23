@@ -1,5 +1,5 @@
 // GOAT's head as the apps draw it today, for the rig generator. This package is a leaf and may not import the app's art,
-// so test/rest-art.test.ts checks that both are the same.
+// so test/rest-art.test.ts holds the eyes and mouths to it, and the head to the outline the apps draw.
 import type { FaceState } from "../src/engine/types.ts";
 
 /** Face, two ears, two horns. */
