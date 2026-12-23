@@ -21,7 +21,7 @@ import {
   scratchProviderInstances,
   stopProcess,
 } from "./mobile-paired-e2e.ts";
-import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
+import { mockScreenshotPng, replayScript, SEED_BOT_PROMPT, SEED_GALLERY, SEED_THREADS, LIVE_TURN_PROMPT } from "./lib/mobile-e2e/fixtures.ts";
 import { pickTurn, runAgent } from "./lib/mobile-e2e/replay-acp-agent.ts";
 import { controlStatus, firstLineCollector, penImplProblem } from "./lib/mobile-e2e/pen-impl.ts";
 import * as net from "node:net";
@@ -196,6 +196,15 @@ describe("board seed", () => {
       Array.from({ length: 40 }, (_, index) => index + 1),
     );
     assert.ok(text.endsWith("\n\nThat is all 40 checks."));
+  });
+
+  it("shows every gallery image in one message, each a different picture", () => {
+    const gallery = SEED_THREADS.find((t) => t.key === "gallery");
+    const turn = pickTurn(replayScript(), gallery!.prompt);
+    assert.equal(turn.match, "[seed:gallery]");
+    const text = turn.steps.map((step) => ("text" in step ? step.text : "")).join("");
+    assert.deepEqual([...text.matchAll(/!\[[^\]]*\]\(([^)]+)\)/g)].map((image) => image[1]), SEED_GALLERY.map((image) => image.path));
+    assert.equal(new Set(SEED_GALLERY.map((_, index) => mockScreenshotPng(40, 320, index).toString("base64"))).size, SEED_GALLERY.length);
   });
 });
 

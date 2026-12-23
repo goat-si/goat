@@ -12,7 +12,7 @@ struct ThreadReviewCommentImagePreview: View {
     @Binding var selectedID: String
     let onClose: () -> Void
 
-    @GestureState private var activeDragY: CGFloat = 0
+    @State private var activeDragY: CGFloat = 0
     @State private var isZoomed = false
 
     private var currentAttachment: ThreadReviewCommentImageAttachment? {
@@ -44,22 +44,13 @@ struct ThreadReviewCommentImagePreview: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
             #endif
             .offset(y: activeDragY)
-            .animation(.snappy, value: activeDragY == 0)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 20)
-                    .updating($activeDragY) { value, state, _ in
-                        guard !isZoomed, abs(value.translation.height) > abs(value.translation.width) else {
-                            return
-                        }
-                        state = value.translation.height
-                    }
-                    .onEnded { value in
-                        let isVertical = abs(value.translation.height) > abs(value.translation.width)
-                        if !isZoomed, isVertical, abs(value.translation.height) > 120 {
-                            onClose()
-                        }
-                    }
-            )
+            .mediaDismissPan(isEnabled: !isZoomed) { drag in
+                switch drag {
+                case .changed(let translation) where !isZoomed: activeDragY = translation
+                case .ended(let translation, _) where !isZoomed && abs(translation) > 120: onClose()
+                default: withAnimation(.snappy) { activeDragY = 0 }
+                }
+            }
 
             headerOverlay
         }
@@ -73,6 +64,7 @@ struct ThreadReviewCommentImagePreview: View {
         }
         .onChange(of: selectedID) { _, _ in
             isZoomed = false
+            activeDragY = 0
         }
     }
 
