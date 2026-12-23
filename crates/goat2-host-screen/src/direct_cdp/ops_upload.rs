@@ -217,18 +217,21 @@ pub(crate) async fn run(
     let Some(target) = super::ops_input::parse_target(request.get("target")) else {
         return refused("params_not_allowed");
     };
-    // Fail closed BEFORE staging if the target points at an OOPIF child frame session
-    // (`ScreenTabTarget::Ref` carries `target.elementRef.frameId`).
-    if let Some(frame_id) = request
+    // Fail closed BEFORE staging if the target points into an OOPIF child frame (`ScreenTabTarget::Ref`
+    // carries `target.elementRef.frameId`) whose elements were not handed out by an observation. The
+    // Chrome extension forwards no upload to a child frame at all.
+    let names_child_frame = request
         .get("target")
         .and_then(|t| {
             t.pointer("/elementRef/frameId")
                 .or_else(|| t.get("frameId"))
         })
         .and_then(Value::as_str)
-        && handle
-            .with_tab(|t| t.frame_sessions.contains_key(frame_id))
-            .unwrap_or(false)
+        .is_some_and(|frame_id| super::oopif::is_child_frame(handle, frame_id));
+    let is_child_element =
+        matches!(target, super::ops_input::Target::Ref(id) if id >= super::oopif::OOPIF_ID_OFFSET);
+    if (names_child_frame && !is_child_element)
+        || (is_child_element && handle.external_tab_id.is_some())
     {
         return refused("unsupported_oopif_upload");
     }
@@ -254,6 +257,15 @@ pub(crate) async fn run(
         Ok(node) => node,
         Err(refusal) => return refusal,
     };
+    let (on, node) = match super::oopif::localize(handle, node).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    let handle = &on;
+    let in_child_frame = handle.frame.is_some();
+    if in_child_frame && handle.external_tab_id.is_some() {
+        return refused("unsupported_oopif_upload");
+    }
     if tokio::time::Instant::now() >= handle.deadline {
         return refused("expired");
     }
@@ -323,6 +335,10 @@ pub(crate) async fn run(
     let object_id = match (result["subtype"].as_str(), result["objectId"].as_str()) {
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
+            // The chooser is only intercepted for the main frame (upload_via_file_chooser).
+            Some("not_file_input") if in_child_frame => {
+                return refused("unsupported_oopif_upload");
+            }
             Some("not_file_input") => {
                 return upload_via_file_chooser(handle, &target, staged, file_count).await;
             }

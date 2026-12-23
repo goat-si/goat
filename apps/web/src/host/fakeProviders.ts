@@ -7,7 +7,7 @@
 // Capabilities are not shown by the provider screens; the demo entries carry lane C's capabilities fixture
 // (packages/contracts-rs/test/fixtures.gen.ts, kept in sync by lane C's drift test) so they are whole
 // ServerProviderEntry values. Real capabilities always come from the host, per driver.
-import { provider_capabilities__example as CAPABILITIES } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import { provider_capabilities__example as CAPABILITIES } from "@goat2/contracts-rs/test-fixtures";
 import type { ProviderCapabilities } from "@goat2/contracts-rs";
 import type {
   AcpRegistrySearchAgent, ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState,

@@ -266,3 +266,77 @@ async fn a_turn_started_after_a_stated_limit_reopens_the_account() {
     })
     .await;
 }
+
+/// The account a task runs on when the thread caller belongs to creates it and names none.
+async fn child_account(host: &Host, caller: &goat2_host::api::Caller, key: &str) -> String {
+    let result = create_child(host, caller, key).await;
+    let goat2_host::api::SurfaceResult::Ok { value, .. } = result else {
+        panic!("the task starts: {result:?}")
+    };
+    let child = value["childThreadId"]
+        .as_str()
+        .or_else(|| value["started"]["childThreadId"].as_str())
+        .unwrap();
+    let card = host.store().card(&ThreadId::new(child)).unwrap();
+    assert_eq!(card.engine.model_selection.model, "gpt-6.1-terra");
+    assert_eq!(
+        card.engine.model_selection.instance_id,
+        card.engine.provider_instance_id
+    );
+    card.engine.provider_instance_id.to_string()
+}
+
+/// What task.create answers when the thread caller belongs to names no account.
+async fn create_child(
+    host: &Host,
+    caller: &goat2_host::api::Caller,
+    key: &str,
+) -> goat2_host::api::SurfaceResult {
+    let service = goat2_host::mcp::Service::for_test(Arc::new(
+        goat2_host_mcp_dispatch::McpSurface(host.clone()),
+    ));
+    let breaker = goat2_host::mcp::circuit_breaker::McpCircuitBreaker::new(
+        goat2_host::mcp::circuit_breaker::CircuitBreakerConfig::default(),
+    )
+    .unwrap();
+    let grant = goat2_host::api::McpGrant {
+        thread_id: caller.thread_id.clone(),
+        process_generation: caller.process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some("codex".into()),
+        provider_instance_id: Some("codex".into()),
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+    };
+    let args = json!({"task": "look", "mode": "async", "clientRequestId": key});
+    service.call(&breaker, grant, "task.create", args).await
+}
+
+/// A task leaves its parent's used-up account by default, and is refused when a person turned that off.
+#[tokio::test]
+async fn a_child_task_leaves_a_closed_account_unless_a_person_turned_that_off() {
+    use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::start_thread_with_options;
+    let (host, fake, _dir) = setup().await;
+    let access = goat2_contracts::RuntimeMode::FullAccess;
+    let (parent, caller) =
+        start_thread_with_options(&host, &fake, "parent", "/tmp", access, None, None).await;
+    assert_eq!(child_account(&host, &caller, "open").await, "codex");
+    fake.emit(&parent, limited());
+    eventually("the parent's account cools down", || {
+        health(&host, "codex").is_some()
+    })
+    .await;
+    assert_eq!(child_account(&host, &caller, "closed").await, "codex-2");
+    host.settings_store()
+        .update(|s| s.automatic_account_switching = false)
+        .unwrap();
+    let refused = create_child(&host, &caller, "off").await;
+    let goat2_host::api::SurfaceResult::Error { error } = refused else {
+        panic!("the task is refused: {refused:?}")
+    };
+    assert_eq!(error.reason, "no_open_account");
+    assert!(error.details.unwrap()["retryAt"].is_string());
+}

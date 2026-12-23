@@ -34,7 +34,8 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - **Order:** the default comes first, as in the host's own search. API key accounts the host passes over come last. That is
   every one that is not the chosen default while keys are left out, and the built-in one too once a subscription is signed in. Moving an account into the first place makes it the
   default. A paused account and an API key account cannot get there.
-- **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. With extra
+- **Rules:** the notes say what the host does today. Automatic switching covers only work that names no account. The host
+  leaves it out of its settings while it is on, so an absent value reads as on. With extra
   credits off, a thread already on the account can still spend them, because the host refuses an account by name only when it
   is paused or the provider closed its sign-in. The picker does not offer those (PR 2 `9578ffb01b`).
   `runningSessionSwitchPolicy` is saved and has no effect yet, and its note says so. `claudeOAuthUsageChecks` has no row: the
@@ -71,8 +72,8 @@ PR 2 was merged into this branch, because pushed branches are not rebased here (
 - When the dialog is closed and the add request never gets an answer, an account that appears only after the request gave up
   stays in the list.
 - OpenAI's terms prohibit getting around usage limits, and a search summary of Anthropic's policy describes a similar
-  restriction (checked 2026-12-23). Owner decision 2026-12-23: keep the next-account button and the automatic switch. The
-  switch is off by default and carries the terms notice. Choosing an account per thread stays the main way.
+  restriction (checked 2026-12-23). Owner decisions 2026-12-23: keep the next-account button and the automatic switch, and
+  have the switch on by default (PR 1). Its note says so, carries the terms notice and says to turn it off where they forbid it. Choosing an account per thread stays the main way.
 - The client cannot tell whether another machine is too old for the rules until that machine answers an edit, so they can show
   for an older one. Its refusal is shown and the change goes back. Until then its accounts show in the built-in order.
 - New bots still start on the first ready account, not on the default one.

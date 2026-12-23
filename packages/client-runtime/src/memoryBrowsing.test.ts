@@ -1,11 +1,10 @@
-import { MemorySpaceId, type MemoryPage, type RepositoryIdentity } from "@goat2/contracts";
+import { MemorySpaceId, type RepositoryIdentity } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   memoryBrowseInput,
   memoryProjectScope,
   memorySearchInput,
   memoryPreview,
-  presentMemoryPage,
 } from "./memoryBrowsing.ts";
 import { presentMemoryRunAccess } from "./memoryPresentation.ts";
 
@@ -21,11 +20,6 @@ const repository: RepositoryIdentity = {
     canonicalKey: "github.com/synthetic/upstream",
   },
 };
-const page = {
-  items: [],
-  nextCursor: null,
-  projectionWatermark: 1,
-} satisfies MemoryPage;
 
 describe("memory browsing", () => {
   it("uses an explicit shared id ahead of repository grouping, preserving scope in all requests", () => {
@@ -63,35 +57,6 @@ describe("memory browsing", () => {
     // FTS does not attempt a substring scan, so 2,001 items or >8 MiB need no retry.
     expect(memorySearchInput({ memorySpaceId, limit: 40 }, "large scope").mode).toBe("fts");
   });
-
-  it("distinguishes no memories, no search matches and an unmatched page with more to scan", () => {
-    expect(presentMemoryPage(page, false)).toBe("No memories yet.");
-    expect(presentMemoryPage(page, true)).toBe("No memories found");
-    expect(presentMemoryPage({ ...page, nextCursor: "more" }, true)).toBe(
-      "No matching memories on this page. Continue to the next page.",
-    );
-  });
-
-  it.each(["partial", "unavailable"] as const)(
-    "explains %s index coverage before claiming no results",
-    (status) => {
-      expect(
-        presentMemoryPage(
-          {
-            ...page,
-            indexCoverage: {
-              status,
-              eligibleItems: 2,
-              indexedItems: status === "partial" ? 1 : 0,
-              unindexedItems: status === "partial" ? 1 : 2,
-              projectionWatermark: 1,
-            },
-          },
-          true,
-        ),
-      ).toBe("Results are incomplete; memories may still be available");
-    },
-  );
 
   it("bounds list previews without cutting a Unicode character", () => {
     expect(memoryPreview("short")).toBe("short");

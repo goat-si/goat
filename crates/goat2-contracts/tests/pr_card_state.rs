@@ -380,6 +380,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         computer_use_permissions: false,
         computer_use_permission_guide: false,
         screen_relay: false,
+        screen_relay_cap_update: false,
         screen_relay_ready: false,
         screen_relay_owner_metadata: false,
         git_text_generation: false,

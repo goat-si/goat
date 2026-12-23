@@ -16,6 +16,8 @@ pub struct AccountRefusal {
     pub message: String,
     /// When the first closed account opens again, if that is known.
     pub retry_at: Option<String>,
+    /// The same start can go through later without anyone doing anything.
+    pub retryable: bool,
 }
 
 impl Providers {
@@ -39,10 +41,11 @@ impl Providers {
                     "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
                 ),
                 retry_at: None,
+                retryable: false,
             });
         }
         let health = {
-            let state = self.state.lock().expect("providers");
+            let state = self.locked();
             let auth =
                 (state.probes.get(instance_id)).map_or_else(unknown_auth, |row| row.auth.clone());
             self.health_in(&state, &settings, &instance, &auth, None)
@@ -68,12 +71,13 @@ impl Providers {
                 "Account {instance_id} cannot take new work. {why}{appeal} Use provider.login to sign it in again, or name another account."
             ),
             retry_at: None,
+            retryable: false,
         })
     }
 
     /// Whether a run may start on this account now: not while its last check found it signed out.
     pub fn check_signed_in(&self, instance_id: &str) -> Result<(), AccountRefusal> {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         let signed_out = state
             .probes
             .get(instance_id)
@@ -87,6 +91,7 @@ impl Providers {
                 "Account {instance_id} is signed out, so nothing can run on it. Use provider.login to sign it in, or name another account."
             ),
             retry_at: None,
+            retryable: false,
         })
     }
 
@@ -105,7 +110,7 @@ impl Providers {
 
     /// The model an account starts with when none was asked for: its own default, else the first current one.
     pub fn default_model(&self, instance_id: &str) -> Option<String> {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         let models = &state.probes.get(instance_id)?.models;
         let current = |m: &&goat2_contracts::ServerProviderModel| m.is_legacy != Some(true);
         models
@@ -143,11 +148,18 @@ impl Providers {
         for (id, reason) in &decision.skipped {
             message.push_str(&format!(" {id}: {}.", reason.as_str()));
         }
+        for id in &decision.being_checked {
+            message.push_str(&format!(
+                " {id} is being checked, because its sign-in may have changed. Try again in a moment."
+            ));
+        }
         if let Some(at) = &retry_at {
             message.push_str(&format!(" The first one opens again at {at}."));
         }
         let limited = decision.skipped.iter().any(|(_, reason)| is_limit(reason));
-        if limited && !self.listing_settings().automatic_account_switching {
+        if (limited || !decision.being_checked.is_empty())
+            && !self.listing_settings().automatic_account_switching
+        {
             message.push_str(
                 " GOAT moves work to another account only while automaticAccountSwitching is on.",
             );
@@ -156,6 +168,7 @@ impl Providers {
         Err(AccountRefusal {
             reason: "no_open_account",
             message,
+            retryable: retry_at.is_some() || !decision.being_checked.is_empty(),
             retry_at,
         })
     }

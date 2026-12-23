@@ -166,7 +166,7 @@ removed.
         usage: "provider policy [--auto-switch on|off] [--exclude-api-keys on|off] [--codex-credits on|off] [--passive-only on|off] [--session-switch ask|restart|keep] [--host <host>]",
         text: "Prints how GOAT chooses accounts. Each option changes one value and leaves the others.
 
-  --auto-switch on|off          Let new work pass over accounts whose limits are used up.
+  --auto-switch on|off          Let new work pass over accounts whose limits are used up. On by default.
   --exclude-api-keys on|off     Never choose an API key account in place of a closed one, since it bills per use.
   --codex-credits on|off        Let Codex go on with paid credits after the plan limits are used up.
   --passive-only on|off         on: GOAT learns Claude usage only from what Claude itself reports while it works.

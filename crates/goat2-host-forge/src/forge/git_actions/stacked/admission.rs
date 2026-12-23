@@ -405,9 +405,11 @@ pub(super) async fn admit(
             ));
         }
         let choices = if input.pr_target_parent {
-            let (base, remote) = resolved_pr_base
-                .as_ref()
-                .expect("PR base resolved before template selection");
+            let (base, remote) = resolved_pr_base.as_ref().ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::Precondition(
+                    "The pull request base branch could not be resolved.".into(),
+                ))
+            })?;
             read_pr_template_choices_with_remote(git, &repo_root, Some(base), Some(remote)).await
         } else {
             read_pr_template_choices(git, &repo_root, input.pr_base_branch.as_deref()).await
@@ -432,14 +434,19 @@ pub(super) async fn admit(
     // Template discovery and text preparation are reads, but can take long enough for another
     // process to change a remote after the first admission check. Fence the first mutation too.
     if wants_pr && input.pr_target_parent {
-        let target = input
-            .validated_fork_target
-            .as_ref()
-            .expect("fork target verified during PR admission");
+        let target = input.validated_fork_target.as_ref().ok_or_else(|| {
+            GitActionFailure::pre_mutation(GitActionError::Precondition(
+                "The fork's parent repository was not verified.".into(),
+            ))
+        })?;
         let head = validated_feature_branch
             .as_deref()
             .or(initial.ref_name.as_deref())
-            .expect("PR head validated during admission");
+            .ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::Precondition(
+                    "Cannot create a pull request from detached HEAD.".into(),
+                ))
+            })?;
         validate_fork_destination(
             git,
             &repo_root,

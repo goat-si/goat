@@ -653,6 +653,7 @@ fn candidate(id: &str, closed: Option<R>, api_key: bool) -> AccountCandidate {
         instance_id: id.to_owned(),
         health,
         api_key,
+        being_checked: false,
         offers_model: true,
     }
 }

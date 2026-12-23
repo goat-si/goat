@@ -7,10 +7,11 @@
 // turn are one chip with the newest version.
 import type { OrchestrationV2ProjectedTurnItem, OrchestrationV2TurnItem, RunId } from "@goat2/contracts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
-import { resolveGoatMcpShippedToolId } from "@goat2/shared/goatMcpToolPresentation";
+import { resolveGoatMcpShippedToolId } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 
 import type { TimelineEntry } from "../../session-logic";
 import type { MessagesTimelineRow } from "../../timeline/messages-timeline/types";
+import { isRecord } from "~/lib/records.ts";
 
 export type ArtifactCallKind = "create" | "update" | "promote";
 
@@ -36,9 +37,6 @@ export interface ArtifactCall {
   readonly title: string | null;
   readonly artifactKind: string | null;
 }
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown) => (typeof value === "string" && value.trim().length > 0 ? value : null);
 const ARTIFACT_ID = /^art_[A-Za-z0-9]{1,64}$/;
 const artifactId = (value: unknown) => (typeof value === "string" && ARTIFACT_ID.test(value) ? value : null);

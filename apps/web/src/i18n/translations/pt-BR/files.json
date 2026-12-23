@@ -16,6 +16,7 @@
   "files.archive.tooManyEntries": "Este arquivo contém mais de 2.048 entradas.",
   "files.audioUnavailable": "Áudio indisponível",
   "files.countOne": "{count} arquivo",
+  "files.gitStatusPartial": "O Git demorou aqui, então os arquivos novos não estão marcados.",
   "files.hideTree": "Ocultar árvore de arquivos",
   "files.keyboardHelp": "↑↓ Navegar · ↵ Abrir · Esc Fechar",
   "files.listFolderFailed": "Não foi possível listar a pasta.",

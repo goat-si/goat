@@ -534,8 +534,8 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `apps/web/src/hooks/useRelativeTimeState.ts` — **identical** (GOAT 1: `apps/web/src/hooks/useRelativeTimeState.ts`); `c97aa3533dd`
 - `apps/web/src/projectIconColors.ts` — **identical** (GOAT 1: `apps/web/src/projectIconColors.ts`); `08d7337b764`
 - `apps/web/src/threadNotifications.ts` — **identical** (GOAT 1: `apps/web/src/threadNotifications.ts`); `a77beba59b8`
-- `packages/client-runtime/src/goatBot/botWork.test.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.test.ts`); `30ac78a71e5`
-- `packages/client-runtime/src/goatBot/botWork.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.ts`); `30ac78a71e5`
+- `packages/goat2-client/runtime/goatBot/botWork.test.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.test.ts`); `30ac78a71e5`
+- `packages/goat2-client/runtime/goatBot/botWork.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/goatBot/botWork.ts`); `30ac78a71e5`
 - `packages/client-runtime/src/goatBot/diagnosticMessages.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/diagnosticMessages.ts`); `0c650cb43ac`
 - `packages/client-runtime/src/goatBot/diagnostics.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/goatBot/diagnostics.ts`); `0c650cb43ac`
 - `packages/client-runtime/src/goatBot/index.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/index.ts`); `30ac78a71e5`

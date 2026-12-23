@@ -1,11 +1,12 @@
 import {
   resolveGoatMcpItemCall,
   resolveGoatMcpShippedToolId,
-} from "@goat2/shared/goatMcpToolPresentation";
+} from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 
 import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 
 import type { WorkLogEntry } from "../../session-logic";
+import { isRecord } from "~/lib/records.ts";
 
 /** A goat tool call that started or messaged other threads, read from its arguments and result. */
 export interface GoatThreadCall {
@@ -41,9 +42,6 @@ const KIND_BY_TOOL: Record<string, GoatThreadCall["kind"]> = {
   delegate_task: "task",
   goat_thread_send: "send",
 };
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const text = (value: unknown) => (typeof value === "string" && value.length > 0 ? value : null);
 

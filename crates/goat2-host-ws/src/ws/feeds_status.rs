@@ -486,6 +486,10 @@ pub(super) async fn host_status(
                             .is_some_and(|relay| relay.serves_permission_guide()),
                         // P3-S: the desktop attaches only when this host serves the relay (the switch).
                         screen_relay: host.screen_relay().is_some_and(|relay| relay.serves()),
+                        // #7090: same-connection/same-epoch desktop_screen_attach updates caps in place.
+                        screen_relay_cap_update: host
+                            .screen_relay()
+                            .is_some_and(|relay| relay.serves()),
                         screen_relay_ready: value.screen_relay_ready,
                         screen_relay_owner_metadata: false,
                         // P3-G: forge/PR capability switch (true when this host has a forge service).

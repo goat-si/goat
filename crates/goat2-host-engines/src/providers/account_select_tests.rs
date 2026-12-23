@@ -125,7 +125,6 @@ fn work_moves_past_an_open_account_without_the_model() {
     let f = fixture();
     f.settings
         .update(|s| {
-            s.automatic_account_switching = true;
             s.driver_default_accounts
                 .insert("codex".into(), "work".into());
             s.provider_account_order

@@ -155,12 +155,22 @@ impl ForgeHost {
         &self,
         mutate: impl FnOnce(&mut HashMap<ThreadId, Vec<LinkedPullRequest>>) -> (bool, R),
     ) -> std::io::Result<R> {
-        let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
-        let mut candidate = self.thread_prs.lock().expect("thread prs").clone();
+        let _save_guard = self
+            .thread_prs_save_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut candidate = self
+            .thread_prs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (dirty, result) = mutate(&mut candidate);
         if dirty {
             save_thread_prs(&self.data_dir, &candidate)?;
-            *self.thread_prs.lock().expect("thread prs") = candidate;
+            *self
+                .thread_prs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = candidate;
         }
         Ok(result)
     }
@@ -174,11 +184,14 @@ impl ForgeHost {
         thread_id: &ThreadId,
         f: impl FnOnce(&[LinkedPullRequest]) -> R,
     ) -> R {
-        let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+        let _save_guard = self
+            .thread_prs_save_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let visible: Vec<LinkedPullRequest> = self
             .thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(thread_id)
             .map(|list| list.iter().filter(|e| !e.dismissed).cloned().collect())
             .unwrap_or_default();
@@ -253,7 +266,7 @@ impl ForgeHost {
         let key = pr_identity_key(&pr.host, &pr.repository, pr.number);
         self.thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(thread_id)?
             .iter()
             .find(|l| l.identity_key() == key)
@@ -344,7 +357,7 @@ impl ForgeHost {
         let target = pr_identity_key(host, repository, number);
         self.thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(thread_id)
             .is_some_and(|list| {
                 list.iter()
@@ -496,7 +509,7 @@ impl ForgeHost {
     pub fn linked_thread_prs(&self, thread_id: &ThreadId) -> Vec<LinkedPullRequest> {
         self.thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(thread_id)
             .map(|list| list.iter().filter(|l| !l.dismissed).cloned().collect())
             .unwrap_or_default()
@@ -556,7 +569,7 @@ impl ForgeHost {
         let mut ids: Vec<ThreadId> = self
             .thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, links)| links.iter().any(|l| !l.dismissed))
             .map(|(tid, _)| tid.clone())
@@ -574,7 +587,7 @@ impl ForgeHost {
         let mut threads: Vec<_> = self
             .thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .filter(|(_, links)| {
                 links
@@ -592,7 +605,7 @@ impl ForgeHost {
     pub fn linked_thread_pr(&self, thread_id: &ThreadId) -> Option<LinkedPullRequest> {
         self.thread_prs
             .lock()
-            .expect("thread prs")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(thread_id)
             .and_then(|list| primary_linked_pr(list))
             .cloned()
@@ -639,7 +652,10 @@ impl ForgeHost {
         let mut refs = Vec::new();
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         {
-            let map = self.thread_prs.lock().expect("thread prs");
+            let map = self
+                .thread_prs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(tid) = thread_id
                 && let Some(links) = map.get(tid)
             {

@@ -83,46 +83,6 @@ export const THEME_COLOR_ROLES = [
 export type ThemeColorRole = (typeof THEME_COLOR_ROLES)[number];
 export type ThemeColors = Readonly<Record<ThemeColorRole, string>>;
 
-/** Effective roles also let Android's system palette derive the same semantic tones. */
-export function deriveSemanticColorsFrom(
-  input: Pick<
-    ThemeColors,
-    "text" | "canvas" | "mutedForeground" | "messageAction" | "errorForeground"
-  > & { readonly appearance: ThemeAppearance; readonly error?: string },
-) {
-  const dark = input.appearance === "dark";
-  // Web mixes with contrast-adjusted muted text. Mobile has no contrast slider,
-  // so semantic tones use the palette's mutedForeground directly.
-  return {
-    prOpen: mixOklab(
-      dark ? "oklch(76.5% 0.177 163.223)" : "oklch(50.8% 0.118 165.612)",
-      input.mutedForeground,
-      0.55,
-    ),
-    prClosed: mixOklab(input.errorForeground, input.mutedForeground, 0.55),
-    prMerged: mixOklab(
-      dark ? "oklch(70.2% 0.183 293.541)" : "oklch(49.1% 0.27 292.581)",
-      input.mutedForeground,
-      0.55,
-    ),
-    composerSend: mixOklab(input.messageAction, "#000000", 0.86),
-    ...(input.error === undefined ? {} : { composerStop: mixOklab(input.error, "#000000", 0.86) }),
-    goatAvatar: mixOklab(input.text, input.canvas, 0.06),
-    goatAvatarBorder: mixOklab(input.text, input.canvas, 0.12),
-    goatAvatarForeground: mixOklab(input.text, input.canvas, 0.82),
-    // GOAT Bot's conversation: a soft card for the bot, an ink pill (a raised gray in dark) for the person.
-    goatBotMessage: mixOklab(input.text, input.canvas, 0.06),
-    goatPersonMessage: dark ? mixOklab(input.text, input.canvas, 0.2) : input.text,
-    goatPersonMessageForeground: dark ? input.text : input.canvas,
-  };
-}
-
-export function deriveSemanticColors(colors: ThemeColors, appearance: ThemeAppearance) {
-  const semantic = deriveSemanticColorsFrom({ ...colors, appearance });
-  // A complete palette always supplies the solid destructive role, so the stop color is always derived.
-  return { ...semantic, composerStop: semantic.composerStop ?? mixOklab(colors.error, "#000000", 0.86) };
-}
-
 export type ThemeVariants = Readonly<Partial<Record<ThemeAppearance, ThemeColors>>>;
 export type ThemeDefinition = Readonly<{
   id: string;

@@ -47,8 +47,10 @@ Baseline `0d6a765007c` (2026-12-22). Observed by reading code at that commit.
    `codexAllowExtraCredits` is on, then `CreditsActive`. Depleted credits or a reached spend control make
    `has_credits` false, so the state recovers with the next reading.
 8. **Explicit choices are never overridden.** Only an omitted account goes through
-   `resolve_driver_account`. A child task inherits its parent's account and moves off a closed one only when
-   `automaticAccountSwitching` is on.
+   `resolve_driver_account`. A child task inherits its parent's account and moves off a closed one unless a
+   person turned `automaticAccountSwitching` off. **It is on by default** (owner 2026-12-23, who accepts the
+   providers' terms of service risk of automatic failover). It was off in the first version of this entry. An
+   absent value reads as on, and only `false` is written, so the default costs no bytes.
 9. **`driverDefaultAccounts` after sign-out** moves to the next open signed-in sibling, or is removed when
    there is none.
 10. **Zero cold-boot bytes.** All fields are optional and skipped at their defaults. `accountHealth` is

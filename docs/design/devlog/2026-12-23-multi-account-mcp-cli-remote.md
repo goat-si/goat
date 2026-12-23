@@ -39,8 +39,8 @@ Plan audit round 1 (independent, `claude-opus-5-6`, 2026-12-23): FAIL, no P0, si
 4. **An omitted account goes through `resolve_driver_account`**, for the driver named or else the caller's driver. This
    replaces decision 8 of PR 1 for launches and tasks, where a child stayed on its parent's account while it was open.
    Paused, signed-out, turned-off and failing accounts are passed over, and so is one without the model asked for. An
-   account whose limits are used up is passed over only while `automaticAccountSwitching` is on (origin's rule,
-   2026-12-23). Off, the start is refused with `no_open_account`, the reason and the reset time. An API key in the
+   account whose limits are used up is passed over only while `automaticAccountSwitching` is on. It is on by default
+   (owner, 2026-12-23). Off, the start is refused with `no_open_account`, the reason and the reset time. An API key in the
    built-in slot is not used while a subscription is signed in, unless a person made it the default.
 5. **A sign-in is checked before it is stored as finished.** The account is probed first. A duplicate ends the flow as
    failed with `duplicate_account`, names the sibling and signs the new slot out. The driver's default slot is exempt.
@@ -63,9 +63,12 @@ Plan audit round 1 (independent, `claude-opus-5-6`, 2026-12-23): FAIL, no P0, si
 12. **A failed check does not lift a limit.** A used-up account stays the end of the search when its check fails, so with
     `automaticAccountSwitching` off the start is still refused.
 13. **The host remembers how each account signs in**, by key or by subscription, in `account-health.json`. The memory
-    survives a new check, a late one and a restart. After a new sign-in or a change of the account's settings, a former
-    subscription counts as unknown until the next check. While a subscription is signed in, an account of unknown kind is
-    not chosen for work that names none, and that includes the built-in slot when nobody chose a default.
+    survives a new check, a late one and a restart. After a new sign-in or a change of its home, environment or another
+    setting that can change the sign-in, a former subscription counts as unknown until the next check. While another
+    subscription is signed in, nothing that names no account starts on it, and that includes the built-in slot when nobody
+    chose a default. With `automaticAccountSwitching` off, or with no other open account, the start is refused as retryable
+    and names the account being checked. A change of `codeMode`, `autoCompactWindow`, the name or the on/off switch keeps the
+    account's limits and kind.
 14. **A sign-in check reads again when another entry changed meanwhile.** The default entry signs in without a check of its
     own, so the check of the added entry has to notice it.
 
@@ -146,6 +149,25 @@ REQUEST_CHANGES with two P1 and two P2, all accepted (decisions 3 and 12 to 14).
   `packages/contracts` (1,114).
 - CI on `a1709f82b4` found a test variable that Windows does not need to be mutable. Fixed here.
 - Written after the fix: the test that the kind of an account survives a restart, and its removal with the account.
+
+### Review round 2 (independent, `claude-opus-5-6`, head `9578ffb01b`) and the new default
+
+The four findings of round 1 were confirmed as fixed. One new P1 and one P2, both accepted (decision 13).
+
+- Failing first: two unit tests in `account_start_tests.rs`, and two tests in `remote_dispatch_pen2/start_accounts.rs` that use
+  both tools on this machine and on a second one. Six mutations are each caught by at least one test.
+- An existing `goat2-host-core` test caught a draft that also treated `readMiniMaxCodeQuota` as harmless: turning it off has
+  to drop the usage it read. That key resets the account, as before.
+- The rules for one account edit moved from `goat2-host-core` to `goat2-host-engines` (`providers/account_edit.rs`), since the
+  merged `goat2-host-core` was 37 lines over its limit. No refusal changed.
+- #7129 and #7131 were picked from `goat2`: `7ebcdfd4be` lacks both, which fails two `goat2-client-core` tests and one ratchet.
+- Green after, on Linux with `7ebcdfd4be` merged: all of `goat2-host` (2,048), 11 crates with 5,411 passed and only the two
+  headless browser failures named above, workspace Clippy, `goat2-client` (2,796), `client-runtime` (4,674),
+  `packages/contracts` (1,115), `pnpm -r typecheck` and the repository checks.
+- #7067 turned `automaticAccountSwitching` on by default. Its test of a child whose parent's account is used up expected the
+  child to stay there with switching off. It now expects `no_open_account` with the reset time, as decision 4 says.
+- CI on `9578ffb01b` failed once in `provider_accounts_cli`: the test read the machine id before the host had it. The test
+  waits for it now, and passed 50 of 50 runs under CPU load.
 
 ## Open Gaps
 

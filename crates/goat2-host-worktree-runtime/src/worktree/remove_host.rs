@@ -43,7 +43,10 @@ async fn stop_cleanup_sessions(
         .map(|t| goat2_contracts::ThreadId::from(t.thread_id.as_str()))
         .collect();
     let sessions: Vec<_> = {
-        let sessions = host.sessions_table().lock().expect("sessions");
+        let sessions = host
+            .sessions_table()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ids.iter()
             .filter_map(|id| {
                 sessions.get(id).map(|(generation, session)| {
@@ -187,17 +190,16 @@ pub async fn host_cleanup_sweep(
             ..Default::default()
         };
         match host_remove_worktree(host, &request).await {
-            Ok(result) if result.recoverable_path.is_none() => {
-                entry.reason = "removed; a snapshot of it was saved first".into();
-                preview.removed.push(entry);
-            }
-            Ok(result) => {
-                entry.reason = format!(
-                    "folder retained at {}",
-                    result.recoverable_path.unwrap().as_str()
-                );
-                preview.kept.push(entry);
-            }
+            Ok(result) => match result.recoverable_path {
+                None => {
+                    entry.reason = "removed; a snapshot of it was saved first".into();
+                    preview.removed.push(entry);
+                }
+                Some(path) => {
+                    entry.reason = format!("folder retained at {}", path.as_str());
+                    preview.kept.push(entry);
+                }
+            },
             Err(error) => {
                 entry.reason = error.message().to_owned();
                 preview.kept.push(entry);

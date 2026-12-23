@@ -9,9 +9,15 @@ use serde_json::{Value, json};
 
 use super::staging::{HandoffChunk, HandoffStaging, staging_root};
 use super::{
-    CaptureRequest, HandoffManifest, RestoreTarget, SensitivePathPolicy, capture_pack, restore_pack,
+    CaptureRequest, HandoffManifest, MAX_DESTINATION_HAVES, RestoreTarget, SensitivePathPolicy,
+    capture_pack, restore_pack,
 };
-use crate::worktree::git::Git;
+use crate::worktree::git::{Git, GitOptions};
+
+/// Restore answers kept beside the staging folders, so a repeated restore answers what the first did.
+const RECEIPTS: &str = "receipts";
+/// How long a restore answer is kept.
+const RECEIPT_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -87,6 +93,137 @@ struct OfferPayload {
 struct StageChunkPayload {
     manifest: HandoffManifest,
     chunk: WireHandoffChunk,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbePayload {
+    repo_root: String,
+}
+
+/// `probe`'s answer: what a source needs before it packs anything for this repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeAnswer {
+    /// Commits this repository has: its HEAD, then its newest remote branches.
+    pub haves: Vec<String>,
+    /// A free folder for the restored worktree, under this host's own worktrees.
+    pub worktree_dir: String,
+}
+
+/// A restore that finished, as answered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedReceipt {
+    manifest: HandoffManifest,
+    destination_repo: String,
+    branch: String,
+    worktree_dir: Option<String>,
+    answer: Value,
+}
+
+fn receipt_path(data_dir: &Path, handoff_id: &str) -> PathBuf {
+    staging_root(data_dir)
+        .join(RECEIPTS)
+        .join(format!("{handoff_id}.json"))
+}
+
+/// The first answer to this very restore, or None when there was none. The same handoff id with
+/// other arguments is refused: it would name work this host already placed somewhere else.
+fn saved_receipt(data_dir: &Path, req: &RestorePayload) -> Result<Option<Value>, (String, String)> {
+    let path = receipt_path(data_dir, &req.manifest.handoff_id);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err((
+                "failed".into(),
+                format!("cannot read the restore receipt: {e}"),
+            ));
+        }
+    };
+    let saved: SavedReceipt = serde_json::from_slice(&bytes).map_err(|e| {
+        (
+            "failed".into(),
+            format!("the restore receipt is unreadable: {e}"),
+        )
+    })?;
+    if saved.manifest != req.manifest
+        || saved.destination_repo != req.destination_repo
+        || saved.branch != req.branch
+        || saved.worktree_dir != req.worktree_dir
+    {
+        return Err((
+            "invalid_handoff".into(),
+            "this handoff was already restored with different arguments".into(),
+        ));
+    }
+    Ok(Some(saved.answer))
+}
+
+fn save_receipt(data_dir: &Path, req: RestorePayload, answer: &Value) -> std::io::Result<()> {
+    let path = receipt_path(data_dir, &req.manifest.handoff_id);
+    let dir = staging_root(data_dir).join(RECEIPTS);
+    std::fs::create_dir_all(&dir)?;
+    for entry in std::fs::read_dir(&dir)?.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > RECEIPT_TTL));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let bytes = serde_json::to_vec(&SavedReceipt {
+        manifest: req.manifest,
+        destination_repo: req.destination_repo,
+        branch: req.branch,
+        worktree_dir: req.worktree_dir,
+        answer: answer.clone(),
+    })?;
+    goat2_host_kit::durable_fs::write_file_atomic_with_mode(&path, &bytes, 0o600)
+}
+
+/// The commits of `repo` a pack may build on, newest branches first after HEAD.
+async fn haves(git: &Git, repo: &Path) -> Result<Vec<String>, (String, String)> {
+    let failed = |e: String| ("failed".to_owned(), e);
+    let mut found = Vec::new();
+    let count = format!("--count={}", MAX_DESTINATION_HAVES - 1);
+    let head: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+    let remotes: &[&str] = &[
+        "for-each-ref",
+        &count,
+        "--sort=-committerdate",
+        "--format=%(objectname)",
+        "refs/remotes",
+    ];
+    for args in [head, remotes] {
+        let out = git
+            .run(
+                "pack handoff probe",
+                repo,
+                args,
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+        if out.success() {
+            for line in out.stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if !found.iter().any(|have| have == line) {
+                    found.push(line.to_owned());
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err((
+            "no_common_ancestor".into(),
+            "the project there has no commits yet".into(),
+        ));
+    }
+    Ok(found)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -184,7 +321,73 @@ fn confine_path_to_roots(
     }
 }
 
-/// Executes one `PeerRpcBody::PackHandoff` action (`offer`, `stage_chunk`, or `restore`)
+/// Places the staged work, and answers a repeat of the same restore with its first receipt.
+async fn restore(
+    data_dir: PathBuf,
+    allowed_roots: Vec<PathBuf>,
+    payload: Value,
+) -> Result<Value, (String, String)> {
+    // The sender asks again when a restore outlasts its message: that one waits here for the first.
+    static RESTORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RESTORING.lock().await;
+    let (data_dir, allowed_roots) = (data_dir.as_path(), allowed_roots.as_slice());
+    let (git, policy, now) = (
+        Git::default(),
+        SensitivePathPolicy::default(),
+        SystemTime::now(),
+    );
+    let req: RestorePayload = serde_json::from_value(payload).map_err(|e| {
+        (
+            "invalid_handoff".into(),
+            format!("bad restore payload: {e}"),
+        )
+    })?;
+    // First of all: its id names the receipt's file.
+    req.manifest
+        .validate()
+        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    // Before the staging: a finished restore removed its chunks.
+    if let Some(answer) = saved_receipt(data_dir, &req)? {
+        return Ok(answer);
+    }
+    let root = staging_root(data_dir);
+    let staging = HandoffStaging::open(&root, req.manifest.clone(), now)
+        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    let verified = staging
+        .finish(now)
+        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    let dest_repo = confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
+    let target = match &req.worktree_dir {
+        Some(wt) => {
+            let wt_path = confine_path_to_roots(Path::new(wt), allowed_roots, false)?;
+            RestoreTarget::FreshWorktree {
+                repository: dest_repo,
+                path: wt_path,
+                branch: req.branch.clone(),
+            }
+        }
+        None => RestoreTarget::InPlace {
+            worktree: dest_repo,
+            branch: req.branch.clone(),
+        },
+    };
+    let receipt = restore_pack(&git, &verified, target, &policy)
+        .await
+        .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    let answer = json!({
+        "worktree": receipt.worktree.display().to_string(),
+        "branch": receipt.branch,
+        "tip": receipt.tip,
+        "snapshot": receipt.snapshot,
+    });
+    // The work is placed: a receipt that cannot be written only costs a later repeat.
+    if let Err(error) = save_receipt(data_dir, req, &answer) {
+        tracing::warn!(%error, "pack handoff: restore receipt not written");
+    }
+    Ok(answer)
+}
+
+/// Executes one `PeerRpcBody::PackHandoff` action (`probe`, `offer`, `stage_chunk`, or `restore`)
 /// inside `data_dir`'s bounded staging root, confining all repo/worktree paths to `allowed_roots`.
 pub async fn handle_pack_handoff_rpc(
     data_dir: &Path,
@@ -210,6 +413,26 @@ pub async fn handle_pack_handoff_rpc(
     let now = SystemTime::now();
 
     match action {
+        "probe" => {
+            let req: ProbePayload = serde_json::from_value(payload_val)
+                .map_err(|e| ("invalid_handoff".into(), format!("bad probe payload: {e}")))?;
+            let repo = confine_path_to_roots(Path::new(&req.repo_root), allowed_roots, true)?;
+            let haves = haves(&git, &repo).await?;
+            let name = repo.file_name().and_then(|name| name.to_str());
+            let parent = data_dir.join("worktrees").join(name.unwrap_or("moved"));
+            std::fs::create_dir_all(&parent).map_err(|e| {
+                (
+                    "failed".into(),
+                    format!("cannot create {}: {e}", parent.display()),
+                )
+            })?;
+            let dir = parent.join(format!("moved-{trimmed_id}"));
+            serde_json::to_value(ProbeAnswer {
+                haves,
+                worktree_dir: dir.display().to_string(),
+            })
+            .map_err(|e| ("failed".into(), e.to_string()))
+        }
         "offer" => {
             let req: OfferPayload = serde_json::from_value(payload_val)
                 .map_err(|e| ("invalid_handoff".into(), format!("bad offer payload: {e}")))?;
@@ -261,45 +484,14 @@ pub async fn handle_pack_handoff_rpc(
             })
             .map_err(|e| ("failed".into(), e.to_string()))
         }
-        "restore" => {
-            let req: RestorePayload = serde_json::from_value(payload_val).map_err(|e| {
-                (
-                    "invalid_handoff".into(),
-                    format!("bad restore payload: {e}"),
-                )
-            })?;
-            let root = staging_root(data_dir);
-            let staging = HandoffStaging::open(&root, req.manifest, now)
-                .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-            let verified = staging
-                .finish(now)
-                .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-            let dest_repo =
-                confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
-            let target = match req.worktree_dir {
-                Some(wt) => {
-                    let wt_path = confine_path_to_roots(Path::new(&wt), allowed_roots, false)?;
-                    RestoreTarget::FreshWorktree {
-                        repository: dest_repo,
-                        path: wt_path,
-                        branch: req.branch,
-                    }
-                }
-                None => RestoreTarget::InPlace {
-                    worktree: dest_repo,
-                    branch: req.branch,
-                },
-            };
-            let receipt = restore_pack(&git, &verified, target, &policy)
-                .await
-                .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
-            Ok(json!({
-                "worktree": receipt.worktree.display().to_string(),
-                "branch": receipt.branch,
-                "tip": receipt.tip,
-                "snapshot": receipt.snapshot,
-            }))
-        }
+        // In a task of its own: a connection that closes drops this call, never a half placed worktree.
+        "restore" => tokio::spawn(restore(
+            data_dir.to_path_buf(),
+            allowed_roots.to_vec(),
+            payload_val,
+        ))
+        .await
+        .map_err(|e| ("failed".to_owned(), format!("the restore stopped: {e}")))?,
         other => Err((
             "invalid_handoff".into(),
             format!("unsupported pack handoff action '{other}'"),

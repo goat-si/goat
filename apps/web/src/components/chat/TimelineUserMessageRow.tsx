@@ -11,7 +11,7 @@ import { useConnectedEnvironmentIds, useEnvironment } from "../../state/environm
 import { filePreviewKind } from "@goat2/shared/filePreview";
 import { findRevealRef } from "./markdownFindContext";
 import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat2/contracts";
-import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
+import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
 import type { StandingInstructionsBlock } from "@goat2/shared/standingInstructions";
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useQuietThreadShell } from "../../state/entities";

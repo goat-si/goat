@@ -19,6 +19,7 @@ const COMPILED_UNIT_TESTS = [
   "src/agents/AgentsSurface.test.ts",
   "src/agents/useProviderUsage.test.tsx",
   "src/app/modeOverlays.test.tsx",
+  "src/app/useBotPendingTimeline.test.tsx",
   "src/auth/AccountMeshJoinPanel.test.tsx",
   "src/auth/CloudAuthGate.readyDispatch.test.tsx",
   "src/fleet/AddMachineDialog.test.tsx",

@@ -12,7 +12,7 @@ import {
   applyTerminalSnapshotBytes,
   nextTerminalAttachSeedState,
   type TerminalBufferState,
-} from "@goat2/client-runtime/state/terminal-session";
+} from "@goat2/client/runtime/state/terminalSession";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";

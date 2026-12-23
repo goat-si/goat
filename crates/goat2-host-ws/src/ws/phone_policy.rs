@@ -398,6 +398,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LiveViewCloseTab { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
         // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
         ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
+        // A move stops and archives the thread and starts one on another machine under this
+        // machine's trust there: from the desktop only.
+        ClientFrame::OffloadThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         // Routine create, edit, delete and signing-secret rotation (W2-B09): owner scopes, with gate
         // scripts, team-routine prompts, thread bindings and webhook schedules local-UI only.

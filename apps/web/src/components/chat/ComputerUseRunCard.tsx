@@ -17,6 +17,7 @@ import { ChevronDownIcon, ClockIcon } from "../solar";
 import { Badge } from "../ui/badge";
 import { cn } from "../../lib/utils";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection.tsx";
+import { asRecord } from "~/lib/records.ts";
 
 export interface ComputerUseRunCardProps {
   readonly run: ComputerUseRun;
@@ -48,12 +49,6 @@ const STATUS_LABEL_KEY: Readonly<Record<ComputerUseRunStatus, WebTranslationKey>
   denied: "computerUse.status.denied",
   stopped: "computerUse.status.stopped",
 };
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 
 function normalizeStatus(status: unknown): ComputerUseRunStatus | null {
   if (typeof status !== "string") return null;

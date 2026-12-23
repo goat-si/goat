@@ -1,6 +1,6 @@
 {
   "providers.policy.autoSwitch": "Bei erreichtem Limit zum nächsten Konto wechseln",
-  "providers.policy.autoSwitchTerms": "Gilt für Arbeit ohne festgelegtes Konto, etwa von Agenten gestartete Aufgaben. Deine Threads bleiben beim gewählten Konto. Standardmäßig aus. Die Bedingungen eines Anbieters können es verbieten, Limits mit mehreren Konten zu umgehen. Prüfe sie zuerst.",
+  "providers.policy.autoSwitchTerms": "Gilt für Arbeit ohne festgelegtes Konto, etwa von Agenten gestartete Aufgaben. Deine Threads bleiben beim gewählten Konto. Standardmäßig an. Die Bedingungen eines Anbieters können es verbieten, Limits mit mehreren Konten zu umgehen. Prüfe sie und schalte dies aus, falls sie es verbieten.",
   "providers.policy.excludeApiKeys": "API-Schlüssel-Konten auslassen",
   "providers.policy.excludeApiKeysNote": "GOAT wechselt nie zu einem Konto mit nutzungsabhängiger Abrechnung.",
   "providers.policy.extraCredits": "Codex-Zusatzguthaben erlauben",

@@ -47,6 +47,7 @@ fn t1_round_trips_korean_emoji_and_raw_non_utf8_bytes_losslessly() {
             terminal_id: "term-42".into(),
             epoch: 7,
             position: 12_345,
+            seq: None,
             gap: true,
             reset: false,
             data: raw,
@@ -75,11 +76,11 @@ fn t1_rejects_malformed_truncated_reserved_flags_bad_utf8_ids_and_oversized_fram
     assert_eq!(frame[3], TERMINAL_BINARY_FLAG_RESET);
 
     // Reserved flag bit -> Protocol error (1002).
-    frame[3] |= 0x04;
+    frame[3] |= 0x08;
     let err = decode_terminal_output(&frame).unwrap_err();
     assert_eq!(err, TerminalBinaryCodecError::ReservedFlags);
     assert_eq!(err.ws_close_code(), 1002);
-    frame[3] &= !0x04;
+    frame[3] &= !0x08;
 
     // Truncated -> Protocol error (1002).
     assert_eq!(
@@ -191,4 +192,86 @@ fn legacy_json_terminal_output_fallback_and_terminal_input_match_contracts() {
         }
     );
     assert_eq!(session.metadata.last_output_at_ms, Some(5_000));
+}
+
+/// The host's `T1` frame with `seq` (#7062, crates/goat2-host-ports/src/terminal/ws/binary.rs): flag bit 2,
+/// and 8 big-endian bytes between the fixed header and the ids.
+fn numbered_frame(seq: u64) -> Vec<u8> {
+    let plain = encode_terminal_output(
+        "sub-1",
+        "term-42",
+        7,
+        12_345,
+        true,
+        false,
+        "한글".as_bytes(),
+    )
+    .expect("encode");
+    let mut frame = plain[..TERMINAL_BINARY_HEADER_LEN].to_vec();
+    frame[3] |= 0x04;
+    frame.extend_from_slice(&seq.to_be_bytes());
+    frame.extend_from_slice(&plain[TERMINAL_BINARY_HEADER_LEN..]);
+    frame
+}
+
+#[test]
+fn t1_decodes_the_sequence_flag_and_keeps_ids_and_data_aligned() {
+    let decoded = decode_terminal_output(&numbered_frame(99)).expect("a numbered frame decodes");
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap(),
+        json!({
+            "subId": "sub-1", "terminalId": "term-42", "epoch": 7, "position": 12_345, "seq": 99,
+            "gap": true, "reset": false, "data": "한글".as_bytes(),
+        })
+    );
+    // An unnumbered frame looks as it did before.
+    let plain = encode_terminal_output("s", "t", 1, 2, false, true, b"hi").unwrap();
+    let plain = serde_json::to_value(decode_terminal_output(&plain).unwrap()).unwrap();
+    assert!(plain.get("seq").is_none(), "{plain}");
+}
+
+#[test]
+fn t1_with_the_sequence_flag_is_still_checked_strictly() {
+    let frame = numbered_frame(99);
+    // Too short for the sequence number the flag announces.
+    assert_eq!(
+        decode_terminal_output(&frame[..TERMINAL_BINARY_HEADER_LEN + 7]),
+        Err(TerminalBinaryCodecError::Truncated)
+    );
+    assert_eq!(
+        decode_terminal_output(&frame[..frame.len() - 1]),
+        Err(TerminalBinaryCodecError::LengthMismatch)
+    );
+    // The flag without the number: the ids are read as one, and the frame is refused.
+    let mut missing = encode_terminal_output("sub", "term", 1, 2, false, false, b"hi").unwrap();
+    missing[3] |= 0x04;
+    assert!(decode_terminal_output(&missing).is_err());
+    assert_eq!(
+        decode_terminal_output(&numbered_frame(1 << 53)),
+        Err(TerminalBinaryCodecError::UnsafeCursor)
+    );
+    // Bits 3..7 stay reserved.
+    let mut reserved = numbered_frame(99);
+    reserved[3] |= 0x08;
+    assert_eq!(
+        decode_terminal_output(&reserved),
+        Err(TerminalBinaryCodecError::ReservedFlags)
+    );
+}
+
+#[test]
+fn legacy_json_output_keeps_its_sequence_number() {
+    let frame = |seq: Option<u64>| {
+        let mut frame = json!({
+            "type": "terminal_output", "subId": "s", "terminalId": "t",
+            "cursor": {"epoch": 1, "position": 2}, "data": "hi",
+        });
+        if let Some(seq) = seq {
+            frame["seq"] = json!(seq);
+        }
+        let decoded = decode_legacy_terminal_output_json(&frame.to_string()).unwrap();
+        serde_json::to_value(decoded).unwrap().get("seq").cloned()
+    };
+    assert_eq!(frame(Some(5)), Some(json!(5)));
+    assert_eq!(frame(None), None);
 }

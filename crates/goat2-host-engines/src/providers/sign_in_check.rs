@@ -197,7 +197,7 @@ fn ended_state(
 }
 
 impl Providers {
-    fn locked(&self) -> std::sync::MutexGuard<'_, State> {
+    pub(super) fn locked(&self) -> std::sync::MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

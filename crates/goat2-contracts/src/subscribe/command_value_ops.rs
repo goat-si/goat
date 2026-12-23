@@ -768,6 +768,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ProviderAccounts")]
             pub provider_accounts: Option<Box<crate::ProviderAccounts>>,
+            /// Result of `offload_thread`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadOffloadResult")]
+            pub thread_offload: Option<Box<crate::ThreadOffloadResult>>,
         }
     };
 }

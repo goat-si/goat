@@ -1,6 +1,6 @@
 {
   "providers.policy.autoSwitch": "Mudar para a próxima conta ao atingir o limite",
-  "providers.policy.autoSwitchTerms": "Para trabalho que não indica uma conta, como tarefas iniciadas por agentes. Suas conversas continuam na conta escolhida. Desativado por padrão. Os termos de um provedor podem não permitir usar várias contas para passar dos limites. Confira antes.",
+  "providers.policy.autoSwitchTerms": "Para trabalho que não indica uma conta, como tarefas iniciadas por agentes. Suas conversas continuam na conta escolhida. Ativado por padrão. Os termos de um provedor podem não permitir usar várias contas para passar dos limites. Confira e desative esta opção se não permitirem.",
   "providers.policy.excludeApiKeys": "Excluir contas com chave de API",
   "providers.policy.excludeApiKeysNote": "O GOAT nunca muda para uma conta cobrada por uso.",
   "providers.policy.extraCredits": "Permitir créditos extras do Codex",

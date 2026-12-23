@@ -12,19 +12,22 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::{BrowserEngine, EngineDiagnosisState, ThreadId};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::{ChromeExtensionEngine, parse_external_tab_id};
+use super::{ChromeExtensionEngine, forward_delivery, parse_external_tab_id};
 use crate::chrome_bridge::auth::{
     AuthChallengeFrame, AuthOkFrame, BridgeSecret, HelloFrame, ShimAuthPreamble,
     build_client_auth_response, generate_nonce, read_bridge_secret, verify_server_auth_ok,
 };
-use crate::chrome_bridge::broker::{ChromeBridgeBroker, now_unix_ms};
+use crate::chrome_bridge::broker::{ChromeBridgeBroker, ChromeBridgeEvent, now_unix_ms};
+use crate::chrome_bridge::event_bus::BridgeDelivery;
 use crate::chrome_bridge::framing::{read_frame_async, write_frame_async};
 use crate::chrome_bridge::ipc::{IpcStream, connect_ipc};
 use crate::chrome_bridge::{
     MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES, MAX_PRE_AUTH_FRAME_BYTES, PROTOCOL_VERSION,
 };
+use crate::direct_cdp::transport::TransportEvent;
 use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
 use crate::screen::engines::routing::EngineSelection;
 use crate::screen::relay::{TabPort, TabSend};
@@ -1034,4 +1037,137 @@ async fn review_r1_p1_3_routing_tab_port_forwards_upload_roots_to_external_engin
         .await;
     let recorded = spy.seen_roots.lock().expect("lock").clone();
     assert_eq!(recorded.last(), Some(&vec![root]));
+}
+
+/// Two threads can name the same Chrome tab. The one driving it keeps it until its turn ends.
+#[tokio::test]
+async fn a_chrome_tab_one_thread_drives_is_refused_to_another_until_its_turn_ends() {
+    let tmp = short_temp_dir();
+    let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
+    let (mut stream, _) = connect_fake_extension(tmp.path(), INSTANCE_WORK, "Work").await;
+    let claims = Arc::new(Mutex::new(0u32));
+    let counted = claims.clone();
+    let extension = tokio::spawn(async move {
+        while let Ok(bytes) = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES).await {
+            let msg: Value = serde_json::from_slice(&bytes).expect("json");
+            if msg["t"] != "lifecycle.req" {
+                continue;
+            }
+            let mut result = json!({});
+            let mut ok = true;
+            if msg["op"] == "claim_user_tab" {
+                *counted.lock().expect("lock") += 1;
+                // Tab 9 is gone: claiming it fails.
+                ok = msg["payload"]["externalTabId"] != 9;
+                result = json!({
+                    "externalTabId": msg["payload"]["externalTabId"], "windowId": 1,
+                    "url": "https://portal.test/user", "title": "User Tab", "agentOwned": false
+                });
+            }
+            let mut answer = json!({ "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": msg["reqId"], "ok": ok });
+            if ok {
+                answer["result"] = result;
+            } else {
+                answer["error"] =
+                    json!({"code": "tab_closed", "message": "gone", "nothingSent": true});
+            }
+            let bytes = serde_json::to_vec(&answer).expect("ser");
+            if write_frame_async(&mut stream, &bytes, MAX_CLIENT_FRAME_BYTES)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let engine = ChromeExtensionEngine::new("dev", Some(broker.handle()), None);
+    let (first, second) = (
+        ScreenRelayThreadKey::new("local:thr-one").expect("key"),
+        ScreenRelayThreadKey::new("local:thr-two").expect("key"),
+    );
+    let claim = async |thread: &ScreenRelayThreadKey, tab: &str| {
+        let sent = engine
+            .handle_claim_external(
+                thread,
+                tab,
+                None,
+                None,
+                None,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        match sent {
+            TabSend::Answered(ScreenTabOutcome::Ok { .. }) => "ok".to_owned(),
+            TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
+                reason.as_str().to_owned()
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(claim(&first, "7").await, "ok");
+    assert_eq!(claim(&second, "7").await, "presence_lease_conflict");
+    assert_eq!(*claims.lock().expect("lock"), 1, "Chrome was not asked");
+    assert_eq!(claim(&first, "7").await, "ok", "its own tab again");
+    engine.notify_turn_ended(&first).await;
+    assert_eq!(claim(&second, "7").await, "ok");
+
+    // A person took the tab over in the second thread's live view and only watches: their lease has
+    // run out, their hold has not.
+    let runtimes: Vec<_> = engine
+        .runtimes
+        .lock()
+        .await
+        .iter()
+        .map(|(key, runtime)| (key.clone(), runtime.clone()))
+        .collect();
+    let (profile, runtime) = &runtimes[0];
+    let tab_id = super::format_tab_id(profile, 7);
+    engine.notify_turn_ended(&second).await;
+    let held = |on: bool| {
+        runtime
+            .browser
+            .with_tab(&tab_id, |t| t.live.active = on)
+            .expect("claimed tab")
+    };
+    let asked = *claims.lock().expect("lock");
+    held(true);
+    assert_eq!(claim(&first, "7").await, "user_in_control");
+    assert_eq!(*claims.lock().expect("lock"), asked, "Chrome was not asked");
+    held(false);
+    assert_eq!(claim(&first, "7").await, "ok");
+
+    // A claim that fails leaves no lease behind.
+    assert_eq!(claim(&first, "9").await, "tab_closed");
+    assert_eq!(claim(&second, "9").await, "tab_closed");
+
+    broker.shutdown().await;
+    extension.abort();
+}
+
+#[test]
+fn a_gap_is_announced_before_the_missed_states_are_replayed() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let removed = |profile: &str| ChromeBridgeEvent::TabRemoved {
+        profile_key: profile.to_owned(),
+        tab_id: 7,
+    };
+    let gap = || BridgeDelivery::Gap {
+        missed: 3,
+        replay: vec![removed("chrome:work")],
+    };
+    assert!(forward_delivery("chrome:work", gap(), &tx));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TransportEvent::EventsLost { missed: 3 })
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(TransportEvent::TabRemoved { external_tab_id: 7 })
+    ));
+    // Another profile's event is skipped without ending the bridge.
+    let other = BridgeDelivery::Event(removed("chrome:home"));
+    assert!(forward_delivery("chrome:work", other, &tx));
+    assert!(rx.try_recv().is_err());
+    drop(rx);
+    assert!(!forward_delivery("chrome:work", gap(), &tx));
 }

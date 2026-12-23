@@ -3,6 +3,7 @@
 // also shows a change before the host answers it.
 import { useState, useSyncExternalStore } from "react";
 import type { HostSettings, MachineRef, RunningSessionSwitchPolicy } from "@goat2/contracts-rs";
+import { effectiveAutomaticAccountSwitching } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { NO_ACCOUNT_VIEW, type AccountView } from "./accounts.ts";
@@ -29,7 +30,7 @@ export interface AccountSettings { readonly prefs: AccountPrefs; readonly policy
 export const readAccountSettings = (s: HostSettings): AccountSettings => ({
   prefs: { defaults: s.driverDefaultAccounts ?? {}, order: s.providerAccountOrder ?? {}, paused: s.pausedAccounts ?? {} },
   policy: {
-    automaticAccountSwitching: s.automaticAccountSwitching ?? false,
+    automaticAccountSwitching: effectiveAutomaticAccountSwitching(s),
     excludeApiKeysFromAutoSwitch: s.excludeApiKeysFromAutoSwitch ?? true,
     codexAllowExtraCredits: s.codexAllowExtraCredits ?? false,
     claudeOAuthUsageChecks: s.claudeOAuthUsageChecks ?? false,

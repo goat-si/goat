@@ -10,7 +10,7 @@ use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
     AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
-    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account, takes_work,
+    HealthFile, SignIn, choose, classify, evaluate, is_api_key, is_limit, same_account,
     worth_showing,
 };
 use super::*;
@@ -220,9 +220,15 @@ impl Providers {
     /// Writes the cooldowns when they changed since the last write. Never called with the state held: the
     /// disk must not stop probes and publishing.
     pub(super) fn save_account_health(&self) {
-        let mut saved = self.health_saved.lock().expect("account health");
+        let mut saved = self
+            .health_saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (revision, file) = {
-            let state = self.state.lock().expect("providers");
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.health.revision() == *saved {
                 return;
             }
@@ -247,7 +253,10 @@ impl Providers {
         signal: &AccountSignal,
     ) {
         let changed = {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.usage_epochs.get(instance_id).copied().unwrap_or(0) != session_epoch {
                 tracing::debug!("an account signal from a session older than the sign-in dropped");
                 return;
@@ -282,7 +291,10 @@ impl Providers {
         started_ms: i64,
     ) {
         let changed = {
-            let mut state = self.state.lock().expect("providers");
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.usage_epochs.get(instance_id).copied().unwrap_or(0) == session_epoch
                 && state.health.worked(instance_id, model, started_ms)
         };
@@ -301,7 +313,10 @@ impl Providers {
         auth: &ServerProviderAuth,
         account_id: Option<&str>,
     ) -> Option<String> {
-        let state = self.state.lock().expect("providers");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let own = state
             .instances
             .iter()
@@ -319,7 +334,10 @@ impl Providers {
         selector: &AccountSelector,
         model: Option<&str>,
     ) -> Vec<AccountCandidate> {
-        let state = self.state.lock().expect("providers");
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state
             .instances
             .iter()
@@ -343,22 +361,23 @@ impl Providers {
                     health,
                     api_key: is_api_key(&auth)
                         || kind_of(&state, &i.instance_id).is_some_and(|kind| kind.api_key),
+                    being_checked: false,
                     offers_model: model.is_none_or(|m| offers(&i.driver, probe, m)),
                 })
             })
             .collect()
     }
 
-    /// While the person has a subscription of selector's provider, new work costs nothing extra: an account that may
-    /// bill per use counts as a key until a check says otherwise, and the built-in slot, a default nobody chose, is
-    /// left out like every other key.
+    /// While the person has a subscription of selector's provider, new work costs nothing extra: the built-in slot, a
+    /// default nobody chose, is left out like every other key, and an account that may bill per use has to wait for its
+    /// check. A default the person chose is theirs to use either way.
     fn leave_out_paid(
         &self,
         selector: &AccountSelector,
         candidates: &mut Vec<AccountCandidate>,
-        default_chosen: bool,
+        chosen_default: Option<&str>,
     ) {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         let signed_out = |id: &str| {
             state
                 .probes
@@ -375,20 +394,18 @@ impl Providers {
         if subscriptions.is_empty() {
             return;
         }
-        candidates.retain_mut(|c| {
+        candidates.retain(|c| chosen_default.is_some() || !c.api_key);
+        for c in candidates {
             let id = c.instance_id.as_str();
-            let unknown = !c.api_key
+            c.being_checked = !c.api_key
+                && chosen_default != Some(id)
                 && !kind_of(&state, id).is_some_and(|kind| kind.current)
                 && subscriptions.iter().any(|other| *other != id);
-            c.api_key |= unknown;
-            // A closed one starts nothing, and its limit still ends the search.
-            let ends_search = unknown && !takes_work(&c.health);
-            default_chosen || !c.api_key || ends_search
-        });
+        }
     }
 
     fn signed_in_accounts(&self) -> std::collections::HashSet<String> {
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         state
             .probes
             .iter()
@@ -417,13 +434,17 @@ impl Providers {
             }
         }
         if settings.exclude_api_keys_from_auto_switch {
-            self.leave_out_paid(selector, &mut candidates, chosen_default.is_some());
+            let chosen = chosen_default.map(String::as_str);
+            self.leave_out_paid(selector, &mut candidates, chosen);
         }
         let order = settings
             .provider_account_order
             .get(&selector.driver)
             .map_or(&[][..], Vec::as_slice);
-        let mut cuts = self.walk_cuts.lock().expect("account walks");
+        let mut cuts = self
+            .walk_cuts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         choose(
             chosen_default.unwrap_or(&selector.driver),
             order,
@@ -441,7 +462,7 @@ impl Providers {
         model: Option<&str>,
     ) -> Option<String> {
         let settings = self.account_settings();
-        let state = self.state.lock().expect("providers");
+        let state = self.locked();
         closed
             .filter_map(|id| {
                 let instance = state.instances.iter().find(|i| i.instance_id == id)?;
@@ -454,7 +475,10 @@ impl Providers {
 
     /// The search cut_id is over.
     pub fn end_account_walk(&self, cut_id: &str) {
-        self.walk_cuts.lock().expect("account walks").end(cut_id);
+        self.walk_cuts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .end(cut_id);
     }
 
     /// A removed account leaves its driver's default, order and pauses, so a later one with its id starts clean.

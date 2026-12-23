@@ -213,7 +213,7 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
         thread_key: "thr-1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
 
     {
@@ -262,6 +262,7 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
             },
@@ -313,11 +314,14 @@ async fn external_transport_events_drive_coop_reattaching_human_yield_and_devtoo
         external_tab_id: Some(42),
         request_id: "req-1".to_owned(),
         deadline: Instant::now() + Duration::from_secs(2),
+        frame: None,
     };
     assert_eq!(
         handle.frame_target("oopif-1"),
-        CdpTarget::chrome_tab(42, Some("child-sess-1".to_owned()))
+        Some(CdpTarget::chrome_tab(42, Some("child-sess-1".to_owned())))
     );
+    // A frame without a session of its own never falls back to the tab's main document.
+    assert_eq!(handle.frame_target("gone"), None);
     assert!(
         handle
             .cdp_frame("oopif-1", "DOM.getDocument", json!({}))
@@ -621,7 +625,7 @@ async fn make_external_test_browser(
         thread_key: "thr-r1".to_owned(),
         ephemeral: false,
         grants: LoopbackGrants::default(),
-        _proxy: proxy,
+        _proxy: Some(proxy),
     });
     {
         let mut st = browser.state.lock().expect("lock");
@@ -669,6 +673,7 @@ async fn make_external_test_browser(
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
                 pierced_closed_nodes: Default::default(),
+                oopif: Default::default(),
                 pending_file_chooser: None,
                 screenshot_scale: None,
             },
@@ -876,6 +881,7 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
         external_tab_id: Some(42),
         request_id: "req-upload-oopif".to_owned(),
         deadline: Instant::now() + Duration::from_secs(2),
+        frame: None,
     };
     let mut upload_req = serde_json::Map::new();
     upload_req.insert(

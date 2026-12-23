@@ -160,15 +160,18 @@ describe("account rules", () => {
   it("starts at the host's defaults and saves each with one click", async () => {
     host.render(<Page id="codex" />);
     expect(rows()).toBe(4);
-    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("false");
+    // The host leaves automatic switching out of its settings while it is on.
+    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("true");
+    expect($("[data-account-policy]")?.textContent).toContain("On by default.");
     expect($("[data-account-policy]")?.textContent).toContain("terms may not allow");
     expect(toggle("Leave out API key accounts").getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector<HTMLSelectElement>("[data-account-policy] select")?.value).toBe("ask");
     await click(toggle("Switch to the next account at a limit"));
     await click(toggle("Leave out API key accounts"));
     await click(toggle("Allow Codex extra credits"));
-    expect(host.updateSettings.mock.calls).toEqual([[{ automaticAccountSwitching: true }], [{ excludeApiKeysFromAutoSwitch: false }], [{ codexAllowExtraCredits: true }]]);
+    expect(host.updateSettings.mock.calls).toEqual([[{ automaticAccountSwitching: false }], [{ excludeApiKeysFromAutoSwitch: false }], [{ codexAllowExtraCredits: true }]]);
     expect(toggle("Allow Codex extra credits").getAttribute("aria-checked")).toBe("true");
+    expect(toggle("Switch to the next account at a limit").getAttribute("aria-checked")).toBe("false");
   });
 
   it("takes a refused rule back", async () => {

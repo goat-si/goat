@@ -72,8 +72,7 @@ pub fn account_refused(refusal: AccountRefusal) -> SurfaceResult {
         "provider_unavailable" => ErrorCode::Unavailable,
         _ => ErrorCode::FailedPrecondition,
     };
-    let retryable = refusal.retry_at.is_some();
-    let answer = SurfaceResult::err(code, refusal.reason, refusal.message, retryable);
+    let answer = SurfaceResult::err(code, refusal.reason, refusal.message, refusal.retryable);
     match (answer, refusal.retry_at) {
         (SurfaceResult::Error { error }, Some(at)) => SurfaceResult::Error {
             error: error.with_details(json!({ "retryAt": at })),

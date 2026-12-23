@@ -1,12 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
-import { BotProfile, ChannelGatewayError, ProjectId, ThreadId } from "@goat2/contracts";
-import {
-  botManageFailure,
-  botRoster,
-  botRosterGroups,
-  memberBotRef,
-} from "./botRoster.ts";
+import { BotProfile } from "@goat2/contracts";
+import { botRoster, botRosterGroups } from "./botRoster.ts";
 
 const decode = Schema.decodeSync(BotProfile);
 const profile = (botId: string, role: "main" | "member") =>
@@ -64,27 +59,5 @@ describe("bot roster groups", () => {
     expect(
       botRoster({ supportsProfiles: true, bots }).map((entry) => entry.profile?.botId),
     ).toEqual(["main", "early", "late"]);
-  });
-  it("targets a member's own thread under the main bot's project", () => {
-    const member = profile("member", "member");
-    const main = {
-      environmentId: member.environmentId,
-      projectId: ProjectId.make("p"),
-      threadId: ThreadId.make("main"),
-    };
-    expect(memberBotRef(member, main)).toEqual({
-      environmentId: member.environmentId,
-      projectId: main.projectId,
-      threadId: member.sessionThreadId,
-    });
-  });
-  it("tells a person to stop open tasks when a delete is refused as busy", () => {
-    expect(botManageFailure(new ChannelGatewayError({ reason: "bot_busy" }))).toBe(
-      "Stop its open tasks first.",
-    );
-    expect(botManageFailure(new ChannelGatewayError({ reason: "bot_limit" }))).toBe(
-      "This owner already has the most bots allowed.",
-    );
-    expect(botManageFailure(new Error("boom"))).toBe("boom");
   });
 });

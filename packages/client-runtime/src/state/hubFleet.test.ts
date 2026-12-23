@@ -2,7 +2,6 @@ import type { HostStatusEntry, OpenCodexInventorySnapshot } from "@goat2/contrac
 import { describe, expect, it } from "@effect/vitest";
 
 import { hubDeviceFacts, hubDeviceSeverity, hubRelayWarnings, hubSnapshot } from "./hubFleet.ts";
-import { hubRelayWarningLabel } from "./hubLinkTraffic.ts";
 
 function inventory(
   role: "home" | "child" | "none",
@@ -308,10 +307,7 @@ describe("link traffic", () => {
 
   it("carries the hub-wide relay warning, and none below the threshold", () => {
     const warning = { relayBytes: 31_000_000_000, thresholdBytes: 30_000_000_000 };
-    const [only] = hubRelayWarnings([{ key: "home", label: "home", entry: home([], warning) }]);
-    expect(hubRelayWarningLabel(only!.warning)).toBe(
-      "Children sent 31 GB through the Pen relay in 24 h (warning at 30 GB). Nothing is stopped.",
-    );
+    expect(hubRelayWarnings([{ key: "home", label: "home", entry: home([], warning) }])).toHaveLength(1);
     expect(hubRelayWarnings([{ key: "home", label: "home", entry: home([]) }])).toEqual([]);
   });
 

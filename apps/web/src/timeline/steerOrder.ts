@@ -2,7 +2,6 @@
 // the facts are shared with the phone (@goat2/contracts-rs steerOrder.ts); this file names the web's rows: a logged steer
 // is req:<clientRequestId> (or its input id), an unlogged one req:<clientRequestId>, and a fork's composed history
 // qualifies every source's items, messages and runs (projectThread.ts composeGoat2History).
-import { useMemo } from "react";
 import {
   orderAroundSteers as orderRowsAroundSteers,
   steerOrderFacts,
@@ -103,10 +102,4 @@ export function orderAroundSteers<E extends TimelineEntry>(entries: ReadonlyArra
     runId: entryRunId,
     activeRunId,
   });
-}
-
-/** The timeline's rows in steer order, recomputed when a line, a live start or a mark changes. */
-export function useSteerOrderedEntries<E extends TimelineEntry>(entries: ReadonlyArray<E>, sources: ReadonlyArray<SteerOrderSource>, activeRunId: string | null): ReadonlyArray<E> {
-  const facts = useMemo(() => steerOrderFacts(sources), [sources]);
-  return useMemo(() => orderAroundSteers(entries, facts, activeRunId), [entries, facts, activeRunId]);
 }

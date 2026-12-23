@@ -7,7 +7,7 @@
 // holds the surface. Capture: it is a sibling above the picture, never inside it; agent screenshots come from the
 // host's window, tab or device capture, which never includes this page.
 import { cursorSpec, windowBorderLook, withAlpha } from "@goat2/agent-cursor";
-import { useSyncExternalStore } from "react";
+import { useDocumentVisible } from "../../hooks/useDocumentVisible.ts";
 import type { StageHudState } from "./stageTypes.ts";
 
 export interface StageRect {
@@ -19,16 +19,6 @@ export interface StageRect {
 
 const FITTED_RADIUS_PX = 8;
 const CHIP_INSET_PX = 12;
-
-function subscribeVisibility(onChange: () => void): () => void {
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-
-/** Whether the page is shown; a hidden document (minimised or fully occluded window) draws no HUD. */
-export function useStageDocumentVisible(): boolean {
-  return useSyncExternalStore(subscribeVisibility, () => document.visibilityState === "visible", () => true);
-}
 
 const clampFraction = (value: number) => Math.min(1, Math.max(0, value));
 
@@ -45,7 +35,8 @@ export function StageGlowHud({
   readonly active: boolean;
   readonly typingLabel: string;
 }) {
-  const visible = useStageDocumentVisible();
+  // A hidden document (minimised or fully occluded window) draws no HUD.
+  const visible = useDocumentVisible();
   if (!visible || !active || rect === null || rect.width <= 0 || rect.height <= 0) return null;
   const border = windowBorderLook(hud.phase ?? "resting", hud.needsYou);
   const ripple = cursorSpec.ripple;

@@ -1,10 +1,10 @@
 // GOAT 2 seam (lane F -> Phase 13-14 Recessed Precision): unified 3D obsidian/porcelain GOAT Bot &
 // borderless velvet-dome member bots with independent left/right spherical eye projection compositor layers,
 // single-owner WAAPI arbiter (<= 1 moving face/runtime screen), zero medallion backing, 0px outer stroke.
-import type { GoatBotFaceInput } from "@goat2/client-runtime/goatBot/face";
+import type { GoatBotFaceInput } from "@goat2/client/runtime/goatBot/face";
 import type { FaceMotion } from "@goat2/client/bot-face-motion";
 import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
-import { goatBotRowReadingUntil } from "@goat2/client-runtime/goatBot/face";
+import { goatBotRowReadingUntil } from "@goat2/client/runtime/goatBot/face";
 import {
   botFacePhaseDelayMs,
   FACE_MOTION_RANK,
@@ -26,7 +26,8 @@ import { cn } from "../lib/utils";
 import "./botFace3d.css";
 import { faceSplitEyeArt } from "./faceArt.ts";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
-import { useDeadlinePassed, useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
+import { useDeadlinePassed } from "../hooks/useDeadline.ts";
+import { useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
