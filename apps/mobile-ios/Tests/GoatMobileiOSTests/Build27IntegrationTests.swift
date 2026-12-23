@@ -21,7 +21,7 @@ final class Build27IntegrationTests: XCTestCase {
         let chip = vm.secretStore.add(name: "API_KEY", value: key, to: vm.draftKey)
         vm.draftText = "Deploy it"
         let sending = Task { await vm.sendDraft() }
-        for _ in 0..<500 where held.requestID == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually("the message left") { held.requestID != nil }
         held.echo("Deploy it \(chip.messageToken)")
         await held.refresh()
         answer.open()
@@ -29,6 +29,54 @@ final class Build27IntegrationTests: XCTestCase {
         XCTAssertTrue(sent, vm.sendErrorMessage ?? "")
         XCTAssertEqual(vm.composerSecretChips.map(\.name), [], "the next message would carry the key again")
         XCTAssertEqual(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "later", kind: .value).map(\.name), ["API_KEY"])
+    }
+
+    /// A timeout keeps the message in the outbox instead of failing. The machine's copy still says that the key went out, and a
+    /// request the agent opened since then is one the key is for.
+    func testAKeyCountsAsSentWhenTheAnswerTimesOutAfterTheMachinesCopy() async throws {
+        for refusal in ["RPC 'send_input' timed out after 10 s", "The answer got lost."] {
+            let held = try await HeldSendHost(), answer = held.answer, vm = held.vm
+            addTeardownBlock { @MainActor in vm.secretStore.clear(vm.draftKey) }
+            held.host.bridge.inner.rpcStructuredResponder = { [log = held.log] method, params in
+                guard method == "send_input" else { return log.answer(method, params) }
+                answer.wait()
+                return (false, nil, nil, refusal)
+            }
+            let chip = vm.secretStore.add(name: "API_KEY", value: key, to: vm.draftKey)
+            vm.draftText = "Deploy it"
+            let sending = Task { await vm.sendDraft() }
+            await eventually("the message left") { held.requestID != nil }
+            held.echo("Deploy it \(chip.messageToken)")
+            held.log.append([[
+                "v": 1, "seq": 51, "type": "request.opened", "at": "2026-12-22T02:00:01Z", "requestId": "new-key", "kind": "secret",
+                "summary": "API key", "secret": ["kind": "value", "label": "API key", "reason": "To deploy"],
+            ]])
+            await held.refresh()
+            XCTAssertEqual(vm.openSecretRequestIDs, ["new-key"], "the agent asks before the answer is lost")
+            answer.open()
+            let sent = await sending.value
+            XCTAssertTrue(sent, refusal)
+            XCTAssertEqual(vm.composerSecretChips.count, 0, refusal)
+            XCTAssertEqual(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "new-key", kind: .value).map(\.name), ["API_KEY"], refusal)
+            vm.secretStore.clear(vm.draftKey)
+        }
+    }
+
+    /// Nothing says that the machine has the message, so the key goes and the person is told, also when the outbox has its own words.
+    func testAPersonIsToldThatAKeyWasRemovedFromAWaitingMessage() async throws {
+        let held = try await HeldSendHost(), vm = held.vm
+        addTeardownBlock { @MainActor in vm.secretStore.clear(vm.draftKey) }
+        held.host.bridge.inner.rpcStructuredResponder = { [log = held.log] method, params in
+            method == "send_input" ? (false, nil, nil, "RPC 'send_input' timed out after 10 s") : log.answer(method, params)
+        }
+        _ = vm.secretStore.add(name: "API_KEY", value: key, to: vm.draftKey)
+        vm.draftText = "Deploy it"
+        let sent = await vm.sendDraft()
+        XCTAssertTrue(sent)
+        XCTAssertEqual(vm.composerSecretChips.count, 0)
+        XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "later", kind: .value).isEmpty)
+        let note = vm.sendErrorMessage ?? ""
+        XCTAssertTrue(note.contains("private key") || note.contains("비공개 키"), note)
     }
 
     // MARK: - A key in an Inbox answer (#7100) and the request on screen
@@ -132,6 +180,7 @@ final class Build27IntegrationTests: XCTestCase {
         for text in [
             "goat2://notes/env-1/..%2Fnote.md", "goat2://notes/env-1/a%2F%2Fb", "goat2://notes/env%2F1/note.md", "goat2://notes/env-1/note.md",
             "goat2://threads/thr_1?machine=node%3Ab", "goat2://threads/a%5Cb", "goat2://pair?machine=a%5Cb",
+            "goat2://threads/env-1/thr_1?machine=a%0Ab", "goat2://threads/thr_1?machine=a%00",
         ] {
             XCTAssertEqual(try checked(text), text, "Rust sees the link as it came")
         }

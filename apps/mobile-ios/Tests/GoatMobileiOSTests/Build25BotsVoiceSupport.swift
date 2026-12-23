@@ -179,9 +179,15 @@ final class Build25Screen {
     @discardableResult
     func press(_ label: String) -> Bool {
         let pressed = elements(label).contains { ($0 as AnyObject).accessibilityPerformPress?() == true }
+        settled()
+        return pressed
+    }
+
+    @discardableResult
+    func settled() -> Self {
         for _ in 0..<30 { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         host.layoutSubtreeIfNeeded()
-        return pressed
+        return self
     }
 
     private func elements(_ label: String) -> [NSObject] {

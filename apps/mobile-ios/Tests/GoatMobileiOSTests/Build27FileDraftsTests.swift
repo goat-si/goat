@@ -97,7 +97,7 @@ final class Build27FileDraftsTests: XCTestCase {
     func testTextIsKeptWithoutLeavingTheApp() async throws {
         let computer = Computer(), before = FileDraftStore(folder: folder)
         _ = try await type("mine", on: computer, before)
-        for _ in 0..<300 where filesOnDisk == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await eventually("the text is on disk") { filesOnDisk > 0 }
         let screen = try await open(computer, restarted())
         XCTAssertEqual(screen.editor?.draft, "mine")
     }

@@ -93,6 +93,9 @@ public struct BotsTabView: View {
         .onChange(of: recoveryOffer) { _, _ in
             armRecovery()
         }
+        .onChange(of: searchable) { _, isSearchable in
+            if !isSearchable { closeSearch() }
+        }
         .sheet(item: $sheet) { model in
             NewBotSheet(model: model, onCancel: { sheet = nil }) {
                 Task { await submit(model) }

@@ -234,6 +234,7 @@ extension ThreadDetailViewModel {
         let requestID = UUID().uuidString
         let optimistic = await showSentMessage(trimmed, files: attachmentsSnapshot, requestID: requestID)
         if makesPictures, !compactsFirst { releaseHeldDraft() }
+        let requestsBefore = openSecretRequestIDs
 
         do {
             if compactsFirst {
@@ -255,8 +256,12 @@ extension ThreadDetailViewModel {
                 clientRequestID: requestID
             )
             if case .queued(let kept) = result.message.localTime {
-                secretsHeldBack(secretIDs)
+                // The host may have the message although its answer never came. Its keys went out with it then.
+                let hostHasIt = hostHasMessage(requestID)
+                if hostHasIt { secretsDispatched(secretIDs, openBefore: requestsBefore) }
                 showKeptMessage(kept, replacing: optimistic)
+                // Last, so that the person reads that a key was removed.
+                if !hostHasIt { secretsHeldBack(secretIDs) }
                 return true
             }
             secretsDispatched(secretIDs)
@@ -266,7 +271,7 @@ extension ThreadDetailViewModel {
             return true
         } catch _ where hostHasMessage(requestID) {
             // The host's own copy is in the feed, so the message went out. Sending or queueing it again would run it twice.
-            secretsDispatched(secretIDs)
+            secretsDispatched(secretIDs, openBefore: requestsBefore)
             confirmSentMessage(optimistic, with: optimistic)
             return true
         } catch GoatCoreError.environmentOffline {

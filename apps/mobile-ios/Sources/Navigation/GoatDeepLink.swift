@@ -74,7 +74,8 @@ public enum GoatDeepLink: Equatable, Sendable {
 
     /// The Rust parser refuses every encoded slash as a climb out of its segment. A GitLab repository in a pull request link
     /// (`group%2Fapp`) and a note in a folder need them, so that one segment is checked here and Rust checks the link without its
-    /// slashes. A computer name this app cannot read is left out as well: such a link opens the Threads tab.
+    /// slashes. A computer name this app cannot use is left out as well: such a link opens the Threads tab. Rust still sees and
+    /// refuses one with a control character.
     static func urlForCoreCheck(_ url: URL) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         var segments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -82,9 +83,12 @@ public enum GoatDeepLink: Equatable, Sendable {
         switch components.host?.lowercased() {
         case "threads":
             let items = components.percentEncodedQueryItems ?? []
-            let readable = items.filter { $0.name != "machine" || machineName($0.value?.removingPercentEncoding) != nil }
-            guard readable.count < items.count else { return url }
-            components.percentEncodedQueryItems = readable.isEmpty ? nil : readable
+            let usable = items.filter { item in
+                guard item.name == "machine", let name = item.value?.removingPercentEncoding, !containsControlChar(name) else { return true }
+                return machineName(name) != nil
+            }
+            guard usable.count < items.count else { return url }
+            components.percentEncodedQueryItems = usable.isEmpty ? nil : usable
             return components.url ?? url
         case "pull-requests" where segments.count == 5: index = 3
         case "notes" where segments.count == 3: index = 2
