@@ -59,7 +59,7 @@ struct LogEntry {
     kind: &'static str,
     text: String,
     network: Option<NetworkInfo>,
-    /// The child session of the frame that logged it, whose field values must be known to mask it.
+    /// The child frame whose field values must be known to mask it (None: the tab's own).
     child: Option<String>,
 }
 
@@ -72,17 +72,17 @@ pub(crate) struct LogBuffer {
     requests: TrackedRequests,
 }
 
-/// The method and URL of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one
+/// The method, URL and child frame of requests in flight by request id, at most [MAX_TRACKED_REQUESTS]: a new one
 /// past the cap drops the one tracked longest.
 #[derive(Default)]
 struct TrackedRequests {
-    by_id: HashMap<String, (u64, String, String)>,
+    by_id: HashMap<String, (u64, String, String, Option<String>)>,
     order: BTreeMap<u64, String>,
     next: u64,
 }
 
 impl TrackedRequests {
-    fn insert(&mut self, id: &str, method: &str, url: &str) {
+    fn insert(&mut self, id: &str, method: &str, url: &str, child: Option<&str>) {
         self.remove(id);
         while self.by_id.len() >= MAX_TRACKED_REQUESTS {
             let Some((_, oldest)) = self.order.pop_first() else {
@@ -93,7 +93,12 @@ impl TrackedRequests {
         self.order.insert(self.next, id.to_owned());
         self.by_id.insert(
             id.to_owned(),
-            (self.next, method.to_owned(), url.to_owned()),
+            (
+                self.next,
+                method.to_owned(),
+                url.to_owned(),
+                child.map(str::to_owned),
+            ),
         );
         self.next += 1;
     }
@@ -101,13 +106,13 @@ impl TrackedRequests {
     fn get(&self, id: &str) -> Option<(&str, &str)> {
         self.by_id
             .get(id)
-            .map(|(_, method, url)| (method.as_str(), url.as_str()))
+            .map(|(_, method, url, _)| (method.as_str(), url.as_str()))
     }
 
-    fn remove(&mut self, id: &str) -> Option<(String, String)> {
-        let (at, method, url) = self.by_id.remove(id)?;
+    fn remove(&mut self, id: &str) -> Option<(String, String, Option<String>)> {
+        let (at, method, url, child) = self.by_id.remove(id)?;
         self.order.remove(&at);
-        Some((method, url))
+        Some((method, url, child))
     }
 }
 
@@ -150,16 +155,30 @@ impl LogBuffer {
         }
     }
 
+    /// The child frame and text of every entry.
+    #[cfg(test)]
+    pub(crate) fn texts_by_child(&self) -> Vec<(Option<String>, String)> {
+        let entries = self.entries.iter();
+        entries.map(|e| (e.child.clone(), e.text.clone())).collect()
+    }
+
     /// Records one Runtime or Network event of the tab's own session.
     #[cfg(test)]
     pub(crate) fn record(&mut self, method: &str, params: &Value) {
-        self.record_from(None, method, params);
+        self.record_from(None, None, method, params);
     }
 
     /// Records one Runtime or Network event of the tab's own session, or of the child session given.
-    pub(crate) fn record_from(&mut self, child: Option<&str>, method: &str, params: &Value) {
+    /// `child` is the child frame it belongs to; the end of a request keeps the one of its start.
+    pub(crate) fn record_from(
+        &mut self,
+        session: Option<&str>,
+        child: Option<&str>,
+        method: &str,
+        params: &Value,
+    ) {
         // Request ids are only unique within one session.
-        let request_key = |id: &str| match child {
+        let request_key = |id: &str| match session {
             Some(session) => format!("{session}:{id}"),
             None => id.to_owned(),
         };
@@ -191,7 +210,7 @@ impl LogBuffer {
                     text_at("/request/method"),
                     text_at("/request/url"),
                 ) {
-                    self.requests.insert(&request_key(id), method, url);
+                    self.requests.insert(&request_key(id), method, url, child);
                 }
             }
             "Network.responseReceived" => {
@@ -224,11 +243,11 @@ impl LogBuffer {
             }
             "Network.loadingFailed" => {
                 if let Some(id) = text_at("/requestId")
-                    && let Some((method, url)) = self.requests.remove(&request_key(id))
+                    && let Some((method, url, child)) = self.requests.remove(&request_key(id))
                 {
                     let reason = text_at("/errorText").unwrap_or("request_failed").to_owned();
                     self.push(
-                        child,
+                        child.as_deref(),
                         "network_failed",
                         reason,
                         Some(NetworkInfo {

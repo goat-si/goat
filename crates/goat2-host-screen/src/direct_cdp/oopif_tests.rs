@@ -1,5 +1,7 @@
 //! Frames in the observation and as op targets, against a real Chromium: same-origin frames through the
-//! page walk, cross-origin ones (`localhost` inside `127.0.0.1`, another site) through their own session.
+//! page walk, cross-origin ones on their own. `localhost` inside `127.0.0.1` is another site, which most
+//! browsers give a process and a session of its own; another port of `127.0.0.1` is another origin of the
+//! same site and stays in the page's process.
 
 use super::super::test_support::*;
 use super::*;
@@ -55,6 +57,7 @@ fn map_of(frames: &[(&str, Option<&str>, &str, bool)]) -> FrameMap {
                 parent: parent.map(str::to_owned),
                 url: (*url).into(),
                 loader: format!("L-{id}"),
+                origin: String::new(),
                 session_root: None,
             },
         );
@@ -143,7 +146,7 @@ fn fenced_frames_inside_a_child_walk_keep_only_their_omission() {
 const MAIN: &str = r##"<!doctype html><title>main</title><body style="margin:0">
 <h1>Main heading</h1>
 <iframe id="same" src="/inner" style="position:absolute;left:40px;top:100px;width:400px;height:220px;border:5px solid;padding:3px"></iframe>
-<iframe id="widget" src="__CROSS__/widget" style="position:absolute;left:500px;top:100px;width:420px;height:300px;border:4px solid;padding:6px"></iframe>
+<iframe id="widget" src="__CROSS__/widget?cross=__SELF__" style="position:absolute;left:500px;top:100px;width:420px;height:300px;border:4px solid;padding:6px"></iframe>
 <iframe id="fenced" src="__CROSS__/login" style="position:absolute;left:40px;top:500px;width:300px;height:200px"></iframe>
 <iframe id="far" src="__CROSS__/far" style="position:absolute;left:40px;top:4000px;width:300px;height:200px"></iframe>
 <iframe id="stretched" src="/stretched" style="position:absolute;left:40px;top:740px;width:200px;height:100px;border:0;transform:scale(2,1.2);transform-origin:0 0"></iframe>
@@ -164,7 +167,11 @@ const WIDGET: &str = r##"<!doctype html><body style="margin:0">
 <p id="out" style="position:absolute;left:10px;top:180px">no file</p>
 <iframe src="/checkout" style="position:absolute;left:10px;top:200px;width:180px;height:60px"></iframe>
 <iframe src="/step" style="position:absolute;left:200px;top:200px;width:180px;height:60px;border:0"></iframe>
+<iframe src="__CROSS__/deep" style="position:absolute;left:200px;top:20px;width:200px;height:100px;border:0;transform:scale(.5);transform-origin:0 0"></iframe>
 <script>console.log('widget ready w1dget-pass')</script></body>"##;
+/// Back on the page's own origin, two origins down and at half size.
+const DEEP: &str = r##"<!doctype html><body style="margin:0">
+<button style="position:absolute;left:20px;top:10px;width:100px;height:40px" onclick="this.textContent='deep clicked'">Deep go</button></body>"##;
 const CHECKOUT: &str = r##"<!doctype html><body><button>Pay now</button>
 <script>console.log('checkout frame log')</script></body>"##;
 /// Turns into a checkout page without loading a new document.
@@ -175,8 +182,17 @@ const LOGIN: &str = r##"<!doctype html><body><button>Fenced button</button>
 <script>console.log('fenced frame log')</script></body>"##;
 const FAR: &str = r##"<!doctype html><body><button onclick="this.textContent='far clicked'">Far go</button></body>"##;
 
-async fn frames_page() -> Server {
+/// The page's server, and the address of the page with its frames on `cross_host` (None: on another
+/// port of the page's own host).
+async fn frames_page(cross_host: Option<&str>) -> (Vec<Server>, String) {
     let route: Route = Arc::new(|path| {
+        // The addresses a page embeds are handed over in its query.
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let given = |key: &str| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(name, _)| name == key)
+                .map_or(String::new(), |(_, value)| format!("http://{value}"))
+        };
         let body = match path {
             "/inner" => INNER,
             "/nested" => NESTED,
@@ -186,17 +202,22 @@ async fn frames_page() -> Server {
             "/checkout" => CHECKOUT,
             "/step" => STEP,
             "/stretched" => STRETCHED,
+            "/deep" => DEEP,
             _ => MAIN,
         };
-        // Only the main page embeds the cross-site address, handed over in its query.
-        let cross = path.split_once("?cross=").map_or("", |(_, port)| port);
-        (
-            "text/html".to_owned(),
-            Vec::new(),
-            body.replace("__CROSS__", &format!("http://localhost:{cross}")),
-        )
+        let body = body
+            .replace("__CROSS__", &given("cross"))
+            .replace("__SELF__", given("self").trim_start_matches("http://"));
+        ("text/html".to_owned(), Vec::new(), body)
     });
-    Server::start(route).await
+    let page = Server::start(route.clone()).await;
+    let other = Server::start(route).await;
+    let cross = match cross_host {
+        Some(host) => format!("{host}:{}", page.port),
+        None => format!("127.0.0.1:{}", other.port),
+    };
+    let address = page.url(&format!("/?cross={cross}&self=127.0.0.1:{}", page.port));
+    (vec![page, other], address)
 }
 
 async fn observe(port: &DirectCdpTabPort, tab: &Value) -> Value {
@@ -257,14 +278,31 @@ async fn act(port: &DirectCdpTabPort, mut request: Value, tab: &Value) -> Screen
 
 #[tokio::test]
 async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
+    drive_frames(Some("localhost")).await;
+}
+
+/// No browser announces a session for these frames.
+#[tokio::test]
+async fn cross_origin_frames_in_the_pages_process_work_the_same() {
+    drive_frames(None).await;
+}
+
+async fn drive_frames(cross_host: Option<&str>) {
     let Some(port) = port_or_skip() else { return };
-    let server = frames_page().await;
-    let tab = open(&port, &server.url(&format!("/?cross={}", server.port))).await;
+    let (_servers, address) = frames_page(cross_host).await;
+    let tab = open(&port, &address).await;
     // Every frame has loaded: the readable ones show their button, the two fenced ones are omitted.
     let seen = observe_when(&port, &tab, "the whole page", |seen| {
-        ["Inner go", "Nested go", "Widget go", "Next step", "Edge"]
-            .iter()
-            .all(|label| find(seen, label).is_some())
+        [
+            "Inner go",
+            "Nested go",
+            "Widget go",
+            "Next step",
+            "Edge",
+            "Deep go",
+        ]
+        .iter()
+        .all(|label| find(seen, label).is_some())
             && omitted_frames(seen) == 2
     })
     .await;
@@ -275,6 +313,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         ("Nested go", 48 + 200 + 2 + 5, 108 + 10 + 2 + 5),
         ("Widget go", 500 + 4 + 6 + 10, 100 + 4 + 6 + 20),
         ("Edge", 40 + 2 * 150, 740 + 84),
+        ("Deep go", 510 + 200 + 20 / 2, 110 + 20 + 10 / 2),
     ] {
         let bounds = &find(&seen, label).unwrap()["bounds"];
         assert_eq!(
@@ -298,7 +337,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
             .unwrap()
             .iter()
             .any(|f| f["frameId"] == widget_frame
-                && f["url"].as_str().is_some_and(|u| u.ends_with("/widget")))
+                && f["url"].as_str().is_some_and(|u| u.contains("/widget")))
     );
 
     // Clicks land inside each kind of frame.
@@ -307,6 +346,7 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
         ("Nested go", "nested clicked"),
         ("Widget go", "widget clicked true"),
         ("Edge", "hit"),
+        ("Deep go", "deep clicked"),
         ("Far go", "far clicked"),
     ] {
         let seen = observe_until(&port, &tab, label).await;
@@ -430,8 +470,8 @@ async fn frames_are_observed_and_driven_and_sensitive_ones_stay_closed() {
 #[tokio::test]
 async fn frames_share_one_element_budget() {
     let Some(port) = port_or_skip() else { return };
-    let server = frames_page().await;
-    let tab = open(&port, &server.url(&format!("/?cross={}", server.port))).await;
+    let (_servers, address) = frames_page(Some("localhost")).await;
+    let tab = open(&port, &address).await;
     observe_until(&port, &tab, "Widget go").await;
     let limited = json!({"op": "observe", "tabRef": tab, "limits": {"elements": 6}});
     let (_, seen) = ok_parts(send(&port, limited).await);

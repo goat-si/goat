@@ -571,6 +571,8 @@ async fn child_frame_logs_reach_the_tab_except_from_sensitive_frames() {
         [
             ("console.log", "widget ready"),
             ("console.log", "step ready"),
+            ("console.log", "another origin"),
+            ("console.log", "sandboxed"),
             ("exception", "widget broke"),
             ("network_failed", "net::ERR_FAILED"),
         ]
@@ -869,4 +871,83 @@ async fn a_screenshot_point_is_stale_after_the_tab_moved_on() {
         "stale_reference"
     );
     assert_eq!(transport.sent("Input.dispatchMouseEvent"), sent);
+}
+
+/// Frames of another origin that share the page's process log on the page's own session.
+#[tokio::test]
+async fn frames_in_the_pages_process_keep_the_log_rules_of_child_frames() {
+    let (transport, browser, _) = external_tab().await;
+    browser.with_tab(TAB, |t| t.main_frame_id = "REAL-MAIN".into());
+    for (frame, parent, url) in [
+        ("F-same", "REAL-MAIN", "https://shop.test/part"),
+        ("F-blank", "REAL-MAIN", "about:blank"),
+        ("F-widget", "REAL-MAIN", "https://widget.shop.test/embed"),
+        (
+            "F-checkout",
+            "F-widget",
+            "https://widget.shop.test/checkout",
+        ),
+        ("F-login", "REAL-MAIN", "https://login.shop.test/"),
+        ("F-in-login", "F-login", "https://widget.shop.test/embed"),
+    ] {
+        child_navigated(&browser, "ext:7", frame, parent, url);
+    }
+    let (shop, widget) = ("https://shop.test", "https://widget.shop.test");
+    for (id, frame, origin) in [
+        (1, "REAL-MAIN", shop),
+        (2, "F-same", shop),
+        (3, "F-blank", shop),
+        (4, "F-widget", widget),
+        (5, "F-checkout", widget),
+        (6, "F-login", "https://login.shop.test"),
+        (7, "F-in-login", widget),
+    ] {
+        context(&browser, "ext:7", id, frame, origin);
+        handle_transport_event(
+            &browser,
+            child_event(
+                "ext:7",
+                "Runtime.consoleAPICalled",
+                json!({"type": "log", "executionContextId": id, "args": [{"type": "string", "value": frame}]}),
+            ),
+        );
+    }
+    // A failed request keeps the frame it was made for, though its end names none.
+    for (id, frame) in [("1", "F-widget"), ("2", "F-login"), ("3", "REAL-MAIN")] {
+        for (method, params) in [
+            (
+                "Network.requestWillBeSent",
+                json!({"requestId": id, "frameId": frame, "request": {"method": "GET", "url": "https://shop.test/a.js"}}),
+            ),
+            (
+                "Network.loadingFailed",
+                json!({"requestId": id, "errorText": format!("failed in {frame}")}),
+            ),
+        ] {
+            handle_transport_event(&browser, child_event("ext:7", method, params));
+        }
+    }
+    let logged = browser
+        .with_tab(TAB, |t| t.logs.texts_by_child())
+        .expect("tab");
+    let line = |child: Option<&str>, text: &str| (child.map(str::to_owned), text.to_owned());
+    assert_eq!(
+        logged,
+        [
+            line(None, "REAL-MAIN"),
+            line(None, "F-same"),
+            line(None, "F-blank"),
+            line(Some("F-widget"), "F-widget"),
+            line(Some("F-widget"), "failed in F-widget"),
+            line(None, "failed in REAL-MAIN"),
+        ]
+    );
+    // The frame's fields are read on the page's own target: "ext:7" is no session Chrome knows.
+    let read = super::test_support::eventually(|| async {
+        transport.sent("Page.createIsolatedWorld") > 0
+    })
+    .await;
+    assert!(read);
+    let calls = transport.calls.lock().expect("calls");
+    assert!(calls.iter().all(|(target, _)| target.session_id.is_none()));
 }

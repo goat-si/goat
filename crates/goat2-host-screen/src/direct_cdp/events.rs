@@ -11,6 +11,7 @@ pub(crate) use transport::run_transport_events;
 
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
+use super::oopif::LogSource;
 use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
 use super::transport::{CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
@@ -54,27 +55,6 @@ fn tab_of_session(browser: &Browser, session: Option<&str>) -> Option<String> {
     match state.sessions.get(session?) {
         Some(SessionRole::Tab(tab)) => Some(tab.clone()),
         _ => None,
-    }
-}
-
-/// The tab whose log ring takes a Runtime or Network event of this session: the tab's own session, or
-/// a child frame agents may read (oopif.rs [child_log_tab](super::oopif::child_log_tab)).
-fn log_tab_of_session(
-    browser: &Browser,
-    session: Option<&str>,
-    method: &str,
-    params: &Value,
-) -> Option<String> {
-    let session = session?;
-    let blocked_hosts = (browser.policy)().blocked_hosts;
-    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    match state.sessions.get(session)?.clone() {
-        SessionRole::Tab(tab) => Some(tab),
-        SessionRole::Child { tab: Some(tab), .. } => {
-            super::oopif::child_log_tab(&mut state, &tab, session, method, params, &blocked_hosts)
-                .then_some(tab)
-        }
-        SessionRole::Child { tab: None, .. } => None,
     }
 }
 
@@ -304,34 +284,52 @@ pub(super) fn handle_with_target(
             if method == "Network.webSocketCreated" {
                 on_socket_created(browser, session, params);
             }
-            if let Some(tab) = log_tab_of_session(browser, session, method, params) {
-                let child = browser
-                    .with_tab(&tab, |t| {
-                        let child = session.filter(|s| *s != t.session_id);
-                        t.logs.record_from(child, method, params);
-                        // The network record holds the tab's own session only (network_record.rs).
-                        if child.is_none() && method.starts_with("Network.") {
-                            let page = super::network_record::PageFacts {
-                                main_frame_id: &t.main_frame_id,
-                                url: &t.url,
-                                frame_sessions: &t.frame_sessions,
-                                external: t.external_tab_id.is_some(),
-                            };
-                            let at = chrono::Utc::now().timestamp_millis();
-                            t.network.record(method, params, &page, at, Instant::now());
-                        }
-                        child
-                    })
-                    .flatten();
+            if let (Some(session), Some(tab)) = (session, tab_of_session_or_child(browser, session))
+            {
+                let source = {
+                    let blocked_hosts = (browser.policy)().blocked_hosts;
+                    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    super::oopif::log_source(
+                        &mut state,
+                        &tab,
+                        session,
+                        method,
+                        params,
+                        &blocked_hosts,
+                    )
+                };
+                let frame = match &source {
+                    Some(LogSource::Frame(frame)) => Some(frame.as_str()),
+                    _ => None,
+                };
+                browser.with_tab(&tab, |t| {
+                    let child = Some(session).filter(|s| *s != t.session_id);
+                    if source.is_some() {
+                        t.logs.record_from(child, frame, method, params);
+                    }
+                    // The network record holds the tab's own session only (network_record.rs).
+                    if child.is_none() && method.starts_with("Network.") {
+                        let page = super::network_record::PageFacts {
+                            main_frame_id: &t.main_frame_id,
+                            url: &t.url,
+                            frame_sessions: &t.frame_sessions,
+                            external: t.external_tab_id.is_some(),
+                        };
+                        let at = chrono::Utc::now().timestamp_millis();
+                        t.network.record(method, params, &page, at, Instant::now());
+                    }
+                });
                 // What the page logs or sends may be a field value it clears next.
-                if matches!(
-                    method,
-                    "Runtime.consoleAPICalled"
-                        | "Runtime.exceptionThrown"
-                        | "Network.webSocketFrameSent"
-                ) {
-                    if let Some(child) = child {
-                        super::oopif::sweep_after_child_log(browser, &tab, child);
+                if source.is_some()
+                    && matches!(
+                        method,
+                        "Runtime.consoleAPICalled"
+                            | "Runtime.exceptionThrown"
+                            | "Network.webSocketFrameSent"
+                    )
+                {
+                    if let Some(frame) = frame {
+                        super::oopif::sweep_after_child_log(browser, &tab, session, frame);
                     } else {
                         super::ops_logs::sweep_after_log(browser, &tab);
                     }

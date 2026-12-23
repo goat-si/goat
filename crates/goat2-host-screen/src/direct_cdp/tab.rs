@@ -306,7 +306,8 @@ impl From<CdpError> for OpError {
 /// The main frame id of an external tab until the browser reported the real one.
 pub(crate) const UNRESOLVED_MAIN_FRAME: &str = "main";
 
-/// One document of an admitted cross-origin child frame, and the CDP session that serves it.
+/// One document of an admitted cross-origin child frame, and the CDP session that serves it: the
+/// frame's own, or the one of the page around it when both run in one process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FrameScope {
     pub(crate) frame_id: String,
@@ -340,7 +341,9 @@ impl TabHandle {
     /// Primary CDP target of this handle: the tab (headless flattened session or Chrome MV3 tab
     /// target), or the child frame session it is scoped to.
     pub(crate) fn target(&self) -> CdpTarget {
-        if let Some(scope) = &self.frame {
+        if let Some(scope) = &self.frame
+            && self.with_tab(|t| t.session_id == scope.session_id) != Some(true)
+        {
             return self.child_target(&scope.session_id);
         }
         match self.external_tab_id {

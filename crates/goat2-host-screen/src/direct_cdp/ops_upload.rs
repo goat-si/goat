@@ -227,9 +227,7 @@ pub(crate) async fn run(
                 .or_else(|| t.get("frameId"))
         })
         .and_then(Value::as_str)
-        .is_some_and(|frame_id| {
-            handle.with_tab(|t| t.frame_sessions.contains_key(frame_id)) == Some(true)
-        });
+        .is_some_and(|frame_id| super::oopif::is_child_frame(handle, frame_id));
     let is_child_element =
         matches!(target, super::ops_input::Target::Ref(id) if id >= super::oopif::OOPIF_ID_OFFSET);
     if (names_child_frame && !is_child_element)

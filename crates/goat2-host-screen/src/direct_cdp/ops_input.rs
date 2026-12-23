@@ -255,7 +255,7 @@ pub(crate) async fn resolve_node(handle: &TabHandle, target: &Target) -> Result<
 }
 
 /// Where an input lands: a CSS viewport point and the handle that takes it. An element inside a
-/// cross-origin child frame is reached through that frame's own session, in its own viewport.
+/// child frame of another process is reached through that frame's own session, in its own viewport.
 struct Landing {
     on: TabHandle,
     x: f64,
@@ -326,7 +326,10 @@ async fn resolve_point(
                 v.get("x").and_then(Value::as_f64),
                 v.get("y").and_then(Value::as_f64),
             ) {
-                (Some(x), Some(y)) => Ok(Landing { on, x, y }),
+                (Some(x), Some(y)) => match super::oopif::session_point(&on, x, y).await {
+                    Some((x, y)) => Ok(Landing { on, x, y }),
+                    None => Err(effect.fail("field_mismatch")),
+                },
                 _ => Err(lost_channel()),
             }
         }
