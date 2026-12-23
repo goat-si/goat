@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">退出登录</string>
     <string name="connect_apps_disconnect">断开连接</string>
     <string name="connect_apps_disconnect_detail">断开连接会在 %1$s 上退出登录并关闭此应用。</string>
+    <string name="connect_apps_disconnect_on_computer">断开此应用的连接也会删除它在电脑上的数据。请在电脑上的 GOAT 中操作。</string>
     <string name="connect_apps_bot_access">机器人权限与审批</string>
     <string name="connect_apps_own_client">使用我自己的登录客户端</string>
     <string name="connect_apps_change_client">更换 Google 客户端</string>

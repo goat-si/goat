@@ -90,6 +90,9 @@ internal data class ConnectAppsInput(
      */
     val googleConnectionsOpen: Boolean
         get() = googleDisconnectPurgeConfirmationUIImplemented && googleDisconnectPurgeSupported && aiTransfer?.fingerprint != null
+
+    /** Leaving a Google app deletes data that cannot be brought back, and this app has no sheet that says so. The computer has to do it. */
+    val googleDisconnectNeedsComputer: Boolean get() = googleDisconnectPurgeSupported && !googleDisconnectPurgeConfirmationUIImplemented
 }
 
 /** What only this phone knows, by app id: a sign-in it started and how the last one ended. */
@@ -161,6 +164,8 @@ internal data class ConnectApp(
     val hasOwnClient: Boolean = false,
     /** Nobody can connect it yet, so no way to a sign-in is offered, not even to someone who has it. */
     val unavailable: Boolean = false,
+    /** [ConnectAppsInput.googleDisconnectNeedsComputer] for this app: no sign-out and no disconnect from here. */
+    val disconnectOnComputer: Boolean = false,
     val surfaceHash: String = "",
     /** The account the next sign-in is for, when it is not simply the first one. */
     val signedOutAccountId: String? = null,

@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">ログアウト</string>
     <string name="connect_apps_disconnect">接続を解除</string>
     <string name="connect_apps_disconnect_detail">接続を解除すると、%1$sでログアウトしてアプリをオフにします。</string>
+    <string name="connect_apps_disconnect_on_computer">このアプリの接続を解除すると、パソコンにあるアプリのデータも削除されます。パソコンのGOATで解除してください。</string>
     <string name="connect_apps_bot_access">ボットの権限と承認</string>
     <string name="connect_apps_own_client">自分のログインクライアントを使う</string>
     <string name="connect_apps_change_client">Googleクライアントを変更</string>

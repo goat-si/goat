@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">로그아웃</string>
     <string name="connect_apps_disconnect">연결 해제</string>
     <string name="connect_apps_disconnect_detail">연결을 해제하면 %1$s에서 로그아웃하고 앱을 꺼요.</string>
+    <string name="connect_apps_disconnect_on_computer">이 앱의 연결을 해제하면 컴퓨터에 있는 앱 데이터도 지워져요. 컴퓨터의 GOAT에서 해제해 주세요.</string>
     <string name="connect_apps_bot_access">봇별 권한과 승인</string>
     <string name="connect_apps_own_client">내 로그인 클라이언트 사용</string>
     <string name="connect_apps_change_client">Google 클라이언트 변경</string>

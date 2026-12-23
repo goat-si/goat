@@ -469,7 +469,7 @@ private fun ConnectorCard(
                     val needsSignIn = !connector.signedIn || connector.status == SettingsConnectorStatus.NEEDS_SIGN_IN
                     val oauthLabel = if (needsSignIn) "Sign in" else "Re-authenticate"
                     if (!connector.unavailable) AutomationPillButton(label = localizedSettingsText(oauthLabel), enabled = !busy && !isPending, onClick = onOAuthLogin)
-                    if (connector.signedIn) {
+                    if (connector.signedIn && !connector.signOutOnComputer) {
                         AutomationPillButton(label = localizedSettingsText("Sign out"), enabled = !busy, onClick = onSignOut)
                     }
                 }
@@ -485,6 +485,9 @@ private fun ConnectorCard(
                         enabled = !busy && !isPending, onClick = onOwnClient,
                     )
                 }
+            }
+            if (connector.signedIn && connector.signOutOnComputer) {
+                Text(stringResource(R.string.connect_apps_disconnect_on_computer), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -38,6 +38,8 @@ import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.changeConnectorImpl
 import si.goat.mobile.features.settings.isRelayedImpl
+import si.goat.mobile.features.settings.mustSignOutOnComputer
+import si.goat.mobile.features.settings.signOutOnComputerMessage
 import si.goat.mobile.features.settings.storedConnectorInstructionsImpl
 import si.goat.mobile.features.settings.text
 
@@ -87,12 +89,18 @@ internal class ConnectorDetailsController(
     fun setDefaultWriteTier(tier: ToolApprovalTier?) =
         send(DEFAULT_WRITE, "/api/connectors/default-write-tier", JSONObject().put("tier", tier?.wire ?: JSONObject.NULL))
 
-    fun changeAccount(connectorId: String, action: String, accountId: String, label: String? = null, onSaved: () -> Unit = {}) = send(
-        "$connectorId.accounts", "/api/connectors/update",
-        JSONObject().put("connectorId", connectorId)
-            .put("accountAction", JSONObject().put("action", action).put("accountId", accountId).apply { label?.let { put("label", it) } }),
-        onSaved = onSaved,
-    )
+    fun changeAccount(connectorId: String, action: String, accountId: String, label: String? = null, onSaved: () -> Unit = {}) {
+        if (action == REMOVE_ACCOUNT && service.mustSignOutOnComputer(environmentId, connectorId)) {
+            errors["$connectorId.accounts"] = service.signOutOnComputerMessage()
+            return
+        }
+        send(
+            "$connectorId.accounts", "/api/connectors/update",
+            JSONObject().put("connectorId", connectorId)
+                .put("accountAction", JSONObject().put("action", action).put("accountId", accountId).apply { label?.let { put("label", it) } }),
+            onSaved = onSaved,
+        )
+    }
 
     /**
      * The computer keeps the last text it gets, so this reads what it has first. A text other than the one the person has [seen] is shown
@@ -121,7 +129,8 @@ internal class ConnectorDetailsController(
 
     /** The computer reads the code, the state and the issuer from the address itself (connectors_oauth_http.rs). */
     fun finishSignIn(address: String, onSaved: () -> Unit) {
-        if (isGoogleSignInReturn(address) && ConnectorDetailsStore.of(service).all.value[environmentId]?.googleConnectionsOpen != true) {
+        val hasGoogleApp = service.cachedConnectorsByEnv[environmentId].orEmpty().any { it.googleWorkspace }
+        if (ConnectorDetailsStore.of(service).all.value[environmentId]?.googleConnectionsOpen != true && mayFinishGoogleSignIn(address, hasGoogleApp)) {
             errors[SIGN_IN] = service.googleShutMessage()
             return
         }
@@ -131,6 +140,7 @@ internal class ConnectorDetailsController(
     companion object {
         const val DEFAULT_WRITE = "default-write"
         const val SIGN_IN = "sign-in"
+        const val REMOVE_ACCOUNT = "remove"
     }
 }
 
@@ -250,7 +260,7 @@ private fun Accounts(connectorId: String, accounts: List<ConnectorAccount>, cont
         }
         AutomationPillButton(
             stringResource(R.string.b25_conn_account_remove, account.label), enabled = !controller.busy,
-            onClick = { controller.changeAccount(connectorId, "remove", account.id) },
+            onClick = { controller.changeAccount(connectorId, ConnectorDetailsController.REMOVE_ACCOUNT, account.id) },
         )
     }
     ChannelField(id, R.string.b25_conn_account_id, !controller.busy) { id = it }

@@ -91,6 +91,7 @@ internal object ConnectAppsProjection : ConnectAppsProjector {
             hasOwnClient = hasOwnClient,
             unavailable = closed,
             sharesGoogleData = sharesGoogleData,
+            disconnectOnComputer = sharesGoogleData && input.googleDisconnectNeedsComputer,
             surfaceHash = installed?.surfaceHash.orEmpty(),
             // The account that is signed out, else the one the app uses. Without an ID the computer means the one named "default".
             signedOutAccountId = installed?.accounts?.let { all -> all.firstOrNull { it.needsSignIn } ?: all.firstOrNull { it.isDefault } }?.id?.takeIf { it != "default" },

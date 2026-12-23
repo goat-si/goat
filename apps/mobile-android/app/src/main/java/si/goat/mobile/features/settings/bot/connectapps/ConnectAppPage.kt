@@ -92,10 +92,11 @@ internal fun ConnectAppPage(
                 if (app.state == ConnectAppState.CONNECTED && app.signInMode != ConnectSignInMode.NONE && !app.unavailable) {
                     GoatSecondaryButton(stringResource(R.string.connect_apps_action_sign_in_again), enabled = !busy, onClick = { controller.connect(app) })
                 }
-                if (app.signedIn) GoatSecondaryButton(stringResource(R.string.connect_apps_sign_out), enabled = !busy, onClick = { controller.signOut(app) })
-                GoatSecondaryButton(stringResource(R.string.connect_apps_disconnect), enabled = !busy, destructive = true, onClick = { controller.disconnect(app) })
+                if (app.signedIn && !app.disconnectOnComputer) GoatSecondaryButton(stringResource(R.string.connect_apps_sign_out), enabled = !busy, onClick = { controller.signOut(app) })
+                if (!app.disconnectOnComputer) GoatSecondaryButton(stringResource(R.string.connect_apps_disconnect), enabled = !busy, destructive = true, onClick = { controller.disconnect(app) })
             }
-            Text(stringResource(R.string.connect_apps_disconnect_detail, computer), style = GoatType.Caption, color = colors.foregroundMuted)
+            val leaving = if (app.disconnectOnComputer) stringResource(R.string.connect_apps_disconnect_on_computer) else stringResource(R.string.connect_apps_disconnect_detail, computer)
+            Text(leaving, style = GoatType.Caption, color = colors.foregroundMuted)
         }
         val canChangeClient = app.signInMode == ConnectSignInMode.ONE_TAP || (app.signInMode == ConnectSignInMode.GUIDED_CLIENT && app.hasOwnClient)
         if (app.installed && canChangeClient && !app.unavailable && !app.turnedOff && app.state != ConnectAppState.CONNECTING && app.state != ConnectAppState.PENDING_APPROVAL) {

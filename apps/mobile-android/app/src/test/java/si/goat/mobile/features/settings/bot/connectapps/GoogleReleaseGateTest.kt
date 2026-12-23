@@ -23,9 +23,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.transport.fleetMachines
 import si.goat.mobile.features.settings.LiveSettingsSuiteParsers
+import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsActions
 import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.bot.ConnectorDetailsController
+import si.goat.mobile.features.settings.bot.ConnectorOAuthReturns
 import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsSubScreen
@@ -170,6 +173,25 @@ class GoogleReleaseGateTest {
     }
 
     @Test
+    fun theScreenAsItShipsFitsOnNarrowPhonesInLightAndDark() = runTest {
+        for (width in listOf(360, 412)) for (dark in listOf(false, true)) {
+            RuntimeEnvironment.setQualifiers("+w${width}dp-h892dp-xhdpi")
+            val live = LiveComputer(listOf("env-1" to "Mac Studio"), purgeSheet = false)
+            live.snapshot = Wire.snapshot(Wire.connector("notion", "connected"), Wire.connector("linear", "needs_auth", "needs_auth")) { googleOpen().put("phoneCanInstallCatalog", true) }
+            val ui = show(live, dark)
+            ui.await("the apps") { ui.has("Linear") }
+            val signIn = ui.bounds("Linear, Sign in")
+            assertTrue("Linear's button at $width dp: $signIn", signIn.right <= width && signIn.height >= 48f)
+            assertFalse("A Google app offers a button: ${ui.texts()}", ui.canClick("Gmail, Set up") || ui.canClick("Gmail, Connect"))
+            ui.capture("shipped-apps-$width-${if (dark) "dark" else "light"}")
+            ui.type("Search apps", "Google")
+            assertTrue("${ui.texts()}", ui.has("Not available yet"))
+            assertFalse("Cut at $width dp", ui.isCut("Not available yet"))
+            ui.capture("shipped-google-$width-${if (dark) "dark" else "light"}")
+        }
+    }
+
+    @Test
     fun everyOtherAppIsTheSameEitherWay() {
         val others = listOf("notion", "linear", "sentry", "supabase", "cloudflare").map { Wire.connector(it, "needs_auth", "needs_auth") }.toTypedArray()
         val open = view(Wire.snapshot(*others) { googleOpen() }).apps.filter { it.id !in google }
@@ -178,12 +200,12 @@ class GoogleReleaseGateTest {
         for (id in listOf("github", "slack", "discord", "telegram")) assertEquals(id, ConnectAppAction.CONNECT, open.first { it.id == id }.action)
     }
 
-    private fun TestScope.show(computer: LiveComputer): TestScreen {
+    private fun TestScope.show(computer: LiveComputer, dark: Boolean = false): TestScreen {
         computer.attach(this)
         controller = ConnectAppsController(LiveConnectAppsSource.of(computer.client), CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler)))
         controller.machinesChanged(computer.client.workspace.value.fleetMachines(), "env-1")
         screen?.close()
-        return TestScreen { ConnectAppsScreen(controller, onClose = {}, onOpenSettings = {}) }.also { screen = it }
+        return TestScreen(dark) { ConnectAppsScreen(controller, onClose = {}, onOpenSettings = {}) }.also { screen = it }
     }
 
     private fun computer(vararg connectors: JSONObject, change: JSONObject.() -> Unit = {}) =
@@ -317,17 +339,79 @@ class GoogleReleaseGateTest {
     @Test
     fun aPastedGoogleReturnIsNotSentFromTheConnectorsPage() = runTest {
         val google = "http://127.0.0.1:1/callback?state=s&code=c&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly"
-        for ((address, isSent) in listOf(google to false, "http://127.0.0.1:1/callback?state=s&code=c" to true)) {
-            val live = computer(Wire.connector("linear", "needs_auth", "needs_auth"))
+        val bare = "http://127.0.0.1:1/callback?state=s&code=c"
+        val linear = Wire.connector("linear", "needs_auth", "needs_auth")
+        val gmail = Wire.connector("gmail", "needs_auth", "needs_auth")
+        // Without Google's names an address says nothing about its app, so it goes out only where it cannot be Google's.
+        for ((address, connectors, isSent) in listOf(
+            Triple(google, listOf(linear), false), Triple(bare, listOf(linear), true), Triple(bare, listOf(linear, gmail), false),
+            Triple("$bare&iss=https%3A%2F%2Flinear.app", listOf(linear, gmail), true),
+        )) {
+            val live = computer(*connectors.toTypedArray())
             live.attach(this)
             screen?.close()
             val ui = TestScreen { SettingsSubScreen(viewModel = live.viewModel, route = SettingsRoute.CONNECTORS, actions = SettingsActions({ true }, {}, {})) }.also { screen = it }
-            ui.await("the connectors") { ui.has("INSTALLED CONNECTORS (1)") }
+            ui.await("the connectors") { ui.has("INSTALLED CONNECTORS (${connectors.size})") }
             ui.click("Sign-in page did not load?")
             ui.type("Address from the browser", address)
             ui.click("Complete sign-in")
             ui.settle()
-            assertEquals(address, isSent, live.posts("/api/connectors/oauth/complete").isNotEmpty())
+            assertEquals("$address with ${connectors.size}", isSent, live.posts("/api/connectors/oauth/complete").isNotEmpty())
+        }
+    }
+
+    @Test
+    fun aSignInOfThisPhoneCanAlwaysBeFinishedByHand() = runTest {
+        ConnectorOAuthReturns.resetForTests()
+        val live = computer(Wire.connector("notion", "needs_auth", "needs_auth"), Wire.connector("gmail", "needs_auth", "needs_auth"))
+        val ui = show(live)
+        ui.await("the apps") { ui.has("Notion") }
+        val notion = checkNotNull(controller.state.value.view.app("notion"))
+        val complete = { live.posts("/api/connectors/oauth/complete").size }
+        controller.finishSignIn(notion, "http://127.0.0.1:1/callback?state=st-1&code=c")
+        ui.settle()
+        assertEquals("Nobody here started it, and it could be Gmail's", 0, complete())
+        assertTrue(live.client.settingsSuite.apply(SettingsMutation.CompleteConnectorOAuth("st-1", "c")) is M4CResult.Failure)
+        controller.connect(notion)
+        ui.await("Notion's sign-in") { live.posts("/api/connectors/oauth/login").isNotEmpty() }
+        ui.settle()
+        assertTrue(ConnectorOAuthReturns.offer("goat2://oauth/connector-callback?state=st-1&result=error"))
+        controller.finishSignIn(notion, "http://127.0.0.1:1/callback?state=st-1&code=c")
+        ui.await("the pasted address") { complete() == 1 }
+        ConnectorOAuthReturns.resetForTests()
+    }
+
+    @Test
+    fun leavingAGoogleAppIsLeftToTheComputerOnceItDeletesTheData() = runTest {
+        val account = JSONArray().put(Wire.account("default", "default")).put(Wire.account("work", "Work"))
+        for ((deletes, sheet) in listOf(true to false, true to true, false to false)) {
+            val live = LiveComputer(listOf("env-1" to "Mac Studio"), purgeSheet = sheet)
+            live.snapshot = Wire.snapshot(Wire.connector("gmail", "connected") { put("accounts", account) }, Wire.connector("notion", "connected") { put("accounts", account) }) {
+                if (deletes) googleOpen()
+            }
+            val ui = show(live)
+            ui.await("the apps") { ui.has("Gmail") }
+            val where = "deletes $deletes, sheet $sheet"
+            val leftToComputer = deletes && !sheet
+            val gmail = checkNotNull(controller.state.value.view.app("gmail"))
+            controller.open("gmail")
+            ui.settle()
+            assertEquals(where, !leftToComputer, ui.canClick("Disconnect") && ui.canClick("Sign out"))
+            assertEquals(where, leftToComputer, ui.has("also deletes its data on the computer"))
+            val service = live.client.settingsSuite
+            if (leftToComputer) {
+                controller.signOut(gmail)
+                controller.disconnect(gmail)
+                assertTrue(where, service.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_SIGN_OUT_PREFIX + "gmail")) is M4CResult.Failure)
+                val details = ConnectorDetailsController(service as LiveSettingsSuiteService, "env-1", this) {}
+                details.changeAccount("gmail", ConnectorDetailsController.REMOVE_ACCOUNT, "work")
+                runCurrent()
+                ui.settle()
+                assertEquals("Nothing was sent", emptyList<String>(), live.requests.filter { it.first == "POST" }.map { it.second })
+                assertTrue("${details.errors}", details.errors.getValue("gmail.accounts").contains("on the computer"))
+            }
+            controller.signOut(checkNotNull(controller.state.value.view.app("notion")))
+            ui.await("Notion's sign-out") { live.posts("/api/connectors/oauth/revoke").any { it.getString("server") == "notion" } }
         }
     }
 }

@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.core.transport.FleetStatus
 import si.goat.mobile.features.settings.bot.ConnectorOAuthOutcome
-import si.goat.mobile.features.settings.bot.isGoogleSignInReturn
+import si.goat.mobile.features.settings.bot.mayFinishGoogleSignIn
 
 internal enum class ConnectAppsPhase { LOADING, READY, OFFLINE, RELAYED, FAILED, NO_COMPUTER }
 
@@ -463,7 +463,7 @@ internal class ConnectAppsController(
 
     fun finishSignIn(app: ConnectApp, address: String) = run(app, connects = true) { machine ->
         // Any address can be pasted on any page.
-        if (isGoogleSignInReturn(address) && !isGoogleOpen()) return@run ConnectAppsResult.Refused(null)
+        if (!isGoogleOpen() && mayFinishGoogleSignIn(address, hasGoogleApp = input.installed.any { it.googleWorkspace })) return@run ConnectAppsResult.Refused(null)
         source.finishSignIn(machine, address).also {
             if (current.value.machineId != machine) return@also
             if (it == ConnectAppsResult.Done) {
@@ -475,12 +475,15 @@ internal class ConnectAppsController(
         }
     }
 
-    fun signOut(app: ConnectApp, accountId: String? = null) = app.connectorId?.let { id ->
+    /** Asked again before leaving an app, because [app] can be older than what the computer said last. */
+    private fun mustLeaveOnComputer(app: ConnectApp): Boolean = app.sharesGoogleData && input.googleDisconnectNeedsComputer
+
+    fun signOut(app: ConnectApp, accountId: String? = null) = app.connectorId?.takeUnless { mustLeaveOnComputer(app) }?.let { id ->
         run(app) { machine -> source.signOut(machine, id, accountId).also { if (it == ConnectAppsResult.Done) forgetAgreement(machine, app) } }
     }
 
     /** Signs out and turns the app off, so no bot can use it and nothing asks to sign in again. */
-    fun disconnect(app: ConnectApp) = app.connectorId?.let { id ->
+    fun disconnect(app: ConnectApp) = app.connectorId?.takeUnless { mustLeaveOnComputer(app) }?.let { id ->
         run(app) { machine ->
             val recipient = recipient()
             val out = if (app.signedIn) source.signOut(machine, id) else ConnectAppsResult.Done

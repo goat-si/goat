@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">Выйти</string>
     <string name="connect_apps_disconnect">Отключить</string>
     <string name="connect_apps_disconnect_detail">При отключении выполняется выход и приложение выключается на %1$s.</string>
+    <string name="connect_apps_disconnect_on_computer">При отключении этого приложения удаляются и его данные на компьютере. Отключите его в GOAT на компьютере.</string>
     <string name="connect_apps_bot_access">Доступ ботов и одобрения</string>
     <string name="connect_apps_own_client">Использовать свой клиент входа</string>
     <string name="connect_apps_change_client">Изменить клиент Google</string>

@@ -328,6 +328,8 @@ data class SettingsConnector(
     val googleWorkspace: Boolean = false,
     /** Nobody can sign in to it yet, so the page offers no way to. */
     val unavailable: Boolean = false,
+    /** Signing out deletes its data on the computer, and this app cannot say so first (ConnectAppsInput.googleDisconnectNeedsComputer). */
+    val signOutOnComputer: Boolean = false,
 ) {
     /** The release gate for Google apps is shut on this computer: it can be turned off and signed out, never turned on or allowed more. */
     val isGoogleShut: Boolean get() = googleWorkspace && unavailable

@@ -40,17 +40,37 @@ internal fun parseConnectorOAuthReturn(url: String): ConnectorOAuthReturn? {
     return ConnectorOAuthOutcome.entries.firstOrNull { it.wire == wire }?.let { ConnectorOAuthReturn(state, it) }
 }
 
+/**
+ * True for a pasted address that may finish a Google sign-in. Google names itself. An address with a code that names no other issuer is
+ * Google's as far as this phone can tell when [hasGoogleApp] and the sign-in was not started here, because only the computer knows its app.
+ */
+internal fun mayFinishGoogleSignIn(address: String, hasGoogleApp: Boolean): Boolean {
+    if (isGoogleSignInReturn(address)) return true
+    if (!hasGoogleApp) return false
+    val query = runCatching { queryOf(URI(address.trim())).toMap() }.getOrNull() ?: return true
+    if (query["code"].isNullOrBlank() || !query["iss"].isNullOrBlank()) return false
+    return !ConnectorOAuthReturns.isOwn(query["state"].orEmpty())
+}
+
 /** Matches the browser's return to the sign-in this phone started. The Connectors page reads [result] and shows it once. */
 internal object ConnectorOAuthReturns {
     private val started = ConcurrentHashMap.newKeySet<String>()
+    /** Every state of this run of the app. [started] forgets one when the browser returns, and a pasted address can still follow. */
+    private val own = ConcurrentHashMap.newKeySet<String>()
     private val latest = MutableStateFlow<ConnectorOAuthReturn?>(null)
     val result: StateFlow<ConnectorOAuthReturn?> = latest.asStateFlow()
 
     /** Remembers the state of a sign-in that is about to open in the browser. */
     fun expect(authorizationUrl: String) {
         val uri = runCatching { URI(authorizationUrl) }.getOrNull() ?: return
-        runCatching { queryOf(uri) }.getOrNull()?.filter { it.first == "state" }?.singleOrNull()?.second?.takeIf { it.isNotBlank() }?.let(started::add)
+        runCatching { queryOf(uri) }.getOrNull()?.filter { it.first == "state" }?.singleOrNull()?.second?.takeIf { it.isNotBlank() }?.let {
+            started.add(it)
+            own.add(it)
+        }
     }
+
+    /** True when this phone opened the sign-in that [state] belongs to. */
+    fun isOwn(state: String): Boolean = state.trim() in own
 
     /** True when [url] is a connector callback, which no other part of the app handles. A state this phone did not start is ignored. */
     fun offer(url: String): Boolean {
@@ -65,6 +85,7 @@ internal object ConnectorOAuthReturns {
 
     fun resetForTests() {
         started.clear()
+        own.clear()
         latest.value = null
     }
 }

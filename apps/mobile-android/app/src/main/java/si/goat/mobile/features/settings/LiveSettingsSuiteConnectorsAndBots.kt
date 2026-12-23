@@ -553,6 +553,12 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorReconsentOrOAuthImpl
 internal fun LiveSettingsSuiteService.googleShutMessage(): String =
     text(R.string.connect_apps_state_unavailable, "GOAT can't connect this app yet. It appears here once it is ready.")
 
+internal fun LiveSettingsSuiteService.mustSignOutOnComputer(envId: String, connectorId: String): Boolean =
+    cachedConnectorsByEnv[envId].orEmpty().any { it.id == connectorId && it.signOutOnComputer }
+
+internal fun LiveSettingsSuiteService.signOutOnComputerMessage(): String =
+    text(R.string.connect_apps_disconnect_on_computer, "Disconnecting this app also deletes its data on the computer. Do that in GOAT on the computer.")
+
 private fun LiveSettingsSuiteService.googleShutFailure() = M4CResult.Failure(M4CServiceError.ValidationFailed(googleShutMessage()))
 
 /** The computer sends the browser back to this app only when the app's own scheme is one it knows. */
@@ -610,6 +616,9 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthCompleteImpl(
     if (trimmedState.isEmpty() || trimmedCode.isEmpty()) {
         return M4CResult.Failure(M4CServiceError.ValidationFailed("OAuth state and authorization code are required."))
     }
+    val hasShutGoogleApp = cachedConnectorsByEnv[target].orEmpty().any { it.googleWorkspace } &&
+        ConnectorDetailsStore.of(this).all.value[target]?.googleConnectionsOpen != true
+    if (hasShutGoogleApp && !ConnectorOAuthReturns.isOwn(trimmedState)) return googleShutFailure()
     return postConnectorHttp(
         target,
         "/api/connectors/oauth/complete",
@@ -620,6 +629,7 @@ internal suspend fun LiveSettingsSuiteService.applyConnectorOAuthCompleteImpl(
 
 internal suspend fun LiveSettingsSuiteService.applyConnectorSignOutImpl(envId: String?, connectorId: String): M4CResult<SettingsSuiteSnapshot> {
     val target = envId ?: return M4CResult.Failure(M4CServiceError.Offline("No paired machine connected."))
+    if (mustSignOutOnComputer(target, connectorId)) return M4CResult.Failure(M4CServiceError.ValidationFailed(signOutOnComputerMessage()))
     return postConnectorHttp(
         target, "/api/connectors/oauth/revoke", JSONObject().put("server", connectorId), "Could not sign out of this connector.",
     ) { loadSnapshot() }

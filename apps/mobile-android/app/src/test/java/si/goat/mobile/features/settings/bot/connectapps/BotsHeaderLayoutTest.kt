@@ -72,6 +72,7 @@ class BotsHeaderLayoutTest {
             report.append("%-52s pill %5.1f dp, text %5.1f dp%s\n".format(where, pill.width, words.size.width / ui.density, if (words.isLineEllipsized(0)) ", shortened" else ""))
             if (scale == 1f || scale == 1.5f) ui.capture("header-$width-$scale-${if (machine == null) "all" else if (machine.length > 12) "long" else "short"}")
         }
+        for (width in listOf(360, 412)) header(width, 1f, dark = true).capture("header-$width-1.0-all-dark")
         println(report)
         System.getenv("GOAT_RENDER_DIR")?.let { java.io.File(it, "header-measures.txt").apply { parentFile?.mkdirs() }.writeText(report.toString()) }
     }

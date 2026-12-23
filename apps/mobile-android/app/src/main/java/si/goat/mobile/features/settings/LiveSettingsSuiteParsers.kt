@@ -374,6 +374,7 @@ internal object LiveSettingsSuiteParsers {
                 accessKnown = access != null,
                 googleWorkspace = rules[id]?.sharesGoogleData ?: isGoogleWorkspaceConnector(id),
                 unavailable = rules[id]?.unavailable == true,
+                signOutOnComputer = rules[id]?.disconnectOnComputer == true,
             )
         }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->

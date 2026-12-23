@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">Sign out</string>
     <string name="connect_apps_disconnect">Disconnect</string>
     <string name="connect_apps_disconnect_detail">Disconnecting signs out and turns the app off on %1$s.</string>
+    <string name="connect_apps_disconnect_on_computer">Disconnecting this app also deletes its data on the computer. Do that in GOAT on the computer.</string>
     <string name="connect_apps_bot_access">Bot access and approvals</string>
     <string name="connect_apps_own_client">Use my own sign-in client</string>
     <string name="connect_apps_change_client">Change Google client</string>

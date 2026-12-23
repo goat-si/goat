@@ -86,6 +86,7 @@
     <string name="connect_apps_sign_out">Se déconnecter</string>
     <string name="connect_apps_disconnect">Déconnecter l\'app</string>
     <string name="connect_apps_disconnect_detail">Déconnecter l\'app ferme la session et désactive l\'app sur %1$s.</string>
+    <string name="connect_apps_disconnect_on_computer">Déconnecter cette app supprime aussi ses données sur l\'ordinateur. Faites-le dans GOAT sur l\'ordinateur.</string>
     <string name="connect_apps_bot_access">Accès des bots et approbations</string>
     <string name="connect_apps_own_client">Utiliser mon propre client de connexion</string>
     <string name="connect_apps_change_client">Changer le client Google</string>
