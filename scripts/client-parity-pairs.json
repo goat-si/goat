@@ -53,6 +53,10 @@
       "tsPath": "packages/goat2-client/src/queueFold.ts",
       "rustPath": "crates/goat2-client-core/src/thread_control/resend_fold.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/queue-fold.json",
+      "goldenSections": [
+        "chosen",
+        "random"
+      ],
       "intentionalDiffs": [
         "Rust also folds the card overlay and the switch blockers that the phone needs without a card store."
       ]
@@ -70,16 +74,24 @@
       "tsPath": "packages/goat2-client/src/outbox.ts",
       "rustPath": "crates/goat2-client-core/src/outbox_delivery/dispatch.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/outbox-delivery.json",
+      "goldenSections": [
+        "steps"
+      ],
       "intentionalDiffs": [
         "Rust sends one message of a thread at a time; TypeScript sends all queued ones in order on one socket.",
         "Rust retries transient failures by itself and times out a send after 40 s; TypeScript waits for the person.",
-        "TypeScript withholds Resend after payload_too_large; Rust leaves that to the app."
+        "TypeScript withholds Resend after payload_too_large; Rust leaves that to the app.",
+        "TypeScript keeps a delivered entry as confirmed until its log line arrives; Rust lets it go at once. The vectors leave confirmed entries out.",
+        "TypeScript sends a resend at once while connected; Rust queues it for the next dispatch, which is the path the vectors run."
       ]
     },
     {
       "tsPath": "packages/goat2-client/src/outbox.ts",
       "rustPath": "crates/goat2-client-core/src/outbox_delivery/uncertain.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/outbox-delivery.json",
+      "goldenSections": [
+        "steps"
+      ],
       "intentionalDiffs": [
         "Rust has a Check step for an uncertain send; TypeScript confirms it through createThreadConfirmationTracker."
       ]
@@ -88,8 +100,13 @@
       "tsPath": "packages/goat2-client/src/fleet.ts",
       "rustPath": "crates/goat2-client-core/src/fleet_projector.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/fleet-projector.json",
+      "goldenSections": [
+        "frames"
+      ],
       "intentionalDiffs": [
-        "sameFleetMembers leaves out route, version and cache state; the Rust projector reports every presentation change."
+        "sameFleetMembers leaves out route, version and cache state; the Rust projector reports every presentation change.",
+        "Drift: TypeScript prefers summary.counters over running and waiting; the Rust projector is given only running and waiting.",
+        "The wire frame is decoded for Rust in crates/goat2-client-ffi/src/fleet_ffi.rs, which these vectors do not run."
       ]
     },
     {
@@ -237,7 +254,19 @@
         "usageLimitRecovery"
       ],
       "intentionalDiffs": [
-        "Rust also shows ChatGPT plan guidance for a failed run without a limit request."
+        "Rust also shows ChatGPT plan guidance for a failed run without a limit request, has a default summary, and reads the reset time and run id from more fields."
+      ]
+    },
+    {
+      "tsPath": "packages/goat2-client/src/usageLedger.ts",
+      "rustPath": "crates/goat2-client-core/src/usage_omitted/usage_collapse.rs",
+      "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",
+      "goldenSections": [
+        "usageLedgerScope"
+      ],
+      "intentionalDiffs": [
+        "Drift: TypeScript refuses an answer with a total that is no number or a machine without a name; Rust takes both.",
+        "Rust also reads one machine's answer, merges hubs and folds away machines without a reading."
       ]
     },
     {
@@ -246,7 +275,7 @@
       "goldenFixture": null,
       "intentionalDiffs": [
         "Drift: TypeScript fills a blank question id, header or label from the other fields; Rust drops the question or option without an id or label and keeps blanks.",
-        "Rust reads a missing required as true; TypeScript leaves it out."
+        "Rust fills in a missing required, multiSelect or allowCustomAnswer and drops option previews; TypeScript leaves a missing field out and keeps the preview."
       ],
       "reason": "The projected shapes differ until that drift is settled."
     },
@@ -434,7 +463,7 @@
         "runStatus"
       ],
       "intentionalDiffs": [
-        "Rust also reads succeeded as completed; TypeScript does that only for old tasks without a last run."
+        "Rust also trims and lowercases the status and reads succeeded as completed; TypeScript handles succeeded only for old tasks without a last run."
       ]
     },
     {
@@ -512,7 +541,7 @@
     {
       "rustPath": "crates/goat2-client-core/src/indexes/card.rs",
       "counterpart": "packages/client-runtime/src/goat2/threadRegistry.ts",
-      "reason": "card-indexes.json holds the two together while client-runtime is being retired. Drift: childCardViewEqual compares persistencePausedRunId, view_equal does not, so a child row on the phone is not told when only the persistence pause changes. The fix adds the field to ChildCard in core and to its UniFFI record in goat2-client-ffi with the Swift and Kotlin callers."
+      "reason": "card-indexes.json holds the two together while client-runtime is being retired. Drift: childCardViewEqual compares persistencePausedRunId, view_equal does not, so a child row on the phone is not told when only the persistence pause changes. The fix adds the field to ChildCard in core and to its UniFFI record in goat2-client-ffi and changes the generated Swift and Kotlin bindings."
     },
     {
       "rustPath": "crates/goat2-client-core/src/steer_order.rs",

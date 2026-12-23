@@ -24,8 +24,8 @@ const CLEAN: Readonly<Record<string, string>> = {
   [TS]: "// Parity-Pair: " + RUST + "\nexport const a = 1;\n",
   [RUST]: "// Parity-Pair: " + TS + "\n//! Docs.\npub const A: u8 = 1;\n",
   [FIXTURE]: '{"sections":{"one":[{"name":"x"}]}}',
-  [TS_TEST]: 'const golden = await replay("tests/fixtures/a.json", {});\n',
-  [RUST_TEST]: 'const GOLDEN: &str = include_str!("fixtures/a.json");\n',
+  [TS_TEST]: 'const golden = await replay("tests/fixtures/a.json", { one: rule });\nit("replays", () => {});\n',
+  [RUST_TEST]: 'const GOLDEN: &str = include_str!("fixtures/a.json");\nconst RULES: &str = "one";\n#[test]\nfn replays() {}\n',
 };
 
 function findings(changes: Readonly<Record<string, string | undefined>> = {}, pairs: readonly ClientParityPair[] = [PAIR], elsewhere: ClientParityManifest["counterpartElsewhere"] = []): string[] {
@@ -71,10 +71,25 @@ test("client pairs: the fixture must exist and be read by a test on each side", 
   one(findings({ [FIXTURE]: "{" }), /is not JSON/);
 });
 
+test("client pairs: a skipped, ignored or missing test does not count as a replay", () => {
+  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "it.skip(") }), /aGolden\.test\.ts: reads .* skipped or focused/);
+  one(findings({ [TS_TEST]: (CLEAN[TS_TEST] ?? "").replace("it(", "describe.skip.each(") }), /skipped or focused/);
+  one(findings({ [TS_TEST]: 'const unused = ["tests/fixtures/a.json", "one"];\n' }), /has no test/);
+  one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]", "#[test]\n#[ignore]") }), /ignored test/);
+  one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace("#[test]\n", "") }), /has no #\[test\]/);
+  one(findings({ [RUST_TEST]: (CLEAN[RUST_TEST] ?? "").replace('"one"', '"two"') }), /does not name section one/);
+});
+
 test("client pairs: sections are present, filled and claimed", () => {
-  one(findings({}, [{ ...PAIR, goldenSections: ["one", "two"] }]), /no cases for section two/);
+  const unknown = findings({}, [{ ...PAIR, goldenSections: ["one", "two"] }]);
+  assert.match(unknown[0] ?? "", /no cases for section two/);
+  assert.equal(unknown.length, 3, unknown.join("\n"));
   one(findings({ [FIXTURE]: '{"sections":{"one":[]}}' }), /no cases for section one/);
   one(findings({ [FIXTURE]: '{"sections":{"one":[1],"extra":[1]}}' }), /section extra belongs to no pair/);
+  const { goldenSections: _, ...unnamed } = PAIR;
+  const missing = findings({ [FIXTURE]: '{"sections":{}}' }, [unnamed]);
+  assert.match(missing.join("\n"), /has no sections/);
+  assert.match(missing.join("\n"), /must name its goldenSections/);
 });
 
 test("client pairs: no fixture needs a reason, and a pair is listed once inside the client packages", () => {

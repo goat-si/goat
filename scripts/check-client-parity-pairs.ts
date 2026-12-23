@@ -7,7 +7,8 @@
 //
 // Every pair: (a) both files exist; (b) each file starts with one "// Parity-Pair: <counterpart>" line per counterpart, and
 // no file carries a marker the manifest does not list; (c) the golden fixture exists and is read by a Rust test and by a
-// TypeScript test of these packages, and a pair without a fixture says why. A sectioned fixture has no unclaimed section.
+// TypeScript test of these packages, none of them skipped, and a pair without a fixture says why. A pair on a sectioned
+// fixture names its sections, and no section is unclaimed. The tests themselves compare the answers.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -59,9 +60,22 @@ export function headerMarkers(text: string): string[] {
   return markers;
 }
 
+const codeLines = (text: string): string => text.split("\n").filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line)).join("\n");
+
+/** Why a test file does not count as a replay: it holds no test, or a skipped, ignored or focused one. */
+export function idleTest(file: string, text: string): string | undefined {
+  const code = codeLines(text);
+  if (file.endsWith(".rs")) {
+    if (/#\[ignore\b/.test(code)) return "has an ignored test";
+    return /#\[test\]/.test(code) ? undefined : "has no #[test]";
+  }
+  if (/\b(?:it|test|describe)\s*\.\s*(?:\w+\s*\.\s*)*(?:skip|skipIf|runIf|only|todo|fails)\b|\bx(?:it|test|describe)\b/.test(code)) return "has a skipped or focused test";
+  return /\b(?:it|test)\s*(?:\.each)?\s*\(/.test(code) ? undefined : "has no test";
+}
+
 /** Whether code (comment lines left out) names the file in a string: "fixtures/a.json" and "../../x/fixtures/a.json" do. */
 export function readsFixture(text: string, fixture: string): boolean {
-  const code = text.split("\n").filter((line) => !/^\s*(?:\/\/|\*|\/\*)/.test(line)).join("\n");
+  const code = codeLines(text);
   const name = fixture.slice(fixture.lastIndexOf("/") + 1);
   for (const match of code.matchAll(/(["'\x60])([^"'\x60\n]*\.json)\1/g)) {
     const path = (match[2] ?? "").replace(/^(?:\.\.?\/)+/, "");
@@ -133,21 +147,39 @@ export function checkClientParityPairs(manifest: ClientParityManifest, repo: Rep
       add(MANIFEST, "goldenFixture " + fixture + " does not exist");
       continue;
     }
-    const readBy = (tests: readonly string[]) => tests.some((file) => readsFixture(repo.read(file) ?? "", fixture));
-    if (!readBy(rustTests)) add(fixture, "is read by no Rust test of goat2-client-core or goat2-client-markdown");
-    if (!readBy(tsTests)) add(fixture, "is read by no TypeScript test of packages/goat2-client");
-    let present: Readonly<Record<string, unknown>>;
+    const readers = (tests: readonly string[]) => tests.filter((file) => readsFixture(repo.read(file) ?? "", fixture));
+    const sides = [
+      { tests: readers(rustTests), missing: "is read by no Rust test of goat2-client-core or goat2-client-markdown" },
+      { tests: readers(tsTests), missing: "is read by no TypeScript test of packages/goat2-client" },
+    ];
+    for (const { tests, missing } of sides) {
+      if (tests.length === 0) add(fixture, missing);
+      for (const file of tests) {
+        const idle = idleTest(file, repo.read(file) ?? "");
+        if (idle !== undefined) add(file, "reads " + fixture + " but " + idle);
+      }
+    }
+    let present: Readonly<Record<string, unknown>> | undefined;
     try {
-      present = (JSON.parse(text) as { readonly sections?: Readonly<Record<string, unknown>> }).sections ?? {};
+      present = (JSON.parse(text) as { readonly sections?: Readonly<Record<string, unknown>> }).sections;
     } catch (error) {
       add(fixture, "is not JSON: " + (error instanceof Error ? error.message : String(error)));
       continue;
     }
     for (const section of sections) {
-      const cases = present[section];
+      const cases = present?.[section];
       if (!Array.isArray(cases) || cases.length === 0) add(MANIFEST, fixture + " has no cases for section " + section);
+      for (const { tests } of sides) {
+        if (tests.length > 0 && !tests.some((file) => new RegExp("\\b" + section + "\\b").test(codeLines(repo.read(file) ?? "")))) {
+          add(tests[0] ?? fixture, "does not name section " + section + " of " + fixture);
+        }
+      }
     }
-    if (sections.size === 0) continue;
+    if (present === undefined) continue;
+    if (Object.keys(present).length === 0) add(fixture, "has no sections");
+    for (const pair of manifest.pairs) {
+      if (pair.goldenFixture === fixture && (pair.goldenSections ?? []).length === 0) add(MANIFEST, pair.tsPath + " <-> " + pair.rustPath + " must name its goldenSections of " + fixture);
+    }
     for (const section of Object.keys(present)) if (!sections.has(section)) add(fixture, "section " + section + " belongs to no pair in " + MANIFEST);
   }
 

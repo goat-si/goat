@@ -1,6 +1,7 @@
 // Reads the JSON vectors that this package and crates/goat2-client-core replay (scripts/client-parity-pairs.json), and
 // checks every case. GOAT2_UPDATE_GOLDEN=1 rewrites the expected values from the TypeScript side; the Rust test of the
-// same file must then pass without a change to the file, so an update can never hide a difference between the two.
+// same file must then pass without a change to the file. A case that records a difference (rustExpect) is never updated:
+// when its TypeScript answer changes, the update stops and the case is edited by hand.
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
@@ -48,7 +49,7 @@ export interface GoldenAnswer {
 
 /**
  * Replays every case of a sectioned fixture through `rules`, one rule per section. A section without a rule, or a rule
- * without a section, throws. With GOAT2_UPDATE_GOLDEN=1 the answers are written to the fixture instead of compared.
+ * without a section, throws. With GOAT2_UPDATE_GOLDEN=1 the answers are written to the fixture and not compared.
  */
 export async function replaySharedGolden(pathInCore: string, rules: Readonly<Record<string, (input: never) => unknown>>): Promise<readonly GoldenAnswer[]> {
   const golden = await openSharedGolden<GoldenSections>(pathInCore);
@@ -61,6 +62,9 @@ export async function replaySharedGolden(pathInCore: string, rules: Readonly<Rec
     if (cases.length === 0) throw new Error(pathInCore + ": section " + section + " has no cases");
     sections[section] = cases.map((c) => {
       const actual = JSON.parse(JSON.stringify(rules[section]?.(c.input as never) ?? null)) as Json;
+      if (golden.update && c.rustExpect !== undefined && c.expect !== null && JSON.stringify(actual) !== JSON.stringify(c.expect)) {
+        throw new Error(pathInCore + ": " + section + " / " + c.name + " records a difference and its TypeScript answer changed: edit the case by hand");
+      }
       answers.push({ section, name: c.name, actual, expected: golden.update ? actual : c.expect });
       return { ...c, expect: actual };
     });

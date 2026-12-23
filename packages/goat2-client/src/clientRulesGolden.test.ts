@@ -43,6 +43,7 @@ import { decodeTerminalBinaryFrame } from "./terminalBinaryFrame.ts";
 import { replaySharedGolden, type Json } from "./testing/sharedGolden.test-utils.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./threadIdentity.ts";
 import { FINISHED_OUTPUTS_KEPT, advanceReplayGap, mergeReplayGap } from "./threadSync.ts";
+import { parseScopedUsageLedgerCommandValue } from "./usageLedger.ts";
 import { usageLimitRecovery } from "./usageLimitRecovery.ts";
 
 const CONSTANTS: Readonly<Record<string, number>> = {
@@ -167,6 +168,11 @@ function codexTemplate(attributes: Readonly<Record<string, string>>): Json {
   return { ...template, galleryKind: template.galleryKind ?? null, label: codexArtifactTemplatePresentationLabel(template.artifactKind) };
 }
 
+function usageLedgerScope(value: unknown): Json {
+  const scoped = parseScopedUsageLedgerCommandValue(value);
+  return scoped === null ? null : { machines: scoped.scope.machines.map((report) => report.machine.nodeId), omitted: scoped.scope.omittedMachines };
+}
+
 const optional = (value: object | null): Json => value as Json;
 
 /** The TypeScript answer for one case of each section. */
@@ -199,6 +205,7 @@ const RULES: Readonly<Record<string, (input: never) => Json>> = {
   prWatchWake: (input: { readonly text: string }) => prWatchWake(input.text),
   usageLimitRecovery: (input: { readonly lines: readonly LogLine[] }) =>
     optional(usageLimitRecovery(input.lines.reduce(applyQueueFoldLine, emptyFold()).openRequests, input.lines)),
+  usageLedgerScope: (input: { readonly value: unknown }) => usageLedgerScope(input.value),
   pullRequestQuery: (input: { readonly query: string }) => pullRequestQuery(input.query),
   remoteCommandTypes: (input: { readonly table: string }) => [...(COMMAND_TABLES[input.table] ?? [])].sort(),
   remoteOutdatedError: (input: { readonly kind: string; readonly machine: MachineRef }) => optional(OUTDATED_ERRORS[input.kind]?.(input.machine) ?? null),

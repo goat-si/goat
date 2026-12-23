@@ -43,6 +43,7 @@ use goat2_client_core::supervisor::{
 use goat2_client_core::thread_control::{
     COMPACTION_SUGGESTION_MIN_TOKENS, FollowUpBehavior, FollowUpModeInput, resolve_follow_up_mode,
 };
+use goat2_client_core::usage_omitted::{FleetLedgerStatus, parse_scoped_fleet_usage_payload};
 use goat2_client_core::{CardIndexes, ChildCard, FINISHED_OUTPUTS_KEPT, LaunchedBy};
 use goat2_client_markdown::{
     CodexMarkdownSegment, LinkTarget, classify_link, mask_frontmatter,
@@ -375,6 +376,23 @@ fn usage_limit_recovery(input: &Value) -> Value {
     })
 }
 
+/// The machines a fleet answer names. Rust reports why it has none; both sides then show nothing.
+fn usage_ledger_scope(input: &Value) -> Value {
+    let raw = input["value"].to_string();
+    let parsed =
+        parse_scoped_fleet_usage_payload("env", "Hub", &raw, "2026-12-01", "2026-12-23", 0)
+            .expect("payload");
+    if parsed.status != FleetLedgerStatus::Ready {
+        return Value::Null;
+    }
+    let machines: Vec<&str> = parsed
+        .machines
+        .iter()
+        .map(|machine| machine.id.as_str())
+        .collect();
+    json!({ "machines": machines, "omitted": parsed.omitted_machines })
+}
+
 fn pull_request_query(input: &Value) -> Value {
     let parsed = parse_pull_request_query(text(input, "query"));
     let filters = parsed.filters;
@@ -559,6 +577,7 @@ const RULES: &[(&str, golden::Rule)] = &[
     ("runStatus", run_status),
     ("terminalFrame", terminal_frame),
     ("threadSearch", thread_search),
+    ("usageLedgerScope", usage_ledger_scope),
     ("usageLimitRecovery", usage_limit_recovery),
 ];
 
