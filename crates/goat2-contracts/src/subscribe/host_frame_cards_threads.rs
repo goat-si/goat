@@ -607,6 +607,14 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 #[schemars(with = "String")]
                 owner_epoch: Option<String>,
+                /// True when this replay named every open tab the host knows for the thread, in the
+                /// desktop and in the headless browser, so one of those it did not name is closed. Tabs
+                /// in another browser engine (the person's own Chrome) are never in the replay, and it
+                /// says nothing about them. Missing when the list may be short, and on older hosts,
+                /// whose replay leaves headless tabs out: a client then removes nothing.
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+                #[ts(as = "Option<bool>", optional)]
+                tabs_complete: bool,
             },
             /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
             /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with

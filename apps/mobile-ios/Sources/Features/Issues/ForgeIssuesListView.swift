@@ -180,21 +180,10 @@ public struct ForgeIssuesListView: View {
                 Button {
                     viewModel.assignedToMe.toggle()
                 } label: {
-                    Text(ForgeIssuesL10n.assignedToMe(locale: effectiveLocale))
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(viewModel.assignedToMe ? palette.primaryForeground.color : palette.foreground.color)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(viewModel.assignedToMe ? palette.primary.color : palette.card.color)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(viewModel.assignedToMe ? Color.clear : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
+                    WorkspaceChipLabel(label: ForgeIssuesL10n.assignedToMe(locale: effectiveLocale), isSelected: viewModel.assignedToMe)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WorkspaceChipStyle(isSelected: viewModel.assignedToMe, isGlass: true))
+                .accessibilityAddTraits(viewModel.assignedToMe ? .isSelected : [])
             }
 
             TextField(

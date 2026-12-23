@@ -72,6 +72,7 @@ final class DeferredLiveProjectsManagerClient: ProjectsManagerClient, @unchecked
     func setSubmoduleMode(groupID: String, mode: ProjectWorktreeSubmoduleMode) async throws { try await resolve().setSubmoduleMode(groupID: groupID, mode: mode) }
     func addLocalProject(environmentID: String, path: String) async throws -> ManagedProjectGroup { try await resolve().addLocalProject(environmentID: environmentID, path: path) }
     func createNewProject(environmentID: String, name: String) async throws -> NewProjectCreation { try await resolve().createNewProject(environmentID: environmentID, name: name) }
+    func newProjectPublishTargets(environmentID: String) async throws -> [NewProjectPublishTarget] { try await resolve().newProjectPublishTargets(environmentID: environmentID) }
     func publishRepository(environmentID: String, cwd: String, providerID: String, repository: String) async throws { try await resolve().publishRepository(environmentID: environmentID, cwd: cwd, providerID: providerID, repository: repository) }
     func waitForProject(environmentID: String, projectID: String, timeoutMs: Int) async -> ManagedProjectGroup? {
         guard let live = try? await resolve() else { return nil }

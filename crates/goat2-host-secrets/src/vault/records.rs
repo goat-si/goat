@@ -1,0 +1,675 @@
+//! Sealed records on disk (or in memory), the state file, and the locks around them.
+//!
+//! `vault-state.json` marks a folder as version 2 and names the master key's epoch. It is sealed
+//! against edits: its `check` field only opens under the active key with exactly the other fields.
+//! Existing state always needs its existing key; a missing key is never replaced.
+//!
+//! Every operation takes this process's lock for the folder, then `vault.lock` for other
+//! processes, and reads the state only after that.
+//!
+//! Not covered: putting a complete older copy of the folder back is not noticed.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::VaultError;
+use super::envelope::{self, Binding, SCHEMA_VERSION};
+use crate::keyring::{KeySlot, KeyStoreUnavailable, VaultKeys, VaultMasterKey, blocking};
+use crate::migration;
+use crate::store::{read_value, write_verified};
+
+pub(crate) const STATE_FILE: &str = "vault-state.json";
+const LOCK_FILE: &str = "vault.lock";
+/// Sealed records end with this; plaintext ones, from before version 2, end with `.bin`.
+pub(crate) const RECORD_SUFFIX: &str = ".vault";
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// The state is a few hundred bytes; a longer file is not ours.
+const MAX_STATE_BYTES: usize = 16 * 1024;
+
+impl From<KeyStoreUnavailable> for VaultError {
+    fn from(_: KeyStoreUnavailable) -> Self {
+        Self::Unavailable
+    }
+}
+
+/// One record: its store name and what it is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordRef {
+    /// Without a suffix: `<name>.vault` is the sealed file, `<name>.bin` the plaintext one.
+    pub name: String,
+    pub secret_id: String,
+    pub kind: String,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EpochKey {
+    pub epoch: u64,
+    /// Random, and part of where the key is kept ([KeySlot]).
+    pub key_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keychain_tier: Option<KeychainTier>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MigrationState {
+    InProgress,
+    Complete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VaultState {
+    pub schema_version: u32,
+    pub vault_id: String,
+    pub backend: VaultBackendKind,
+    pub active: EpochKey,
+    /// The previous key while records still move off it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retiring: Option<EpochKey>,
+    pub migration: MigrationState,
+    check: String,
+}
+
+impl EpochKey {
+    /// The id names a file under some backends, and is read before the state is checked.
+    fn id_is_ours(&self) -> bool {
+        let id = self.key_id.as_bytes();
+        id.len() == 32 && id.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+impl VaultState {
+    /// Every field but the check, as the text the check is bound to.
+    fn bound_text(&self) -> Result<String, VaultError> {
+        let bare = Self {
+            check: String::new(),
+            ..self.clone()
+        };
+        serde_json::to_string(&bare).map_err(|_| VaultError::Storage)
+    }
+
+    fn check_binding<'a>(&'a self, bound: &'a str) -> Binding<'a> {
+        Binding {
+            vault_id: &self.vault_id,
+            secret_id: "vault-state",
+            kind: "vault-state",
+            origin: bound,
+        }
+    }
+}
+
+/// Where sealed records and the state are kept. The metadata index is always on disk.
+enum VaultFiles {
+    Disk(PathBuf),
+    /// The ephemeral backend: shared by every handle on the folder in this process.
+    Memory(Arc<Mutex<BTreeMap<String, Vec<u8>>>>),
+}
+
+impl VaultFiles {
+    fn memory(dir: &Path) -> Self {
+        type Folders = Mutex<HashMap<PathBuf, Arc<Mutex<BTreeMap<String, Vec<u8>>>>>>;
+        static FOLDERS: LazyLock<Folders> = LazyLock::new(Mutex::default);
+        let mut folders = FOLDERS.lock().unwrap_or_else(|p| p.into_inner());
+        Self::Memory(folders.entry(folder_key(dir)).or_default().clone())
+    }
+
+    fn read(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        match self {
+            Self::Disk(dir) => read_value(&dir.join(name)).map_err(|_| VaultError::Storage),
+            Self::Memory(files) => Ok(lock(files).get(name).cloned()),
+        }
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), VaultError> {
+        match self {
+            Self::Disk(dir) => {
+                write_verified(&dir.join(name), bytes).map_err(|_| VaultError::Storage)
+            }
+            Self::Memory(files) => {
+                lock(files).insert(name.to_owned(), bytes.to_vec());
+                Ok(())
+            }
+        }
+    }
+
+    fn remove(&self, name: &str) -> Result<(), VaultError> {
+        match self {
+            Self::Disk(dir) => remove_if_present(&dir.join(name)),
+            Self::Memory(files) => {
+                lock(files).remove(name);
+                Ok(())
+            }
+        }
+    }
+
+    /// The names of the sealed records, without their suffix.
+    fn records(&self) -> Result<Vec<String>, VaultError> {
+        let names = match self {
+            Self::Disk(dir) => folder_names(dir)?,
+            Self::Memory(files) => lock(files).keys().cloned().collect(),
+        };
+        Ok(names
+            .iter()
+            .filter_map(|name| name.strip_suffix(RECORD_SUFFIX))
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn folder_key(dir: &Path) -> PathBuf {
+    fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+pub(crate) fn folder_names(dir: &Path) -> Result<Vec<String>, VaultError> {
+    let entries = fs::read_dir(dir).map_err(|_| VaultError::Storage)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| VaultError::Storage)?;
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) fn remove_if_present(path: &Path) -> Result<(), VaultError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(VaultError::Storage),
+    }
+}
+
+/// One folder's sealed records under one backend.
+pub(crate) struct VaultCore {
+    dir: PathBuf,
+    files: VaultFiles,
+    keys: Arc<VaultKeys>,
+    process_lock: Arc<Mutex<()>>,
+}
+
+/// Both locks of a folder, held for one operation.
+pub(crate) struct Held<'a> {
+    _process: MutexGuard<'a, ()>,
+    /// Unlocked when it closes.
+    _file: Option<fs::File>,
+}
+
+impl VaultCore {
+    /// `dir` exists and is owner-only already ([crate::FileSecretStore::open]).
+    pub(crate) fn new(dir: &Path, keys: Arc<VaultKeys>) -> Self {
+        static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+            LazyLock::new(Mutex::default);
+        let process_lock = lock(&LOCKS).entry(folder_key(dir)).or_default().clone();
+        let files = if keys.kind() == VaultBackendKind::EphemeralMemoryOnly {
+            VaultFiles::memory(dir)
+        } else {
+            VaultFiles::Disk(dir.to_path_buf())
+        };
+        Self {
+            dir: dir.to_path_buf(),
+            files,
+            keys,
+            process_lock,
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn kind(&self) -> VaultBackendKind {
+        self.keys.kind()
+    }
+
+    fn is_ephemeral(&self) -> bool {
+        matches!(self.files, VaultFiles::Memory(_))
+    }
+
+    pub(crate) fn hold(&self) -> Result<Held<'_>, VaultError> {
+        let process = lock(&self.process_lock);
+        let file = if self.is_ephemeral() {
+            None
+        } else {
+            Some(lock_file(&self.dir.join(LOCK_FILE))?)
+        };
+        Ok(Held {
+            _process: process,
+            _file: file,
+        })
+    }
+
+    pub(crate) fn read_state(&self) -> Result<Option<VaultState>, VaultError> {
+        let Some(bytes) = self.files.read(STATE_FILE)? else {
+            return Ok(None);
+        };
+        let state = (bytes.len() <= MAX_STATE_BYTES)
+            .then(|| serde_json::from_slice::<VaultState>(&bytes).ok())
+            .flatten()
+            .filter(|state| {
+                state.schema_version == SCHEMA_VERSION
+                    && state.backend == self.keys.kind()
+                    && state.active.id_is_ours()
+                    && state.retiring.as_ref().is_none_or(EpochKey::id_is_ours)
+            });
+        if state.is_none() {
+            tracing::warn!("the secret vault's state is unreadable or from another backend");
+        }
+        state.map(Some).ok_or(VaultError::Unavailable)
+    }
+
+    /// Whether plaintext is waiting to be sealed or a key rotation to be finished.
+    pub(crate) fn has_unfinished_work(&self) -> Result<bool, VaultError> {
+        Ok(match self.read_state()? {
+            Some(state) => {
+                state.migration == MigrationState::InProgress || state.retiring.is_some()
+            }
+            None => {
+                !migration::plaintext_names(&self.dir)?.is_empty()
+                    || (self.is_ephemeral() && self.dir.join(STATE_FILE).exists())
+            }
+        })
+    }
+
+    /// Finishes what [Self::has_unfinished_work] found.
+    pub(crate) fn finish_work(&self) -> Result<(), VaultError> {
+        blocking(|| {
+            let _held = self.hold()?;
+            self.unlock(false).map(|_| ())
+        })
+    }
+
+    /// The vault's keys, with any migration or rotation finished. `None` when there is no vault
+    /// yet and `create` is false. Call with the locks held.
+    fn unlock(&self, create: bool) -> Result<Option<Unlocked<'_>>, VaultError> {
+        let mut unlocked = match self.read_state()? {
+            Some(state) => Unlocked::existing(self, state)?,
+            None => {
+                let plaintext = !migration::plaintext_names(&self.dir)?.is_empty();
+                if self.is_ephemeral() && (plaintext || self.dir.join(STATE_FILE).exists()) {
+                    // Values that outlive this process never move under a key that does not.
+                    tracing::warn!("stored secrets exist; the ephemeral backend refuses them");
+                    return Err(VaultError::Unavailable);
+                }
+                if !self.files.records()?.is_empty() {
+                    tracing::warn!("sealed secrets exist without the vault's state");
+                    return Err(VaultError::Unavailable);
+                }
+                if !plaintext && !create {
+                    return Ok(None);
+                }
+                Unlocked::new_vault(self, plaintext)?
+            }
+        };
+        if unlocked.state.migration == MigrationState::InProgress {
+            migration::seal_plaintext(&mut unlocked)?;
+        }
+        if unlocked.state.retiring.is_some() {
+            migration::finish_rotation(&mut unlocked)?;
+        }
+        Ok(Some(unlocked))
+    }
+
+    /// The vault, made when there is none yet, for changes under locks the caller holds.
+    pub(crate) fn unlock_to_write(&self, _held: &Held<'_>) -> Result<Unlocked<'_>, VaultError> {
+        self.unlock(true)?.ok_or(VaultError::Unavailable)
+    }
+
+    /// The record's value; `None` when there is none.
+    pub(crate) fn open_record(
+        &self,
+        record: &RecordRef,
+    ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        blocking(|| {
+            let _held = self.hold()?;
+            let Some(unlocked) = self.unlock(false)? else {
+                return Ok(None);
+            };
+            self.refuse_plaintext_beside(record)?;
+            unlocked.open_sealed_record(record)
+        })
+    }
+
+    /// This record's 32 random bytes, made on first use. An older GOAT that ran here since the
+    /// migration left a plaintext one of its own. That one is deleted unread, once
+    /// `before_delete` has dealt with what it sealed; it gets the bytes that stay in use.
+    pub(crate) fn random_record(
+        &self,
+        record: &RecordRef,
+        before_delete: impl FnOnce(&[u8]) -> Result<(), VaultError>,
+    ) -> Result<HostSecret<Vec<u8>>, VaultError> {
+        blocking(|| {
+            let _held = self.hold()?;
+            let unlocked = self.unlock(true)?.ok_or(VaultError::Unavailable)?;
+            let existing = unlocked.open_sealed_record(record)?;
+            let value = match existing.filter(|value| !value.expose().is_empty()) {
+                Some(value) => value,
+                None => {
+                    let key = VaultMasterKey::random().ok_or(VaultError::Unavailable)?;
+                    unlocked.seal_record(record, key.expose_master_key())?;
+                    unlocked
+                        .open_sealed_record(record)?
+                        .ok_or(VaultError::Storage)?
+                }
+            };
+            if migration::plaintext_path(&self.dir, &record.name).exists() {
+                before_delete(value.expose())?;
+                migration::remove_plaintext(&self.dir, &record.name)?;
+                tracing::warn!(
+                    record = record.name,
+                    "an older version's plaintext key was deleted; it was not used"
+                );
+            }
+            Ok(value)
+        })
+    }
+
+    /// After the migration, a plaintext file under a record's name was put there by something
+    /// else (an older GOAT, or someone replacing the value). It is never read.
+    fn refuse_plaintext_beside(&self, record: &RecordRef) -> Result<(), VaultError> {
+        if migration::plaintext_path(&self.dir, &record.name).exists() {
+            tracing::warn!(
+                record = record.name,
+                "a plaintext secret file appeared beside the sealed vault; it is not used"
+            );
+            return Err(VaultError::Storage);
+        }
+        Ok(())
+    }
+
+    /// Removes the record in both forms. Needs no key, so revoking never depends on it.
+    pub(crate) fn remove(&self, _held: &Held<'_>, record: &RecordRef) -> Result<(), VaultError> {
+        migration::remove_plaintext(&self.dir, &record.name)?;
+        self.files.remove(&sealed_name(&record.name))
+    }
+
+    /// Moves every record to a new master key and deletes the old one.
+    pub(crate) fn rotate_master_key(&self) -> Result<(), VaultError> {
+        blocking(|| {
+            let _held = self.hold()?;
+            let Some(mut unlocked) = self.unlock(false)? else {
+                return Ok(());
+            };
+            migration::start_rotation(&mut unlocked)?;
+            migration::finish_rotation(&mut unlocked)
+        })
+    }
+}
+
+/// Waits a bounded time for another process's operation to end.
+fn lock_file(path: &Path) -> Result<fs::File, VaultError> {
+    let file =
+        goat2_engine_api::private_fs::open_private_append(path).map_err(|_| VaultError::Storage)?;
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                tracing::warn!("the secret vault is locked by another process");
+                return Err(VaultError::Unavailable);
+            }
+        }
+    }
+}
+
+fn sealed_name(name: &str) -> String {
+    format!("{name}{RECORD_SUFFIX}")
+}
+
+/// A vault whose state was checked under its active key.
+pub(crate) struct Unlocked<'a> {
+    pub core: &'a VaultCore,
+    pub state: VaultState,
+    active: Arc<VaultMasterKey>,
+    retiring: Option<Arc<VaultMasterKey>>,
+}
+
+impl<'a> Unlocked<'a> {
+    fn existing(core: &'a VaultCore, state: VaultState) -> Result<Self, VaultError> {
+        let load = |key: &EpochKey| {
+            let slot = core.slot(&state.vault_id, key.epoch, &key.key_id);
+            core.keys.load(slot, key.keychain_tier)
+        };
+        let Some(active) = load(&state.active)? else {
+            tracing::warn!("the secret vault's key is missing; it is not replaced");
+            return Err(VaultError::Unavailable);
+        };
+        let sealed = base64::engine::general_purpose::STANDARD
+            .decode(&state.check)
+            .map_err(|_| VaultError::Unavailable)?;
+        let bound = state.bound_text()?;
+        let checked = envelope::epoch_of(&sealed) == Ok(state.active.epoch)
+            && envelope::open(&active, &state.check_binding(&bound), &sealed).is_ok();
+        if !checked {
+            tracing::warn!("the secret vault's state does not match its key");
+            return Err(VaultError::Unavailable);
+        }
+        let retiring = match &state.retiring {
+            Some(key) => load(key)?,
+            None => None,
+        };
+        Ok(Self {
+            core,
+            state,
+            active,
+            retiring,
+        })
+    }
+
+    fn new_vault(core: &'a VaultCore, plaintext: bool) -> Result<Self, VaultError> {
+        let (vault_id, key_id) = (new_id(), new_id());
+        let (active, keychain_tier) = core.keys.create(core.slot(&vault_id, 1, &key_id))?;
+        migration::crash_point("key-stored")?;
+        let mut unlocked = Self {
+            core,
+            state: VaultState {
+                schema_version: SCHEMA_VERSION,
+                vault_id,
+                backend: core.keys.kind(),
+                active: EpochKey {
+                    epoch: 1,
+                    key_id,
+                    keychain_tier,
+                },
+                retiring: None,
+                migration: if plaintext {
+                    MigrationState::InProgress
+                } else {
+                    MigrationState::Complete
+                },
+                check: String::new(),
+            },
+            active,
+            retiring: None,
+        };
+        unlocked.write_state()?;
+        migration::crash_point("state-created")?;
+        Ok(unlocked)
+    }
+
+    pub(crate) fn write_state(&mut self) -> Result<(), VaultError> {
+        let bound = self.state.bound_text()?;
+        let sealed = envelope::seal(
+            &self.active,
+            self.state.active.epoch,
+            &self.state.check_binding(&bound),
+            b"",
+        )
+        .map_err(|_| VaultError::Storage)?;
+        self.state.check = base64::engine::general_purpose::STANDARD.encode(sealed);
+        let bytes = serde_json::to_vec_pretty(&self.state).map_err(|_| VaultError::Storage)?;
+        self.core.files.write(STATE_FILE, &bytes)
+    }
+
+    fn key(&self, epoch: u64) -> Result<&VaultMasterKey, VaultError> {
+        if epoch == self.state.active.epoch {
+            return Ok(&self.active);
+        }
+        match (&self.state.retiring, &self.retiring) {
+            (Some(named), Some(key)) if named.epoch == epoch => Ok(key),
+            _ => Err(VaultError::Storage),
+        }
+    }
+
+    fn binding<'b>(&'b self, record: &'b RecordRef) -> Binding<'b> {
+        Binding {
+            vault_id: &self.state.vault_id,
+            secret_id: &record.secret_id,
+            kind: &record.kind,
+            origin: &record.origin,
+        }
+    }
+
+    /// Seals under the active key and opens the result again before it replaces anything.
+    pub(crate) fn seal_record(&self, record: &RecordRef, plain: &[u8]) -> Result<(), VaultError> {
+        let binding = self.binding(record);
+        let sealed = envelope::seal(&self.active, self.state.active.epoch, &binding, plain)
+            .map_err(|_| VaultError::Storage)?;
+        let opens = envelope::open(&self.active, &binding, &sealed)
+            .is_ok_and(|value| value.expose().as_slice() == plain);
+        if !opens {
+            return Err(VaultError::Storage);
+        }
+        self.core.files.write(&sealed_name(&record.name), &sealed)
+    }
+
+    /// Replaces the record together with what `then` writes about it: when a later step fails, the
+    /// previous sealed bytes go back. They were read after any rotation ended, so a key for them
+    /// stays. A plaintext file under the same name goes: the value the person just set wins.
+    pub(crate) fn replace_record(
+        &self,
+        record: &RecordRef,
+        plain: &[u8],
+        then: impl FnOnce() -> Result<(), VaultError>,
+    ) -> Result<(), VaultError> {
+        let previous = self.sealed_bytes(&record.name)?;
+        let result = self
+            .seal_record(record, plain)
+            .and_then(|()| migration::remove_plaintext(&self.core.dir, &record.name))
+            .and_then(|()| migration::crash_point("value-replaced"))
+            .and_then(|()| then());
+        if result.is_err() {
+            let undone = match &previous {
+                Some(sealed) => self.core.files.write(&sealed_name(&record.name), sealed),
+                None => self.drop_record(&record.name),
+            };
+            if undone.is_err() {
+                tracing::warn!("a secret's previous value could not be put back");
+            }
+        }
+        result
+    }
+
+    pub(crate) fn sealed_bytes(&self, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        self.core.files.read(&sealed_name(name))
+    }
+
+    pub(crate) fn open_sealed_record(
+        &self,
+        record: &RecordRef,
+    ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        self.sealed_bytes(&record.name)?
+            .map(|sealed| self.open_sealed_bytes(record, &sealed))
+            .transpose()
+    }
+
+    pub(crate) fn open_sealed_bytes(
+        &self,
+        record: &RecordRef,
+        sealed: &[u8],
+    ) -> Result<HostSecret<Vec<u8>>, VaultError> {
+        let epoch = envelope::epoch_of(sealed).map_err(|_| VaultError::Storage)?;
+        envelope::open(self.key(epoch)?, &self.binding(record), sealed).map_err(|_| {
+            tracing::warn!(record = record.name, "a sealed secret does not open");
+            VaultError::Storage
+        })
+    }
+
+    pub(crate) fn record_epoch(&self, name: &str) -> Result<Option<u64>, VaultError> {
+        let sealed = self.sealed_bytes(name)?;
+        Ok(sealed.and_then(|sealed| envelope::epoch_of(&sealed).ok()))
+    }
+
+    pub(crate) fn record_names(&self) -> Result<Vec<String>, VaultError> {
+        self.core.files.records()
+    }
+
+    pub(crate) fn drop_record(&self, name: &str) -> Result<(), VaultError> {
+        self.core.files.remove(&sealed_name(name))
+    }
+
+    /// Makes a new key active and the current one retiring, once the state names both.
+    pub(crate) fn activate_next_key(&mut self) -> Result<(), VaultError> {
+        let epoch = self
+            .state
+            .active
+            .epoch
+            .checked_add(1)
+            .ok_or(VaultError::Storage)?;
+        let key_id = new_id();
+        let slot = self.core.slot(&self.state.vault_id, epoch, &key_id);
+        let (key, keychain_tier) = self.core.keys.create(slot)?;
+        migration::crash_point("next-key-stored")?;
+        let old = std::mem::replace(&mut self.active, key);
+        self.retiring = Some(old);
+        let next = EpochKey {
+            epoch,
+            key_id,
+            keychain_tier,
+        };
+        self.state.retiring = Some(std::mem::replace(&mut self.state.active, next));
+        self.write_state()?;
+        migration::crash_point("next-key-active")
+    }
+
+    /// Forgets the retiring key: first in the state, then where it is kept.
+    pub(crate) fn drop_retiring_key(&mut self) -> Result<(), VaultError> {
+        let Some(old) = self.state.retiring.take() else {
+            return Ok(());
+        };
+        self.write_state()?;
+        self.retiring = None;
+        migration::crash_point("old-key-unnamed")?;
+        let slot = self.core.slot(&self.state.vault_id, old.epoch, &old.key_id);
+        if self.core.keys.delete(slot, old.keychain_tier).is_err() {
+            tracing::warn!("a retired secret vault key could not be deleted");
+        }
+        Ok(())
+    }
+}
+
+impl VaultCore {
+    fn slot<'s>(&'s self, vault_id: &'s str, epoch: u64, key_id: &'s str) -> KeySlot<'s> {
+        KeySlot {
+            dir: &self.dir,
+            vault_id,
+            epoch,
+            key_id,
+        }
+    }
+}
+
+/// Plaintext bytes read for the migration, wiped after it.
+pub(crate) type Plaintext = Zeroizing<Vec<u8>>;

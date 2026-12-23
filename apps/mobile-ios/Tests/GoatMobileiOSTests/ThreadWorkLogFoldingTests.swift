@@ -334,7 +334,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
         XCTAssertEqual(working.workingSince, at(0))
         XCTAssertTrue(tail.isLive)
         XCTAssertTrue(tail.shimmers)
-        XCTAssertEqual(tail.id, ThreadFeedPresenter.liveActivityRowID)
+        XCTAssertTrue(presented[2].isLiveActivity)
     }
 
     func testThinkingRowHoldsThePlaceUntilOutputArrives() {

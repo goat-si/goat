@@ -1394,7 +1394,7 @@ jobs:
     needs: [changes]
     if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"

@@ -529,7 +529,7 @@ private final class RequestSpyClient: GoatCoreClientForwarding, ThreadDetailRese
 
     func dispatchMessage(
         threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?,
-        dispatchMode: ComposerDispatchMode
+        dispatchMode: ComposerDispatchMode, clientRequestID: String
     ) async throws -> ComposerDispatchResult {
         try record("dispatch \(text)")
         let sent = ThreadMessageItem(id: "sent", role: .user, authorLabel: "You", body: text, timestampLabel: "", isStreaming: false)

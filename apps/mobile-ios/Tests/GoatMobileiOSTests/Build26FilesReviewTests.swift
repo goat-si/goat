@@ -331,7 +331,7 @@ final class Build26FilesReviewTests: XCTestCase {
         XCTAssertNil(third.editor)
         third.beginEditing()
         third.screenDisappeared()
-        XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt"), "nothing was typed, so nothing is kept")
+        XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt", client: nil), "nothing was typed, so nothing is kept")
     }
 
     /// The person leaves while a save is on its way and comes back before it ends. Both screens hold the same editor.
@@ -375,7 +375,7 @@ final class Build26FilesReviewTests: XCTestCase {
         let editor = first.editor
         first.discardEdits()
         editor?.draft = "typed 한"
-        XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt"), "a closing text view reports its last change")
+        XCTAssertNil(drafts.editor(scope: Self.scope, path: "notes.txt", client: nil), "a closing text view reports its last change")
         second.followEditor()
         XCTAssertNil(second.editor)
         XCTAssertEqual(second.sourceLines, ["mine"])

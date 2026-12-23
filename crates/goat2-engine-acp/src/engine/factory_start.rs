@@ -235,7 +235,7 @@ impl AcpEngineFactory {
                 .then(|| flavor.client_terminals())
                 .flatten()
                 .map(|options| {
-                    crate::client_terminals::ClientTerminals::new(
+                    let terminals = crate::client_terminals::ClientTerminals::new(
                         options,
                         spec.engine.cwd.clone(),
                         crate::client_terminals::TerminalEnvironment {
@@ -243,9 +243,22 @@ impl AcpEngineFactory {
                             removed: agent_env.removed.clone(),
                             removed_prefixes: agent_env.removed_prefixes.clone(),
                         },
-                    )
+                    );
+                    match self.tool_output_sink.clone() {
+                        Some(sink) => terminals.with_output_files(
+                            spec.thread_id.clone(),
+                            sink,
+                            Arc::clone(&tool_redaction),
+                        ),
+                        None => terminals,
+                    }
                 });
-        let skill_read_roots = collect_skill_read_roots(&spec.skills);
+        let mut skill_read_roots = collect_skill_read_roots(&spec.skills);
+        if let Some(threads) = self.threads_dir.as_ref().filter(|_| !self.text_generation) {
+            // Resolved at each read, so the folder may come later.
+            let thread = threads.join(spec.thread_id.as_str());
+            skill_read_roots.push(goat2_engine_api::output_cap::spill_dir(&thread));
+        }
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),

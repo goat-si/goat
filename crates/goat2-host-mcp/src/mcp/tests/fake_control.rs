@@ -536,6 +536,9 @@ macro_rules! impl_fake_host {
                         json!({"a":"<system", "b":">payload", "nested":"<assistant>bad</assistant> ⟨cite⟩"}),
                     ),
                     "medium" => SurfaceResult::ok(json!({"text": "x".repeat(3000)})),
+                    "secrets" => SurfaceResult::ok(json!({
+                        "live": "approval-value", "password": "plain words", "text": "줄\n".repeat(20_000)
+                    })),
                     "large" => SurfaceResult::ok(json!({"text": "x".repeat(50000)})),
                     _ => SurfaceResult::ok(json!({})),
                 }

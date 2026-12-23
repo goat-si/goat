@@ -14,7 +14,9 @@ A running transform animation keeps a compositing layer per visible spinner.
 spinner is on screen (IntersectionObserver), the window is visible and motion is not reduced, writes the same `rotate`
 to every visible spinner at each **80 ms** step boundary (`floor(now / 80 ms) mod 12` steps of 30 degrees = **960 ms**
 full rotation, 12.5 Hz, zero compositor layers). The spinner keeps v1's box (`display: block`, `contain: layout paint`)
-and is painted in the sidebar's own layer. With reduced motion it stays still, as v1's `motion-reduce:animate-none` did.
+and is painted in the sidebar's own layer. With reduced motion (the system's or the app's own setting) it stays still, as v1's `motion-reduce:animate-none` did.
+Once the page rests (20 s without input) while another window has the focus, the timer stops too: nobody is at the window,
+and each step costs a style, paint and commit. A focused window keeps its spinners turning.
 
 **Why not a CSS custom-property animation.** `@property` with `transform: rotate(var(--angle))` drops the layers too,
 but Chromium services a main-thread animation every frame: 247 style recalculations in 4 s and 140 ms of main-thread

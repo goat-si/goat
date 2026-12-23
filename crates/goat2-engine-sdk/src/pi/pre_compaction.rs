@@ -1,13 +1,14 @@
 //! Isolated pre-compaction readiness policy, concurrency deduplication, and per-instance failure
 //! latch for Pi-family sessions.
 //!
-//! When context usage reaches or exceeds the configured threshold (default 85%), pre-turn
-//! compaction runs via the active Pi RPC channel before the next user turn starts, respecting user
-//! opt-outs, enforcing at most one in-flight pre-compaction per session, bounding execution time,
+//! When context usage, the input about to be sent included, reaches the configured threshold (default
+//! 85%) or leaves too little room for the answer, pre-turn compaction runs via the active Pi RPC
+//! channel before the next user turn starts, respecting user opt-outs, not repeating one that freed
+//! too little, enforcing at most one in-flight pre-compaction per session, bounding execution time,
 //! and latching unsupported CLI versions per provider instance so older versions degrade silently
 //! to normal turns without repeated errors.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +19,15 @@ use serde_json::Value;
 /// Default context-window usage threshold percentage (`85%`) at or above which pre-turn compaction
 /// runs automatically when enabled.
 pub const DEFAULT_PRE_COMPACTION_THRESHOLD_PCT: u8 = 85;
+
+/// Below this window only the percentage applies: a reserve would take most of a small window.
+const MIN_RESERVED_WINDOW: u64 = 32_000;
+/// Room kept for the answer when the model does not say how much it writes.
+const DEFAULT_ANSWER_TOKENS: u64 = 16_384;
+/// The most kept for the answer, however much the model may write.
+const MAX_ANSWER_RESERVE: u64 = 20_000;
+/// The most kept for what no count covers (tool schemas, the next tool results).
+const MAX_SAFETY_BUFFER: u64 = 13_000;
 
 /// Default bounded timeout for a single pre-compaction attempt.
 pub const DEFAULT_PRE_COMPACTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,6 +59,61 @@ const UNSUPPORTED_RPC_PHRASES: &[&str] = &[
 pub struct ContextUsageSnapshot {
     pub used_tokens: u64,
     pub context_window: u64,
+}
+
+/// What the next turn needs of the context window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnBudget {
+    /// The history as the provider counted it.
+    pub usage: ContextUsageSnapshot,
+    /// The most the model writes in one answer, when Pi reports it.
+    pub max_output_tokens: Option<u64>,
+    /// An estimate of the input about to be sent, which no provider count covers yet.
+    pub pending_tokens: u64,
+}
+
+impl From<ContextUsageSnapshot> for TurnBudget {
+    fn from(usage: ContextUsageSnapshot) -> Self {
+        Self {
+            usage,
+            max_output_tokens: None,
+            pending_tokens: 0,
+        }
+    }
+}
+
+impl TurnBudget {
+    /// Tokens the turn starts with. Compacting frees history only, so pending input counts once the
+    /// history fills a quarter of the window.
+    fn needed_tokens(&self) -> u64 {
+        let used = self.usage.used_tokens;
+        if used >= self.usage.context_window / 4 {
+            used.saturating_add(self.pending_tokens)
+        } else {
+            used
+        }
+    }
+
+    fn answer_reserve(&self) -> u64 {
+        let window = self.usage.context_window;
+        if window < MIN_RESERVED_WINDOW {
+            return 0;
+        }
+        self.max_output_tokens
+            .filter(|tokens| *tokens > 0)
+            .unwrap_or(DEFAULT_ANSWER_TOKENS)
+            .min(MAX_ANSWER_RESERVE)
+            .min(window / 8)
+    }
+
+    /// The window less the answer's room and a safety buffer.
+    fn effective_window(&self) -> u64 {
+        let window = self.usage.context_window;
+        if window < MIN_RESERVED_WINDOW {
+            return window;
+        }
+        window - self.answer_reserve() - (window / 20).min(MAX_SAFETY_BUFFER)
+    }
 }
 
 /// Policy governing whether and how pre-turn compaction runs for a Pi session.
@@ -132,16 +197,20 @@ impl PreCompactionPolicy {
         )
     }
 
-    /// Returns `true` when `usage` is at or above `self.threshold_pct` of `usage.context_window`.
-    /// Uses `u128` integer math to prevent overflow and returns `false` when `context_window == 0`.
+    /// Returns `true` when the turn needs `self.threshold_pct` of the context window or more, or more
+    /// than the window less the answer's room and a safety buffer. Uses `u128` integer math to prevent
+    /// overflow and returns `false` when `context_window == 0`.
     #[must_use]
-    pub fn should_trigger(&self, usage: ContextUsageSnapshot) -> bool {
-        if !self.enabled || usage.context_window == 0 {
+    pub fn should_trigger(&self, budget: impl Into<TurnBudget>) -> bool {
+        let budget = budget.into();
+        let window = budget.usage.context_window;
+        if !self.enabled || window == 0 {
             return false;
         }
+        let needed = budget.needed_tokens();
         let threshold = u128::from(self.threshold_pct.clamp(1, 100));
-        u128::from(usage.used_tokens).saturating_mul(100)
-            >= u128::from(usage.context_window).saturating_mul(threshold)
+        u128::from(needed).saturating_mul(100) >= u128::from(window).saturating_mul(threshold)
+            || needed > budget.effective_window()
     }
 }
 
@@ -195,6 +264,8 @@ pub enum PreCompactionRunError {
 pub enum SkipReason {
     Disabled,
     BelowThreshold,
+    /// The last compaction freed too little and the context hardly grew since.
+    JustCompacted,
     AlreadyInFlight,
     UnsupportedLatched,
 }
@@ -235,6 +306,30 @@ impl PreCompactionClock for TokioPreCompactionClock {
     }
 }
 
+/// The context a compaction left, for the wait before the next one.
+#[derive(Debug, Clone, Copy)]
+struct CompactedTo {
+    tokens: u64,
+    window: u64,
+}
+
+impl CompactedTo {
+    /// Whether another compaction would only repeat this one: the context grew by less than a
+    /// twentieth of the same window, and the turn with its answer still fits. A small window keeps
+    /// an eighth for the answer here too: waiting must not fill it.
+    fn still_holds(&self, budget: &TurnBudget) -> bool {
+        let window = budget.usage.context_window;
+        let needed = budget.needed_tokens();
+        let answer = match budget.answer_reserve() {
+            0 => window / 8,
+            reserve => reserve,
+        };
+        self.window == window
+            && needed < self.tokens.saturating_add(window / 20)
+            && needed.saturating_add(answer) <= window
+    }
+}
+
 struct InFlightGuard<'a> {
     set: &'a Mutex<HashSet<String>>,
     key: String,
@@ -253,6 +348,8 @@ pub struct PreCompactionCoordinator {
     clock: Arc<dyn PreCompactionClock>,
     in_flight: Mutex<HashSet<String>>,
     unsupported_instances: Mutex<HashSet<String>>,
+    /// By session key, for compactions whose result Pi reported.
+    compacted: Mutex<HashMap<String, CompactedTo>>,
 }
 
 impl Default for PreCompactionCoordinator {
@@ -275,6 +372,7 @@ impl PreCompactionCoordinator {
             clock,
             in_flight: Mutex::new(HashSet::new()),
             unsupported_instances: Mutex::new(HashSet::new()),
+            compacted: Mutex::new(HashMap::new()),
         }
     }
 
@@ -308,23 +406,48 @@ impl PreCompactionCoordinator {
         }
     }
 
+    /// A context clearly smaller than the last compaction left it was compacted some other way since.
+    fn forget_outdated(&self, session_key: &str, budget: &TurnBudget) {
+        let slack = budget.usage.context_window / 20;
+        let needed = budget.needed_tokens().saturating_add(slack);
+        let mut compacted = self.compacted.lock().unwrap_or_else(|p| p.into_inner());
+        if compacted
+            .get(session_key)
+            .is_some_and(|last| needed < last.tokens)
+        {
+            compacted.remove(session_key);
+        }
+    }
+
     /// Evaluate policy, latch, and concurrency guard, then execute bounded pre-compaction when due.
     pub async fn maybe_pre_compact(
         &self,
         policy: &PreCompactionPolicy,
         provider_instance_id: &str,
         session_key: &str,
-        usage: ContextUsageSnapshot,
+        budget: impl Into<TurnBudget>,
         runner: &dyn PreCompactionRunner,
     ) -> PreCompactionOutcome {
+        let budget = budget.into();
+        let usage = budget.usage;
         if !policy.enabled {
             return PreCompactionOutcome::Skipped(SkipReason::Disabled);
         }
-        if !policy.should_trigger(usage) {
+        self.forget_outdated(session_key, &budget);
+        if !policy.should_trigger(budget) {
             return PreCompactionOutcome::Skipped(SkipReason::BelowThreshold);
         }
         if self.is_unsupported_latched(provider_instance_id) {
             return PreCompactionOutcome::Skipped(SkipReason::UnsupportedLatched);
+        }
+        let just_compacted = self
+            .compacted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(session_key)
+            .is_some_and(|last| last.still_holds(&budget));
+        if just_compacted {
+            return PreCompactionOutcome::Skipped(SkipReason::JustCompacted);
         }
         let Some(_slot_guard) = self.try_acquire_in_flight(session_key) else {
             return PreCompactionOutcome::Skipped(SkipReason::AlreadyInFlight);
@@ -345,7 +468,19 @@ impl PreCompactionCoordinator {
         };
 
         match result {
-            Ok(report) => PreCompactionOutcome::Compacted(report),
+            Ok(report) => {
+                let mut compacted = self.compacted.lock().unwrap_or_else(|p| p.into_inner());
+                match report.tokens_after {
+                    Some(tokens) => {
+                        let window = usage.context_window;
+                        compacted.insert(session_key.to_owned(), CompactedTo { tokens, window });
+                    }
+                    None => {
+                        compacted.remove(session_key);
+                    }
+                }
+                PreCompactionOutcome::Compacted(report)
+            }
             Err(PreCompactionRunError::Unsupported) => {
                 self.latch_unsupported(provider_instance_id);
                 PreCompactionOutcome::UnsupportedLatched

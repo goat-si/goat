@@ -5,6 +5,7 @@
 //!
 //! The caller counts the bot's tasks itself, as `apps/web/src/face/faceShell.ts` does from the worker cards.
 
+#[cfg(test)]
 use serde::Deserialize;
 
 /// How long a face stays before another one that is not urgent may replace it.
@@ -17,8 +18,9 @@ pub const SLEEP_AFTER_MS: i64 = 2 * 60 * 60_000;
 pub const READING_LIMIT_MS: i64 = 90_000;
 
 /// What the face says about the bot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 pub enum FaceState {
     Idle,
     Reading,
@@ -31,23 +33,25 @@ pub enum FaceState {
 }
 
 /// What the bot does in the open conversation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 pub enum FaceActivity {
     Reading,
     Working,
 }
 
 /// The fields of the bot's conversation thread that the face reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase", default))]
 pub struct FaceShell {
     /// The thread's status as the host names it. Only `failed` and `completed` change the face.
     pub status: String,
     /// The status of the run going on now, absent when none is.
     pub activity_run_status: Option<String>,
     pub latest_run_start_held: bool,
-    #[serde(rename = "pendingRuntimeRequest")]
+    #[cfg_attr(test, serde(rename = "pendingRuntimeRequest"))]
     pub pending_request: Option<FaceRequest>,
     pub latest_run_completed_at: Option<i64>,
     pub latest_visible_message_at: Option<i64>,
@@ -56,8 +60,9 @@ pub struct FaceShell {
 }
 
 /// A request the bot made to the person.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase", default))]
 pub struct FaceRequest {
     pub kind: String,
     /// Absent from older servers, which counts as blocking.
@@ -71,8 +76,9 @@ impl FaceRequest {
 }
 
 /// The bot's tasks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase", default))]
 pub struct FaceTasks {
     /// Tasks waiting on the person.
     pub waiting: u32,
@@ -82,14 +88,16 @@ pub struct FaceTasks {
     pub ended: Option<FaceTaskEnd>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
 pub struct FaceTaskEnd {
     pub status: FaceTaskOutcome,
     pub at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase"))]
 pub enum FaceTaskOutcome {
     Completed,
     Failed,
@@ -97,8 +105,9 @@ pub enum FaceTaskOutcome {
 }
 
 /// Everything the face state depends on besides the clock.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize))]
+#[cfg_attr(test, serde(rename_all = "camelCase", default))]
 pub struct FaceInput {
     pub activity: Option<FaceActivity>,
     /// Things waiting on the person for this bot, 0 when unknown.

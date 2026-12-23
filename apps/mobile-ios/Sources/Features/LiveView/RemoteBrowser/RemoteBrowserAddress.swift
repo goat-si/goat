@@ -9,8 +9,8 @@ public enum RemoteBrowserAddressFailure: Error, Equatable, Sendable {
     public var message: String? {
         switch self {
         case .empty: nil
-        case .unsupported: "Enter an http or https URL."
-        case .tooLong: "This address is too long."
+        case .unsupported: RemoteBrowserL10n.string(.addressScheme)
+        case .tooLong: RemoteBrowserL10n.string(.addressTooLong)
         }
     }
 }

@@ -324,7 +324,8 @@ public struct ThreadMessageCardView: View, Equatable {
                     .threadMessageAttachments(
                         message.attachments,
                         threadRef: activeThreadRef,
-                        inlineAttachmentIDs: message.inlineAttachmentIDs
+                        inlineAttachmentIDs: message.inlineAttachmentIDs,
+                        isOnPhone: message.localTime?.isOnPhone == true
                     )
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)

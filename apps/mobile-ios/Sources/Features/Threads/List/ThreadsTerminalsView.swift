@@ -9,6 +9,8 @@ public struct ThreadsTerminalsView: View {
     private let sessions: [TerminalSessionItem]
     private let machines: [MachineSummary]
     private let threadTitles: [String: String]
+    private let closes: ThreadsTerminalCloseModel
+    private let client: any GoatCoreClientProtocol
     private let onNewTerminal: (() -> Void)?
     private let onOpenTerminal: ((TerminalSessionItem) -> Void)?
 
@@ -17,12 +19,16 @@ public struct ThreadsTerminalsView: View {
         sessions: [TerminalSessionItem],
         machines: [MachineSummary],
         threadTitles: [String: String],
+        closes: ThreadsTerminalCloseModel,
+        client: any GoatCoreClientProtocol,
         onNewTerminal: (() -> Void)?,
         onOpenTerminal: ((TerminalSessionItem) -> Void)?
     ) {
         self.sessions = sessions
         self.machines = machines
         self.threadTitles = threadTitles
+        self.closes = closes
+        self.client = client
         self.onNewTerminal = onNewTerminal
         self.onOpenTerminal = onOpenTerminal
     }
@@ -33,26 +39,68 @@ public struct ThreadsTerminalsView: View {
             ThreadsTerminalsModel.filter(sessions, by: statusFilter),
             machines: machines
         )
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                header
-                if !sessions.isEmpty {
+        let ended = sessions.filter { !$0.asksBeforeClose && closes.canClose($0) }.count
+        // A List, because only its rows can be swiped.
+        List {
+            card { header }
+            if sessions.isEmpty {
+                card { emptyState }
+            } else {
+                Section {
                     filterStrip(counts)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    if ended > 0 { closeEndedButton(ended) }
                 }
-                if sessions.isEmpty {
-                    emptyState
-                } else if groups.isEmpty {
-                    filterEmpty
+                if groups.isEmpty {
+                    card { filterEmpty }
                 } else {
                     ForEach(groups) { group in
                         machineSection(group)
                     }
                 }
             }
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.top, 10)
-            .padding(.bottom, 96)
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(GoatTokens.Layout.sectionSpacing)
+        .contentMargins(.top, 10, for: .scrollContent)
+        #endif
+        .contentMargins(.bottom, 96, for: .scrollContent)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .task(id: Set(sessions.map(\.environmentID))) {
+            await closes.loadAccess(environmentIDs: Set(sessions.map(\.environmentID)), client: client)
+        }
+        .modifier(ThreadsTerminalCloseAlerts(closes: closes, client: client))
+    }
+
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        Section {
+            content()
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(palette.card.color)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    private func closeEndedButton(_ count: Int) -> some View {
+        Button {
+            closes.requestCloseEnded(sessions, machineNames: Dictionary(machines.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }))
+        } label: {
+            Text(String(format: TerminalL10n.string(.closeEnded), Int64(count)))
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(palette.foreground.color)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ThreadsTerminalPressStyle())
+        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .accessibilityIdentifier("threads-terminals-close-ended")
     }
 
     private var header: some View {
@@ -90,7 +138,6 @@ public struct ThreadsTerminalsView: View {
         }
         .padding(GoatTokens.Layout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .goatCardStyle(palette)
         .accessibilityIdentifier("threads-terminals-header")
     }
 
@@ -132,14 +179,14 @@ public struct ThreadsTerminalsView: View {
         _ counts: (all: Int, needsYou: Int, running: Int, exited: Int)
     ) -> some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: WorkspaceChipMetrics.spacing) {
                 ForEach(ThreadsTerminalStatusFilter.allCases, id: \.self) { filter in
                     filterChip(filter, count: count(for: filter, in: counts))
                 }
             }
-            .padding(.vertical, 2)
         }
         .scrollIndicators(.hidden)
+        .scrollClipDisabled()
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -161,35 +208,19 @@ public struct ThreadsTerminalsView: View {
 
     private func filterChip(_ filter: ThreadsTerminalStatusFilter, count: Int) -> some View {
         let active = statusFilter == filter
-        let labelInk = active ? palette.primaryForeground.color : palette.foreground.color
-        let countInk = active ? palette.primaryForeground.color : palette.foregroundMuted.color
         return Button {
             statusFilter = filter
         } label: {
-            HStack(spacing: 6) {
+            WorkspaceChipLabel(label: ThreadsTerminalsModel.filterLabel(filter), count: count, isSelected: active) {
                 if filter == .needsYou, count > 0 {
                     Circle()
                         .fill(active ? palette.primaryForeground.color : palette.focus.color)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                 }
-                Text(ThreadsTerminalsModel.filterLabel(filter))
-                    .font(.footnote.weight(active ? .semibold : .medium))
-                    .foregroundStyle(labelInk)
-                Text(String(count))
-                    .font(.caption)
-                    .foregroundStyle(countInk)
-                    .monospacedDigit()
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(active ? palette.primary.color : palette.card.color, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(active ? palette.primary.color : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkspaceChipStyle(isSelected: active, isGlass: true))
         .accessibilityAddTraits(active ? .isSelected : AccessibilityTraits())
         .accessibilityIdentifier("threads-terminals-filter-\(filter.rawValue)")
     }
@@ -213,7 +244,6 @@ public struct ThreadsTerminalsView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .goatCardStyle(palette)
     }
 
     private var filterEmpty: some View {
@@ -228,12 +258,18 @@ public struct ThreadsTerminalsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity)
-        .goatCardStyle(palette)
         .accessibilityIdentifier("threads-terminals-filter-empty")
     }
 
     private func machineSection(_ group: ThreadsTerminalMachineGroup) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Section {
+            ForEach(group.sessions, id: \.rowCompositeID) { session in
+                terminalRow(session, machineName: group.machine.name)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(palette.card.color)
+                    .listRowSeparatorTint(palette.border.color)
+            }
+        } header: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(palette.statusOnline.color)
@@ -249,40 +285,54 @@ public struct ThreadsTerminalsView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .monospacedDigit()
             }
-            .padding(.horizontal, 4)
-            VStack(spacing: 0) {
-                ForEach(Array(group.sessions.enumerated()), id: \.element.rowCompositeID) { index, session in
-                    terminalRow(session, showsDivider: index > 0)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .goatCardStyle(palette)
+            .textCase(nil)
         }
     }
 
-    @ViewBuilder
-    private func terminalRow(_ session: TerminalSessionItem, showsDivider: Bool) -> some View {
+    private func terminalRow(_ session: TerminalSessionItem, machineName: String) -> some View {
         let headline = ThreadsTerminalsModel.headline(for: session, threadTitles: threadTitles)
         let folder = ThreadsTerminalsModel.folderName(cwd: session.cwd)
         let label = ThreadsTerminalsModel.rowAccessibilityLabel(headline: headline, folder: folder)
-        if let onOpenTerminal {
-            Button {
-                onOpenTerminal(session)
-            } label: {
-                rowBody(session, showsDivider: showsDivider)
+        let allowed = closes.canClose(session)
+        let close = {
+            Task { await closes.requestClose(session, name: headline, machineName: machineName, client: client) }
+            return ()
+        }
+        return HStack(spacing: 0) {
+            Group {
+                if let onOpenTerminal {
+                    Button { onOpenTerminal(session) } label: { rowBody(session) }
+                        .buttonStyle(ThreadsTerminalPressStyle())
+                } else {
+                    rowBody(session).accessibilityElement(children: .ignore)
+                }
             }
-            .buttonStyle(ThreadsTerminalPressStyle())
             .accessibilityLabel(label)
             .accessibilityIdentifier("threads-terminal-\(session.sessionID)")
-        } else {
-            rowBody(session, showsDivider: showsDivider)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-                .accessibilityIdentifier("threads-terminal-\(session.sessionID)")
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(ThreadsTerminalPressStyle())
+            // Without permission it stays, dimmed, and says why.
+            .opacity(allowed ? 1 : 0.45)
+            .accessibilityLabel(String(format: TerminalL10n.string(.closeNamed), headline))
+            .accessibilityIdentifier("threads-terminal-close-\(session.sessionID)")
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: allowed && !session.asksBeforeClose) {
+            // No destructive role: the List would drop the row before the question is answered.
+            Button(GoatL10n.string(.actionClose), systemImage: "xmark", action: close)
+                .tint(allowed ? palette.danger.color : palette.iconMuted.color)
+        }
+        .contextMenu {
+            Button(role: .destructive, action: close) { Label(TerminalL10n.string(.closeTerminal), systemImage: "xmark") }
         }
     }
 
-    private func rowBody(_ session: TerminalSessionItem, showsDivider: Bool) -> some View {
+    private func rowBody(_ session: TerminalSessionItem) -> some View {
         let badge = ThreadsTerminalsModel.badge(for: session)
         let ended = badge.kind == .exited
         return HStack(spacing: 12) {
@@ -314,16 +364,10 @@ public struct ThreadsTerminalsView: View {
             .padding(.vertical, 4)
             .background(palette.groupedCard.color, in: Capsule())
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-        .overlay(alignment: .top) {
-            if showsDivider {
-                Rectangle()
-                    .fill(palette.border.color)
-                    .frame(height: GoatTokens.Layout.borderWidth)
-            }
-        }
+        .contentShape(Rectangle())
     }
 
     private func symbolTile(side: CGFloat, symbolSize: CGFloat, corner: CGFloat, tint: Color) -> some View {
@@ -342,6 +386,36 @@ public struct ThreadsTerminalsView: View {
 private struct ThreadsTerminalPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.72 : 1)
+    }
+}
+
+/// The questions and answers of closing.
+private struct ThreadsTerminalCloseAlerts: ViewModifier {
+    @Bindable var closes: ThreadsTerminalCloseModel
+    let client: any GoatCoreClientProtocol
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                closes.question?.title ?? "",
+                isPresented: Binding(get: { closes.question != nil }, set: { if !$0 { closes.question = nil } }),
+                presenting: closes.question
+            ) { question in
+                Button(GoatL10n.string(.actionClose), role: .destructive) { Task { await closes.confirm(question, client: client) } }
+                Button(GoatL10n.string(.actionCancel), role: .cancel) {}
+            } message: { Text($0.message) }
+            .alert(
+                closes.failure?.title ?? "",
+                isPresented: Binding(get: { closes.failure != nil }, set: { if !$0 { closes.failure = nil } }),
+                presenting: closes.failure
+            ) { failure in
+                if failure.sessions.isEmpty {
+                    Button(GoatL10n.string(.actionDismiss), role: .cancel) {}
+                } else {
+                    Button(GoatL10n.string(.actionRetry)) { Task { await closes.retry(failure, client: client) } }
+                    Button(GoatL10n.string(.actionCancel), role: .cancel) {}
+                }
+            } message: { Text($0.message) }
     }
 }
 

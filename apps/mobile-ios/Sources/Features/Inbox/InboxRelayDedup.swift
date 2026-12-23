@@ -13,6 +13,8 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
     public let isDirectToOwner: Bool
     public let isSynthesizedRemote: Bool
     public let canOperate: Bool
+    /// The computer takes the answer only from its own GOAT window: a full access escalation, or a notice of Codex hooks.
+    public let isOwnerOnly: Bool
 
     public init(
         itemID: String,
@@ -24,7 +26,8 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
         requestID: String,
         isDirectToOwner: Bool,
         isSynthesizedRemote: Bool,
-        canOperate: Bool = true
+        canOperate: Bool = true,
+        isOwnerOnly: Bool = false
     ) {
         self.itemID = itemID
         self.transportEnvironmentID = transportEnvironmentID
@@ -36,6 +39,7 @@ public struct InboxRelayOriginRecord: Sendable, Equatable {
         self.isDirectToOwner = isDirectToOwner
         self.isSynthesizedRemote = isSynthesizedRemote
         self.canOperate = canOperate
+        self.isOwnerOnly = isOwnerOnly
     }
 }
 

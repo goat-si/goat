@@ -30,8 +30,6 @@ public struct GoatMediaViewer: View {
     @State private var gestureBasePan: CGSize = .zero
     @State private var isPinching = false
     @State private var isPanning = false
-    @State private var isVerticalDismissDragging = false
-    @State private var isHorizontalPagingDrag = false
     @GestureState private var isPinchGestureActive = false
     @GestureState private var isDragGestureActive = false
     @State private var activeFittedContentSize: CGSize?
@@ -83,13 +81,7 @@ public struct GoatMediaViewer: View {
             if !state.isZoomed { withAnimation(settleAnimation) { state.resetZoom() } }
         }
         .onChange(of: isDragGestureActive) { _, active in
-            guard !active else { return }
-            if isVerticalDismissDragging {
-                isVerticalDismissDragging = false
-                withAnimation(settleAnimation) { state.updateVerticalDrag(0) }
-            }
-            isHorizontalPagingDrag = false
-            if isPanning { isPanning = false; gestureBasePan = state.panOffset }
+            if !active { endPan() }
         }
         .accessibilityAction(.escape) { onDismiss() }
     }
@@ -193,7 +185,26 @@ public struct GoatMediaViewer: View {
         } else {
             pagedContent(viewportSize: viewportSize)
                 .offset(y: state.dragDismissOffset)
+                .mediaDismissPan(isEnabled: !state.isZoomed, action: dismissDrag)
         }
+    }
+
+    private func dismissDrag(_ drag: MediaDismissDrag) {
+        switch drag {
+        case .changed(let translation):
+            state.updateVerticalDrag(translation)
+        case .ended(let translation, let predictedEnd):
+            let closes = withAnimation(settleAnimation) { state.finishVerticalDrag(translation, predictedEnd: predictedEnd) }
+            if closes { onDismiss() }
+        case .cancelled:
+            withAnimation(settleAnimation) { state.updateVerticalDrag(0) }
+        }
+    }
+
+    private func endPan() {
+        guard isPanning else { return }
+        isPanning = false
+        gestureBasePan = state.panOffset
     }
 
     @ViewBuilder
@@ -206,6 +217,7 @@ public struct GoatMediaViewer: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
+        .scrollDisabled(state.isZoomed)
         #else
         if let item = state.currentItem {
             ZStack {
@@ -284,48 +296,15 @@ public struct GoatMediaViewer: View {
             DragGesture(minimumDistance: 10)
                 .updating($isDragGestureActive) { _, active, _ in active = true }
                 .onChanged { value in
-                    if state.isZoomed {
-                        if isVerticalDismissDragging { isVerticalDismissDragging = false; state.updateVerticalDrag(0) }
-                        isHorizontalPagingDrag = false
-                        if !isPanning { isPanning = true; gestureBasePan = state.panOffset }
-                        state.updatePan(
-                            translation: value.translation, baseOffset: gestureBasePan,
-                            viewportSize: viewportSize, fittedContentSize: fittedSize
-                        )
-                    } else if !isHorizontalPagingDrag {
-                        if !isVerticalDismissDragging {
-                            if abs(value.translation.height) > abs(value.translation.width) {
-                                isVerticalDismissDragging = true
-                            } else {
-                                isHorizontalPagingDrag = true
-                                return
-                            }
-                        }
-                        state.updateVerticalDrag(value.translation.height)
-                    }
+                    guard state.isZoomed else { return }
+                    if !isPanning { isPanning = true; gestureBasePan = state.panOffset }
+                    state.updatePan(
+                        translation: value.translation, baseOffset: gestureBasePan,
+                        viewportSize: viewportSize, fittedContentSize: fittedSize
+                    )
                 }
-                .onEnded { value in
-                    isHorizontalPagingDrag = false
-                    if isPanning {
-                        isPanning = false; gestureBasePan = state.panOffset
-                    } else if isVerticalDismissDragging {
-                        isVerticalDismissDragging = false
-                        let shouldClose = ImageLightboxPhysics.shouldDismiss(
-                            verticalTranslation: value.translation.height,
-                            predictedEndTranslation: value.predictedEndTranslation.height,
-                            zoomScale: state.zoomScale
-                        )
-                        if shouldClose {
-                            onDismiss()
-                        } else {
-                            withAnimation(settleAnimation) {
-                                _ = state.finishVerticalDrag(
-                                    value.translation.height, predictedEnd: value.predictedEndTranslation.height
-                                )
-                            }
-                        }
-                    }
-                }
+                .onEnded { _ in endPan() },
+            including: MediaViewerPan.imagePanMask(isZoomed: state.isZoomed)
         )
         .onTapGesture(count: 2) {
             withAnimation(settleAnimation) {

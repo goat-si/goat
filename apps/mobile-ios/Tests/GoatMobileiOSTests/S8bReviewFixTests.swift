@@ -70,7 +70,7 @@ final class S8bReviewFixTests: XCTestCase {
     }
 
     /// R2 P1 + P8B1-15: sending a restored draft keeps its saved attachment bytes readable while dispatch is
-    /// in flight after the draft clears, and prunes the unpinned copy once dispatch finishes.
+    /// in flight after the draft clears, and prunes the copy once the host's own is there (Build 27).
     @MainActor
     func testClearingOnSendKeepsSavedAttachmentBytes() async throws {
         let staged = directory.appendingPathComponent("cache/log.txt")
@@ -93,7 +93,10 @@ final class S8bReviewFixTests: XCTestCase {
 
         client.resumePausedSend()
         _ = await send.value
-        XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path), "Unpinned durable copy is pruned once send completes")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: saved.path), "The bubble still reads it")
+        vm.settleEchoedMessages(in: vm.messages)
+        await eventually("the copy is pruned") { !FileManager.default.fileExists(atPath: saved.path) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path), "Pruned with the host's copy")
     }
 
     /// R2 P1: a failed background write reaches the composer without another edit.

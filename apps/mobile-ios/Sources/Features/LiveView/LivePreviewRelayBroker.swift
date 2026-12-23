@@ -17,11 +17,6 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         var isConnected = false
     }
 
-    private struct TabEntry {
-        let owner: RemoteBrowserTabOwner
-        let sequence: UInt64
-    }
-
     private struct FrameSubscriber {
         let environmentID: String
         let continuation: AsyncStream<RemoteBrowserFrameEvent>.Continuation
@@ -36,7 +31,9 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     private var envStates: [String: EnvState] = [:]
     private var storesByEnv: [String: RustLiveViewStoreBridge] = [:]
     private var sessionSubscribers: [String: [UUID: AsyncStream<RemoteBrowserSessionState>.Continuation]] = [:]
-    private var browserTabsByEnvThread: [String: [String: TabEntry]] = [:]
+    private var browserTabsByEnvThread: [String: LiveBrowserTabList] = [:]
+    /// The thread each tab list came on. The host's lag notice names only the subscription.
+    private var tabListKeyBySubID: [String: String] = [:]
     private var tabSubscribersByEnvThread: [String: [UUID: AsyncStream<[RemoteBrowserTab]>.Continuation]] = [:]
     private var frameSubscribersBySubID: [String: FrameSubscriber] = [:]
     private var controlSubscribersByKey: [String: [UUID: ControlSubscriber]] = [:]
@@ -139,26 +136,28 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
                   let tabID = (root["tabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tabID.isEmpty else { return }
             let closed = (root["closed"] as? Bool) ?? false
             let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]) ?? 0
-            let owner: RemoteBrowserTabOwner = ((root["owner"] as? String)?.lowercased() == "agent") ? .agent : .person
+            let owner = (root["owner"] as? String).flatMap { RemoteBrowserTabOwner(rawValue: $0.lowercased()) } ?? .unknown
             let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
-            let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
-                var map = browserTabsByEnvThread[key] ?? [:]
-                if let existing = map[tabID], seq < existing.sequence { return ([], []) }
-                if closed { map.removeValue(forKey: tabID) } else { map[tabID] = TabEntry(owner: owner, sequence: seq) }
-                browserTabsByEnvThread[key] = map
-                return (Self.sortedTabsLocked(map), Array((tabSubscribersByEnvThread[key] ?? [:]).values))
+            let subID = Self.tabListSubID(environmentID, root["subId"])
+            updateTabs(key) { list in
+                self.tabListKeyBySubID[subID] = key
+                return list.apply(tabID: tabID, owner: owner, sequence: seq, closed: closed, subID: subID)
             }
-            for sub in subs { sub.yield(tabs) }
 
         case "browser_tab_owners_caught_up":
             let remoteNodeID = Self.parseRemoteNodeID(from: root)
             if root["machine"] != nil, !(root["machine"] is NSNull), remoteNodeID == nil { return }
             guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !rawThreadID.isEmpty else { return }
             let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
-            let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
-                (Self.sortedTabsLocked(browserTabsByEnvThread[key] ?? [:]), Array((tabSubscribersByEnvThread[key] ?? [:]).values))
+            let subID = Self.tabListSubID(environmentID, root["subId"])
+            updateTabs(key) { list in
+                self.tabListKeyBySubID[subID] = key
+                list.finishRefresh(subID: subID)
+                return true
             }
-            for sub in subs { sub.yield(tabs) }
+
+        case "thread_reset":
+            restartTabRefresh(environmentID: environmentID, subID: root["subId"])
 
         case "preview_frame":
             guard let subID = (root["subId"] as? String), !subID.isEmpty,
@@ -203,6 +202,10 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
         case "error":
             guard let subID = (root["subId"] as? String), !subID.isEmpty else { return }
+            if root["code"] as? String == "owner_stream_lagged" {
+                restartTabRefresh(environmentID: environmentID, subID: subID)
+                return
+            }
             let subscriber: FrameSubscriber? = lock.withLock { frameSubscribersBySubID[subID] }
             guard let subscriber, subscriber.environmentID == environmentID else { return }
             let code = (root["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "load_failed"
@@ -211,6 +214,37 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
         default:
             break
+        }
+    }
+
+    private static func tabListSubID(_ environmentID: String, _ subID: Any?) -> String {
+        "\(environmentID)::\((subID as? String) ?? "")"
+    }
+
+    /// Tells the thread's listeners when `change` returns true.
+    private func updateTabs(_ key: String, _ change: (inout LiveBrowserTabList) -> Bool) {
+        let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
+            var list = browserTabsByEnvThread[key] ?? LiveBrowserTabList()
+            guard change(&list) else { return ([], []) }
+            browserTabsByEnvThread[key] = list
+            return (list.tabs, Array((tabSubscribersByEnvThread[key] ?? [:]).values))
+        }
+        for sub in subs { sub.yield(tabs) }
+    }
+
+    private func restartTabRefresh(environmentID: String, subID: Any?) {
+        let subID = Self.tabListSubID(environmentID, subID)
+        lock.withLock {
+            guard let key = tabListKeyBySubID[subID] else { return }
+            browserTabsByEnvThread[key]?.restartRefresh(subID: subID)
+        }
+    }
+
+    /// The host accepted a close from this phone.
+    func noteTabClosed(environmentID: String, rawThreadID: String, remoteNodeID: String?, tabID: String) {
+        updateTabs(Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)) { list in
+            list.closeHere(tabID)
+            return true
         }
     }
 
@@ -226,8 +260,9 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             st.isConnected = false
             envStates[environmentID] = st
             for key in Array(browserTabsByEnvThread.keys) where key.hasPrefix(prefix) {
-                browserTabsByEnvThread.removeValue(forKey: key)
+                browserTabsByEnvThread[key]?.disconnect()
             }
+            tabListKeyBySubID = tabListKeyBySubID.filter { !$0.key.hasPrefix(prefix) }
             var detachedHubs: [DeviceHubActiveSession] = []
             for key in Array(hubSessionsByEnvDevice.keys) where key.hasPrefix(prefix) {
                 if let removed = hubSessionsByEnvDevice.removeValue(forKey: key) {
@@ -253,6 +288,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         let prefix = "\(environmentID)::"
         lock.withLock {
             envStates.removeValue(forKey: environmentID)
+            browserTabsByEnvThread = browserTabsByEnvThread.filter { !$0.key.hasPrefix(prefix) }
             storesByEnv.removeValue(forKey: environmentID)
             cachedDevicesByEnv.removeValue(forKey: environmentID)
             touchSynthesizer.clearPrefix(prefix)
@@ -373,7 +409,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     }
 
     func browserTabs(environmentID: String, rawThreadID: String, remoteNodeID: String? = nil) -> [RemoteBrowserTab] {
-        lock.withLock { Self.sortedTabsLocked(browserTabsByEnvThread[Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)] ?? [:]) }
+        lock.withLock { browserTabsByEnvThread[Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)]?.tabs ?? [] }
     }
 
     func recordDeviceSnapshot(environmentID: String, devices: [DeviceSummaryRecord]) {
@@ -416,7 +452,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
             let initial: [RemoteBrowserTab] = self.lock.withLock {
                 self.tabSubscribersByEnvThread[key, default: [:]][token] = continuation
-                return Self.sortedTabsLocked(self.browserTabsByEnvThread[key] ?? [:])
+                return self.browserTabsByEnvThread[key]?.tabs ?? []
             }
             continuation.yield(initial)
             continuation.onTermination = { [weak self] _ in
@@ -483,10 +519,6 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     }
 
     // MARK: - Parsing Helpers
-
-    private static func sortedTabsLocked(_ map: [String: TabEntry]) -> [RemoteBrowserTab] {
-        RemoteBrowserTabs.sorted(map.map { RemoteBrowserTab(id: $0.key, owner: $0.value.owner) })
-    }
 
     private static func parseLiveAccessMode(_ raw: Any?) -> DeviceLiveAccessMode? {
         (raw as? String).flatMap { DeviceLiveAccessMode(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }

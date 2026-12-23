@@ -670,6 +670,7 @@ fn needs_you_card(
     c.needs_you = Some(goat2_contracts::NeedsYou {
         kind: goat2_contracts::RequestKind::Approval,
         summary: format!("approve {id}"),
+        request_id: None,
     });
     c
 }

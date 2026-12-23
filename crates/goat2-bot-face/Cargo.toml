@@ -7,8 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# Plain calculation. serde reads the shared rig (packages/bot-face/rig/face-rig.json) once per process.
+# Plain calculation without any dependency. build.rs turns packages/bot-face/rig/face-rig.json into constants, so no JSON
+# code reaches the phone library.
 [dependencies]
+
+[build-dependencies]
+serde_json.workspace = true
+
+# The golden files and the rig file, read by the tests.
+[dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
 

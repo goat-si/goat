@@ -71,16 +71,16 @@ pub(crate) fn offsets(
     for Running { data, start, .. } in running {
         let time = time_since(*start);
         let turn = if data.full_turn { 1.0 } else { size.turn };
-        if let Some(yaw) = &data.yaw {
+        if let Some(yaw) = data.yaw {
             sum.yaw += yaw.at(time) * turn;
         }
-        if let Some(pitch) = &data.pitch {
+        if let Some(pitch) = data.pitch {
             sum.pitch += pitch.at(time) * turn;
         }
-        if let Some(roll) = &data.roll {
+        if let Some(roll) = data.roll {
             sum.roll += roll.at(time) * turn;
         }
-        if let Some(ty) = &data.ty {
+        if let Some(ty) = data.ty {
             let height = ty.at(time);
             sum.ty += if height < 0.0 {
                 height * size.jump
@@ -88,10 +88,10 @@ pub(crate) fn offsets(
                 height
             };
         }
-        if let Some(sq) = &data.sq {
+        if let Some(sq) = data.sq {
             sum.sq *= sq.at(time);
         }
-        if let Some(zoom) = &data.zoom {
+        if let Some(zoom) = data.zoom {
             sum.zoom *= zoom.at(time);
         }
     }

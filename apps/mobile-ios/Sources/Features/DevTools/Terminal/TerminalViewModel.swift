@@ -26,6 +26,7 @@ public final class TerminalViewModel {
     public var browseMode = false
     public var pendingModifier = TerminalPendingModifier()
     public var closeFailed = false
+    public private(set) var isClosing = false
     /// The one terminal text size, shared with Settings > Appearance.
     public var textSize: Double { preferences.document.resolvedTerminalFontSize }
     @ObservationIgnored private let preferences: SettingsPreferences
@@ -130,7 +131,7 @@ public final class TerminalViewModel {
     public func requestExit() { exitRequested = true }
 
     private func leave(exited id: String) async {
-        if let next = previousLiveTerminalId(sessions: sessions, exited: id) {
+        if let next = previousLiveTerminalId(sessions: siblings(of: id), exited: id) {
             await openSession(next)
         } else {
             exitRequested = true
@@ -415,9 +416,19 @@ public final class TerminalViewModel {
 
     /// RN terminalClose.ts:38-57 reports close failures separately from input errors.
     public func closeTerminal() async {
-        guard access.canOperate, let id = activeSession?.sessionID else { return }
+        guard access.canOperate, !isClosing, let session = activeSession else { return }
+        let id = session.sessionID
+        isClosing = true
+        defer { isClosing = false }
+        // The answer lists every terminal of every computer. Only this thread's on this computer belong here.
+        let kept = siblings(of: id).filter { $0.sessionID != id }
+        let next = previousLiveTerminalId(sessions: kept, exited: id)
         do {
-            let closed = Self.clampedSnapshot(try await client.closeTerminalSession(sessionID: id))
+            let answer = try await client.closeTerminalSession(sessionID: id)
+            let closed = Self.clampedSnapshot(TerminalSnapshot(
+                revision: answer.revision, activeSessionID: next ?? kept.first?.sessionID,
+                resizeDebounceMs: snapshot?.resizeDebounceMs ?? answer.resizeDebounceMs, sessions: kept
+            ))
             _ = terminalStore.closeSession(sessionID: id)
             terminalStore.syncSnapshot(closed)
             loadState = .loaded(closed)
@@ -428,8 +439,10 @@ public final class TerminalViewModel {
             }
         }
         catch { closeFailed = true; return }
+        // The Threads list behind this screen drops the row now.
+        NotificationCenter.default.post(name: .goatLiveTerminalsDidChange, object: session)
         // RN `onClosed: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:681).
-        await leave(exited: id)
+        if let next { await openSession(next) } else { exitRequested = true }
     }
 
     /// Serializes scrollback clears with input writes per session so a late clear never erases subsequent output
