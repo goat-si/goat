@@ -4,10 +4,10 @@ name: Native iOS promotion
 # (docs/operations/native-ios-promotion.md).
 #
 # - Dispatch it on a goat2-ios-v<version>-b<build> tag. dry_run is on by default.
-# - The first job has no secrets. It checks the tag, the commit, the full native iOS job and the environment's rules.
+# - The first job has no secrets. It checks the tag, the commit, the full native iOS job and the rules below.
 # - The App Store Connect key lives only in the goat2-ios-promote environment, which admits only goat2-ios-v* tags and
-#   needs a reviewer. The first job proves those rules before this run names the environment, because GitHub creates a
-#   missing environment without any.
+#   needs a second person's approval; a tag ruleset lets only maintainers make those tags. The first job checks these
+#   rules before this run names the environment, because GitHub creates a missing environment without any.
 # - A real promotion also needs the repository variable GOAT2_IOS_PROMOTE set to 'true'.
 on:
   workflow_dispatch:
@@ -37,8 +37,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # the environment and its deployment rules
-      checks: read # the native iOS job on this commit
+      actions: read # the environment, its deployment rules and the native iOS run on this commit
     outputs:
       environment_ready: ${{ steps.verify.outputs.environment_ready }}
     steps:

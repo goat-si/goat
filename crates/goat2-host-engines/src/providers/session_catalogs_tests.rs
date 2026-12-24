@@ -189,12 +189,16 @@ async fn changed_settings_restore_nothing_but_a_new_name_does() {
     let instance = open(dir.path()).instance(ID).unwrap();
     let count = |instance: ProviderInstance| {
         let catalogs = SessionCatalogs::open(dir.path(), &[instance]);
-        catalogs.saved.values().map(Vec::len).sum::<usize>()
+        (catalogs.kept.values())
+            .map(|kept| kept.catalogs.len())
+            .sum::<usize>()
     };
     assert_eq!(count(instance.clone()), 1);
     let mut renamed = instance.clone();
     renamed.display_name = Some("Work".into());
     renamed.enabled = !renamed.enabled;
+    let window = settings::AUTO_COMPACT_WINDOW.to_owned();
+    renamed.config.insert(window, "200000".into());
     assert_eq!(count(renamed), 1);
     let mut moved = instance;
     moved.config.insert("homePath".into(), "/elsewhere".into());
@@ -245,6 +249,118 @@ fn an_older_write_never_lands_over_a_newer_one() {
     std::fs::remove_file(dir.path().join(FILE)).unwrap();
     older.write().unwrap();
     assert!(!dir.path().join(FILE).exists());
+}
+
+/// The account fields a check may name.
+fn named(
+    email: Option<&str>,
+    profile: Option<&str>,
+    workspace: Option<&str>,
+) -> ProviderProbeResult {
+    let mut probe = signed_in(email);
+    probe.auth.profile_id = profile.map(str::to_owned);
+    probe.auth.workspace_id = workspace.map(str::to_owned);
+    probe
+}
+
+async fn saved_folders(dir: &Path) -> Vec<String> {
+    let providers = open(dir);
+    land(&providers, signed_in(Some(EMAIL)));
+    shown(&providers)
+}
+
+#[tokio::test]
+async fn a_check_without_a_name_hides_the_lists_and_saves_nothing() {
+    let dir = saved(&["/work"]).await;
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    let mut unnamed = signed_in(None);
+    unnamed.auth.auth_type = Some("pay-as-you-go".into());
+    land(&providers, unnamed.clone());
+    assert!(shown(&providers).is_empty());
+    report(&providers, "/theirs", "secret");
+    providers.save_session_catalogs().await;
+    assert_eq!(saved_folders(dir.path()).await, ["/work"]);
+    // The unnamed check did not become the known account: the next name is compared with the first.
+    land(&providers, unnamed);
+    let epoch = providers.workspace_epoch(ID);
+    land(&providers, signed_in(Some("other@example.com")));
+    assert_ne!(providers.workspace_epoch(ID), epoch);
+    assert!(shown(&providers).is_empty());
+    providers.save_session_catalogs().await;
+    assert!(saved_folders(dir.path()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_first_check_without_the_email_keeps_the_saved_lists_for_later() {
+    let dir = saved(&["/work"]).await;
+    let providers = open(dir.path());
+    land(&providers, signed_in(None));
+    assert!(shown(&providers).is_empty());
+    providers.save_session_catalogs().await;
+    assert_eq!(saved_folders(dir.path()).await, ["/work"]);
+    land(&providers, signed_in(Some(EMAIL)));
+    assert_eq!(shown(&providers), ["/work"]);
+}
+
+#[tokio::test]
+async fn account_fields_are_compared_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = open(dir.path());
+    land(&providers, named(Some(EMAIL), None, None));
+    report(&providers, "/work", "review");
+    let epoch = providers.workspace_epoch(ID);
+    for same in [
+        named(Some(EMAIL), Some("profile"), Some("team")),
+        named(None, Some("profile"), None),
+        named(Some(EMAIL), None, Some("team")),
+    ] {
+        land(&providers, same);
+        assert_eq!(providers.workspace_epoch(ID), epoch);
+        assert_eq!(
+            providers
+                .state
+                .lock()
+                .unwrap()
+                .session_catalogs
+                .confirmed(ID)
+                .len(),
+            1
+        );
+    }
+    land(&providers, named(Some(EMAIL), None, Some("another team")));
+    assert_ne!(providers.workspace_epoch(ID), epoch);
+}
+
+#[tokio::test]
+async fn an_account_that_gets_a_name_starts_over_without_stopping_its_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = open(dir.path());
+    land(&providers, signed_in(None));
+    report(&providers, "/unnamed", "review");
+    let epoch = providers.workspace_epoch(ID);
+    land(&providers, signed_in(Some(EMAIL)));
+    assert_eq!(providers.workspace_epoch(ID), epoch);
+    report(&providers, "/work", "review");
+    providers.save_session_catalogs().await;
+    assert_eq!(saved_folders(dir.path()).await, ["/work"]);
+}
+
+#[tokio::test]
+async fn the_oldest_lists_are_left_out_of_a_file_that_would_be_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers = open(dir.path());
+    land(&providers, signed_in(Some(EMAIL)));
+    let large = "x".repeat(MAX_FILE_BYTES as usize / 4);
+    for n in 0..5 {
+        let mut state = providers.state.lock().unwrap();
+        let at = format!("2026-12-25T00:00:0{n}Z");
+        let commands = [command(&large)];
+        (state.session_catalogs).record(ID, &format!("/dir{n}"), &at, &commands, &[]);
+    }
+    providers.save_session_catalogs().await;
+    assert!(std::fs::metadata(dir.path().join(FILE)).unwrap().len() <= MAX_FILE_BYTES);
+    assert_eq!(saved_folders(dir.path()).await, ["/dir2", "/dir3", "/dir4"]);
 }
 
 /// A report while the account is unknown is shown but not saved.

@@ -4,7 +4,7 @@
  * docs/operations/native-ios-promotion.md). It never builds, uploads or submits anything for review.
  *
  *   verify-source   The dispatched tag names the version and build of apps/mobile-ios/project.yml, its commit is on goat2,
- *                   the full native iOS job passed on it, and the environment that holds the secrets is protected.
+ *                   the full native iOS job passed on it, and the environment and its tags are protected.
  *   testflight      Finds the build and the group in App Store Connect and prints the plan; --execute adds the build.
  */
 import * as NodeCrypto from "node:crypto";
@@ -16,6 +16,7 @@ import * as NodeURL from "node:url";
 export const PROMOTE_ENVIRONMENT = "goat2-ios-promote";
 export const PROMOTE_TAG_PATTERN = "goat2-ios-v*";
 export const NATIVE_IOS_CHECK = "Native iOS build and tests (opt-in)";
+const NATIVE_IOS_WORKFLOW = ".github/workflows/native-ios.yml";
 const PROJECT_FILE = "apps/mobile-ios/project.yml";
 const BUNDLE_FILE = "apps/mobile-ios/Configs/Preview.xcconfig";
 const STORE_ORIGIN = "https://api.appstoreconnect.apple.com";
@@ -77,21 +78,34 @@ function text(value: Json | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
+/** Whether an active ruleset keeps everyone it does not name from creating, moving and deleting the release tags. */
+function protectsReleaseTags(ruleset: Json): boolean {
+  const names = field(field(ruleset, "conditions"), "ref_name");
+  const covered = list(field(names, "include")).some((name) => name === "~ALL" || name === "refs/tags/" + PROMOTE_TAG_PATTERN);
+  const rules = new Set(list(field(ruleset, "rules")).map((rule) => text(field(rule, "type"))));
+  return text(field(ruleset, "target")) === "tag" && text(field(ruleset, "enforcement")) === "active" &&
+    covered && list(field(names, "exclude")).length === 0 &&
+    ["creation", "update", "deletion"].every((type) => rules.has(type));
+}
+
 /**
- * Why the environment does not protect the secrets, or null when it does. A workflow file is under the control of whoever
- * can push a ref, so only these rules, which GitHub enforces, keep the secrets away from an edited copy of it.
+ * Why GitHub does not protect the secrets, or null when it does. A workflow file is under the control of whoever can push
+ * a ref, so only these rules, which GitHub enforces, keep the secrets away from an edited copy of it: the environment
+ * admits only release tags, only maintainers make those, and someone else approves each run.
  */
-export function environmentProblem(environment: Json, policies: Json): string | null {
+export function environmentProblem(environment: Json, policies: Json, tagRulesets: readonly Json[]): string | null {
   const policy = field(environment, "deployment_branch_policy");
   if (field(policy, "custom_branch_policies") !== true) return "it does not limit which refs may deploy";
   const allowed = list(field(policies, "branch_policies"));
   if (allowed.length !== 1 || text(field(allowed[0], "type")) !== "tag" || text(field(allowed[0], "name")) !== PROMOTE_TAG_PATTERN) {
     return `its only deployment rule must be the tag pattern ${PROMOTE_TAG_PATTERN}`;
   }
-  const reviewed = list(field(environment, "protection_rules")).some(
+  const review = list(field(environment, "protection_rules")).find(
     (rule) => text(field(rule, "type")) === "required_reviewers" && list(field(rule, "reviewers")).length > 0,
   );
-  return reviewed ? null : "it has no required reviewer";
+  if (review === undefined) return "it has no required reviewer";
+  if (field(review, "prevent_self_review") !== true) return "whoever starts a run may approve it";
+  return tagRulesets.some(protectsReleaseTags) ? null : "no active ruleset restricts who creates, moves and deletes " + PROMOTE_TAG_PATTERN + " tags";
 }
 
 /** GET a GitHub API path; null when it does not exist. */
@@ -113,21 +127,44 @@ export interface SourceResult extends IosRelease {
   readonly environmentProblem: string | null;
 }
 
+/**
+ * Whether a dispatched run of the native iOS workflow passed its full job on this commit. A check run is no proof: any
+ * workflow with checks: write can post one under the same name. A dispatched run uses the workflow file of its own commit.
+ */
+async function nativeIosPassed(repo: string, sha: string, github: GitHubRead): Promise<boolean> {
+  const query = "event=workflow_dispatch&status=success&per_page=100&head_sha=" + sha;
+  const runs = list(field(await github(`${repo}/actions/workflows/native-ios.yml/runs?${query}`), "workflow_runs"));
+  for (const run of runs) {
+    const id = field(run, "id");
+    if (typeof id !== "number" || text(field(run, "head_sha")) !== sha || text(field(run, "event")) !== "workflow_dispatch") continue;
+    if (text(field(run, "path")).split("@")[0] !== NATIVE_IOS_WORKFLOW) continue;
+    const jobs = list(field(await github(`${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`), "jobs"));
+    if (jobs.some((job) => text(field(job, "name")) === NATIVE_IOS_CHECK && text(field(job, "conclusion")) === "success")) return true;
+  }
+  return false;
+}
+
+async function protectionProblem(repo: string, github: GitHubRead): Promise<string | null> {
+  const environment = await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}`);
+  if (environment === null) return "it does not exist";
+  const policies = await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}/deployment-branch-policies?per_page=100`);
+  const rulesets: Json[] = [];
+  // The list leaves the rules and conditions out.
+  for (const ruleset of list(await github(`${repo}/rulesets?targets=tag&includes_parents=true&per_page=100`))) {
+    const id = field(ruleset, "id");
+    if (typeof id === "number") rulesets.push(await github(`${repo}/rulesets/${id}?includes_parents=true`));
+  }
+  return environmentProblem(environment, policies, rulesets);
+}
+
 export async function verifySource(input: SourceInput, github: GitHubRead): Promise<SourceResult> {
   const release = verifyDeclaredRelease(input.tag, input.declared);
   if (!/^[0-9a-f]{40}$/u.test(input.sha)) refuse("The dispatched commit is not a full commit id.");
   const repo = `/repos/${input.repository}`;
   const status = text(field(await github(`${repo}/compare/goat2...${input.sha}`), "status"));
   if (status !== "identical" && status !== "behind") refuse(`Commit ${input.sha} is not on goat2.`);
-  const runs = list(field(await github(`${repo}/commits/${input.sha}/check-runs?check_name=${encodeURIComponent(NATIVE_IOS_CHECK)}&filter=latest`), "check_runs"));
-  const passed = runs.some(
-    (run) => text(field(field(run, "app"), "slug")) === "github-actions" && text(field(run, "name")) === NATIVE_IOS_CHECK && text(field(run, "conclusion")) === "success",
-  );
-  if (!passed) refuse(`"${NATIVE_IOS_CHECK}" has not passed on ${input.sha}. Run native-ios.yml on this tag first.`);
-  const environment = await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}`);
-  const problem = environment === null
-    ? "it does not exist"
-    : environmentProblem(environment, await github(`${repo}/environments/${PROMOTE_ENVIRONMENT}/deployment-branch-policies?per_page=100`));
+  if (!(await nativeIosPassed(repo, input.sha, github))) refuse(`"${NATIVE_IOS_CHECK}" has not passed on ${input.sha}. Run native-ios.yml on this tag first.`);
+  const problem = await protectionProblem(repo, github);
   if (input.execute) {
     if (input.promotionSwitch !== "true") refuse("Promotion is off. An owner turns it on with the repository variable GOAT2_IOS_PROMOTE = true.");
     if (problem !== null) refuse(`Environment ${PROMOTE_ENVIRONMENT} is not ready: ${problem}.`);

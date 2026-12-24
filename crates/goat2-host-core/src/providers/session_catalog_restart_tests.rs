@@ -18,6 +18,8 @@ use crate::engine::{EngineError, EngineFactory, ProviderTarget};
 /// Signed in as `email`; finds no commands or skills of its own.
 struct SignedIn {
     email: Mutex<Option<&'static str>>,
+    /// Whether a check without an email still says that someone is signed in.
+    unnamed: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -36,6 +38,9 @@ impl EngineFactory for SignedIn {
         if let Some(email) = *self.email.lock().unwrap() {
             probe.auth.status = ServerProviderAuthStatus::Authenticated;
             probe.auth.email = Some(email.into());
+        } else if self.unnamed.load(std::sync::atomic::Ordering::SeqCst) {
+            probe.auth.status = ServerProviderAuthStatus::Authenticated;
+            probe.auth.auth_type = Some("pay-as-you-go".into());
         }
         Ok(probe)
     }
@@ -57,6 +62,7 @@ async fn open(dir: &Path, email: Option<&'static str>) -> (Host, Arc<SignedIn>) 
     let stall = crate::stall::StallRecorder::open(dir).unwrap();
     let factory = Arc::new(SignedIn {
         email: Mutex::new(email),
+        unnamed: Default::default(),
     });
     let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -192,6 +198,43 @@ async fn saved_commands_stay_hidden_while_the_account_is_unknown() {
         .refresh(&host, Some("codex"))
         .await
         .unwrap();
+    assert_eq!(commands(&host, "/one"), names("review"));
+    close(host).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_through_an_unnamed_account_drops_the_lists() {
+    let dir = crate::server::test_support::private_tempdir();
+    let (host, factory) = open(dir.path(), Some("a@example.com")).await;
+    let epoch = host.inner.providers.workspace_epoch("codex");
+    report(&host, "one", "/one", "review");
+    let refresh = || (host.inner.providers).refresh(&host, Some("codex"));
+    (factory.unnamed).store(true, std::sync::atomic::Ordering::SeqCst);
+    *factory.email.lock().unwrap() = None;
+    refresh().await.unwrap();
+    assert_eq!(commands(&host, "/one"), None);
+    *factory.email.lock().unwrap() = Some("b@example.com");
+    refresh().await.unwrap();
+    assert_eq!(commands(&host, "/one"), None);
+    assert_ne!(host.inner.providers.workspace_epoch("codex"), epoch);
+    close(host).await;
+    let (host, _) = open(dir.path(), Some("b@example.com")).await;
+    assert_eq!(commands(&host, "/one"), None);
+    close(host).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_before_the_account_is_known_is_saved_once_it_is() {
+    let dir = crate::server::test_support::private_tempdir();
+    let (host, factory) = open(dir.path(), None).await;
+    report(&host, "one", "/one", "review");
+    *factory.email.lock().unwrap() = Some("a@example.com");
+    (host.inner.providers)
+        .refresh(&host, Some("codex"))
+        .await
+        .unwrap();
+    close(host).await;
+    let (host, _) = open(dir.path(), Some("a@example.com")).await;
     assert_eq!(commands(&host, "/one"), names("review"));
     close(host).await;
 }

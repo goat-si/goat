@@ -742,24 +742,25 @@ pub(super) fn replay_once(
             goat2_contracts::LogEvent::Checkpoint(_) | goat2_contracts::LogEvent::ThreadCreated(_)
         )
     });
+    // A sparse branched tail leaves lines out, runs included: folding it would name an older state.
+    let native_at_cursor = || {
+        let tail = if sparse_branch {
+            None
+        } else {
+            native_agents_from_tail(id, &epoch, &lines, upto)
+        };
+        tail.map_or_else(|| native_agents_at_seq(store, id, &epoch, upto), Ok)
+    };
     let (snapshot_card, snapshot_fold, native) =
         if (budget.compact || replay_gap.is_some()) && !has_base_line {
             if let Some((card, fold)) = card_fold {
                 let native = NativeAgents::of(&fold);
                 (Some(Box::new(card)), Some(Box::new(fold)), native)
             } else {
-                let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-                    Some(native) => native,
-                    None => native_agents_at_seq(store, id, &epoch, upto)?,
-                };
-                (None, None, native)
+                (None, None, native_at_cursor()?)
             }
         } else {
-            let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
-                Some(native) => native,
-                None => native_agents_at_seq(store, id, &epoch, upto)?,
-            };
-            (None, None, native)
+            (None, None, native_at_cursor()?)
         };
     // Folding runs after the native agents and the base line were read from the whole tail.
     // Disabled on branched threads so active-branch ancestors and branch points stay intact.

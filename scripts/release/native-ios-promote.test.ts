@@ -27,16 +27,24 @@ const refused = (pattern: RegExp) => (error: unknown): boolean => error instance
 
 const ENVIRONMENT = {
   deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
-  protection_rules: [{ type: "branch_policy" }, { type: "required_reviewers", reviewers: [{ type: "User" }] }],
+  protection_rules: [{ type: "branch_policy" }, { type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User" }] }],
 };
 const POLICIES = { branch_policies: [{ name: "goat2-ios-v*", type: "tag" }] };
-const CHECK = { name: NATIVE_IOS_CHECK, conclusion: "success", app: { slug: "github-actions" } };
+const RULESET = {
+  id: 7, target: "tag", enforcement: "active", conditions: { ref_name: { include: ["refs/tags/goat2-ios-v*"], exclude: [] } },
+  rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }],
+};
+const RUN = { id: 5, head_sha: SHA, event: "workflow_dispatch", path: ".github/workflows/native-ios.yml" };
+const JOB = { name: NATIVE_IOS_CHECK, conclusion: "success" };
 
 type Answer = Awaited<ReturnType<GitHubRead>>;
-function github(changes: { compare?: string; checks?: Answer; environment?: Answer; policies?: Answer } = {}): GitHubRead {
+function github(changes: { compare?: string; runs?: Answer; jobs?: Answer; environment?: Answer; policies?: Answer; ruleset?: Answer } = {}): GitHubRead {
   return async (path) => {
     if (path.includes("/compare/goat2...")) return { status: changes.compare ?? "behind" };
-    if (path.includes("/check-runs?")) return { check_runs: changes.checks ?? [CHECK] };
+    if (path.includes("/actions/workflows/native-ios.yml/runs?")) return { workflow_runs: changes.runs ?? [RUN] };
+    if (path.includes("/actions/runs/5/jobs?")) return { jobs: changes.jobs ?? [JOB] };
+    if (path.includes("/rulesets?")) return [{ id: 7, target: "tag" }];
+    if (path.includes("/rulesets/7")) return changes.ruleset ?? RULESET;
     if (path.includes("/deployment-branch-policies")) return changes.policies ?? POLICIES;
     if (path.includes("/environments/")) return changes.environment === undefined ? ENVIRONMENT : changes.environment;
     throw new Error("unexpected " + path);
@@ -67,24 +75,36 @@ describe("native iOS promotion source", () => {
     NodeAssert.equal((await verifySource(SOURCE, github({ compare: "identical" }))).environmentReady, true);
   });
 
-  it("refuses another build, a commit off goat2 and a missing or foreign native job", async () => {
+  it("refuses another build, a commit off goat2 and a native job that did not run and pass on it", async () => {
     await NodeAssert.rejects(verifySource({ ...SOURCE, tag: "goat2-ios-v1.0.0-b30" }, github()), refused(/does not match/u));
     for (const compare of ["ahead", "diverged", ""]) await NodeAssert.rejects(verifySource(SOURCE, github({ compare })), refused(/not on goat2/u));
-    for (const checks of [[], [{ ...CHECK, conclusion: "skipped" }], [{ ...CHECK, app: { slug: "someone-else" } }]]) {
-      await NodeAssert.rejects(verifySource(SOURCE, github({ checks })), refused(/has not passed/u));
-    }
+    for (const changes of [
+      { runs: [] }, { runs: [{ ...RUN, head_sha: "b".repeat(40) }] }, { runs: [{ ...RUN, event: "pull_request" }] },
+      { runs: [{ ...RUN, path: ".github/workflows/other.yml" }] }, { jobs: [] }, { jobs: [{ ...JOB, conclusion: "skipped" }] },
+      { jobs: [{ ...JOB, name: "Native iOS fast static check" }] },
+    ]) await NodeAssert.rejects(verifySource(SOURCE, github(changes)), refused(/has not passed/u));
   });
 
-  it("trusts the environment only with exactly the tag rule and a reviewer", () => {
-    NodeAssert.equal(environmentProblem(ENVIRONMENT, POLICIES), null);
+  it("trusts the environment only with exactly the tag rule, another reviewer and protected tags", async () => {
+    NodeAssert.equal(environmentProblem(ENVIRONMENT, POLICIES, [RULESET]), null);
     const open = { ...ENVIRONMENT, deployment_branch_policy: null };
-    NodeAssert.match(environmentProblem(open, POLICIES) ?? "", /which refs/u);
+    NodeAssert.match(environmentProblem(open, POLICIES, [RULESET]) ?? "", /which refs/u);
     for (const branch_policies of [
       [], [{ name: "*", type: "branch" }], [{ name: "goat2-ios-v*", type: "branch" }], [{ name: "*", type: "tag" }],
       [...POLICIES.branch_policies, { name: "goat2", type: "branch" }],
-    ]) NodeAssert.match(environmentProblem(ENVIRONMENT, { branch_policies }) ?? "", /tag pattern/u);
+    ]) NodeAssert.match(environmentProblem(ENVIRONMENT, { branch_policies }, [RULESET]) ?? "", /tag pattern/u);
     for (const protection_rules of [[], [{ type: "required_reviewers", reviewers: [] }]]) {
-      NodeAssert.match(environmentProblem({ ...ENVIRONMENT, protection_rules }, POLICIES) ?? "", /reviewer/u);
+      NodeAssert.match(environmentProblem({ ...ENVIRONMENT, protection_rules }, POLICIES, [RULESET]) ?? "", /reviewer/u);
+    }
+    const protection_rules = [{ type: "required_reviewers", reviewers: [{ type: "User" }] }];
+    NodeAssert.match(environmentProblem({ ...ENVIRONMENT, protection_rules }, POLICIES, [RULESET]) ?? "", /may approve it/u);
+    for (const ruleset of [
+      { ...RULESET, enforcement: "evaluate" }, { ...RULESET, target: "branch" }, { ...RULESET, rules: RULESET.rules.slice(1) },
+      { ...RULESET, conditions: { ref_name: { include: ["refs/tags/goat2-v*"], exclude: [] } } },
+      { ...RULESET, conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/tags/goat2-ios-v9*"] } } },
+    ]) {
+      NodeAssert.match(environmentProblem(ENVIRONMENT, POLICIES, [ruleset]) ?? "", /no active ruleset/u);
+      await NodeAssert.rejects(verifySource(SOURCE, github({ ruleset })), refused(/no active ruleset/u));
     }
   });
 
