@@ -10,6 +10,7 @@ public struct ComposerModelPickerSheet: View {
     @Environment(\.locale) private var locale
     public let models: [ComposerModelOption]
     public let onChange: (ComposerConfiguration) -> Void
+    private let onModelPick: (ComposerConfiguration) -> Void
     private let currentConfig: ComposerConfiguration
     private let traits: [String: ComposerModelTraits]
     private let extras: ComposerPickerExtras
@@ -26,6 +27,7 @@ public struct ComposerModelPickerSheet: View {
     ///   - extras: favorite model ids. Speed and Persistent are `ComposerConfiguration.optionSelections`.
     ///   - favorites: the computer that keeps the stars. Without it they stay on the phone.
     ///   - onChange: called for each setting change, not when the sheet closes.
+    ///   - onModelPick: called before `onChange` when the change picks a model or an account.
     public init(
         models: [ComposerModelOption],
         currentConfig: ComposerConfiguration,
@@ -35,10 +37,12 @@ public struct ComposerModelPickerSheet: View {
         canUpdateRuntime: Bool = true,
         mode: ComposerPickerSheetMode = .twoStage,
         favorites: ComposerFavoritesSource? = nil,
+        onModelPick: @escaping (ComposerConfiguration) -> Void = { _ in },
         onChange: @escaping (ComposerConfiguration) -> Void
     ) {
         self.mode = mode
         self.models = models
+        self.onModelPick = onModelPick
         self.onChange = onChange
         self.currentConfig = currentConfig
         self.traits = traits
@@ -62,7 +66,9 @@ public struct ComposerModelPickerSheet: View {
             get: { session.state },
             set: { next in
                 let pickedModel = next.config.modelID != session.state.config.modelID
+                    || next.config.providerInstanceID != session.state.config.providerInstanceID
                 if let config = session.update(next) {
+                    if pickedModel { onModelPick(config) }
                     onChange(config)
                 }
                 // RN ThreadModelPicker closes once a model is picked (ThreadSettingsSheet.tsx:53-62).

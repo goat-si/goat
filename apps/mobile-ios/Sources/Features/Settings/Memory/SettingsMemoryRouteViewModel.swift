@@ -9,7 +9,15 @@ public final class SettingsMemoryRouteViewModel {
         case chooser, invalidLink, offline, loading, connected, legacyConnected, unsupported, noPermission, failure
     }
     public enum HostKind: Equatable, Sendable { case goat2, legacy }
-    public enum Tab: String, CaseIterable, Identifiable { case overview = "Overview", history = "History", configure = "Configure"; public var id: String { rawValue } }
+    public enum Tab: String, CaseIterable, Identifiable { case overview = "Overview", history = "History", configure = "Configure"; public var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .overview: GoatL10n.sourceText("Overview")
+            case .history: GoatL10n.sourceText("History")
+            case .configure: GoatL10n.sourceText("Configure")
+            }
+        }
+    }
 
     public internal(set) var state: State
     public internal(set) var hostKind: HostKind?
@@ -186,7 +194,7 @@ public final class SettingsMemoryRouteViewModel {
                         }
                         if !Task.isCancelled, let self, gen == self.connectionGeneration {
                             if !responded {
-                                self.errorMessage = "Memory access ended before the host responded."
+                                self.errorMessage = GoatL10n.sourceText("Memory access ended before the host responded.")
                                 self.state = .failure
                             } else if self.hostKind == .legacy {
                                 self.accessSnapshot = nil

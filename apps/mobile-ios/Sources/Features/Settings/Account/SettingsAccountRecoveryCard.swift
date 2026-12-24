@@ -53,7 +53,7 @@ public struct SettingsAccountPendingDeletionCard: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.danger.color)
                     .accessibilityHidden(true)
-                Text(isKorean ? "계정 삭제 대기 중" : "Account deletion pending")
+                Text(GoatL10n.sourceText("Account deletion pending", ko: "계정 삭제 대기 중", locale: effectiveLocale))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.danger.color)
                 Spacer(minLength: 4)
@@ -62,12 +62,8 @@ public struct SettingsAccountPendingDeletionCard: View {
 
             Text(
                 inFlight
-                    ? (isKorean
-                        ? "이전 클라우드 계정 삭제가 아직 진행 중입니다. 완료 여부를 확인하거나 상태를 새로고침하세요."
-                        : "Your cloud account deletion is still finishing. Wait for completion or refresh live status.")
-                    : (isKorean
-                        ? "이전 클라우드 계정 삭제가 완료되지 않았습니다. 아래에서 삭제를 다시 시도해 클라우드 접근 권한을 완전히 제거하세요."
-                        : "Your previous cloud account deletion did not finish. Complete it below to finish removing cloud access.")
+                    ? (GoatL10n.sourceText("Your cloud account deletion is still finishing. Wait for completion or refresh live status.", ko: "이전 클라우드 계정 삭제가 아직 진행 중입니다. 완료 여부를 확인하거나 상태를 새로고침하세요.", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Your previous cloud account deletion did not finish. Complete it below to finish removing cloud access.", ko: "이전 클라우드 계정 삭제가 완료되지 않았습니다. 아래에서 삭제를 다시 시도해 클라우드 접근 권한을 완전히 제거하세요.", locale: effectiveLocale))
             )
             .font(.subheadline)
             .foregroundStyle(palette.foregroundMuted.color)
@@ -98,7 +94,7 @@ public struct SettingsAccountPendingDeletionCard: View {
 
             if !steps.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(isKorean ? "삭제 단계" : "Deletion steps")
+                    Text(GoatL10n.sourceText("Deletion steps", ko: "삭제 단계", locale: effectiveLocale))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
@@ -144,8 +140,8 @@ public struct SettingsAccountPendingDeletionCard: View {
                                 .font(.footnote.weight(.semibold))
                             Text(
                                 inFlight
-                                    ? (isKorean ? "삭제 상태 확인 중…" : "Checking deletion status…")
-                                    : (isKorean ? "삭제 완료 다시 시도" : "Retry completing deletion")
+                                    ? (GoatL10n.sourceText("Checking deletion status…", ko: "삭제 상태 확인 중…", locale: effectiveLocale))
+                                    : (GoatL10n.sourceText("Retry completing deletion", ko: "삭제 완료 다시 시도", locale: effectiveLocale))
                             )
                             .font(.subheadline.weight(.semibold))
                         }
@@ -164,7 +160,7 @@ public struct SettingsAccountPendingDeletionCard: View {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.clockwise")
                                 .font(.footnote.weight(.medium))
-                            Text(isKorean ? "상태 새로고침" : "Refresh status")
+                            Text(GoatL10n.sourceText("Refresh status", ko: "상태 새로고침", locale: effectiveLocale))
                                 .font(.subheadline.weight(.medium))
                         }
                         .foregroundStyle(palette.foreground.color)
@@ -188,8 +184,8 @@ public struct SettingsAccountPendingDeletionCard: View {
     private var statusBadge: some View {
         Text(
             inFlight
-                ? (isKorean ? "삭제 중…" : "Deleting…")
-                : (isKorean ? "대기 중" : "Pending")
+                ? (GoatL10n.sourceText("Deleting…", ko: "삭제 중…", locale: effectiveLocale))
+                : (GoatL10n.string(forKey: "account_deletion_step_pending", defaultValue: "Pending", locale: effectiveLocale))
         )
         .font(.caption.weight(.semibold))
         .foregroundStyle(palette.danger.color)
@@ -293,7 +289,7 @@ public struct SettingsAccountSubscriptionCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text(isKorean ? "구독 및 릴레이" : "Plan & relay")
+                Text(GoatL10n.sourceText("Plan & relay", ko: "구독 및 릴레이", locale: effectiveLocale))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                 Spacer(minLength: 4)
@@ -310,29 +306,27 @@ public struct SettingsAccountSubscriptionCard: View {
 
             if let billingStatus, !billingStatus.isEmpty {
                 summaryRow(
-                    title: isKorean ? "구독 상태" : "Subscription status",
+                    title: GoatL10n.sourceText("Subscription status", ko: "구독 상태", locale: effectiveLocale),
                     value: localizedBillingStatus(billingStatus)
                 )
             }
 
             summaryRow(
-                title: isKorean ? "E2EE 릴레이" : "Managed E2EE relay",
+                title: GoatL10n.sourceText("Managed E2EE relay", ko: "E2EE 릴레이", locale: effectiveLocale),
                 value: meshBound
-                    ? (isKorean ? "연결됨" : "Active")
-                    : (isKorean ? "바인딩 필요" : "Not bound")
+                    ? (GoatL10n.string(forKey: "account_relay_active", defaultValue: "Active", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Not bound", ko: "바인딩 필요", locale: effectiveLocale))
             )
 
             if activeRunsCount > 0 {
                 summaryRow(
-                    title: isKorean ? "실행 중인 에이전트" : "Active agent runs",
-                    value: isKorean ? "\(activeRunsCount)개 실행 중" : "\(activeRunsCount) running"
+                    title: GoatL10n.sourceText("Active agent runs", ko: "실행 중인 에이전트", locale: effectiveLocale),
+                    value: GoatL10n.sourceText("\(activeRunsCount) running", ko: "\(activeRunsCount)개 실행 중", locale: effectiveLocale)
                 )
             }
 
             Text(
-                isKorean
-                    ? "결제 수단과 구독 플랜 변경은 GOAT 데스크톱 앱 또는 웹 계정 설정에서 관리할 수 있습니다."
-                    : "Manage billing details and plan upgrades from GOAT on desktop or web Account settings."
+                GoatL10n.sourceText("Manage billing details and plan upgrades from GOAT on desktop or web Account settings.", ko: "결제 수단과 구독 플랜 변경은 GOAT 데스크톱 앱 또는 웹 계정 설정에서 관리할 수 있습니다.", locale: effectiveLocale)
             )
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)

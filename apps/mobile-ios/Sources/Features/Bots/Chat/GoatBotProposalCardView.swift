@@ -6,7 +6,7 @@ import SwiftUI
 struct GoatBotProposalCardView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
-    @State private var instructionsExpanded = false
+    @Binding var instructionsExpanded: Bool
 
     let proposal: GoatBotProposal
     let effectiveStatus: GoatBotProposalStatus
@@ -264,6 +264,7 @@ struct GoatBotProposalCardsStack: View {
         VStack(spacing: 8) {
             ForEach(viewModel.standaloneProposals) { proposal in
                 GoatBotProposalCardView(
+                    instructionsExpanded: viewModel.isDetailOpen(proposal.proposalID),
                     proposal: proposal,
                     effectiveStatus: viewModel.effectiveProposalStatus(proposal),
                     isExpired: viewModel.isProposalExpired(proposal),

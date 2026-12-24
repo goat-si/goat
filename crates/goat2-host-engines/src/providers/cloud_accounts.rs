@@ -1,11 +1,14 @@
 //! The accounts a provider's cloud agents may start on, and the data folder of an added Devin account.
 
-use goat2_contracts::ProviderAccountHealth;
+use goat2_contracts::{HostSettings, ProviderAccountHealth};
 use goat2_engine_acp::registry::agents::{AgentKind, agent_kind};
 use goat2_engine_acp::registry::settings::Source;
 
-use super::account_health::takes_work;
-use super::account_start::AccountRefusal;
+use super::account_health::{
+    AccountCandidate, AccountFacts, CooldownBook, choose, evaluate, is_limit, takes_work,
+};
+use super::account_select::now_ms;
+use super::account_start::{AccountRefusal, refuse_paused};
 use super::*;
 
 /// The variable that names Devin's data folder, where the CLI keeps its sign-in.
@@ -51,9 +54,17 @@ impl CloudAccountRule {
     }
 
     fn has_credential(&self, instance: &ProviderInstance) -> bool {
-        self.secret_setting
-            .is_none_or(|key| instance.secret_config.iter().any(|name| name == key))
+        // In this mode Antigravity stores a Google Cloud key in the same setting, which the Gemini API refuses.
+        let of_google_cloud = instance.driver == crate::engine::acp::ANTIGRAVITY
+            && auth_method(instance) == Some("agent-platform");
+        self.secret_setting.is_none_or(|key| {
+            !of_google_cloud && instance.secret_config.iter().any(|name| name == key)
+        })
     }
+}
+
+fn auth_method(instance: &ProviderInstance) -> Option<&str> {
+    (instance.config.get(settings::AUTH_METHOD)).map(String::as_str)
 }
 
 /// One account of a cloud provider. Names no email, token or path.
@@ -83,6 +94,46 @@ fn refusal(reason: &'static str, message: String) -> AccountRefusal {
 }
 
 impl Providers {
+    /// The health of an account for the provider's cloud. One that takes only a key asks neither the account's program
+    /// nor that program's sign-in, so a signed-out, limited or missing program closes nothing. What the program learned
+    /// for good about the key holds when it runs on the same key.
+    fn cloud_health(
+        &self,
+        state: &State,
+        settings: &HostSettings,
+        rule: &CloudAccountRule,
+        instance: &ProviderInstance,
+    ) -> ProviderAccountHealth {
+        let id = instance.instance_id.as_str();
+        if rule.secret_setting.is_none() {
+            let auth = (state.probes.get(id)).map_or_else(unknown_auth, |row| row.auth.clone());
+            return self.health_in(state, settings, instance, &auth, None);
+        }
+        let facts = AccountFacts {
+            driver: &instance.driver,
+            instance_id: id,
+            paused: (settings.paused_accounts.get(&instance.driver))
+                .is_some_and(|ids| ids.iter().any(|paused| paused == id)),
+            signed_out: false,
+            usage: None,
+            allow_extra_credits: false,
+            duplicate_of: None,
+            model: None,
+            now_ms: now_ms(),
+        };
+        let mut health = if auth_method(instance) == Some("gemini-api-key") {
+            evaluate(&state.health, &facts)
+        } else {
+            evaluate(&CooldownBook::default(), &facts)
+        };
+        if health.closed_reason.as_ref().is_some_and(is_limit) {
+            health = evaluate(&CooldownBook::default(), &facts);
+        }
+        let generation = state.health.generation(id);
+        health.credential_generation = (generation > 0).then_some(generation);
+        health
+    }
+
     /// The accounts of a cloud provider that are turned on and allowed on this host.
     pub fn cloud_accounts(&self, rule: &CloudAccountRule) -> Vec<CloudAccountRow> {
         let settings = self.listing_settings();
@@ -91,15 +142,11 @@ impl Providers {
             .instances
             .iter()
             .filter(|i| i.enabled && rule.owns(i) && self.check_instance_allowed(i).is_ok())
-            .map(|i| {
-                let auth = (state.probes.get(&i.instance_id))
-                    .map_or_else(unknown_auth, |row| row.auth.clone());
-                CloudAccountRow {
-                    instance_id: i.instance_id.clone(),
-                    display_name: i.display_name.clone(),
-                    health: self.health_in(&state, &settings, i, &auth, None),
-                    has_credential: rule.has_credential(i),
-                }
+            .map(|i| CloudAccountRow {
+                instance_id: i.instance_id.clone(),
+                display_name: i.display_name.clone(),
+                health: self.cloud_health(&state, &settings, rule, i),
+                has_credential: rule.has_credential(i),
             })
             .collect()
     }
@@ -126,12 +173,19 @@ impl Providers {
         if let Err(violation) = self.check_instance_allowed(&instance) {
             return Err(refusal("provider_unavailable", violation.message));
         }
-        self.check_named_account(instance_id)?;
+        if rule.secret_setting.is_some() {
+            let settings = self.listing_settings();
+            refuse_paused(&settings, &instance)?;
+            let health = self.cloud_health(&self.locked(), &settings, rule, &instance);
+            Self::refuse_closed(instance_id, health)?;
+        } else {
+            self.check_named_account(instance_id)?;
+        }
         if !rule.has_credential(&instance) {
             return Err(refusal(
                 "credential_missing",
                 format!(
-                    "Account {instance_id} has no API key saved. Cloud agents of this provider run on an API key only."
+                    "Account {instance_id} has no API key saved that this provider's cloud takes. Its cloud agents run on an API key only."
                 ),
             ));
         }
@@ -169,11 +223,34 @@ impl Providers {
     }
 
     /// The account of cloud work that names none, chosen as for other new work, among the accounts that hold the
-    /// credential the provider takes. A provider that takes only keys uses them without asking for a default.
+    /// credential the provider takes. A provider that takes only keys uses them without asking for a default, and
+    /// whatever state their program is in ([Self::cloud_health]).
     pub fn select_cloud_account(&self, rule: &CloudAccountRule) -> Result<String, AccountRefusal> {
-        self.select_among(rule.driver, None, rule.secret_setting.is_some(), &|i| {
-            rule.owns(i) && rule.has_credential(i)
-        })
+        if rule.secret_setting.is_none() {
+            return self.select_among(rule.driver, None, &|i| rule.owns(i));
+        }
+        let candidates: Vec<_> = (self.cloud_accounts(rule).into_iter())
+            .filter(|row| row.has_credential)
+            .map(|row| AccountCandidate {
+                instance_id: row.instance_id,
+                health: row.health,
+                api_key: true,
+                being_checked: false,
+                offers_model: true,
+            })
+            .collect();
+        let settings = self.listing_settings();
+        let default = settings.driver_default_accounts.get(rule.driver);
+        let order = settings.provider_account_order.get(rule.driver);
+        let decision = choose(
+            default.map_or(rule.driver, String::as_str),
+            order.map_or(&[][..], Vec::as_slice),
+            &candidates,
+            false,
+            settings.automatic_account_switching,
+            |_| true,
+        );
+        self.selected_account(rule.driver, None, decision)
     }
 
     /// One secret setting of an account, for the driver that sends it to its provider. Never logged or answered.

@@ -40,7 +40,7 @@ public final class LibraryArchivedThreadsModel {
     public func confirmDelete(_ target: ThreadSummary, connected: Bool) async {
         guard !isDeleting else { return }
         guard connected else {
-            errorMessage = "Connect to this machine to delete archived threads."
+            errorMessage = GoatL10n.sourceText("Connect to this machine to delete archived threads.")
             pendingDelete = nil
             return
         }
@@ -52,7 +52,7 @@ public final class LibraryArchivedThreadsModel {
             threads.removeAll { $0.id == target.id }
             pendingDelete = nil
         } catch {
-            errorMessage = GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: "Could not delete archived thread.")
+            errorMessage = GoatCoreError.sanitizeErrorText(error.localizedDescription, fallback: GoatL10n.sourceText("Could not delete archived thread."))
             pendingDelete = nil
         }
     }
@@ -88,7 +88,7 @@ struct LibraryArchivedThreadsSectionView: View {
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundStyle(palette.iconMuted.color)
                                 .accessibilityHidden(true)
-                            Text("Archived threads (\(model.threads.count))")
+                            Text(GoatL10n.sourceText("Archived threads (\(model.threads.count))"))
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .textCase(.uppercase)
@@ -131,7 +131,7 @@ struct LibraryArchivedThreadsSectionView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(!connected || model.isDeleting)
-                                    .accessibilityLabel("Delete archived thread \(thread.title)")
+                                    .accessibilityLabel(GoatL10n.sourceText("Delete archived thread \(thread.title)"))
                                 }
                                 .padding(.vertical, 6)
                                 Rectangle()
@@ -143,7 +143,7 @@ struct LibraryArchivedThreadsSectionView: View {
                 }
                 .padding(.top, 8)
                 .confirmationDialog(
-                    "Delete archived thread?",
+                    GoatL10n.sourceText("Delete archived thread?"),
                     isPresented: Binding(
                         get: { model.pendingDelete != nil },
                         set: { if !$0 { model.cancelDelete() } }
@@ -151,22 +151,22 @@ struct LibraryArchivedThreadsSectionView: View {
                     titleVisibility: .visible
                 ) {
                     if let target = model.pendingDelete {
-                        Button("Delete “\(target.title)”", role: .destructive) {
+                        Button(GoatL10n.sourceText("Delete “\(target.title)”"), role: .destructive) {
                             Task { await model.confirmDelete(target, connected: connected) }
                         }
-                        Button("Cancel", role: .cancel) { model.cancelDelete() }
+                        Button(GoatL10n.sourceText("Cancel"), role: .cancel) { model.cancelDelete() }
                     }
                 } message: {
-                    Text("This permanently deletes the archived thread from \(machine.name).")
+                    Text(GoatL10n.sourceText("This permanently deletes the archived thread from \(machine.name)."))
                 }
                 .alert(
-                    "Could not delete thread",
+                    GoatL10n.sourceText("Could not delete thread"),
                     isPresented: Binding(
                         get: { model.errorMessage != nil },
                         set: { if !$0 { model.dismissError() } }
                     )
                 ) {
-                    Button("OK", role: .cancel) { model.dismissError() }
+                    Button(GoatL10n.sourceText("OK"), role: .cancel) { model.dismissError() }
                 } message: {
                     Text(model.errorMessage ?? "")
                 }

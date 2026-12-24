@@ -81,6 +81,6 @@ final class S8DictationTests: XCTestCase {
         let mic = try XCTUnwrap(source.range(of: "ComposerDictationControl(\n                        voice: voice,"))
         let trailing = try XCTUnwrap(source.range(of: "case .trailing:\n                        trailingActionButton"))
         XCTAssertLessThan(mic.lowerBound, trailing.lowerBound)
-        XCTAssertTrue(source.contains(#".accessibilityLabel("Stop and send")"#))
+        XCTAssertTrue(source.contains(#".accessibilityLabel(GoatL10n.sourceText("Stop and send"))"#))
     }
 }

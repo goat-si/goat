@@ -1114,6 +1114,7 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
             ("goat-docs", "builtin", "goat-docs"),
             ("phone-use", "builtin", "phone-use"),
             ("genui", "builtin", "genui"),
+            ("cloud-agents", "builtin", "cloud-agents"),
         ]
     );
 

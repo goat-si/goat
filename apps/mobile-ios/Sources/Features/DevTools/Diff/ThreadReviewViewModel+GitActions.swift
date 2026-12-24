@@ -8,8 +8,8 @@ extension ThreadReviewViewModel {
     /// (`GitOverviewSheet.tsx:179-181`, `P17B-09`).
     public func reportOpenPRFailed() {
         let terminology = ThreadGitActionsLogic.changeRequestTerminology(for: gitStatus)
-        alertTitle = "Unable to open \(terminology.shortLabel)"
-        alertMessage = "The \(terminology.singular) could not be opened."
+        alertTitle = GoatL10n.sourceText("Unable to open \(terminology.shortLabel)")
+        alertMessage = GoatL10n.sourceText("The \(terminology.singular) could not be opened.")
         isAlertPresented = true
     }
 
@@ -18,7 +18,7 @@ extension ThreadReviewViewModel {
               let target = mergeBackTarget,
               let opsClient = client as? any GoatThreadOpsControlClientProtocol else { return }
         isRunningGitAction = true
-        let token = feedbackStore.beginRunning(label: "Merging back changes", for: thread)
+        let token = feedbackStore.beginRunning(label: GoatL10n.sourceText("Merging back changes"), for: thread)
         defer { isRunningGitAction = false }
         do {
             let result = try await opsClient.mergeBackThread(
@@ -27,7 +27,7 @@ extension ThreadReviewViewModel {
                 runID: target.runID
             )
             feedbackStore.recordSuccess(
-                title: result.accepted ? "Merged back to origin thread" : "Merge back queued",
+                title: result.accepted ? GoatL10n.sourceText("Merged back to origin thread") : GoatL10n.sourceText("Merge back queued"),
                 description: nil,
                 prUrl: nil,
                 for: thread,

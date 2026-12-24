@@ -163,6 +163,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
 /// the connection is not healthy. Only the status pill is a button; it opens Environments.
 public struct WorkspaceCompactBrandTitle: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     public let connectionSubtitle: String?
     public let isDegraded: Bool
     public let penChannel: GoatPenChannel?
@@ -195,7 +196,7 @@ public struct WorkspaceCompactBrandTitle: View {
             }
             .fixedSize()
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("GOAT, Threads")
+            .accessibilityLabel("GOAT, " + GoatL10n.string(.tabThreads, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
             // The pill is a button to Environments; it shows only once that screen is registered, so it is never
             // drawn as a dead control.
             if let connectionSubtitle, !connectionSubtitle.isEmpty, let onStatusTap {
@@ -222,7 +223,7 @@ public struct WorkspaceCompactBrandTitle: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(connectionSubtitle)
-                .accessibilityHint("Opens environment settings")
+                .accessibilityHint(GoatL10n.sourceText("Opens environment settings"))
                 .transition(.opacity)
             }
         }
@@ -282,7 +283,7 @@ public struct WorkspaceSearchField: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
+                .accessibilityLabel(GoatL10n.sourceText("Clear search"))
             }
         }
         .padding(.leading, 16)
@@ -422,7 +423,7 @@ public struct WorkspaceMachinePill: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(locale: effectiveLocale))
-        .accessibilityHint("Opens host switcher")
+        .accessibilityHint(GoatL10n.sourceText("Opens host switcher"))
         }
     }
 
@@ -453,7 +454,7 @@ public struct WorkspaceMachinePill: View {
         .buttonStyle(.plain)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel(accessibilityLabel(locale: locale))
-        .accessibilityHint("Opens host switcher")
+        .accessibilityHint(GoatL10n.sourceText("Opens host switcher"))
         .accessibilityShowsLargeContentViewer { Text(accessibilityLabel(locale: locale)) }
     }
 
@@ -471,10 +472,7 @@ public struct WorkspaceMachinePill: View {
             }
             return ConnectAppsText.machinesConnected.format(locale, baseName, onlineCount, totalCount)
         }
-        if GoatL10n.isKoreanLocale(locale) {
-            return "\(baseName), \(onlineCount)/\(totalCount) \(GoatL10n.string(.commonOnline, locale: locale))"
-        }
-        return "\(baseName), \(onlineCount) of \(totalCount) online"
+        return GoatL10n.sourceText("\(baseName), \(onlineCount) of \(totalCount) online", locale: locale)
     }
 
     enum Dot: Equatable { case muted, attention, online }
