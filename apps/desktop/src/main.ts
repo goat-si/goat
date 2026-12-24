@@ -822,7 +822,7 @@ function installSubsystems(m: Subsystems): void {
   desktopUpdaterBackend = createDesktopUpdaterBackend(early.updater);
   macSnapShotIpc = installMacSnapShotIpc(early.snapshot);
   desktopPasskeyController = installDesktopPasskeyIpc(early.passkey);
-  const late = m.buildLateDesktopSubsystems(m, deps, previewManager);
+  const late = m.buildLateDesktopSubsystems(m, deps, previewManager, early.pageGate);
   localPreviewProtocol = late.localPreviewProtocol;
   permissionDock = late.permissionDock;
   promptBridge = late.promptBridge;

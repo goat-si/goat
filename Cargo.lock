@@ -2521,7 +2521,6 @@ dependencies = [
  "goat2-mesh",
  "goat2-secret-redaction",
  "goat2-thread-store",
- "hmac 0.12.1",
  "ignore",
  "jsonschema",
  "libc",

@@ -93,6 +93,7 @@ const { rightPanelThreadRef } = await import("../rightPanel/V1ThreadRightPanel")
 const { goat2RuntimeTabId } = await import("./Goat2BrowserHost");
 const { useAgentBrowserSessions } = await import("../preview-sessions/agentBrowserSessions");
 const { V1BrowserTab } = await import("./V1BrowserTab");
+const { SANDBOX_OFF_ERROR } = await import("./PreviewUnreachable");
 
 const THREAD = "stream4-browser-controls";
 const ref = rightPanelThreadRef(THREAD);
@@ -401,6 +402,21 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
       reloadBtn!.click();
     });
     expect(bridgeCalls).toContainEqual(["refresh", runtimeTabId]);
+  });
+
+  it("asks for a page refused without a sandbox again, instead of reloading the page before it", () => {
+    seedLoadedTab("tab-1", {
+      navStatus: { _tag: "LoadFailed", url: "https://example.com/next", title: "", code: -20, description: SANDBOX_OFF_ERROR },
+    });
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const unreachable = container.querySelector<HTMLElement>("[data-preview-unreachable]")!;
+    expect(unreachable.textContent).toContain("Not opened because the browser sandbox is off");
+    const reload = [...unreachable.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Reload")!;
+    const before = bridgeCalls.length;
+    act(() => reload.click());
+    expect(bridgeCalls.slice(before)).toContainEqual(["navigate", runtimeTabId, "https://example.com/next"]);
+    expect(bridgeCalls.slice(before)).not.toContainEqual(["refresh", runtimeTabId]);
   });
 
   it("advances auto-retry backoff across V1BrowserTab LoadFailed -> Loading -> LoadFailed transitions and resets on Success", () => {
