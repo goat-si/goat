@@ -34,7 +34,8 @@ async fn one_request_marks_every_thread_of_the_machine() {
     let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer.register("peer-b", "peer-b", b.streams.clone());
     let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    a.host.set_peer_dialer(Arc::new(Counting(dialer, opened.clone())));
+    a.host
+        .set_peer_dialer(Arc::new(Counting(dialer, opened.clone())));
     let mut entries = Vec::new();
     for key in ["many-1", "many-2", "many-3"] {
         let (id, _) =
@@ -45,7 +46,11 @@ async fn one_request_marks_every_thread_of_the_machine() {
     entries.push(serde_json::json!({"threadId": "missing", "seq": 1}));
     let head = b.host.store().card_head();
     let before = opened.load(std::sync::atomic::Ordering::SeqCst);
-    let value = a.host.command(batch("ui-many", entries.into())).await.unwrap();
+    let value = a
+        .host
+        .command(batch("ui-many", entries.into()))
+        .await
+        .unwrap();
     let failed = value.mark_read_many.expect("a per-thread result").failed;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].thread_id.as_str(), "missing");
@@ -110,10 +115,18 @@ async fn an_older_machine_is_refused_before_sending() {
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
     a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
     let entries = serde_json::json!([{"threadId": "t", "seq": 3}]);
-    let error = a.host.command(batch("older-many", entries)).await.unwrap_err();
+    let error = a
+        .host
+        .command(batch("older-many", entries))
+        .await
+        .unwrap_err();
     assert_eq!(error.reason, "remote_outdated", "{error:?}");
     // discipline-allow: test-fixed-sleep time for a wrongly sent frame to arrive; nothing to wait for otherwise
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent"
+    );
     a.host.shutdown().await;
 }
