@@ -42,22 +42,22 @@ function SidebarLoadingSkeleton() {
       aria-busy="true"
       aria-label={t("inbox.loadingAria")}
       data-inbox-loading=""
-      className="flex flex-col gap-1.5 px-1"
+      className="flex flex-col"
     >
       <span className="sr-only">{t("inbox.loadingSr")}</span>
-      <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-1.5">
+      <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-0.5">
         {[0, 1, 2].map((row) => (
           <div
             key={row}
-            className="flex flex-col gap-2 rounded-lg border border-border/50 bg-card/40 px-2.5 py-2"
+            className="flex h-[57px] flex-col justify-center gap-2 px-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="goat2-skeleton-bar h-3.5 w-32" />
               <span className="goat2-skeleton-bar h-3 w-10" />
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="goat2-skeleton-bar h-3.5 w-14" />
-              <span className="goat2-skeleton-bar h-3.5 w-36 max-w-full" />
+              <span className="goat2-skeleton-bar h-3 w-14 shrink-0" />
+              <span className="goat2-skeleton-bar h-3 w-28 max-w-full" />
             </div>
           </div>
         ))}
@@ -202,6 +202,7 @@ export function InboxSidebar({
   const searchRef = useRef<HTMLInputElement>(null);
   const snapshot = useAtomValue(decisionInbox.itemsAtom);
   const source = useAtomValue(inboxSourceAtom);
+  const loading = snapshot.isLoading || source.loading === true;
   const items = orderDecisionQueue(snapshot.items, skipOrder);
   const cardRows = inboxCardRows(source);
   const { entries, totalRequests } = buildInboxEntries(items, cardRows, source, filter, query, t);
@@ -306,7 +307,7 @@ export function InboxSidebar({
       </div>
 
       <div className="goat2-inbox-list-scroll">
-        {snapshot.isLoading && entries.length === 0 ? <SidebarLoadingSkeleton /> : null}
+        {loading && entries.length === 0 ? <SidebarLoadingSkeleton /> : null}
         {entries.length > 0 ? (
           <ul aria-label={t("inbox.listAria")} className="m-0 flex flex-col gap-0.5 p-0">
             {entries.map((entry) =>
@@ -329,7 +330,7 @@ export function InboxSidebar({
               ),
             )}
           </ul>
-        ) : !snapshot.isLoading && hasActiveFilter && totalUnfiltered > 0 ? (
+        ) : !loading && hasActiveFilter && totalUnfiltered > 0 ? (
           <div className="flex flex-col items-start gap-2 px-2 py-4 text-xs">
             <p className="m-0 font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
             <button
@@ -344,7 +345,7 @@ export function InboxSidebar({
               {t("inbox.clearFilters")}
             </button>
           </div>
-        ) : !snapshot.isLoading ? (
+        ) : !loading ? (
           <EmptyList>{t("inbox.emptyDescription")}</EmptyList>
         ) : null}
       </div>
