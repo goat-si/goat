@@ -24,12 +24,11 @@ import {
   StarIcon,
   TrashIcon,
 } from "../../media-gen/icons.tsx";
-import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
+import { HintButton, MediaButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { downloadMediaItem } from "../../media-gen/api.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
-import { MediaButton } from "../../media-gen/MediaButton.tsx";
 import { EmptyState } from "../../components/ui/empty.tsx";
 
 export interface MediaGalleryActions {

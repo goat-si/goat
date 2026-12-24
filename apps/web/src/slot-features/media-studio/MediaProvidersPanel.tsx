@@ -8,7 +8,7 @@ import { CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { MediaProviderMark } from "./MediaStudioOptions.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
-import { MediaButton } from "../../media-gen/MediaButton.tsx";
+import { MediaButton } from "../../media-gen/HintButton.tsx";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export function MediaProvidersPanel({

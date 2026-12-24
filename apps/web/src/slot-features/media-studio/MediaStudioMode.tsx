@@ -30,7 +30,7 @@ import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
-import { MediaButton } from "../../media-gen/MediaButton.tsx";
+import { MediaButton } from "../../media-gen/HintButton.tsx";
 import { EmptyState } from "../../components/ui/empty.tsx";
 
 const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
@@ -179,7 +179,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
             </div>
           ) : null}
         </div>
-        {/* Ratio and Quality stay in place for every model; one without choices shows a dimmed Auto. */}
+        {/* Ratio and Quality stay in place for every model; one without choices shows Auto, which cannot be changed. */}
         <div className="ms-side-section" data-media-side-section="ratio">
           <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
           <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => studio.patch({ aspectRatio: r })} />
