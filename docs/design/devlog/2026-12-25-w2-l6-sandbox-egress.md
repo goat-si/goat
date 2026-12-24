@@ -123,7 +123,8 @@ Measured on an Apple silicon Mac, development build:
 
 An independent review of `e7056d1092` found 7 P0, 2 P1, 5 P2 and 4 P3. All P0 were in the shell rules: scripts that a shell
 read in another way than the parser, so that a denied command ran without a finding. No host setting uses the rules yet. The
-network, proxy and descriptor parts had no P0. All 18 findings were fixed:
+network, proxy and descriptor parts had no P0. All 18 findings were fixed, except that
+two limits are only documented (programs that start others by themselves, and the port of a dead proxy on macOS):
 
 - The parser now refuses joined lines except between blanks, unusual end marks, words after `&>`, braces as arguments,
   subscripts after any parameter, and comments or quoted text in here-documents within substitutions.
@@ -140,7 +141,7 @@ The caps in `scripts/ratchets.json` are unchanged and `crates/goat2-host-core` i
 - `spawn-guard-allowlist.ts`: one socket pair of the Linux helper. The list says that caps only go down, so this is an
   exception. The launcher has one thread and Linux makes the pair close-on-exec in one call. The crate is in layer 0 and cannot
   use the shared spawn guard.
-- `os-side-effect-allowlist.ts`: the unspecified address of a datagram socket that never sends, and two program names in a word
+- `os-side-effect-allowlist.ts`: the unspecified address of a datagram socket that never sends, and three program names in a word
   table.
 
 ## Open
