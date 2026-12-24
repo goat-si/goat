@@ -1,8 +1,8 @@
-# Artifact library on web: pages, counts and the project rows
+# Artifact library on web: pages, counts, the project rows and the page
 
 ## Goal
-Web and desktop read the artifact library of [artifacts-library.md](../artifacts-library.md) page by page, and the thread
-sidebar's "Artifacts (N)" rows stop reading whole machines.
+Web and desktop read the artifact library of [artifacts-library.md](../artifacts-library.md) page by page, the thread
+sidebar's "Artifacts (N)" rows stop reading whole machines, and the Artifacts page browses 100,000 artifacts.
 
 ## Baseline & Audit Evidence
 Baseline: `goat2_artifacts_library_host` at `5d0cc0cbab6` merged with `goat2` at `c97eca55b22`. The merge had one conflict, two
@@ -21,6 +21,14 @@ Baseline: `goat2_artifacts_library_host` at `5d0cc0cbab6` merged with `goat2` at
 - A machine without the library is still listed, up to its newest 2,000. That covers a connected host without
   `artifactLibrary` and another machine that answers `remote_outdated`.
 - The viewer sends `artifact_mark_opened` once each time it shows an artifact. The quick actions menu archives and restores.
+- The page asks each machine for 40 artifacts at a time, or 12 with more than four machines, and shows one ordered list. While
+  a machine may still hold an earlier artifact than the ones after its last loaded one, those later ones wait.
+- The list draws only what is on screen. What arrives above while the person is further down waits behind a button, so
+  nothing on screen moves.
+- Cards show the host's preview text. Previews are asked for in groups, 90 ms after the first new card appears.
+- Browsing, the sidebar holds the choices. With an artifact open it holds the same list, and going back ends at the same place.
+- A selection stays through a search and a filter, with its count shown, and ends with the view.
+- A project the page cannot name is not offered as a choice.
 
 ## Changed behaviour
 - Rows are ordered by the last change, as the library is. They were ordered by creation.
@@ -31,15 +39,19 @@ Baseline: `goat2_artifacts_library_host` at `5d0cc0cbab6` merged with `goat2` at
 ## Verification Proofs
 - `pnpm test` in `packages/goat2-client`: 313 files, 4179 tests passed.
 - `vitest run --project unit --project unit-compiled` in `apps/web` over the artifact, host, sidebar, chat, right panel, bot
-  inspector and i18n tests: 279 files, 1865 tests passed. The sidebar and artifact tests passed again after the last edit.
-- `pnpm typecheck` in both packages, `pnpm lint:oxlint` and `pnpm check:ratchets`: exit 0.
-- Playwright with installed Chrome, the five `e2e/artifact*.spec.ts` files, on a machine at load 37: 48 passed, 9 failed. Seven of
-  the nine passed when run again one at a time. The other two, `artifacts-lifecycle.spec.ts:233` and
-  `artifacts-viewer-polish.spec.ts:60` (dark), failed before this work too.
+  inspector and i18n tests: 1910 tests passed, 1 failed (`failedMarks.test.tsx`, see Open Gaps).
+- `pnpm typecheck` in both packages, `pnpm lint:oxlint`, `check:ratchets`, `check:parity` and `check:frontend`: exit 0.
+- `e2e/artifacts-library.real.spec.ts` against a real `goat2-host` with 130 artifacts: every page once in the host's title order,
+  no `artifact_list`, live change, search, purpose, opened, archive and undo, previews. Passed.
+- Playwright with installed Chrome, all `e2e/artifact*.spec.ts` files: 56 passed, 2 failed. The two,
+  `artifacts-lifecycle.spec.ts` (diagram to PNG) and `artifacts-viewer-polish.spec.ts` (rail tooltip, dark), failed before this
+  work too.
+- `artifacts-library.spec.ts` on the demo host: 100,000 artifacts, at most 60 drawn.
 
-NOT RUN: a real host with the library, two real machines, a packaged app, and the browser test project.
+NOT RUN: 100,000 artifacts in a real host behind the page, two real machines, a packaged app, the browser test project.
 
 ## Open Gaps
-- The Artifacts page still lists whole machines. The new page replaces that.
-- `artifact_set_purpose` and `artifact_previews` have no control yet. The parity check finds their names in the demo host, so
-  its pass says nothing about them.
+- Search covers titles. The host does not index contents yet.
+- A machine whose counts fail while its pages arrive is missing from the counts without a note.
+- `failedMarks.test.tsx` ("matches the summary the host's start_failed_hold writes") fails on `goat2` at `82df2afbc60` too: the
+  text it looks for moved in the Rust source.
