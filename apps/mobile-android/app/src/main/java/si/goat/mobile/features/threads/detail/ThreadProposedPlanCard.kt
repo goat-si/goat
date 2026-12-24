@@ -52,6 +52,7 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 
@@ -290,7 +291,7 @@ fun ThreadProposedPlanCard(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .workLogPressable(onTap = { onCopy(exportContents) }, onLongPress = null)
+                        .workLogPressable(onTap = { onCopy(InlineMarkScanner.strip(exportContents)) }, onLongPress = null)
                         .semantics { contentDescription = "Copy plan" },
                     contentAlignment = Alignment.Center,
                 ) {

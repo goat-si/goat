@@ -15,6 +15,7 @@ import {
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import { inlineMarkFromMarkdown, inlineMarkSyntax, parseWithInlineMarks, stripInlineMarks } from "./inlineMarks.ts";
 
 const COLON = 58;
 const DASH = 45;
@@ -261,17 +262,16 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
   }
 
   const childrenInsideLink = insideLink || node.type === "link" || node.type === "linkReference";
-  for (const child of node.children ?? []) {
-    transformCodexDirectives(child, source, childrenInsideLink);
-  }
+  for (const child of node.children ?? []) transformCodexDirectives(child, source, childrenInsideLink);
 }
 
 function attachCodexDirectives(this: Processor) {
   const data = this.data();
   const micromarkExtensions = data.micromarkExtensions ?? (data.micromarkExtensions = []);
   const fromMarkdownExtensions = data.fromMarkdownExtensions ?? (data.fromMarkdownExtensions = []);
-  micromarkExtensions.push(CODEX_DIRECTIVE_SYNTAX);
-  fromMarkdownExtensions.push(CODEX_DIRECTIVE_FROM_MARKDOWN);
+  micromarkExtensions.push(CODEX_DIRECTIVE_SYNTAX, inlineMarkSyntax);
+  fromMarkdownExtensions.push(CODEX_DIRECTIVE_FROM_MARKDOWN, inlineMarkFromMarkdown);
+  if (this.parser) this.parser = parseWithInlineMarks(this.parser, data);
 
   return (tree: unknown, file: MarkdownFile) => {
     transformCodexDirectives(tree as MarkdownAstNode, String(file.value));
@@ -336,7 +336,8 @@ function renderDirectiveMatches(
   return rendered;
 }
 
-export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string {
+export function renderCodexInlineDirectivesAsMarkdown(source: string): string {
+  const markdown = stripInlineMarks(source);
   if (
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
     !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`)
@@ -347,7 +348,8 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
   return renderDirectiveMatches(markdown, (match) => match.markdown);
 }
 
-export function renderCodexDirectivesForCopy(markdown: string): string {
+export function renderCodexDirectivesForCopy(source: string): string {
+  const markdown = stripInlineMarks(source);
   if (
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
     !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) &&

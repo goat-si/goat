@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.markdown
 
+import si.goat.mobile.features.richcontent.marks.isMarkBracket
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.features.richcontent.math.matchInlineMath
 
@@ -125,7 +126,7 @@ private class ReferenceResolver(
                         append(text, i, brackets.literalEnd[i])
                         i = brackets.literalEnd[i]
                     }
-                    close < 0 -> append(text[i++])
+                    close < 0 || isMarkBracket(text, i) -> append(text[i++])
                     next < text.length && text[next] == '(' -> {
                         val end = destinationEnd(text, next)
                         append(text, i, end)

@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -188,7 +189,7 @@ function TurnThreadCard(props: {
       : shell.deletedAt !== null
         ? "Deleted"
         : shell.source.latestAnswerExcerpt !== undefined
-          ? shell.source.latestAnswerExcerpt
+          ? stripInlineMarks(shell.source.latestAnswerExcerpt)
           : machineName !== null
             ? `${machineName} · ${started}`
             : started;
