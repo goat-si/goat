@@ -87,10 +87,11 @@ Baseline `9c54699583` (2026-12-24). Inferred from reading the code:
 - `.sync/committed_scope_versions.json`: per scope (the rules pages, a page with its parts, a bot, a
   thread, the episodic log, the conflict copies) and file, the hash of the content received and of
   the file after the commit, and `scope_version`, the hash over them. Names are kept as hashes.
-- Before a snapshot chunk is applied, under the store lock, a scope is left out when both hashes
+- Before a snapshot chunk is applied, under the store lock, a file is left out when both hashes
   match and the store's records agree: a conflict copy is equal, every episodic record is there, an
-  ordinary page has a last-write-wins record that is not older. When nothing is left, no new forget
-  line came, the version vector covers the snapshot and no rebuild is owed, the store is not called.
+  ordinary page has a last-write-wins record that is not older. The index is rebuilt
+  only when a file changed, a forget line came, the version vector moves or a rebuild is owed. With
+  nothing left to do the store is not called.
 - Only a file the store really holds is recorded, so a refused one (size, budget, secret) is offered
   again. A new forget line applies its whole chunk and clears all versions.
 - The file is replaced atomically with fsync, before the store is called (rebuild owed) and after.
@@ -115,6 +116,20 @@ separate limits for document hits, where the document thread starts, read events
 writes within one clock tick, the provider rows, conflict and episodic files without a stamp, refused
 files, the sync database after a power loss, and writes of the acknowledgement file.
 
+### D6. Code review
+
+Three rounds by the same independent reviewer. After round 3 only its findings were
+fixed and a test file was renamed.
+
+| Round | Commit | Result | Root causes fixed |
+|---|---|---|---|
+| 1 | `1aeaa6ad65` | 2 P1, 3 P2 | The XML entity reader cut a string inside a wide character and the worker died. A UNC path in a message was resolved before the folder check. A failure to try counted as an unreadable file. A slow document query could fail the whole search. One unreadable thread restarted the pass over all threads. |
+| 2 | `03f5f476fc` | pass, P3 only | A retry that became due during a step could be slept past. A cut word was taken for a path. |
+| 3 | `3193441d51` | pass, 1 P2, P3 | The store commits the version vector before it rebuilds the index, so a rebuild that only the vector asked for was not marked as owed when it failed. |
+
+Between rounds 2 and 3 a measurement showed that versions compared per scope let one refused file
+rewrite its whole scope on each repeat. They are now compared per file.
+
 ## Acceptance
 
 | # | Check | How |
@@ -131,12 +146,50 @@ files, the sync database after a power loss, and writes of the acknowledgement f
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/e2dea42c` | W3-L4 | this entry | in progress (2026-12-24) |
+| `goat/e2dea42c` | W3-L4 | this entry | code `9a624a2d313d839c9c297fe8c8930529943ecbc2` (2026-12-24), `goat2` merged at `15405f31be` |
 
 ## Verification Proofs
 
-In progress.
+Linux x86_64, dev profile, on the code of `9a624a2d31`:
+
+- `cargo test -p goat2-host-search -p goat2-host-skills -p goat2-host-memory`: search 157 passed
+  and 2 ignored, plus 5 tests through a real worker process. Skills 118 passed, 1 ignored. Memory 412
+  passed, 1 ignored. The ignored ones are measurements or were ignored before.
+- `cargo test -p goat2-host-engines --lib providers::`: 317 passed.
+- `cargo clippy --all-targets -- -D warnings` for these four crates and `goat2-host`: clean.
+- `pnpm check:ratchets`, `pnpm check:parity`, `scripts/check-discipline.ts` and
+  `cargo fmt --all --check`: clean. No cap in `scripts/ratchets.json` changed, and
+  `crates/goat2-host-core/src` has no change.
+- `a_rebuild_that_failed_after_the_vector_moved_is_still_owed` failed before its fix and passes now.
+- `cargo build -p goat2-host --bin goat2-host` passes. The built binary, started as the document
+  worker with an empty environment, returned the text of a PDF (Korean included) and refused an
+  encrypted file, a file of another format and an unknown format. This machine's linker does not find
+  `-lstdc++` by itself, so the build had `LIBRARY_PATH` set to a folder with a link to the library.
+
+Measurements (same machine, dev profile, other builds running):
+
+| What | Before | After |
+|---|---|---|
+| Listing 150 unchanged skills (median of 30) | 40.5 ms, every file read | 1.7 ms, from memory |
+| The same memory snapshot again (300 projects, 300 conflict copies, some past the conflict limit) | 1.3 to 1.9 s, 261 files written | 0.17 to 0.18 s, 2 files written |
+
+"Before" for the memory row is a run with the versions file deleted first, so every file goes to the
+store as it did on the baseline. The two files left are the versions file and store bookkeeping,
+because the refused copies are offered again. Without a refused file, nothing is written
+(`the_same_snapshot_again_writes_no_file`).
 
 ## Open Gaps
 
-In progress.
+- `NOT RUN:` any macOS or Windows build or test. The Windows job object, the path check on an open
+  handle and the macOS memory watchdog were only read. The Windows lint job is needed before merge.
+- `NOT RUN:` `cargo test --workspace`, `pnpm test`, the packaged app and the opt-in CI jobs.
+- `NOT RUN:` independent review of the fixes made after round 3.
+- The PDF reader is a copy of the one in `goat2-host-screen`. Both should move to one crate.
+- A named file that changes later keeps the text it had when it was read.
+- Documents that an older build adds or drops are queued again only by a rebuild of the index.
+- Search does not tell whether documents are still waiting to be read.
+- Each try on a folder that never answers can leave one blocked thread, at most four per document and
+  run.
+- A link inside a project that points to a network path is still followed on Windows.
+- On Windows every listing reads the skill files, and workspace roots are not watched.
+- A provider refresh that listed the skills earlier can overwrite a newer reload until the next one.
