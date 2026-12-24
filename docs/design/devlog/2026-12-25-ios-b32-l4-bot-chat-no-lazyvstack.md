@@ -27,7 +27,8 @@ at its end follows the reply.
 
 ## Verification
 
-The finger is simulated: the test moves the offset, tells the delegate, and tells the keeper of a hand. Red is the base with the new tests.
+The finger is simulated: the test moves the offset, tells the delegate, and tells the keeper of a hand. Red is the base with the
+first version of the new tests, where only the delegate was told. A real finger can show other distances there.
 
 | Check | Base `16b09f6fee` | Branch |
 |---|---|---|
@@ -41,12 +42,12 @@ The finger is simulated: the test moves the offset, tells the delegate, and tell
 These passed on the base as well, so they are guards and no proof of a fix: single drags up, the reader above during a reply, and reading the
 screen for VoiceOver during a reply. The endless layout was not reproduced on the base.
 
-All on \`ca6cb42d8b\`, the last commit with code, except where the base is named:
+All on `ca6cb42d8b`, the last commit with code, except where the base is named:
 
-- iOS 27.3 simulator, the classes \`Build27*\`, \`Build30*\`, \`Build31Bot*\`, \`Build32Bot*\` and \`GoatBot*\`: 457 tests, 5 skipped, 0 failures.
-- 20 of 20 each, with busy loops on a quarter of the cores: \`testTheChatStaysAtTheEndOfAFastReply\`,
-  \`testAReaderStaysWhileTheReplyGrowsAndOlderMessagesChange\`, \`testAnOlderPageMovesNothingInAnyFrame\`,
-  \`testALongReplyIsFollowedWithoutABlankFrame\`, \`testReadingTheScreenWhileAReplyIsWrittenEnds\`.
+- iOS 27.3 simulator, the classes `Build27*`, `Build30*`, `Build31Bot*`, `Build32Bot*` and `GoatBot*`: 457 tests, 5 skipped, 0 failures.
+- 20 of 20 each, with busy loops on a quarter of the cores: `testTheChatStaysAtTheEndOfAFastReply`,
+  `testAReaderStaysWhileTheReplyGrowsAndOlderMessagesChange`, `testAnOlderPageMovesNothingInAnyFrame`,
+  `testALongReplyIsFollowedWithoutABlankFrame`, `testReadingTheScreenWhileAReplyIsWrittenEnds`.
 
 - `swift build --build-tests -Xswiftc -warnings-as-errors`: no warnings.
 - `swift test`, without the three hanging link tests of `Build26NewTaskListInboxTests`: 6,890 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests passed.
@@ -71,7 +72,7 @@ Independent review by Claude Opus 5.6 at high effort, reading only. Two rounds.
 - A streamed reply with hardly any words can be taken for another one, which then opens.
 - The test of a reply saved under another ID looks once and allows 60 pt.
 - Threads can recover from a blank feed. A bot chat has no such fallback.
-- \`Build30ComposerQuietTests\`, about the thread composer, which nothing here changes, failed in 2 of 9 runs of this branch, with 60 updates of
+- `Build30ComposerQuietTests`, about the thread composer, which nothing here changes, failed in 2 of 9 runs of this branch, with 60 updates of
   the editor for 15. It passed in all 7 runs of the base. The cause is not known.
-- \`Build23StorageMediaCacheTests.testStorageMeasuresAndClearsCacheFilesButKeepsStagedAttachments\` failed in 1 of 3 repeats on an earlier commit
-  of this branch. It measures cache folders that other processes on the Mac also write. It was not run on the base.
+- `Build23StorageMediaCacheTests.testStorageMeasuresAndClearsCacheFilesButKeepsStagedAttachments` failed in one full run and in
+  1 of 3 repeats on earlier code of this branch, and passed in the last full run. It measures cache folders that other processes on the Mac also write. It was not run on the base.
