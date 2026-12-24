@@ -125,7 +125,7 @@ fn a_fence_that_was_turned_on_again_knows_what_runs_from_before() {
 #[test]
 fn hosts_of_one_process_share_a_list_and_tests_do_not() {
     let (one, other) = (Host::new(), Host::new());
-    let of = |host: &Host| FenceConfig::of_this_host(&host.data).running;
+    let of = |host: &Host| FenceConfig::of_this_host(&host.data, host.config().chosen).running;
     assert!(Arc::ptr_eq(&of(&one), &of(&other)));
     assert!(!Arc::ptr_eq(&of(&one), &one.running));
     let _session = start(&one.fence(), "t1");

@@ -11,7 +11,7 @@ use goat2_host_kit::net::{PortGuard, bind_exclusive};
 use goat2_host_kit::settings::SettingsStore;
 use tokio::net::TcpListener;
 
-use super::fence::{FenceConfig, VaultFence};
+use super::fence::{AskChosen, FenceConfig, VaultFence};
 use super::{VAULT_FENCE_READY, programs::Programs};
 
 /// The fence that is installed in this process, None while the setting is off.
@@ -69,11 +69,11 @@ struct Early {
 /// thread, and starts none.
 ///
 /// It cannot fail and changes nothing about when a host refuses to start: a port that was set by hand is only denied here
-/// and bound later, after the check for another host.
-pub fn start_early(data_dir: &Path, port: u16) {
+/// and bound later, after the check for another host. `chosen` is asked before this returns, on this thread.
+pub fn start_early(data_dir: &Path, port: u16, chosen: AskChosen) {
     if VAULT_FENCE_READY {
         let place: Place = Arc::new(everywhere);
-        let early = start_early_in(&place, FenceConfig::of_this_host(data_dir), port);
+        let early = start_early_in(&place, FenceConfig::of_this_host(data_dir, chosen), port);
         *EARLY.lock().unwrap_or_else(PoisonError::into_inner) = early;
     }
 }
@@ -94,6 +94,8 @@ fn start_early_in(place: &Place, config: FenceConfig, port: u16) -> Option<Early
         .as_ref()
         .and_then(|(listener, _)| listener.local_addr().ok());
     fence.set_port(chosen.map_or(port, |address| address.port()));
+    // The login shell comes next. It must not change what the settings name.
+    fence.record_settings();
     place(Change::Install(&fence));
     fence.prepare();
     Some(Early { fence, listener })
@@ -128,13 +130,14 @@ pub fn serve(
     port: u16,
     data_dir: &Path,
     settings: &SettingsStore,
+    chosen: AskChosen,
 ) -> Result<(TcpListener, PortGuard), String> {
     if !VAULT_FENCE_READY {
         return bind_exclusive(port);
     }
     let early = (EARLY.lock().unwrap_or_else(PoisonError::into_inner))
         .take_if(|early| early.fence.data_dir() == data_dir);
-    let config = FenceConfig::of_this_host(data_dir);
+    let config = FenceConfig::of_this_host(data_dir, chosen);
     serve_in(Arc::new(everywhere), config, early, port, settings)
 }
 

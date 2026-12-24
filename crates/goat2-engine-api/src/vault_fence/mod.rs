@@ -14,9 +14,13 @@
 //!   it does not start one.
 //! - [probe_machine] asks the launcher whether this machine can put up a fence at all.
 //! - [VaultFenceSupport] is a driver's answer for one account.
+//! - [Chosen] is what the settings of all accounts lead to, and [AccountFiles] what one account reads. [leads_to] follows the
+//!   links in its home.
 
+mod account;
 mod command;
 mod error;
+mod links;
 pub mod program;
 mod registry;
 mod request;
@@ -26,14 +30,17 @@ mod test_support;
 mod unfenced;
 mod watch;
 
+pub use account::{AccountFiles, Choice, Chosen, FILES_UNKNOWN, RefusedAccount};
 pub use command::{
-    FENCE_START_TIMEOUT, FencedCommand, StartingChild, StartingStdChild, probe_machine,
+    FENCE_START_TIMEOUT, FencedCommand, StartingChild, StartingStdChild, is_loader_variable,
+    probe_machine,
 };
 pub use error::{FenceFailure, FenceStartError};
+pub use links::leads_to;
 pub use registry::{
-    FenceDecision, FenceScope, FolderList, HostFence, agent_writable, clear, decide, denied_ports,
-    folders, install, installed, is_fenced, program_installed, program_updated, sign_in_check,
-    unfenced_start,
+    FenceDecision, FenceScope, FolderList, HostFence, account_refusal, agent_writable, clear,
+    decide, denied_ports, folders, install, installed, is_fenced, program_installed,
+    program_updated, sign_in_check, unfenced_start,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ThreadFence, fence_for_this_thread};

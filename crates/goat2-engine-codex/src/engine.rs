@@ -147,6 +147,7 @@ impl Default for CodexEngineOptions {
     }
 }
 
+mod account_files;
 mod diagnostics;
 mod events;
 mod factory;

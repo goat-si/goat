@@ -168,21 +168,24 @@ pub fn resolved_config_home(
 ) -> PathBuf {
     let raw = match instance_layout(options, target) {
         Some(layout) => layout.shared().to_path_buf(),
-        None => {
-            let env = |name: &str| {
-                options
-                    .env_set
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| PathBuf::from(v))
-                    .or_else(|| std::env::var_os(name).map(PathBuf::from))
-                    .filter(|p| !p.as_os_str().is_empty())
-            };
-            config_home_from_env(cfg!(windows), env)
-        }
+        None => config_home(options),
     };
     canonical_or_owned(&raw)
+}
+
+/// The home a Codex process with `options` uses when GOAT names none, as its variables spell it.
+pub(crate) fn config_home(options: &CodexEngineOptions) -> PathBuf {
+    let env = |name: &str| {
+        options
+            .env_set
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| PathBuf::from(v))
+            .or_else(|| std::env::var_os(name).map(PathBuf::from))
+            .filter(|p| !p.as_os_str().is_empty())
+    };
+    config_home_from_env(cfg!(windows), env)
 }
 
 fn config_home_from_env(windows: bool, env: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {

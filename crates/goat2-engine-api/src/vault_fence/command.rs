@@ -241,7 +241,7 @@ fn remove_loader_variables(command: &mut Command, inherited: impl IntoIterator<I
 }
 
 /// Whether the dynamic loader reads this variable.
-fn is_loader_variable(name: &OsStr) -> bool {
+pub fn is_loader_variable(name: &OsStr) -> bool {
     let name = name.as_encoded_bytes();
     name.starts_with(b"LD_") || name.starts_with(b"DYLD_") || name == b"GLIBC_TUNABLES"
 }

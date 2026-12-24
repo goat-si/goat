@@ -12,15 +12,20 @@ use goat2_engine_api::vault_fence::{
 };
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
+use super::Chosen;
 use super::machine::{Machine, MachineFence, Probe};
 use super::policy::{self, Places};
-use super::programs::{Chosen, Programs, own_path, unchangeable_folders};
+use super::programs::{Programs, own_path, unchangeable_folders};
 use super::reach::Fixed;
 use super::records::{HostEnv, Records, data_folders};
 use super::running::Running;
 
 /// How often a policy is built again because the programs to protect changed meanwhile.
 const TRIES: usize = 5;
+
+/// Reads the settings of the provider accounts. They lie in a crate that this one does not know, so the host passes it in. It
+/// is asked with the setting on only, before there is a runtime and again when the host serves.
+pub type AskChosen = Arc<dyn Fn() -> Chosen + Send + Sync>;
 
 /// What a [VaultFence] is made from.
 #[derive(Clone)]
@@ -30,21 +35,20 @@ pub struct FenceConfig {
     /// The running host. None when the system did not say.
     pub host_program: Option<PathBuf>,
     pub probe: Probe,
-    /// What the person chose, asked once when the setting is turned on. A choice that is missing here is refused.
-    pub chosen: Arc<dyn Fn() -> Chosen + Send + Sync>,
+    /// What the person chose. A choice that is missing here is refused.
+    pub chosen: AskChosen,
     /// What runs behind this fence and the ones before it.
     pub running: Arc<Running>,
 }
 
 impl FenceConfig {
-    pub(super) fn of_this_host(data_dir: &Path) -> Self {
+    pub(super) fn of_this_host(data_dir: &Path, chosen: AskChosen) -> Self {
         Self {
             data_dir: data_dir.to_path_buf(),
             env: HostEnv::of_this_process(),
             host_program: std::env::current_exe().ok(),
             probe: Arc::new(goat2_engine_api::vault_fence::probe_machine),
-            // The providers' settings lie above this crate, and nothing starts a program through this fence yet.
-            chosen: Arc::new(Chosen::default),
+            chosen,
             running: Running::of_this_process(),
         }
     }
@@ -137,9 +141,18 @@ impl VaultFence {
         }
     }
 
-    /// Write down where the providers' programs are on this process's `PATH`, unless that was done since the setting was
-    /// turned on.
+    /// Write down what the settings name by a full path, unless there is a list. For a host that starts with the setting on,
+    /// before it starts anything. [Self::record_programs] follows once `PATH` is known.
+    pub(super) fn record_settings(&self) {
+        self.programs.record_settings(&(self.config.chosen)());
+    }
+
+    /// Write down where the providers' programs are on this process's `PATH` and what the settings name, unless that was
+    /// done since the setting was turned on. It is called with every change of a setting and reads the accounts once.
     pub fn record_programs(&self) {
+        if self.programs.is_settled() {
+            return;
+        }
         if let Err(error) = self.programs.record(&own_path(), (self.config.chosen)()) {
             tracing::warn!(%error, "the list of the providers' programs was not saved");
         }
@@ -177,6 +190,12 @@ impl VaultFence {
         Ok(made.insert(records).clone())
     }
 
+    /// Whether this fence keeps no agent from anything: without records nothing starts behind it, and nothing runs behind an
+    /// earlier one.
+    fn holds_nobody_back(&self) -> bool {
+        !matches!(self.able_before(), Able::Ready { .. }) && self.running.is_empty()
+    }
+
     /// How to start `program`, a name or a full path, without the fence. None = as without the setting, because no agent is
     /// held back on this machine. `path` is the `PATH` to search, None for this process's own.
     ///
@@ -189,12 +208,10 @@ impl VaultFence {
         arguments: &[PathBuf],
         path: Option<&std::ffi::OsStr>,
     ) -> Result<Option<UnfencedStart>, ProgramRefusal> {
-        // Without records nothing starts behind this fence, so no agent is held back from the program either, unless one
-        // still runs behind an earlier fence.
-        let is_ready = matches!(self.able_before(), Able::Ready { .. });
-        if !is_ready && self.running.is_empty() {
+        if self.holds_nobody_back() {
             return Ok(None);
         }
+        let is_ready = matches!(self.able_before(), Able::Ready { .. });
         let running = || ProgramRefusal::AgentsRunning {
             program: program.to_path_buf(),
         };
@@ -420,6 +437,13 @@ impl HostFence for VaultFence {
         })?;
         let path = unchangeable_folders(&own_path(), &Fixed::default());
         Ok(Some(SignInCheck::new(start, path, folder)))
+    }
+
+    fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {
+        if self.holds_nobody_back() {
+            return None;
+        }
+        self.programs.account_refusal(account)
     }
 
     fn program_updated(&self, name: &str, written: &Path) {

@@ -162,6 +162,8 @@ pub mod catalog_cache;
 pub mod cloud_accounts;
 pub mod codex_hooks;
 mod entries;
+mod fence_arguments;
+pub mod fence_choices;
 pub mod install_recipes;
 mod instances;
 mod launch;
@@ -170,6 +172,7 @@ pub mod mcp_list;
 mod refresh;
 mod registry_agents;
 pub mod routes;
+mod saved;
 mod secrets_wal;
 pub mod settings;
 mod sign_in_check;
@@ -540,7 +543,7 @@ impl Providers {
             let _ = std::fs::rename(&path, &aside);
         };
         let mut instances: Vec<ProviderInstance> = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            Ok(bytes) => saved::parse_instances(&bytes).unwrap_or_else(|err| {
                 set_aside(&err);
                 Vec::new()
             }),
@@ -560,13 +563,7 @@ impl Providers {
                 instance.auto_enabled = Some(true);
             }
         }
-        // A built-in slot the file does not list yet: GOAT decides whether it is on (on until the
-        // first check says the provider is not installed here).
-        for driver in factories.keys() {
-            if !instances.iter().any(|i| &i.instance_id == driver) {
-                instances.push(ProviderInstance::default_slot(driver));
-            }
-        }
+        saved::add_default_slots(&mut instances, factories.keys().map(String::as_str));
         // Variable values. Reconcile any interrupted two-phase WAL before loading secrets so an
         // uncommitted write never leaves `provider-secrets.json` ahead of `provider-instances.json`.
         let secrets_path = data_dir.join(SECRETS_FILE);
@@ -577,7 +574,7 @@ impl Providers {
             BTreeMap::new()
         } else {
             match std::fs::read(&secrets_path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                Ok(bytes) => saved::parse_secrets(&bytes).unwrap_or_else(|_| {
                     let aside = secrets_path.with_extension(format!(
                         "json.unreadable-{}",
                         crate::util::now_rfc3339().replace(':', "-")

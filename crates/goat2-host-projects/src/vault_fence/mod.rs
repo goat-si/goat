@@ -40,10 +40,12 @@ pub use eligibility::{
     SessionFence, SessionFenceState, SessionInput, SessionRefusal, ended_by, for_session,
     needs_restart, session_status,
 };
+pub use fence::AskChosen;
 pub use fence::VaultFence;
-pub use goat2_engine_api::vault_fence::{ProgramRefusal, SignInCheck, UnfencedStart};
+pub use goat2_engine_api::vault_fence::{
+    Choice, Chosen, ProgramRefusal, SignInCheck, UnfencedStart,
+};
 pub use policy::mcp_cache_folder;
-pub use programs::{Choice, Chosen};
 pub use switch::{current, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]
 pub use {

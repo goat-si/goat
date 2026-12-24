@@ -22,6 +22,7 @@ mod shared_libraries;
 mod timing;
 mod tools;
 mod trusted;
+mod two_steps;
 
 /// Takes the policy, says that the fence is up and ends.
 const LAUNCHER: &str = "#!/bin/sh\nread -r length\nhead -c \"$length\" >/dev/null\necho exec\n";
@@ -63,7 +64,12 @@ impl Host {
             install,
             asked: Arc::default(),
             answer: Arc::new(Mutex::new(Ok(()))),
-            chosen: super::Chosen::default(),
+            chosen: super::Chosen {
+                names: ["claude", "codex", "gemini", "grok"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                ..super::Chosen::default()
+            },
             running: Running::new(),
         }
     }

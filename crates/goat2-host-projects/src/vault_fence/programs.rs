@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_engine_api::path_env;
-use goat2_engine_api::vault_fence::{ProgramRefusal, UnfencedStart};
+use goat2_engine_api::vault_fence::{ProgramRefusal, RefusedAccount, UnfencedStart};
 
 use super::keeper::{Keeper, check_work};
 use super::libraries::Binaries;
@@ -38,21 +38,9 @@ use super::records::HostEnv;
 use super::running::Running;
 use super::tools::Tool;
 
-/// The providers' programs, those that GOAT reads a person's secrets with, and the interpreters they are written for.
-const NAMES: &[&str] = &[
-    "agy",
-    "aws",
-    "claude",
-    "codex",
-    "cursor-agent",
-    "fx",
-    "gemini",
-    "grok",
-    "opencode",
-    "omo",
-    "op",
-    "pi",
-];
+mod recording;
+
+/// The interpreters that the providers' programs are written for. The names of those programs come with [Chosen].
 const INTERPRETERS: &[&str] = &["bun", "deno", "node", "python3"];
 /// Programs of version managers. Each starts another program, which its own settings name.
 const CHOOSERS: &[&str] = &[
@@ -127,24 +115,6 @@ pub(super) struct Programs {
     state: Mutex<State>,
 }
 
-/// A path from the settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choice {
-    pub path: PathBuf,
-    /// The setting it comes from, in words for a person, for example “the program path of the account Work”.
-    pub source: String,
-}
-
-/// What a person chose in the settings, by full path.
-#[derive(Debug, Clone, Default)]
-pub struct Chosen {
-    pub programs: Vec<Choice>,
-    /// Arguments of those programs that name a script or another program.
-    pub arguments: Vec<Choice>,
-    /// The homes of accounts whose sessions run without the fence, and files with settings beside them.
-    pub homes: Vec<Choice>,
-}
-
 /// What an entry of the list is. It decides what has to stay unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -166,6 +136,12 @@ pub(super) struct State {
     lost: BTreeMap<String, PathBuf>,
     /// What could not be protected, and why, for the message.
     exposed: BTreeMap<PathBuf, &'static str>,
+    /// What the first of two steps wrote down. None before it and after the second one ([recording]).
+    first_step: Option<Vec<(Kind, PathBuf)>>,
+    /// The accounts whose settings stand in the way, for as long as this process lives.
+    refused: Vec<RefusedAccount>,
+    /// The second step, or both at once, happened since this fence was made.
+    is_settled: bool,
     /// What programs and libraries name. It counts only until the list changes.
     pub(super) binaries: Binaries,
 }
@@ -316,6 +292,10 @@ impl Programs {
 
     /// Bring the file in step with what counts now, if it is not.
     fn save(&self, state: &mut State) -> io::Result<()> {
+        // A file with half of the list would count as a whole one when this host starts again.
+        if state.first_step.is_some() {
+            return Ok(());
+        }
         if let (false, Some(recorded)) = (state.is_saved, &state.recorded) {
             list::save(&self.data_dir, recorded, &state.fenced_homes)?;
             state.is_saved = true;
@@ -343,49 +323,6 @@ impl Programs {
         let mut state = self.state();
         self.read_fenced_homes(&mut state);
         state.opened(&self.data_dir)
-    }
-
-    /// Write down where the programs are on `path` and what the person chose, unless that was done before.
-    pub(super) fn record(&self, path: &OsStr, chosen: Chosen) -> io::Result<()> {
-        let mut state = self.state();
-        if state.recorded.is_some() {
-            return Ok(());
-        }
-        let mut sources: BTreeMap<PathBuf, String> = BTreeMap::new();
-        let all = [&chosen.programs, &chosen.arguments, &chosen.homes];
-        for choice in all.into_iter().flatten() {
-            (sources.entry(choice.path.clone()))
-                .and_modify(|known| {
-                    if *known != choice.source {
-                        *known = format!("{known} and {}", choice.source);
-                    }
-                })
-                .or_insert_with(|| choice.source.clone());
-        }
-        state.recorded = Some(Recorded {
-            sources,
-            ..Recorded::default()
-        });
-        state.is_saved = false;
-        for name in INTERPRETERS.iter().chain(NAMES) {
-            let found = path_env::executable_candidates(Path::new(name), Some(path));
-            if let Some(found) = found.into_iter().next() {
-                self.write_down(&mut state, Kind::Name((*name).to_owned()), found);
-            }
-        }
-        for (kind, choices) in [
-            (Kind::Program, chosen.programs),
-            (Kind::Argument, chosen.arguments),
-            (Kind::Home, chosen.homes),
-        ] {
-            for choice in choices {
-                // What is closed to agents needs no entry, and a home there may belong to a fenced account later.
-                if kind != Kind::Home || !self.is_closed_to_agents(&choice.path) {
-                    self.write_down(&mut state, kind.clone(), choice.path);
-                }
-            }
-        }
-        self.save(&mut state)
     }
 
     /// Put something on the list as it is now, or say why it does not count.

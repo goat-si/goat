@@ -180,6 +180,8 @@ goat2-host-mesh = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-core = { workspace = true, features = ["test-support"] }
+# A Vault fence of a test's own (tests/vault_fence_accounts.rs).
+goat2-host-projects = { workspace = true, features = ["test-support"] }
 goat2-host-worktree-runtime = { workspace = true, features = ["test-support"] }
 goat2-host-ws = { workspace = true, features = ["test-support"] }
 goat2-host-mcp = { workspace = true, features = ["test-support"] }

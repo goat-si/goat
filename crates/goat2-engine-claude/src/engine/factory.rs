@@ -616,6 +616,13 @@ impl EngineFactory for ClaudeEngineFactory {
             goat2_engine_api::private_fs::is_unshared_file(&home.join(".credentials.json"))
         })
     }
+
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        account_files::account_files(&self.options.launch, target)
+    }
 }
 
 /// Launch options for a provider instance: its launch spec over the driver's options, then its

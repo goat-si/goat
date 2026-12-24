@@ -98,6 +98,11 @@ pub trait HostFence: Send + Sync {
         arguments: &[PathBuf],
     ) -> Result<Option<SignInCheck>, ProgramRefusal>;
 
+    /// Why GOAT does not start `account`, the id of a provider instance, without the fence. The reason lies in its settings,
+    /// as they were when the fence was turned on or this host started. Ask before [Self::unfenced_start] and
+    /// [Self::sign_in_check], which know nothing about accounts.
+    fn account_refusal(&self, account: &str) -> Option<ProgramRefusal>;
+
     /// GOAT itself updated the provider's program `name` and wrote it to `written`. Without this call, a program that was
     /// away for a moment is not used again, because an agent could have put another one there.
     ///
@@ -191,6 +196,11 @@ pub fn sign_in_check(
     arguments: &[PathBuf],
 ) -> Result<Option<SignInCheck>, ProgramRefusal> {
     installed().map_or(Ok(None), |fence| fence.sign_in_check(program, arguments))
+}
+
+/// [HostFence::account_refusal], and None without a fence.
+pub fn account_refusal(account: &str) -> Option<ProgramRefusal> {
+    installed().and_then(|fence| fence.account_refusal(account))
 }
 
 /// [HostFence::program_updated]. Without a fence there is no list of programs to keep.

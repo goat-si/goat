@@ -207,7 +207,9 @@ fn main() {
     }
     // A serving host starts its Claude reaper with its first Claude launch (#5694); only this binary can, never a test.
     goat2_engine_claude::process::orphans::enable_reaper();
-    goat2_host_projects::vault_fence::start_early(&cfg.data_dir, cfg.port); // before the login shell runs
+    // Before the login shell runs.
+    let accounts = goat2_host::server::vault_fence_accounts(&cfg, &cfg.data_dir);
+    goat2_host_projects::vault_fence::start_early(&cfg.data_dir, cfg.port, accounts);
     // Desktop prepares this environment; all changes here precede runtime threads.
     if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
         && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")

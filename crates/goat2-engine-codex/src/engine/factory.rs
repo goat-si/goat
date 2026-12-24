@@ -433,6 +433,14 @@ impl EngineFactory for CodexEngineFactory {
         goat2_engine_api::private_fs::is_unshared_file(&home.join("auth.json")).then_some(home)
     }
 
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<goat2_engine_api::vault_fence::AccountFiles, String> {
+        let system = Path::new(account_files::SYSTEM_FOLDER);
+        account_files::account_files(&self.options, target, system)
+    }
+
     fn codex_config_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
         Some(crate::hooks::resolved_config_home(
             &self.options,

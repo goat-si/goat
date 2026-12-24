@@ -38,6 +38,9 @@ impl HostFence for Fence {
     ) -> Result<Option<SignInCheck>, ProgramRefusal> {
         Ok(None)
     }
+    fn account_refusal(&self, _account: &str) -> Option<ProgramRefusal> {
+        None
+    }
     fn program_updated(&self, _name: &str, _written: &Path) {}
     fn program_installed(&self, _name: &str, _written: &Path) -> Result<(), ProgramRefusal> {
         Ok(())

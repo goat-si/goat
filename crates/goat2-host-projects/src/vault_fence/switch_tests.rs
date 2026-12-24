@@ -67,8 +67,9 @@ async fn off_makes_no_folder_and_starts_no_launcher() {
     assert_ne!(listener.local_addr().unwrap().port(), 0);
     // The product's own switch is off as well, whatever the setting says.
     setting(&host, true);
-    start_early(&host.data, 0);
-    let (_listener, _guard) = serve(0, &host.data, &settings).unwrap();
+    let never: AskChosen = Arc::new(|| panic!("nobody may read the accounts"));
+    start_early(&host.data, 0, never.clone());
+    let (_listener, _guard) = serve(0, &host.data, &settings, never).unwrap();
     assert!(EARLY.lock().unwrap().is_none() && current().is_none());
     tokio::task::yield_now().await;
     assert!(shelf.fence().is_none());
@@ -154,6 +155,31 @@ fn an_early_fence_denies_a_port_that_is_bound_already_and_is_kept() {
         1,
         "the machine is asked once for one start of the host"
     );
+}
+
+#[test]
+fn an_early_fence_protects_what_the_settings_name_and_the_names_follow_when_it_serves() {
+    let mut host = Host::new();
+    let program = host.home.join("own/claude");
+    file(&program, "native");
+    host.chosen.programs = vec![super::super::tests::chosen(&program)];
+    setting(&host, true);
+    let shelf = Shelf::default();
+    let early = start_early_in(&shelf.place(), host.config(), 4100).unwrap();
+    // This is where the login shell runs.
+    let kept = early.fence.programs.keep();
+    assert_eq!(kept, std::slice::from_ref(&program));
+    let list = host.data.join("vault-fence-programs.json");
+    assert!(!list.exists());
+    let mut switch = Switch {
+        place: shelf.place(),
+        config: host.config(),
+        port: 4100,
+        fence: Some(early.fence),
+    };
+    switch.set(true);
+    let text = std::fs::read_to_string(list).unwrap();
+    assert!(text.contains(program.to_str().unwrap()), "{text}");
 }
 
 /// A second host must be refused by the lock of the data folder. The port of the first one is no reason of its own.

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::engine::fake::{FakeEngine, FakeScript};
-use goat2_engine_api::vault_fence::VaultFenceSupport;
+use goat2_engine_api::vault_fence::{AccountFiles, FILES_UNKNOWN, VaultFenceSupport};
 
 fn spec() -> SessionSpec {
     let mut spec = SessionSpec::new(
@@ -163,6 +163,13 @@ impl EngineFactory for Fenceable {
             None => VaultFenceSupport::KeychainSignIn,
         }
     }
+
+    fn account_files(&self, target: &ProviderTarget) -> Result<AccountFiles, String> {
+        Ok(AccountFiles {
+            paths: target.home.iter().cloned().collect(),
+            runs_fenced: false,
+        })
+    }
 }
 
 /// Full access API threads can run behind the Vault fence like any other. A confined session never has full access.
@@ -195,4 +202,10 @@ fn the_gate_passes_on_what_the_driver_says_about_the_vault_fence() {
             VaultFenceSupport::Unsupported
         );
     }
+    let files = gate.account_files(&own).unwrap();
+    assert_eq!(files.paths, [std::path::PathBuf::from("/accounts/2")]);
+    assert_eq!(confined.account_files(&own), Ok(files));
+    // A driver that says nothing is refused.
+    let silent = FakeEngine::new(FakeScript::default()).account_files(&own);
+    assert_eq!(silent, Err(FILES_UNKNOWN.to_owned()));
 }

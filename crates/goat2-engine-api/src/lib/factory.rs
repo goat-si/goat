@@ -211,6 +211,19 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = target;
         crate::vault_fence::VaultFenceSupport::default()
     }
+    /// Every folder and file the account's program reads its settings from, before anything starts. A session without the
+    /// Vault fence needs all of them unchanged, because settings can name commands. Makes no folder and starts nothing. Reads
+    /// files, so call it off the runtime.
+    ///
+    /// An error is a reason for a person, as a clause without a path. Then the account does not start without the fence. That
+    /// is the default as well, for a driver that nobody has looked at.
+    fn account_files(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<crate::vault_fence::AccountFiles, String> {
+        let _ = target;
+        Err(crate::vault_fence::FILES_UNKNOWN.into())
+    }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

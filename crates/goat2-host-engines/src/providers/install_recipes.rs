@@ -83,7 +83,7 @@ pub struct Recipe {
     pub self_updating: bool,
 }
 
-const RECIPES: &[Recipe] = &[
+pub(super) const RECIPES: &[Recipe] = &[
     Recipe {
         driver: "codex",
         display_name: "Codex",

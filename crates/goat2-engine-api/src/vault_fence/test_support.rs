@@ -77,6 +77,13 @@ impl HostFence for FixedFence {
         Ok(start.map(|start| SignInCheck::new(start, "/usr/bin".into(), folder)))
     }
 
+    fn account_refusal(&self, account: &str) -> Option<ProgramRefusal> {
+        (account == "refused").then(|| ProgramRefusal::Account {
+            account: account.to_owned(),
+            reason: "its command (commandPath) is not a full path".to_owned(),
+        })
+    }
+
     fn program_updated(&self, name: &str, written: &Path) {
         let mut updated = self.updated.lock().unwrap();
         updated.push((name.to_owned(), written.to_path_buf()));

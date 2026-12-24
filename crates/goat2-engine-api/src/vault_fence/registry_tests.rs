@@ -25,6 +25,7 @@ fn without_a_fence_every_answer_is_the_one_from_before() {
     program_updated("claude", planted);
     assert_eq!(program_installed("claude", planted), Ok(()));
     assert!(!is_fenced("fenced"));
+    assert_eq!(account_refusal("refused"), None);
 }
 
 #[test]
@@ -55,6 +56,9 @@ fn an_installed_fence_answers_about_programs_and_threads() {
     let expected = ("claude".to_owned(), program.to_path_buf());
     assert_eq!(*updated.lock().unwrap(), [expected]);
     assert!(is_fenced("fenced") && !is_fenced("other"));
+    let refused = account_refusal("refused").unwrap().to_string();
+    assert!(refused.contains("commandPath"), "{refused}");
+    assert_eq!(account_refusal("other"), None);
 }
 
 /// A person looks for the setting, not for the path.

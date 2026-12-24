@@ -541,7 +541,9 @@ async fn start_inner(
         host.enable_provider_install_recipes();
     }
 
-    let (listener, port_guard) = vault_fence::serve(cfg.port, &data_dir, host.settings_store())?;
+    let accounts = vault_fence_accounts(&cfg, &data_dir);
+    let (listener, port_guard) =
+        vault_fence::serve(cfg.port, &data_dir, host.settings_store(), accounts)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());
@@ -876,8 +878,10 @@ async fn start_inner(
 
 mod open_files;
 mod start_support;
+mod vault_fence_accounts;
 pub use open_files::*;
 pub(crate) use start_support::*;
+pub use vault_fence_accounts::vault_fence_accounts;
 
 #[cfg(all(test, unix))]
 mod tests;

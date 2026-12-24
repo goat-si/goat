@@ -190,6 +190,18 @@ Open:
   `node_modules` folder further up. While the setting is on, `brew install` fails for fenced agents.
 - [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
   recorded before, and they can change what is installed or recorded later.
+- [x] **The settings of the accounts choose what is protected.** With the setting on, GOAT reads the provider accounts before it
+  starts its first program (`crates/goat2-host-engines/src/providers/fence_choices.rs`). Programs, scripts and homes that the
+  settings name by a full path are written down before the login shell runs, names after it, on the `PATH` it gives. An
+  account that leads to something agents can change is refused by name, and so is one whose driver does not say which files
+  it reads (all but Codex and Claude) and a Codex account in the Keychain that shares its home with one that runs fenced.
+- [ ] **What the settings files of Codex and Claude name themselves** is not followed: a hook, an MCP server, `notify` or a
+  `-c` launch argument can start a script that lies where agents work. The files are protected, that script is not.
+- [ ] **Git in a start without the fence.** `~/.gitconfig`, `~/.config/git` and `.git/config` in the work folder can name
+  commands, and a fenced agent can write all three. Claude on macOS runs git there. This is from reading the policy and has
+  not been measured.
+- [ ] Nothing asks `account_refusal` yet. Every start of an account without the fence has to, and has to pass on its
+  arguments and homes.
 - [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
   except Codex (behind the fence) and Claude (without project settings) are refused with a reason, because a fenced agent could
   leave settings or commands for them in the work folder. Running the others behind the fence comes in later PRs. Each needs
