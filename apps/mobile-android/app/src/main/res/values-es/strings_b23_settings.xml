@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Reversiones</string>
     <string name="b23_mem_kind_revert">Reversión</string>
     <string name="b23_mem_kind_edit">Edición</string>
-    <string name="b23_mem_retention_never">Nunca</string>
+    <string name="b23_mem_retention_never">No eliminar nunca</string>
     <string name="b23_mem_retention_30">30 días</string>
     <string name="b23_mem_retention_90">90 días</string>
     <string name="b23_mem_group_core">Principal</string>
@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">State de OAuth</string>
     <string name="b23_conn_auth_code">Código de autorización</string>
     <string name="b23_conn_complete_sign_in">Completar inicio de sesión</string>
-    <string name="b23_conn_cta_source_control">Abrir control de código</string>
     <string name="b23_conn_cta_channels">Abrir canales</string>
     <string name="b23_conn_built_in">Incluido</string>
     <string name="b23_conn_not_connected">Sin conectar</string>

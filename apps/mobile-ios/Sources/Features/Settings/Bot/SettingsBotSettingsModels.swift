@@ -530,13 +530,6 @@ final class SettingsBotConnectorsModel {
     }
     func setOpenURL(_ handler: @escaping @MainActor (URL) async throws -> Void) { openURL = handler }
     func openInBrowser(_ url: URL) async throws { try await openURL(url) }
-    func canOpenBuiltIn(platform: String) -> Bool {
-        canOpen(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels)
-    }
-    func openBuiltIn(platform: String) {
-        guard canOpenBuiltIn(platform: platform) else { return }
-        onOpen(SettingsRouteRequest(platform == "github" ? .settingsEnvironmentSourceControl : .settingsChannels))
-    }
     @discardableResult
     func perform(_ action: SettingsConnectorAction) async -> Bool {
         guard !busy else { return false }

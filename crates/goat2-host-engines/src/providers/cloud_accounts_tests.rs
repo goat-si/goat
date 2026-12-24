@@ -400,3 +400,161 @@ fn an_added_devin_account_keeps_its_own_data_folder() {
     let read: ProviderInstance = serde_json::from_str(&stored).unwrap();
     assert_eq!(data_home(&read).0.as_deref(), own.to_str());
 }
+const GROK: CloudAccountRule = CloudAccountRule {
+    driver: "grok",
+    registry_agent: None,
+    secret_setting: None,
+};
+const CLAUDE: CloudAccountRule = CloudAccountRule {
+    driver: "claudeAgent",
+    registry_agent: None,
+    secret_setting: None,
+};
+
+impl Fixture {
+    fn slots(&self) -> GrokSlotStore {
+        GrokSlotStore::under_data_dir(self._dir.path())
+    }
+    fn grok(&self, id: &str, config: &[(&str, &str)]) {
+        let config = config.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        let grok = ProviderInstance {
+            config: config.collect(),
+            ..instance("grok", id)
+        };
+        self.add(grok, json!({"status": "authenticated", "type": "api_key"}));
+    }
+    fn grok_env(&self, id: &str) -> BTreeMap<String, String> {
+        let target = self.providers.cloud_target(id).unwrap();
+        target.launch.map(|launch| launch.env).unwrap_or_default()
+    }
+}
+
+/// Guards what already worked for the other drivers: what the app holds after a person signed in to all five providers. Four are
+/// open. Antigravity's cloud takes a Gemini key, which a Google sign-in is not.
+#[test]
+fn accounts_signed_in_to_goat_are_open_to_their_cloud() {
+    let f = fixture();
+    for id in ["codex", "claudeAgent", "grok", "antigravity"] {
+        f.add(instance(id, id), signed_in());
+    }
+    f.add(devin("acpRegistry_devin"), signed_in());
+    for (rule, id) in [
+        (CODEX, "codex"),
+        (CLAUDE, "claudeAgent"),
+        (GROK, "grok"),
+        (DEVIN, "acpRegistry_devin"),
+    ] {
+        let rows = f.providers.cloud_accounts(&rule);
+        assert_eq!(rows.len(), 1, "{id}");
+        assert!(rows[0].takes_work(), "{id}");
+        assert_eq!(f.providers.select_cloud_account(&rule).as_deref(), Ok(id));
+        assert_eq!(f.providers.check_cloud_account(&rule, id), Ok(()), "{id}");
+    }
+    let rows = f.providers.cloud_accounts(&ANTIGRAVITY);
+    assert!(!rows[0].has_credential && !rows[0].takes_work());
+}
+
+/// Every Grok account runs in its own slot, and nothing of another account or of the terminal's Grok gets into its target.
+#[test]
+fn a_grok_account_brings_the_sign_in_of_its_own_slot() {
+    let f = fixture();
+    for id in ["grok", "grok-2"] {
+        f.grok(id, &[]);
+        assert_eq!(f.grok_env(id).get(GROK_HOME_ENV), None, "{id}");
+        let label = Some(id.to_owned());
+        (f.slots()
+            .save_slot_record(GrokAuthSlot::Unified, id, label, None))
+        .unwrap();
+    }
+    let home = |id: &str| f.grok_env(id).remove(GROK_HOME_ENV).unwrap();
+    for id in ["grok", "grok-2"] {
+        let own = f.slots().slot_home(GrokAuthSlot::Unified, id);
+        assert_eq!(home(id), own.to_string_lossy());
+    }
+    assert_ne!(home("grok"), home("grok-2"));
+    // A thread's target stays as it was: the engine pins the slot itself.
+    let grok = f.providers.instance("grok").unwrap();
+    assert_eq!(f.providers.target_of(&grok).unwrap().launch, None);
+}
+
+/// The check of the program ran in the slot, so its word counts where the sign-in is kept outside the slot's files.
+#[test]
+fn a_slot_the_program_found_signed_in_counts() {
+    let f = fixture();
+    let checked = |id: &str, slot: &str, status: &str| {
+        let auth = json!({"status": status, "type": "cached_token", "profileId": slot});
+        f.add(instance("grok", id), auth);
+        std::fs::create_dir_all(f.slots().slot_home(GrokAuthSlot::Unified, id)).unwrap();
+        f.grok_env(id).contains_key(GROK_HOME_ENV)
+    };
+    assert!(checked("a", "unified", "authenticated"));
+    assert!(!checked("b", "legacy-sub", "authenticated"));
+    assert!(!checked("c", "unified", "unauthenticated"));
+}
+
+/// A stored value from an edited file names no slot.
+#[test]
+fn a_stored_slot_counts_for_nothing() {
+    let f = fixture();
+    let mut out = instance("grok", "out");
+    out.environment = vec![GROK_HOME_ENV.to_owned()];
+    f.add(out, json!({"status": "unauthenticated"}));
+    let stored = BTreeMap::from([(GROK_HOME_ENV.to_owned(), "/somewhere".to_owned())]);
+    (f.providers.state.lock().unwrap().secrets).insert("out".to_owned(), stored);
+    assert_eq!(f.grok_env("out").get(GROK_HOME_ENV), None);
+}
+
+/// Without a program in its settings an account runs the one its last check ran.
+#[test]
+fn a_grok_account_runs_the_program_that_was_checked() {
+    let f = fixture();
+    let own = (settings::BINARY_PATH, "/own/grok");
+    for (id, config, expected) in [
+        ("grok", &[][..], "/checked/grok"),
+        ("own", &[own][..], "/own/grok"),
+    ] {
+        f.grok(id, config);
+        let mut state = f.providers.state.lock().unwrap();
+        state.probes.get_mut(id).unwrap().binary_path = Some("/checked/grok".into());
+        drop(state);
+        (f.slots()
+            .save_slot_record(GrokAuthSlot::Unified, id, None, None))
+        .unwrap();
+        let launch = f.providers.cloud_target(id).unwrap().launch.unwrap();
+        assert_eq!(launch.binary.as_deref(), Some(Path::new(expected)), "{id}");
+    }
+}
+
+#[test]
+fn a_grok_account_without_a_grok_build_sign_in_brings_none() {
+    let f = fixture();
+    // The older subscription signs in to another service.
+    f.grok("old", &[(settings::GROK_LEGACY_SUB, "true")]);
+    for slot in [GrokAuthSlot::Unified, GrokAuthSlot::LegacySub] {
+        (f.slots().save_slot_record(slot, "old", None, None)).unwrap();
+    }
+    assert_eq!(f.grok_env("old").get(GROK_HOME_ENV), None);
+    // Only an xAI key.
+    f.grok("key", &[]);
+    assert_eq!(f.grok_env("key").get(GROK_HOME_ENV), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slot_that_leads_elsewhere_brings_no_sign_in() {
+    let f = fixture();
+    f.add(
+        instance("grok", "grok"),
+        json!({"status": "authenticated", "type": "cached_token", "profileId": "unified"}),
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(
+        elsewhere.path().join("auth.json"),
+        "{\"a\": {\"key\": \"k\"}}",
+    )
+    .unwrap();
+    std::fs::create_dir_all(f._dir.path().join("auth")).unwrap();
+    let slot = f.slots().slot_home(GrokAuthSlot::Unified, "grok");
+    std::os::unix::fs::symlink(elsewhere.path(), slot).unwrap();
+    assert_eq!(f.grok_env("grok").get(GROK_HOME_ENV), None);
+}

@@ -51,7 +51,12 @@
         "resolution": {
           "type": "string",
           "maxLength": 32,
-          "description": "Optional resolution tier or size (e.g. 1K, 2K, 4K, 1024x1024)."
+          "description": "Optional output tier (Google 1K, 2K, 4K; xAI 1k, 2k) or OpenAI size (1024x1024, 1536x1024, 1024x1536, auto). For OpenAI, aspectRatio alone is enough."
+        },
+        "quality": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional rendering effort (e.g. low, medium, high, auto). Refused before any paid request unless the model lists it in qualities."
         },
         "transparentBackground": {
           "type": "boolean",
@@ -59,8 +64,8 @@
         },
         "outputFormat": {
           "type": "string",
-          "enum": ["png", "webp", "jpeg", "svg"],
-          "description": "Optional output format (defaults to png)."
+          "enum": ["png", "webp", "jpeg"],
+          "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
         },
         "outputPath": {
           "type": "string",
@@ -150,7 +155,12 @@
         "resolution": {
           "type": "string",
           "maxLength": 32,
-          "description": "Optional output resolution."
+          "description": "Optional output tier (Google 1K, 2K, 4K; xAI 1k, 2k) or OpenAI size (1024x1024, 1536x1024, 1024x1536, auto). For OpenAI, aspectRatio alone is enough."
+        },
+        "quality": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional rendering effort (e.g. low, medium, high, auto). Refused before any paid request unless the model lists it in qualities."
         },
         "transparentBackground": {
           "type": "boolean",
@@ -158,8 +168,8 @@
         },
         "outputFormat": {
           "type": "string",
-          "enum": ["png", "webp", "jpeg", "svg"],
-          "description": "Optional output format (defaults to png)."
+          "enum": ["png", "webp", "jpeg"],
+          "description": "Optional output format: png (default), jpeg or webp. jpeg with transparentBackground is refused."
         },
         "outputPath": {
           "type": "string",

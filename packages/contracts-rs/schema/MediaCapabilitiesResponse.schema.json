@@ -77,8 +77,33 @@
           },
           "type": "array"
         },
+        "outputFormats": {
+          "description": "Output file formats the caller may pick (`png`, `jpeg`, `webp`). Absent or empty means\nthe model offers no choice; older hosts omit the field.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outputSizes": {
+          "description": "Pixel sizes per aspect ratio and output tier. Absent or empty when the route cannot name one.",
+          "items": {
+            "$ref": "#/$defs/MediaOutputSize"
+          },
+          "type": "array"
+        },
+        "outputSizesApproximate": {
+          "description": "True when `outputSizes` are targets the route asks for (for example in the prompt) and the\nresult may miss them. Absent or false when they are sizes the provider API documents.",
+          "type": "boolean"
+        },
         "provider": {
           "type": "string"
+        },
+        "qualities": {
+          "description": "Rendering effort levels the caller may pick (`low`, `medium`, `high`). Absent or empty\nmeans the model offers no choice.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "r2vMaxResolution": {
           "type": [
@@ -93,6 +118,7 @@
           ]
         },
         "resolutions": {
+          "description": "Output tiers (`1K`, `2K`, `720p`) or documented pixel sizes; empty means no choice.",
           "items": {
             "type": "string"
           },
@@ -178,6 +204,39 @@
           "type": "string"
         }
       ]
+    },
+    "MediaOutputSize": {
+      "description": "One documented output pixel size of a model for an aspect ratio and, optionally, an output tier.",
+      "properties": {
+        "aspectRatio": {
+          "type": "string"
+        },
+        "height": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resolution": {
+          "description": "Output tier this size belongs to (`1K`, `2K`); absent when the model has a single tier.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "aspectRatio",
+        "width",
+        "height"
+      ],
+      "type": "object"
     },
     "MediaProviderCircuitState": {
       "description": "Runtime circuit breaker state for a BYOK media provider.",

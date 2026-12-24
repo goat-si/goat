@@ -51,29 +51,16 @@ import {
   writeStoredCustomThemes,
   type ImportedThemePalette,
 } from "./appearanceThemeImport.ts";
+import { SERVER_SNAPSHOT, type AppearancePaletteSnapshot, type HostAppearanceSyncStatus } from "./appearance/paletteSnapshot.ts";
+import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forgetHostCss, forHost, noteHostCss, settleDeviceExtras, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
+import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import {
   readStoredEnvironmentTheme,
   writeStoredEnvironmentTheme,
   writeThemeBootCache,
 } from "./appearanceBootCache.ts";
 
-export type HostAppearanceSyncStatus = "local" | "syncing" | "synced" | "unsupported";
-
-export interface AppearancePaletteSnapshot {
-  readonly activePaletteId: string;
-  readonly customThemes: ReadonlyArray<ImportedThemePalette>;
-  readonly environmentTheme: ImportedThemePalette | null;
-  readonly machineColor: MachineColorRecord | null;
-  readonly hostSyncStatus: HostAppearanceSyncStatus;
-  /** Agent-owned layout slots (appearance.theme_set layout); null = default structure. */
-  readonly layout: AppearanceLayoutSlots | null;
-  /** An agent change waiting for the person's Keep; the host reverts it at expiresAt. */
-  readonly themeReview: AppearanceThemeReview | null;
-  /** Confirmed looks a person can go back to, newest first. */
-  readonly themeHistory: ReadonlyArray<AppearanceThemeSnapshot>;
-  /** The host takes themeAction (host_status.appearanceReview). */
-  readonly reviewSupported: boolean;
-}
+export type { AppearancePaletteSnapshot, HostAppearanceSyncStatus };
 
 export interface AppearanceHostPort {
   readonly read: () => Promise<ClientAppearanceSettings | null>;
@@ -82,18 +69,6 @@ export interface AppearanceHostPort {
 }
 
 type ThemeModeLike = "system" | "light" | "dark";
-
-const SERVER_SNAPSHOT: AppearancePaletteSnapshot = {
-  activePaletteId: DEFAULT_THEME_PALETTE_ID,
-  customThemes: [],
-  environmentTheme: null,
-  machineColor: null,
-  hostSyncStatus: "local",
-  layout: null,
-  themeReview: null,
-  themeHistory: [],
-  reviewSupported: false,
-};
 
 const listeners = new Set<() => void>();
 let initialized = false;
@@ -137,6 +112,8 @@ function ensureInitialized(): void {
     themeReview: null,
     themeHistory: [],
     reviewSupported: false,
+    studioSupported: false,
+    preview: null,
   };
   writeThemeBootCache(state.activePaletteId, state.customThemes, state.environmentTheme);
 }
@@ -152,7 +129,37 @@ function triggerDomSync(): void {
     : typeof document !== "undefined" && document.documentElement?.classList.contains("dark")
       ? "dark"
       : "light";
-  applyThemePaletteToDom(state.activePaletteId, resolved, state.customThemes, state.environmentTheme);
+  applyShownPalette(resolved);
+}
+
+/** The imported or agent theme on screen, the studio's preview first. Null for a built-in palette and in safe mode. */
+export function shownCustomTheme(): ImportedThemePalette | null {
+  ensureInitialized();
+  if (isSafeAppearance()) return null;
+  const id = state.activePaletteId;
+  if (state.preview || BUILT_IN_THEMES.some((theme) => theme.id === id)) return state.preview;
+  return state.customThemes.find((theme) => theme.id === id) ?? (state.environmentTheme?.id === id ? state.environmentTheme : null);
+}
+
+let backgroundLoaded = false;
+/** Paints the palette on screen: the studio's preview, else the selected one. */
+export function applyShownPalette(appearance: ThemeAppearance): void {
+  ensureInitialized();
+  const { preview, activePaletteId, customThemes, environmentTheme } = state;
+  applyThemePaletteToDom(preview?.id ?? activePaletteId, appearance, preview ? [preview] : customThemes, environmentTheme);
+  if (!backgroundLoaded && !shownCustomTheme()?.backgroundImage) return;
+  // Only a theme with an image loads what paints it.
+  backgroundLoaded = true;
+  void import("./appearance/themeBackground.ts").then((m) => m.applyThemeBackground(shownCustomTheme()), () => {});
+}
+/** Tries a theme in this window, or (null) goes back to the selected one. Nothing is stored or sent. */
+export function setThemePreview(preview: ImportedThemePalette | null): void {
+  ensureInitialized();
+  if (state.preview !== preview) setState({ ...state, preview });
+}
+
+function hostRecord(theme: ImportedThemePalette): EnvironmentThemeRecord {
+  return importedThemeToRecord(activePort ? forHost(theme, state.studioSupported) : theme);
 }
 
 function setState(next: AppearancePaletteSnapshot): void {
@@ -232,13 +239,16 @@ export function reloadAppearancePaletteFromStorage(): void {
 }
 
 function persistPatchToHost(patch: AppearanceSettingsPatch): void {
-  if (!activePort || hostUnsupported) return;
-  const port = activePort;
-  void port.save(patch).catch(() => {
-    // Keep local optimistic state + localStorage cache when host write fails transiently.
-  });
+  // A transient failure keeps the local state and its cache.
+  if (activePort && !hostUnsupported) void saveToHost(activePort, patch);
 }
 
+function saveToHost(port: AppearanceHostPort, patch: AppearanceSettingsPatch): Promise<boolean> {
+  return port.save(patch).then((saved) => {
+    if (saved && state.studioSupported && port === activePort) settleDeviceExtras(patch.customThemes ?? []);
+    return saved;
+  }, () => false);
+}
 /** Syncs a user-initiated themeMode change to the connected host (no-op when offline/unsupported). */
 export function syncThemeModeToHost(mode: ThemeModeLike): void {
   localMutationSeq += 1;
@@ -267,7 +277,8 @@ export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   localMutationSeq += 1;
   const nextThemes = [...state.customThemes.filter((item) => item.id !== theme.id), theme];
   const savedThemes = writeStoredCustomThemes(nextThemes);
-  const savedActive = writeStoredActivePaletteId(theme.id);
+  // A palette id whose theme is not stored would point at nothing on the next start.
+  const savedActive = savedThemes && writeStoredActivePaletteId(theme.id);
   setState({
     ...state,
     activePaletteId: theme.id,
@@ -275,7 +286,7 @@ export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   });
   persistPatchToHost({
     themeId: theme.id,
-    customThemes: nextThemes.map(importedThemeToRecord),
+    customThemes: nextThemes.map(hostRecord),
   });
   return savedThemes && savedActive;
 }
@@ -296,7 +307,7 @@ export function replaceImportedCustomThemes(
     ...themes,
   ];
   const savedThemes = writeStoredCustomThemes(nextThemes);
-  const savedActive = !select || writeStoredActivePaletteId(first.id);
+  const savedActive = !select || (savedThemes && writeStoredActivePaletteId(first.id));
   setState({
     ...state,
     activePaletteId: select ? first.id : state.activePaletteId,
@@ -304,7 +315,7 @@ export function replaceImportedCustomThemes(
   });
   persistPatchToHost({
     ...(select ? { themeId: first.id } : {}),
-    customThemes: nextThemes.map(importedThemeToRecord),
+    customThemes: nextThemes.map(hostRecord),
   });
   return savedThemes && savedActive;
 }
@@ -331,10 +342,12 @@ export async function addImportedCustomThemeThroughHost(
   const replaced = state.customThemes.find((item) => item.id === theme.id);
   localMutationSeq += 1;
   const added = [...state.customThemes.filter((item) => item.id !== theme.id), theme];
+  noteHostCss(theme.id, theme.css);
   writeStoredCustomThemes(added);
   setState({ ...state, customThemes: added });
-  const accepted = await port.save({ customThemes: added.map(importedThemeToRecord) }).catch(() => false);
+  const accepted = await saveToHost(port, { customThemes: added.map(hostRecord) });
   if (accepted) return "saved";
+  noteHostCss(theme.id, replaced?.css);
   if (!state.customThemes.includes(theme)) return "refused";
   localMutationSeq += 1;
   const rolledBack = replaced
@@ -348,7 +361,7 @@ export async function addImportedCustomThemeThroughHost(
     customThemes: rolledBack,
     ...(unselect ? { activePaletteId: DEFAULT_THEME_PALETTE_ID } : {}),
   });
-  persistPatchToHost({ customThemes: rolledBack.map(importedThemeToRecord), ...(unselect ? { themeId: null } : {}) });
+  persistPatchToHost({ customThemes: rolledBack.map(hostRecord), ...(unselect ? { themeId: null } : {}) });
   return "refused";
 }
 
@@ -358,6 +371,7 @@ export function removeImportedCustomTheme(id: string): boolean {
   localMutationSeq += 1;
   const nextThemes = state.customThemes.filter((item) => item.id !== id);
   const nextActive = state.activePaletteId === id ? DEFAULT_THEME_PALETTE_ID : state.activePaletteId;
+  forgetDeviceTheme(state.customThemes.find((item) => item.id === id));
   const savedThemes = writeStoredCustomThemes(nextThemes);
   const savedActive = writeStoredActivePaletteId(nextActive);
   setState({
@@ -367,7 +381,7 @@ export function removeImportedCustomTheme(id: string): boolean {
   });
   persistPatchToHost({
     themeId: nextActive === DEFAULT_THEME_PALETTE_ID ? null : nextActive,
-    customThemes: nextThemes.map(importedThemeToRecord),
+    customThemes: nextThemes.map(hostRecord),
   });
   return savedThemes && savedActive;
 }
@@ -404,7 +418,7 @@ function readLocalAppearancePatch(): AppearanceSettingsPatch | null {
   return {
     themeMode: localMode,
     themeId: hasPalette ? state.activePaletteId : null,
-    customThemes: state.customThemes.map(importedThemeToRecord),
+    customThemes: state.customThemes.map(hostRecord),
   };
 }
 
@@ -450,7 +464,7 @@ function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearance
   const nextCustomThemes: ImportedThemePalette[] = [];
   for (const record of remote.customThemes ?? []) {
     const converted = recordToImportedTheme(record, "native-json");
-    if (converted) nextCustomThemes.push(converted);
+    if (converted) nextCustomThemes.push(withDeviceExtras(converted, state.studioSupported));
   }
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
   return {
@@ -555,6 +569,15 @@ export function sendAppearanceThemeAction(action: AppearanceThemeAction): Promis
   if (!port || hostUnsupported || !state.reviewSupported) return Promise.resolve(false);
   localMutationSeq += 1;
   return port.save({ themeAction: action }).catch(() => false);
+}
+
+/** Saves the person's own layout slots. False when no connected host takes them; slots left out stay as they are. */
+export function savePersonLayout(layout: Readonly<Record<string, unknown>>): Promise<boolean> {
+  ensureInitialized();
+  const port = activePort;
+  if (!port || hostUnsupported || !state.studioSupported) return Promise.resolve(false);
+  localMutationSeq += 1;
+  return port.save({ layout: layout as AppearanceLayoutSlots }).catch(() => false);
 }
 
 /** Returns true if paletteId matches Default, a built-in theme, an imported custom theme, or the host environment theme. */
@@ -890,7 +913,11 @@ export function connectAppearanceHost(client: HostClient): () => void {
         capabilityKnown = true;
         const advertised = (status as { readonly appearanceSync?: unknown }).appearanceSync === true;
         const reviewSupported = (status as { readonly appearanceReview?: unknown }).appearanceReview === true;
-        if (reviewSupported !== state.reviewSupported) setState({ ...state, reviewSupported });
+        const studioSupported = (status as { readonly themeStudio?: unknown }).themeStudio === true;
+        if (reviewSupported !== state.reviewSupported || studioSupported !== state.studioSupported) {
+          if (studioSupported !== state.studioSupported) forgetHostCss();
+          setState({ ...state, reviewSupported, studioSupported });
+        }
         const becameSupported = !capabilitySupported && advertised;
         capabilitySupported = advertised;
         hostUnsupported = !advertised;
@@ -923,7 +950,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
     if (activePort === port) {
       activePort = null;
       hostUnsupported = false;
-      state = { ...state, hostSyncStatus: "local" };
+      state = { ...state, hostSyncStatus: "local", studioSupported: false };
+      forgetHostCss();
       emit();
     }
   };
@@ -965,6 +993,8 @@ export function __resetAppearanceHostSyncForTests(): void {
   hostUnsupported = false;
   localMutationSeq = 0;
   state = SERVER_SNAPSHOT;
+  backgroundLoaded = false;
+  __resetDeviceThemeExtrasForTests();
   applyMachineColorToDom(null);
   emit();
 }

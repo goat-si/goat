@@ -103,6 +103,9 @@ public struct GoatColorPalette: Sendable, Equatable {
     public let terminalForeground: GoatHexColor
     public let terminalMuted: GoatHexColor
 
+    /// How marks in replies are drawn.
+    public var marks = GoatMarkTheme.plain
+
     public static let light = GoatColorPalette(
         screen: GoatHexColor(hex: 0xF1F2F4),
         card: GoatHexColor(hex: 0xFDFDFE),

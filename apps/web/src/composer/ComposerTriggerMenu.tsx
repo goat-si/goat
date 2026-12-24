@@ -264,7 +264,7 @@ function SkillSourceBadge(props: {
     );
   }
   const Icon = SKILL_SOURCE_ICON_BY_KIND[props.kind];
-  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "settings.appearance.mode.system", other: "settings.secrets.scopes.provider" } as const;
+  const sourceKeys = { builtin: "composer.sourceBuiltIn", app: "fleetUpdates.dialog.badgeApp", repo: "composer.sourceRepo", project: "settings.projects.projectLabel", personal: "composer.sourcePersonal", system: "composer.sourceSystem", other: "settings.secrets.scopes.provider" } as const;
   const sourceLabel = props.kind === "goat" ? "GOAT" : t(sourceKeys[props.kind]);
   return (
     <Badge

@@ -28,6 +28,9 @@ const providers = (): CloudAgentProviderOverview[] => [
   ] },
   { providerId: "grokCloud", available: true, capabilities: { ...CAN, models: [{ id: "grok-build", label: "Grok Build", efforts: [] }] }, accounts: [
     { providerInstanceId: "grok", displayName: "xAI", state: "ready", health: { status: "cooldown", cooldownUntil: "2026-12-24T18:00:00Z" } },
+    // Signed in to Grok Build without an API key: it can start and be read, and takes no message or stop.
+    { providerInstanceId: "grok-build", displayName: "Grok Build", state: "ready", health: { status: "open" }, capabilities: { ...CAN, operatingSystems: ["linux"], steer: false, send: false, stop: false } },
+    { providerInstanceId: "grok-none", displayName: "Signed out", state: "credential_missing" },
   ] },
   { providerId: "codexCloud", available: true, capabilities: CAN, accounts: [] },
   { providerId: "antigravityCloud", available: true, capabilities: { ...CAN, spendingLimit: true }, accounts: [{ providerInstanceId: "antigravity", displayName: "Gemini key", state: "ready", health: { status: "open" } },
@@ -49,6 +52,7 @@ const sessions = (): CloudAgentSessionState[] => [
   session("s-pr", "Fix the date picker on Windows", "pr_ready", "2026-12-24T01:30:00Z", { pullRequestUrl: "https://github.com/goat-si/goat/pull/7300" }),
   session("s-sleep", "Clean up old feature flags", "sleeping", "2026-12-23T22:00:00Z", { spentCents: 80 }),
   session("s-grok", "Compare the two parsers", "expired", "2026-12-23T20:00:00Z", { providerId: "grokCloud", providerInstanceId: "grok", url: "https://cursor.com/agents/bc-1" }),
+  session("s-grok-build", "Document the import format", "sleeping", "2026-12-23T18:00:00Z", { providerId: "grokCloud", providerInstanceId: "grok-build", url: "https://cursor.com/agents/bc-2", message: "The import format is described in docs/import.md." }),
 ];
 
 export class FakeCloudAgents {

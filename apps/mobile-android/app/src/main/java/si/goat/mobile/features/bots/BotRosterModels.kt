@@ -6,6 +6,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.bots.chat.GoatBotReplyText
 import si.goat.mobile.features.bots.face.BotFaceInput
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /** RN features/workspace/BotsTabScreen.tsx:480-510 and BotsTabScreen.rosterStatus.ts:105-133. */
 data class BotRosterEntry(
@@ -222,7 +223,7 @@ private val BOT_PLAIN_INLINE_RULE_REGEX = Regex("(?:^|\\s):?-{3,}:?(?:\\s+:?-{3,
 private val BOT_PLAIN_WHITESPACE_REGEX = Regex("\\s+")
 
 /** RN features/goat-bot/goatBotPlainLine.ts:5-13 + markdown table separator / pipe cleanup. */
-fun botPlainLine(markdown: String): String = markdown
+fun botPlainLine(markdown: String): String = InlineMarkScanner.strip(markdown)
     .replace(BOT_PLAIN_FENCE_REGEX, " ")
     .replace(BOT_PLAIN_TABLE_SEP_LINE_REGEX, " ")
     .replace(BOT_PLAIN_HR_LINE_REGEX, " ")

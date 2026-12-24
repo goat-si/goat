@@ -5,6 +5,7 @@ import {
   dispatchDailyShortcut,
   liveDailyShortcutLookup,
   resolveFavoriteEditorTarget,
+  dispatchForwardedCommand,
   type DispatchableKeyboardEvent,
 } from "./v1ShortcutsDispatch.ts";
 import type { ShortcutKeyEventLike } from "./shortcuts.ts";
@@ -89,6 +90,50 @@ describe("dispatchDailyShortcut -> sidebar.toggleActivity", () => {
     const evt = makeEvent("¨", { metaKey: true, altKey: true, code: "KeyU" });
     expect(dispatchDailyShortcut(evt, makeDeps("threads", undefined))).toBe(false);
     expect(evt.prevented()).toBe(false);
+  });
+});
+
+describe("dispatchDailyShortcut -> sidebar.toggleSections (#7001)", () => {
+  const press = (patch: Partial<ShortcutKeyEventLike> = {}) => makeEvent("©", { metaKey: true, altKey: true, code: "KeyG", ...patch });
+  function mountButton(wrapper = "") {
+    document.body.innerHTML = "<div " + wrapper + "><button data-top-toggle-all='collapse'></button></div>";
+    const clicked = vi.fn();
+    document.querySelector("button")!.addEventListener("click", clicked);
+    return clicked;
+  }
+
+  it("presses the sections header's button on Opt+Cmd+G / Ctrl+Alt+G and from a focused web page", () => {
+    const clicked = mountButton();
+    const mac = press();
+    expect(dispatchDailyShortcut(mac, makeDeps("threads"))).toBe(true);
+    expect(mac.prevented()).toBe(true);
+    const linux = makeEvent("g", { ctrlKey: true, altKey: true, code: "KeyG" });
+    expect(dispatchDailyShortcut(linux, { ...makeDeps("threads"), platform: "Linux x86_64" })).toBe(true);
+    expect(dispatchForwardedCommand("sidebar.toggleSections", makeDeps("threads"))).toBe(true);
+    expect(clicked).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves the key alone when the sections are not on screen, on repeat and behind a dialog", () => {
+    const absent = press();
+    expect(dispatchDailyShortcut(absent, makeDeps("threads"))).toBe(false);
+    expect(absent.prevented()).toBe(false);
+    for (const wrapper of ["inert", "hidden"]) {
+      const clicked = mountButton(wrapper);
+      expect(dispatchDailyShortcut(press(), makeDeps("threads")), wrapper).toBe(false);
+      expect(clicked).not.toHaveBeenCalled();
+    }
+    const clicked = mountButton();
+    expect(dispatchDailyShortcut(press({ repeat: true }), makeDeps("threads"))).toBe(false);
+    // A custom key without a when clause still stays with a focused terminal.
+    const bound = { ...makeDeps("threads"), lookup: { resolveCommand: () => "sidebar.toggleSections" } };
+    document.body.insertAdjacentHTML("beforeend", '<div class="xterm"><textarea></textarea></div>');
+    const target = document.querySelector("textarea")!;
+    target.focus();
+    expect(dispatchDailyShortcut(press({ target }), bound)).toBe(false);
+    target.blur();
+    document.body.insertAdjacentHTML("beforeend", '<div role="dialog"></div>');
+    expect(dispatchDailyShortcut(press(), makeDeps("threads"))).toBe(false);
+    expect(clicked).not.toHaveBeenCalled();
   });
 });
 

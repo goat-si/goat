@@ -10,6 +10,7 @@
 mod admission;
 mod dispatch;
 mod effects;
+mod lifecycle;
 mod outbound_alerts;
 mod runtime;
 mod store_service;

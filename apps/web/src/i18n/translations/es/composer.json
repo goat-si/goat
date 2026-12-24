@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Integrado",
   "composer.sourcePersonal": "Personal",
   "composer.sourceRepo": "Repositorio",
+  "composer.sourceSystem": "Sistema",
   "composer.stash": "Guardar",
   "composer.stashCloseOne": "Mensajes ocultos: {count}. Cerrar el alijo.",
   "composer.stashCloseOther": "Mensajes ocultos: {count}. Cerrar el alijo.",

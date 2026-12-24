@@ -75,7 +75,7 @@ const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
 /// (under a lock) awaits the answer after letting go of it.
-pub(crate) fn ask_send<T, F, A>(
+pub fn ask_send<T, F, A>(
     host: &Host,
     id: &ThreadId,
     make: F,
