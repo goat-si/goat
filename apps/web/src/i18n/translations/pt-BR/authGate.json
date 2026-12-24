@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours} h {minutes} min",
   "authGate.recovery.durM": "{minutes} min",
   "authGate.recovery.durMS": "{minutes} min {seconds} s",
+  "authGate.recovery.errApplied": "A redefinição foi concluída e seus computadores antigos foram desconectados, mas este computador ainda não está registrado. Entre novamente para concluir.",
   "authGate.recovery.errBind": "Sua conta foi redefinida, mas este computador ainda não está conectado. Tente de novo para concluir.",
   "authGate.recovery.errBlocked": "Este computador não pode redefinir a conexão agora. Nada mudou. Tente de novo em instantes.",
   "authGate.recovery.errExpired": "O tempo de confirmação acabou. Nada mudou. Recomece para obter um novo código.",

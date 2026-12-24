@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours}h {minutes}m",
   "authGate.recovery.durM": "{minutes} min",
   "authGate.recovery.durMS": "{minutes}m {seconds}s",
+  "authGate.recovery.errApplied": "The reset is done and your old computers are disconnected, but this computer isn't registered yet. Sign in again to finish.",
   "authGate.recovery.errBind": "Your account was reset, but this computer isn't connected yet. Try again to finish.",
   "authGate.recovery.errBlocked": "This computer can't reset the connection right now. Nothing changed. Try again in a moment.",
   "authGate.recovery.errExpired": "The confirmation time ran out. Nothing changed. Start again to get a new code.",

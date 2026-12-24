@@ -103,6 +103,7 @@ describe("FleetResetDialog", () => {
     const host = await submitted({ "fleet/reset": () => answers.shift() ?? WAITING });
     expect(errorShown()).toBe("recoveryNeeded");
     expect(ui.find<HTMLInputElement>("[data-fleet-reset-phrase]")?.value).toBe("RESET FLEET");
+    expect(document.activeElement).toBe(ui.find("[data-fleet-reset-recovery]"));
     expect(ui.find<HTMLButtonElement>("[data-fleet-reset-submit]")?.disabled).toBe(true);
     await ui.type("[data-fleet-reset-recovery]", " code-1 ");
     await ui.click("[data-fleet-reset-submit]");
@@ -141,10 +142,50 @@ describe("FleetResetDialog", () => {
     // What the host answers when the code ran out, and when the person declined on the page.
     [410, "code_expired", "expired", "[data-fleet-reset-restart]"],
     [502, "pen_request_refused", "usedUp", "[data-fleet-reset-restart]"],
+    [409, "reset_applied_sign_in_again", "applied", "[data-fleet-reset-sign-in]"],
   ] as const)("answers %i %s with a way on", async (code, error, shown, next) => {
     await submitted({ "fleet/reset": () => [code, { error }] });
+    await tick(1000);
+    await tick(1000);
     expect(errorShown()).toBe(shown);
     expect(ui.find(next)).not.toBeNull();
+  });
+
+  it("finishes a reset that left this computer unregistered with an ordinary sign-in", async () => {
+    const host = await submitted({ "fleet/reset": () => [409, { error: "reset_applied_sign_in_again" }] });
+    expect(ui.text()).toContain("your old computers are disconnected");
+    expect(ui.find("[data-fleet-reset-restart]"), "a second reset sign-in ends the same way").toBeNull();
+    await ui.click("[data-fleet-reset-sign-in]");
+    expect(ui.find("[data-recovery-dialog]")).toBeNull();
+    const logins = host.to("login") as ReadonlyArray<{ intent?: string }>;
+    expect(logins).toHaveLength(2);
+    expect(logins[1]?.intent).not.toBe("fleet_reset");
+  });
+
+  it("keeps the confirmation through a short loss of the login service", async () => {
+    const answers: Answer[] = [[502, { error: "pen_request_refused" }], WAITING];
+    const host = await submitted({ "fleet/reset": () => answers.shift() ?? WAITING });
+    await tick(1000);
+    expect(host.to("fleet/reset")).toHaveLength(2);
+    expect(errorShown()).toBeNull();
+    expect(ui.find("[data-fleet-reset-waiting]")).not.toBeNull();
+  });
+
+  it("does not say that nothing changed after an answer was lost", async () => {
+    const host = await submitted({ "fleet/reset": () => [502, { error: "fleet_reset_answer_lost" }] });
+    host.routes.login = () => [503, { error: "pen_unavailable" }];
+    await ui.click("[data-fleet-reset-restart]");
+    expect(errorShown()).toBe("lost");
+    expect(ui.text()).not.toContain("Nothing changed");
+  });
+
+  it("shows no empty form when the host cannot start another one", async () => {
+    const host = await submitted({ "fleet/reset": () => [410, { error: "code_expired" }] });
+    host.routes.login = () => [501, { error: "fleet_reset_unsupported" }];
+    await ui.click("[data-fleet-reset-restart]");
+    expect(errorShown()).toBe("unsupported");
+    expect(ui.find("[data-fleet-reset-phrase]")).toBeNull();
+    expect(ui.find("[data-fleet-reset-open-page]")).toBeNull();
   });
 
   it("does not offer the spent code when a new confirmation cannot start", async () => {

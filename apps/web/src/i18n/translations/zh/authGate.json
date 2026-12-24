@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours}小时{minutes}分钟",
   "authGate.recovery.durM": "{minutes}分钟",
   "authGate.recovery.durMS": "{minutes}分{seconds}秒",
+  "authGate.recovery.errApplied": "重置已完成，旧电脑已断开连接，但此电脑尚未注册。请重新登录以完成。",
   "authGate.recovery.errBind": "账户已重置，但此电脑尚未连接。请重试以完成操作。",
   "authGate.recovery.errBlocked": "此电脑目前无法重置连接。未做任何更改。请稍后重试。",
   "authGate.recovery.errExpired": "确认时间已过。未做任何更改。请重新开始以获取新代码。",

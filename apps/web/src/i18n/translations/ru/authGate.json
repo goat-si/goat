@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours} ч {minutes} мин",
   "authGate.recovery.durM": "{minutes} мин",
   "authGate.recovery.durMS": "{minutes} мин {seconds} с",
+  "authGate.recovery.errApplied": "Сброс выполнен, старые компьютеры отключены, но этот компьютер ещё не зарегистрирован. Войдите снова, чтобы завершить.",
   "authGate.recovery.errBind": "Аккаунт сброшен, но этот компьютер ещё не подключён. Повторите попытку, чтобы завершить.",
   "authGate.recovery.errBlocked": "Сейчас этот компьютер не может сбросить подключение. Ничего не изменилось. Повторите попытку чуть позже.",
   "authGate.recovery.errExpired": "Время на подтверждение истекло. Ничего не изменилось. Начните заново, чтобы получить новый код.",

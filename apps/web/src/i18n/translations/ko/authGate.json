@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours}시간 {minutes}분",
   "authGate.recovery.durM": "{minutes}분",
   "authGate.recovery.durMS": "{minutes}분 {seconds}초",
+  "authGate.recovery.errApplied": "초기화가 끝나 기존 컴퓨터의 연결은 끊겼지만, 이 컴퓨터는 아직 등록되지 않았어요. 다시 로그인해 마무리해 주세요.",
   "authGate.recovery.errBind": "계정은 초기화했지만 이 컴퓨터가 아직 연결되지 않았어요. 다시 시도해 마무리해 주세요.",
   "authGate.recovery.errBlocked": "지금은 이 컴퓨터에서 초기화할 수 없어요. 바뀐 것은 없어요. 잠시 뒤 다시 시도해 주세요.",
   "authGate.recovery.errExpired": "확인 시간이 끝났어요. 바뀐 것은 없어요. 다시 시작해 새 코드를 받아 주세요.",

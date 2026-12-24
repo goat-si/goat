@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours}時間{minutes}分",
   "authGate.recovery.durM": "{minutes}分",
   "authGate.recovery.durMS": "{minutes}分{seconds}秒",
+  "authGate.recovery.errApplied": "リセットは完了し、以前のコンピューターの接続は解除されましたが、このコンピューターはまだ登録されていません。もう一度サインインして完了してください。",
   "authGate.recovery.errBind": "アカウントはリセットされましたが、このコンピューターはまだ接続されていません。もう一度試して完了してください。",
   "authGate.recovery.errBlocked": "現在このコンピューターでは接続をリセットできません。何も変更されていません。しばらくしてからもう一度お試しください。",
   "authGate.recovery.errExpired": "確認の時間が切れました。何も変更されていません。やり直して新しいコードを取得してください。",

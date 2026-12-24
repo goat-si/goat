@@ -28,7 +28,8 @@ Independent plan audit before any product code: 0 P0, 8 P1, 9 P2. All P1 were ac
 4. Ticking "main Hub" arms at once, so it also holds for an approval without a code. Arm and cancel go one after the other.
    Leaving the join or starting a reset withdraws it first.
 5. A computer that has not joined yet cannot name the one it replaces. The finished card asks for it and arms again with that
-   id, so the host still decides whether it may be removed.
+   id, so the host still decides whether it may be removed. That check never moves the Hub, and it is offered only while the
+   Hub is here, because the host looks at the chat channels only then.
 6. Removing the old computer opens the existing decommission dialog for exactly that id. The typed device id stays.
 7. Undo after a denial shows when the host lists the denial, and without a time when the host did not answer. A host that
    refuses or lacks the route gets none. It lasts ten seconds and waits while it is held.
@@ -39,6 +40,10 @@ Independent plan audit before any product code: 0 P0, 8 P1, 9 P2. All P1 were ac
 Round 1 (independent, on `eac7ec0e4f`): 0 P0, 3 P1, 8 P2. The P1 were dead ends: an expired or declined browser confirmation
 offered only the spent code, a computer unblocked in Settings came back with a card nobody could answer, and a replacement
 that ended with a warning could not be checked again. All three and the P2 are fixed, each P1 with a test.
+
+Round 2 (independent, on `662086db9b`): 0 P0, 2 P1, 4 P2. A reset that was applied without registering this computer led in a
+circle; it now ends in an ordinary sign-in. The new check could move the Hub back without asking; it now only looks. Both have
+a test, and the P2 are fixed too.
 
 ## Active Branches/SHAs
 

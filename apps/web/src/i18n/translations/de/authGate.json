@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours} Std. {minutes} Min.",
   "authGate.recovery.durM": "{minutes} Min.",
   "authGate.recovery.durMS": "{minutes} Min. {seconds} Sek.",
+  "authGate.recovery.errApplied": "Das Zurücksetzen ist abgeschlossen und deine alten Computer sind getrennt, aber dieser Computer ist noch nicht registriert. Melde dich erneut an, um es abzuschließen.",
   "authGate.recovery.errBind": "Dein Konto wurde zurückgesetzt, aber dieser Computer ist noch nicht verbunden. Versuche es erneut, um den Vorgang abzuschließen.",
   "authGate.recovery.errBlocked": "Dieser Computer kann die Verbindung gerade nicht zurücksetzen. Es wurde nichts geändert. Versuche es gleich noch einmal.",
   "authGate.recovery.errExpired": "Die Zeit für die Bestätigung ist abgelaufen. Es wurde nichts geändert. Beginne neu, um einen neuen Code zu erhalten.",

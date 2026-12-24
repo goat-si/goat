@@ -8,6 +8,8 @@ import { FLEET_RESET_HELP_URL } from "./cloudAccountCodec.ts";
 import { FLEET_RESET_CONFIRM_PHRASE } from "./cloudAccountRecoveryApi.ts";
 import {
   cancelFleetReset,
+  finishFleetResetFromTap,
+  type FleetResetError,
   fleetResetPhraseMatches,
   reopenFleetResetPageFromTap,
   setFleetResetPhrase,
@@ -15,7 +17,6 @@ import {
   startFleetResetFromTap,
   submitFleetReset,
   useFleetResetDialog,
-  type FleetResetError,
 } from "./fleetResetStore.ts";
 import { DIALOG_ALERT, DIALOG_NOTE, DIALOG_TEXT, RecoveryDialog } from "./RecoveryDialog.tsx";
 
@@ -25,6 +26,7 @@ const ERROR_KEY: Readonly<Record<FleetResetError, WebTranslationKey>> = {
   blocked: "authGate.recovery.errBlocked",
   usedUp: "authGate.recovery.errUsedUp",
   bind: "authGate.recovery.errBind",
+  applied: "authGate.recovery.errApplied",
   lost: "authGate.recovery.errLost",
   recoveryNeeded: "authGate.recovery.errRecoveryNeeded",
   recoveryWrong: "authGate.recovery.errRecoveryWrong",
@@ -49,6 +51,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
   const waiting = reset.phase === "waiting";
   const confirming = reset.phase === "confirm";
   const restart = reset.busy === "start" || (reset.error !== null && NEEDS_NEW_CONFIRMATION.has(reset.error));
+  const asking = confirming && !restart && reset.error !== "unsupported" && reset.error !== "applied";
   const close = () => void cancelFleetReset();
   const start = () => void startFleetResetFromTap();
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -77,7 +80,12 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
               {tr(reset.error === "bind" ? "authGate.recovery.resetFinish" : "authGate.recovery.resetRestart")}
             </button>
           ) : null}
-          {confirming && !restart && reset.error !== "unsupported" ? (
+          {reset.error === "applied" ? (
+            <button type="button" className="goat2-modal-btn" data-variant="primary" data-fleet-reset-sign-in="" ref={focusOnMount} onClick={finishFleetResetFromTap}>
+              {tr("authGate.meshJoinSignInAgain")}
+            </button>
+          ) : null}
+          {asking ? (
             <button
               type="submit"
               form={phraseId + "-form"}
@@ -105,7 +113,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
         </ul>
       ) : null}
 
-      {(confirming && !restart) || waiting ? (
+      {asking || waiting ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span style={DIALOG_NOTE}>{tr("authGate.recovery.resetCode")}</span>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -122,12 +130,12 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
         </div>
       ) : null}
 
-      {confirming && !restart ? (
+      {asking ? (
         <form {...imeForm} id={phraseId + "-form"} onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <label htmlFor={phraseId} style={{ ...DIALOG_NOTE, display: "flex", flexDirection: "column", gap: 6 }}>
             {tr("authGate.recovery.resetPhrase", { phrase: FLEET_RESET_CONFIRM_PHRASE })}
             <input
-              ref={focusOnMount}
+              ref={reset.askRecoveryCode ? undefined : focusOnMount}
               id={phraseId}
               className="goat2-modal-input"
               data-fleet-reset-phrase=""
@@ -141,6 +149,7 @@ export function FleetResetDialog({ rank }: { readonly rank: number }) {
             <label htmlFor={recoveryId} style={{ ...DIALOG_NOTE, display: "flex", flexDirection: "column", gap: 6 }}>
               {tr("authGate.recovery.resetRecovery")}
               <input
+                ref={focusOnMount}
                 id={recoveryId}
                 className="goat2-modal-input"
                 data-fleet-reset-recovery=""

@@ -62,9 +62,13 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   // A computer that already left the fleet has nothing left to disconnect.
   const canRetire = phase === "completed" && status.canRetirePrevious && old !== null && oldMachine !== undefined && onRetire !== undefined;
   // Asked for before joining, the request could not name the old computer; naming it now lets the host check it.
-  const mustName = phase === "completed" && old === null && status.error === null && others.length > 0 && onRetire !== undefined;
+  // The host checks the chat channels too only while the Hub is here.
+  const hubLeft = status.currentHubNodeId !== null && status.currentHubNodeId !== status.targetNodeId;
+  const mustName = phase === "completed" && !hubLeft && old === null && status.error === null && others.length > 0 && onRetire !== undefined;
   // A warning asks the person to put something right on that computer; the host looks again only when asked again.
-  const canCheckAgain = phase === "completed" && status.error !== null && old !== null && oldMachine !== undefined;
+  const canCheckAgain = phase === "completed" && !hubLeft && status.error !== null && old !== null && oldMachine !== undefined;
+  // Only looks: it must not move the Hub once more.
+  const check = (nodeId: string) => void armDeviceReplacement({ preferMakeHub: false, replacingNodeId: nodeId, expectedPreviousHubNodeId: nodeId });
   const chosen = picked || (others.length === 1 ? (others[0]?.status.machine.nodeId ?? "") : "");
 
   return (
@@ -159,12 +163,17 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
             className="goat2-modal-btn"
             data-replace-name-old=""
             disabled={busy !== null || chosen === ""}
-            onClick={() => void armDeviceReplacement({ preferMakeHub: true, replacingNodeId: chosen, expectedPreviousHubNodeId: chosen })}
+            onClick={() => check(chosen)}
           >
             {tr("authGate.recovery.repWhichAction")}
           </button>
         ) : null}
-        {phase === "failed" || canCheckAgain ? (
+        {canCheckAgain && old !== null ? (
+          <button type="button" className="goat2-modal-btn" data-replace-check="" disabled={busy !== null} onClick={() => check(old)}>
+            {tr("authGate.recovery.repWhichAction")}
+          </button>
+        ) : null}
+        {phase === "failed" ? (
           <button
             type="button"
             className="goat2-modal-btn"
@@ -174,7 +183,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
               void armDeviceReplacement({ preferMakeHub: true, ...(old !== null ? { replacingNodeId: old, expectedPreviousHubNodeId: old } : {}) })
             }
           >
-            {tr(canCheckAgain ? "authGate.recovery.repWhichAction" : "authGate.recovery.repRetry")}
+            {tr("authGate.recovery.repRetry")}
           </button>
         ) : null}
         {canRetire && old !== null ? (

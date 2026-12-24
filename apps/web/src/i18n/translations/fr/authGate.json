@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours} h {minutes} min",
   "authGate.recovery.durM": "{minutes} min",
   "authGate.recovery.durMS": "{minutes} min {seconds} s",
+  "authGate.recovery.errApplied": "La réinitialisation est terminée et vos anciens ordinateurs sont déconnectés, mais cet ordinateur n'est pas encore enregistré. Reconnectez-vous pour terminer.",
   "authGate.recovery.errBind": "Votre compte a été réinitialisé, mais cet ordinateur n'est pas encore connecté. Réessayez pour terminer.",
   "authGate.recovery.errBlocked": "Cet ordinateur ne peut pas réinitialiser la connexion pour le moment. Rien n'a changé. Réessayez dans un instant.",
   "authGate.recovery.errExpired": "Le délai de confirmation est écoulé. Rien n'a changé. Recommencez pour obtenir un nouveau code.",

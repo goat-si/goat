@@ -57,7 +57,7 @@ function currentHost(): ReturnType<typeof getCloudAccountHttpBridge> {
     actions += 1;
     failedReads = 0;
     queue = Promise.resolve();
-    state = { ...EMPTY, dismissedKey: state.dismissedKey };
+    emit({ ...EMPTY, dismissedKey: state.dismissedKey });
   }
   return bridge;
 }

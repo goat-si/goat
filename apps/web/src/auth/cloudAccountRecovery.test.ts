@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The host contract of the account recovery routes, and what an older host leaves out (issue #7089).
+import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { accountHost, FINGERPRINT, liveAccount, NOW_MS, resetRecoveryStores, signedInAccount, tick } from "../test/accountRecoveryKit.tsx";
+import { accountHost, FINGERPRINT, liveAccount, mount, NOW_MS, resetRecoveryStores, signedInAccount, tick } from "../test/accountRecoveryKit.tsx";
 import { parseCloudAccountStatus, parseMeshJoinInfo } from "./cloudAccountCodec.ts";
 import { clearDeniedJoin, fetchDeniedJoins, sameDeniedComputer, startFleetResetLogin } from "./cloudAccountRecoveryApi.ts";
 import {
@@ -9,6 +10,7 @@ import {
   cancelDeviceReplacement,
   isReplaceRunning,
   refreshDeviceReplacement,
+  useDeviceReplacement,
   withdrawDeviceReplacement,
 } from "./deviceReplacementStore.ts";
 
@@ -112,6 +114,18 @@ describe("arming and withdrawing a replacement", () => {
     expect(await armed).toBe(false);
     expect(await withdrawDeviceReplacement(), "nothing is armed on this host").toBe(true);
     expect(since.to("replace-device/cancel")).toHaveLength(0);
+  });
+
+  it("takes the status of the host before off the screen, also when the next one does not answer", async () => {
+    liveAccount(accountHost({ "replace-device/status": () => [200, status("completed")] }), signedInAccount());
+    const Phase = () => "phase: " + (useDeviceReplacement().status?.phase ?? "none");
+    const ui = mount(createElement(Phase));
+    await tick();
+    expect(ui.text()).toBe("phase: completed");
+    liveAccount(accountHost({ "replace-device/status": () => [503, { error: "not_ready" }] }), signedInAccount());
+    await act(async () => void (await refreshDeviceReplacement()));
+    expect(ui.text()).toBe("phase: none");
+    ui.unmount();
   });
 
   it("counts an older host as withdrawn and an unreachable one as not", async () => {

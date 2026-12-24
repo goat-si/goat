@@ -22,9 +22,9 @@ export function JoinDeniedUndoBar({ undo }: { readonly undo: DeniedUndo }) {
       data-join-undo={id}
       data-state={undo.state}
       onPointerEnter={hold}
-      onPointerLeave={release}
+      onPointerLeave={(event) => (event.currentTarget.contains(document.activeElement) ? undefined : release())}
       onFocus={hold}
-      onBlur={release}
+      onBlur={(event) => (event.currentTarget.matches(":hover") ? undefined : release())}
       style={{ ...dockCardStyle, display: "flex", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "12px 14px" }}
     >
       <p role={undo.state === "failed" ? "alert" : "status"} style={{ ...subtitleStyle, margin: 0, minWidth: 0, overflowWrap: "anywhere" }}>{message}</p>

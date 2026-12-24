@@ -133,7 +133,7 @@ describe("taking another computer's place", () => {
     });
     expect(ui.find("[data-replace-retire]")).toBeNull();
     await ui.click("[data-replace-name-old]");
-    expect(host.to("replace-device/arm")).toEqual([{ preferMakeHub: true, replacingNodeId: "old", expectedPreviousHubNodeId: "old" }]);
+    expect(host.to("replace-device/arm")).toEqual([{ preferMakeHub: false, replacingNodeId: "old", expectedPreviousHubNodeId: "old" }]);
     expect(ui.find("[data-replace-retire]")).not.toBeNull();
   });
 
@@ -144,12 +144,21 @@ describe("taking another computer's place", () => {
       "replace-device/arm": () => [200, status("completed", { canRetirePrevious: true })],
     });
     expect(ui.find("[data-replace-retire]")).toBeNull();
-    await ui.click("[data-replace-retry]");
-    expect(host.to("replace-device/arm")).toEqual([{ preferMakeHub: true, replacingNodeId: "old", expectedPreviousHubNodeId: "old" }]);
+    await ui.click("[data-replace-check]");
+    expect(host.to("replace-device/arm")).toEqual([{ preferMakeHub: false, replacingNodeId: "old", expectedPreviousHubNodeId: "old" }]);
     host.routes["replace-device/status"] = () => [503, { error: "not_ready" }];
     await ui.click("[data-replace-retire]");
     expect(ui.find("[data-retire-unchecked]")).not.toBeNull();
     expect(ui.find("[data-decommission-dialog]")).toBeNull();
+  });
+
+  it("offers no check once the Hub went back to the old computer", async () => {
+    await show(fleetOf("old", LOCAL, OLD), {
+      "replace-device/status": () => [200, status("completed", { currentHubNodeId: "old", error: "Chat channels still connect through the replaced computer." })],
+    });
+    expect(ui.find("[data-replace-note]")).not.toBeNull();
+    expect(ui.find("[data-replace-check]")).toBeNull();
+    expect(ui.find("[data-replace-retry]")).toBeNull();
   });
 
   it("offers a retry after a failure and keeps a closed result closed", async () => {

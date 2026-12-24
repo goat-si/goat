@@ -8,6 +8,7 @@ import { getCloudAccountHttpBridge, refreshCloudAccountStatus } from "./cloudAcc
 import type { CloudAuthProvider, CloudLoginStartPayload } from "./cloudAccountCodec.ts";
 import { FLEET_RESET_CONFIRM_PHRASE, postFleetReset, startFleetResetLogin } from "./cloudAccountRecoveryApi.ts";
 import { withdrawDeviceReplacement } from "./deviceReplacementStore.ts";
+import { startSignInFromTap } from "./signInTab.ts";
 import { sanitizeExternalUrl } from "../settings/safeExternalUrl.ts";
 
 export type FleetResetError =
@@ -16,6 +17,8 @@ export type FleetResetError =
   | "blocked"
   | "usedUp"
   | "bind"
+  /** Done, but this computer is not registered yet; only an ordinary sign-in does that. */
+  | "applied"
   | "lost"
   | "recoveryNeeded"
   | "recoveryWrong"
@@ -48,12 +51,16 @@ const CLOSED: FleetResetSnapshot = {
 };
 /** The least time between two requests, so a host that answers at once is not asked in a tight loop. */
 const REPEAT_MS = 1000;
+/** Pen refuses with one code when the person declined and when it lost the login service, so it is asked again first. */
+const REFUSALS_ASKED_AGAIN = 2;
 
 let state: FleetResetSnapshot = CLOSED;
 let provider: CloudAuthProvider = "google";
 let login: { readonly start: CloudLoginStartPayload; readonly loginUrl: string | undefined; readonly expiresIn: number } | null = null;
 /** Moves on with every start, cancel and close; an answer to an earlier attempt changes nothing. */
 let attempt = 0;
+/** An earlier attempt may have reset the account already, so a later one must not say that nothing changed. */
+let mayBeDone: "lost" | "bind" | null = null;
 let request: AbortController | null = null;
 let pauseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -82,6 +89,7 @@ function endAttempt(): void {
 
 function close(): void {
   endAttempt();
+  mayBeDone = null;
   login = null;
   emit(CLOSED);
 }
@@ -90,6 +98,19 @@ export function openFleetReset(forProvider: CloudAuthProvider): void {
   if (state.phase !== "closed") return;
   provider = forProvider;
   emit({ ...CLOSED, phase: "explain" });
+}
+
+/** After "applied": closes the dialog and signs this computer in the ordinary way. Call from the tap itself. */
+export function finishFleetResetFromTap(): void {
+  close();
+  void startSignInFromTap(provider);
+}
+
+/** The error to show, given what an earlier attempt may have done. */
+function told(error: FleetResetError): FleetResetError {
+  if (error === "lost" || error === "bind") mayBeDone = error;
+  const saysNothingChanged = error === "start" || error === "expired" || error === "blocked";
+  return saysNothingChanged && mayBeDone !== null ? mayBeDone : error;
 }
 
 export function setFleetResetPhrase(phrase: string): void {
@@ -140,7 +161,7 @@ export async function startFleetResetFromTap(): Promise<void> {
     page.drop();
     if (mine !== attempt) return;
     const unsupported = err instanceof AccountHttpError && (err.status === 404 || err.status === 501);
-    emit({ ...state, busy: null, error: unsupported ? "unsupported" : "start" });
+    emit({ ...state, busy: null, error: unsupported ? "unsupported" : told("start") });
   }
 }
 
@@ -165,8 +186,9 @@ function errorOf(err: unknown): FleetResetError {
       return "bind";
     case "fleet_reset_blocked":
       return "blocked";
-    case "fleet_reset_sign_in":
     case "reset_applied_sign_in_again":
+      return "applied";
+    case "fleet_reset_sign_in":
     case "assertion_stale":
     case "reset_intent_required":
     case "mesh_mismatch":
@@ -218,10 +240,11 @@ export async function submitFleetReset(): Promise<void> {
   emit({ ...state, phase: "waiting", error: null });
   // A replacement that is still armed would act on the fleet this reset makes.
   if (!(await withdrawDeviceReplacement())) {
-    if (mine === attempt) emit({ ...state, phase: "confirm", error: "blocked" });
+    if (mine === attempt) emit({ ...state, phase: "confirm", error: told("blocked") });
     return;
   }
   let boundAgain = false;
+  let refusals = 0;
   while (mine === attempt) {
     const sentAt = Date.now();
     try {
@@ -239,13 +262,18 @@ export async function submitFleetReset(): Promise<void> {
         boundAgain = true;
         error = null;
       }
+      if (waiting) refusals = 0;
+      else if (err instanceof AccountHttpError && err.code === "pen_request_refused" && refusals < REFUSALS_ASKED_AGAIN) {
+        refusals += 1;
+        error = null;
+      }
       // No screen shows the wait or its Cancel any more, so nothing goes on behind the person's back.
       if (error !== null || owners.size === 0) {
         request = null;
         emit({
           ...state,
           phase: "confirm",
-          error,
+          error: error === null ? null : told(error),
           askRecoveryCode: state.askRecoveryCode || error === "recoveryNeeded" || error === "recoveryWrong",
         });
         return;
@@ -273,7 +301,7 @@ export async function cancelFleetReset(): Promise<void> {
     if (!config) throw new Error("Not connected to the host.");
     await cancelCloudAccountMeshJoin(config, fetchImpl);
   } catch {
-    if (mine === attempt) emit({ ...state, phase: "confirm", busy: null, error: "lost" });
+    if (mine === attempt) emit({ ...state, phase: "confirm", busy: null, error: told("lost") });
     return;
   }
   await refreshCloudAccountStatus({ silent: true, immediate: true });

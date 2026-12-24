@@ -87,6 +87,7 @@
   "authGate.recovery.durHM": "{hours} h {minutes} min",
   "authGate.recovery.durM": "{minutes} min",
   "authGate.recovery.durMS": "{minutes} min {seconds} s",
+  "authGate.recovery.errApplied": "El restablecimiento ha terminado y tus ordenadores antiguos están desconectados, pero este ordenador aún no está registrado. Vuelve a iniciar sesión para terminar.",
   "authGate.recovery.errBind": "Tu cuenta se restableció, pero este ordenador aún no está conectado. Inténtalo de nuevo para terminar.",
   "authGate.recovery.errBlocked": "Este ordenador no puede restablecer la conexión ahora. No ha cambiado nada. Inténtalo de nuevo en un momento.",
   "authGate.recovery.errExpired": "Se agotó el tiempo de confirmación. No ha cambiado nada. Empieza de nuevo para obtener otro código.",
