@@ -30,6 +30,8 @@ import {
   useGlobalSkillsFeed,
 } from "./globalSkillsFeed.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
+import "./i18n/groups/providerSetup.ts";
+import { webT } from "./i18n/index.ts";
 
 export type SkillsMcpSettingsField =
   | "agentToolListing"
@@ -133,7 +135,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
 
   const rescanGlobalSkills = async (): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {
-      const error = "Not connected to the GOAT host.";
+      const error = webT("providerSetup.notConnected");
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
@@ -142,7 +144,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (isRemoteScopeRef.current) {
       return {
         ok: false,
-        error: `Global skills are managed directly on ${targetLabel}.`,
+        error: webT("providerSetup.skillsManagedOn", { machine: targetLabel }),
       };
     }
     setDisconnectedSkillsError(null);
@@ -158,7 +160,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     const startGen = scopeGenRef.current;
     setRemoteSkills((prev) => ({ ...prev, generation: startGen, loading: true, error: null }));
     const result = await (pending ?? activeClient.rescanGlobalSkills({ machine: target }));
-    const outcome = remoteSkillsOutcome(result, "Could not read the skills of this machine.");
+    const outcome = remoteSkillsOutcome(result, webT("providerSetup.skillsReadFailed"));
     if (scopeGenRef.current === startGen && mountedClientRef.current === activeClient) {
       setRemoteSkills((prev) => ({
         generation: startGen,
@@ -186,7 +188,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     name: string,
   ): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {
-      const error = "Not connected to the GOAT host.";
+      const error = webT("providerSetup.notConnected");
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
@@ -200,7 +202,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (isRemoteScopeRef.current) {
       return {
         ok: false,
-        error: `Global skills are managed directly on ${targetLabel}.`,
+        error: webT("providerSetup.skillsManagedOn", { machine: targetLabel }),
       };
     }
     setDisconnectedSkillsError(null);
@@ -212,7 +214,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     patch: SkillsMcpSettingsPatch,
   ): Promise<HostActionOutcome> => {
     if (!client) {
-      const error = "Not connected to the GOAT host.";
+      const error = webT("providerSetup.notConnected");
       setErrors((prev) => ({ ...prev, [field]: error }));
       return { ok: false, error };
     }
@@ -249,11 +251,11 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     ) {
       return outcome.ok
         ? { ok: true, value: undefined }
-        : { ok: false, error: outcome.error || "Could not save this setting." };
+        : { ok: false, error: outcome.error || webT("settings.machines.standby.saveFailed") };
     }
     setSaving((prev) => ({ ...prev, [field]: false }));
     if (!outcome.ok) {
-      const error = outcome.error || "Could not save this setting on the host.";
+      const error = outcome.error || webT("providerSetup.saveOnHostFailed");
       setErrors((prev) => ({ ...prev, [field]: error }));
       return { ok: false, error };
     }
@@ -307,13 +309,13 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     server: McpServerInput,
   ): Promise<HostActionOutcome> => {
     if (!client) {
-      return { ok: false, error: "Not connected to the GOAT host." };
+      return { ok: false, error: webT("providerSetup.notConnected") };
     }
     const target = remoteTargetRef.current;
     if (isRemoteScopeRef.current && !target) {
       return {
         ok: false,
-        error: `MCP servers are configured directly on ${targetLabel}.`,
+        error: webT("providerSetup.mcpManagedOn", { machine: targetLabel }),
       };
     }
     const startGen = scopeGenRef.current;
@@ -327,7 +329,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
       const result = await sendRemoteMutation(client, target, `upsert_mcp_server:${name}:${newId()}`, (key) =>
         client.upsertMcpServer(name, server, key, target),
       );
-      if (!result.ok) return { ok: false, error: result.error?.message || "Could not save MCP server on that machine." };
+      if (!result.ok) return { ok: false, error: result.error?.message || webT("providerSetup.mcpSaveThereFailed") };
       requestSignInReconcile("mcpOAuth");
       const savedConfig = result.value?.mcpServer;
       if (savedConfig && mountedRef.current && mountedClientRef.current === client && scopeGenRef.current === startGen) {
@@ -341,7 +343,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (target && !patch) {
       return {
         ok: false,
-        error: `Add MCP servers and change their command, arguments, URL or secret values on ${targetLabel}.`,
+        error: webT("providerSetup.mcpEditThere", { machine: targetLabel }),
       };
     }
     const result =
@@ -353,7 +355,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (!result.ok) {
       return {
         ok: false,
-        error: result.error?.message || "Could not save MCP server on the host.",
+        error: result.error?.message || webT("providerSetup.mcpSaveFailed"),
       };
     }
     // Server edits can retire an OAuth connection (notably a URL retarget). The settings commit has
@@ -387,13 +389,13 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
 
   const removeMcpServer = async (name: string): Promise<HostActionOutcome> => {
     if (!client) {
-      return { ok: false, error: "Not connected to the GOAT host." };
+      return { ok: false, error: webT("providerSetup.notConnected") };
     }
     const target = remoteTargetRef.current;
     if (isRemoteScopeRef.current && !target) {
       return {
         ok: false,
-        error: `MCP servers are configured directly on ${targetLabel}.`,
+        error: webT("providerSetup.mcpManagedOn", { machine: targetLabel }),
       };
     }
     const startGen = scopeGenRef.current;
@@ -405,7 +407,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     if (!result.ok) {
       return {
         ok: false,
-        error: result.error?.message || "Could not remove MCP server on the host.",
+        error: result.error?.message || webT("providerSetup.mcpRemoveFailed"),
       };
     }
     requestSignInReconcile("mcpOAuth");
