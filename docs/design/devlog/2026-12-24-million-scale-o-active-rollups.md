@@ -80,7 +80,8 @@ It covers everything below. Never send these fields to a host without it.
 ```
 
 - `initialBudget` is 1..=200, default 50. It is valid only with `zeroIdleChildren`.
-- `sort` must be absent or `updated_at`. `launchChildren` and `crossMachineLaunchChildren` must be absent.
+- `sort` must be absent or `updated_at`. `launchChildren`, `crossMachineLaunchChildren`,
+  `foldDescendants` and `archivedPages` must be absent. Their pages can still be read on their own (`projectPage.archived`).
 - Answer order: `card_changed` for active cards and the window, bots as today, `group_rollups` with `reset: true` once
   for this host and once per linked machine, `card_page` with no pages, `cards_caught_up`.
 - Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.
@@ -186,6 +187,23 @@ the thread stream with its own `ControlThreads` check, because the RPC route nee
 Pre-existing and unchanged: a mark in `ui-state.json` names no log epoch, so a thread created again under a deleted id can
 inherit a short stale mark after a crash.
 
+## Code review
+
+Independent review, Opus 5.6 (high), 2026-12-24, on `4e96a72516`: no P0, three P1, fifteen P2.
+
+- P1: the background history scan now tells clients which threads turned out to be unread.
+- P1: a thread that comes back into a group (unarchived, restored, moved) counts as later than any row a person has seen.
+- P1: a linked machine's last row update is sent again when the stream dropped it.
+- P2: twelve are fixed. One of them is a page from another machine that was older than what the hub already knew: the
+  page's threads are watched first, the owner is asked once more, and a card the hub does not hold is numbered as of the
+  question, so a later change wins.
+- P2, changed differently: the hub watches 65,536 paged threads per machine, up from 4,096, and a thread paged again
+  counts as new. A client is still not told when a thread falls out of that list.
+- P2, kept: a group read is one transaction and holds the store lock while it runs, because the lane brief asks for one
+  transaction. Its time for a group of 100,000 unread threads was not measured.
+- P2, left to the lane that adds it: the shared TypeScript pager has no group page request yet. When it gets one, its cards must not
+  be treated as temporary, and a card with an equal `cardSeq` must replace the held one.
+
 ## Implementation notes
 
 - The feed is its own loop in `crates/goat2-host-ws/src/ws/project_pages_rollups.rs`, with `_machines.rs` (linked machines) and
@@ -236,8 +254,4 @@ run on macOS or Windows.
 - The peer card link still replays every card of a linked machine when it connects without a cursor.
 - The store still loads every card into memory at start, so start time and memory grow with the stored threads.
 - Pages have no `unread` filter. The mobile lane asked for one as a later addition.
-- A page card from another machine can be older than a change the hub took while the page was on its way. The next change of
-  that thread corrects it.
-- The iOS app switches over the route kinds of the bindings without a default. It needs `groupRollups` in
-  `LiveGoatCoreClientFrames+HostFrames.swift` and 90 in `Build21FfiWire3HostFramesDeliveryTests.swift` before it builds
-  against new bindings.
+- The iOS app routes the `group_rollups` frame and nothing there reads it yet. The iOS build was not run.
