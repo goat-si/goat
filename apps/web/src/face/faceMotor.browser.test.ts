@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FaceMotor } from "./faceMotor.ts";
 import { faceSheet, type FaceInks, type FacePicture } from "./faceWire.ts";
 
-const INKS: FaceInks = { high: "#2B2D32", middle: "#121316", core: "#08090B", sheen: "rgb(255 255 255 / 0.06)", ground: "rgb(0 0 0 / 0.14)", eyes: "#FFFFFF", near: "#30333A", memberEyes: "#FFFFFF" };
+const INKS: FaceInks = { high: "#2B2D32", middle: "#121316", core: "#08090B", sheen: "rgb(255 255 255 / 0.06)", ground: "rgb(0 0 0 / 0.14)", eyes: "#FFFFFF", near: "#30333A", memberEyes: "#FFFFFF", edge: null };
 const HERO: FacePicture = { rig: "goat", color: null, seed: "motor", size: 140, state: "working" };
 
 let motor: FaceMotor;

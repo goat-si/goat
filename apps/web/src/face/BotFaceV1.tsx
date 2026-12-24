@@ -11,6 +11,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
 import { GoatBotFace } from "../components/goatBot/GoatBotFace";
 import "./botFace3d.css";
+import { isNearBlack } from "./edgeLight.tsx";
 import { MemberFace } from "./MemberFace.tsx";
 import { memberShapeId } from "./memberShapes.ts";
 import { FLAT_MAX_PX } from "./StillFace.tsx";
@@ -67,7 +68,7 @@ export const StillBotFace = memo(function StillBotFace(props: {
           style={{ borderRadius: cropBorderRadius(imageCrop) }}
         />
       ) : goatHead ? (
-        <GoatBotFace state="idle" size={props.size} customColor={!neutral} className="size-full" />
+        <GoatBotFace state="idle" size={props.size} customColor={!neutral} nearBlack={!neutral && isNearBlack(hex)} className="size-full" />
       ) : (
         <MemberFace shape={shape} color={hex} state="idle" size={props.size} />
       )}
@@ -184,7 +185,7 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
           }}
         />
       ) : drawGoatHead ? (
-        <GoatBotFace state={state} size={props.size} customColor={!isNeutralMain} className="size-full" />
+        <GoatBotFace state={state} size={props.size} customColor={!isNeutralMain} nearBlack={goatColor !== undefined && isNearBlack(goatColor)} className="size-full" />
       ) : (
         <MemberFace shape={props.shape} color={hex} state={state} size={props.size} />
       )}
