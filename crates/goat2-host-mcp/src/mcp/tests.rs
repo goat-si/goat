@@ -85,6 +85,8 @@ struct Fake {
     telegram_calls: std::sync::Mutex<Vec<String>>,
     /// Computer use, agent browser access and agent device access are all off on this host.
     screen_surfaces_off: std::sync::atomic::AtomicBool,
+    /// Times the media gate asked for the asset service (each one may probe the media CLIs).
+    media_gate_lookups: AtomicUsize,
     /// Optional task-protocol hooks for `tasks/*` tests.
     task_read_responses: std::sync::Mutex<HashMap<(String, String), SurfaceResult>>,
     task_list_responses: std::sync::Mutex<HashMap<String, SurfaceResult>>,
