@@ -100,6 +100,7 @@ fn position(environment: Option<&str>) -> String {
         interaction: "v1_first".into(),
         environment: environment.map(str::to_owned),
         model: Some("gemini-3.5-flash-lite".into()),
+        unsure: false,
     };
     serde_json::to_string(&position).unwrap()
 }
@@ -206,7 +207,8 @@ async fn every_status_has_a_state_and_reading_only_gets() {
     let read = read_with(&server, &call, &known("read", None))
         .await
         .unwrap();
-    assert_eq!(read.lifecycle, Some(L::Expired));
+    // The key may be another one now, so this does not say that the session is over.
+    assert_eq!(read.lifecycle, Some(L::Unknown("not_reported".into())));
 }
 
 #[tokio::test]
@@ -246,20 +248,64 @@ async fn a_message_without_an_answer_is_not_sent_twice() {
     let server = Server::new(vec![
         (502, json!({})),
         (200, json!({ "id": "v1_first", "status": "completed" })),
-        (200, json!({ "id": "v1_second", "status": "in_progress" })),
     ])
     .await;
     let call = call(&kit, "unsure", CloudWakePolicy::AllowWake);
     let known = known("unsure", Some("env_1"));
     let lost = control_with(&server, &call, &known, &send_it()).await;
-    assert!(matches!(lost, Err(DriverError::Unconfirmed(_))), "{lost:?}");
+    let lost = lost.unwrap();
+    assert_eq!(lost.lifecycle, Some(L::Unknown("not_reported".into())));
+    assert!(lost.message.unwrap().contains("not known whether"));
     let why = refused(control_with(&server, &call, &known, &send_it()).await);
-    assert!(why.contains("Refresh"), "{why}");
+    assert!(why.contains("Start a new session"), "{why}");
     assert_eq!(server.asked().len(), 1);
-    read_with(&server, &call, &known).await.unwrap();
-    control_with(&server, &call, &known, &send_it())
-        .await
-        .unwrap();
+    // Reading shows the turn before it, which says nothing about the lost message.
+    let read = read_with(&server, &call, &known).await.unwrap();
+    assert_eq!(read.lifecycle, Some(L::Unknown("not_reported".into())));
+    refused(control_with(&server, &call, &known, &send_it()).await);
+    let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
+    refused(control_with(&server, &call, &known, &stop).await);
+    assert_eq!(server.asked().len(), 2);
+    // The mark is kept with the session, so it outlives this process.
+    let kept = row(
+        "restarted",
+        "v1_first",
+        &L::Sleeping,
+        lost.stream_position.as_deref(),
+    );
+    assert_eq!(read.stream_position, lost.stream_position);
+    let kit = self::kit("restarted");
+    let call = self::call(&kit, "restarted", CloudWakePolicy::AllowWake);
+    refused(control_with(&server, &call, &kept, &send_it()).await);
+    assert_eq!(server.asked().len(), 2);
+}
+
+/// The message's new interaction is not known yet, so cancelling the old one would stop nothing.
+#[tokio::test]
+async fn a_stop_while_a_message_is_on_its_way_claims_nothing() {
+    let kit = kit("crossing");
+    let server = Server::new(vec![]).await;
+    let call = call(&kit, "crossing", CloudWakePolicy::ReadOnlyCached);
+    let _message = follow::reserve("crossing", "v1_first").unwrap();
+    let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
+    let stopped = control_with(&server, &call, &known("crossing", Some("env_1")), &stop).await;
+    assert!(
+        matches!(stopped, Err(DriverError::Unconfirmed(_))),
+        "{stopped:?}"
+    );
+    assert!(server.asked().is_empty());
+}
+
+/// Nothing was sent yet, so the message may be sent again.
+#[tokio::test]
+async fn a_message_whose_session_cannot_be_read_was_not_sent() {
+    let kit = kit("unread");
+    let server = Server::new(vec![(502, json!({}))]).await;
+    let call = call(&kit, "unread", CloudWakePolicy::AllowWake);
+    let why = refused(control_with(&server, &call, &known("unread", None), &send_it()).await);
+    assert!(why.contains("was not sent"), "{why}");
+    assert!(server.asked()[0].line.starts_with("GET "));
+    assert!(!unsure().contains(&("unread".to_owned(), "v1_first".to_owned())));
 }
 
 #[tokio::test]

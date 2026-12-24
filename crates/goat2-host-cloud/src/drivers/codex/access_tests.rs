@@ -103,6 +103,30 @@ async fn the_public_check_uses_no_setting_of_this_machine() {
     }
 }
 
+/// The real git, in a folder below somebody's repository that rewrites addresses.
+#[tokio::test]
+async fn a_repository_around_the_folder_changes_nothing() {
+    let outer = tempfile::tempdir().unwrap();
+    let git = |args: &[&str], cwd: &Path| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let git = program(Path::new("git"), cwd).unwrap();
+        cli::run(cli::command(&git, &args, cwd), None, LOOK)
+    };
+    git(&["init", "-q"], outer.path()).await.unwrap();
+    let rule = [
+        "config",
+        "url.https://elsewhere.invalid/.insteadOf",
+        "https://github.com/",
+    ];
+    git(&rule, outer.path()).await.unwrap();
+    let scratch = Scratch::within(outer.path()).unwrap();
+    let args = ["config", "--get-regexp", "^url"].map(str::to_owned);
+    let tools = Tools::default();
+    let seen = tools.git(&args, &scratch).unwrap();
+    let seen = cli::run(seen, None, LOOK).await.unwrap();
+    assert_eq!((seen.code, &*seen.stdout), (Some(1), ""));
+}
+
 #[test]
 fn a_branch_name_with_a_line_end_never_reaches_a_file() {
     let refs = "ref: refs/heads/ma in\tHEAD\nabc\tHEAD\n";

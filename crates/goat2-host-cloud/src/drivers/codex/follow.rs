@@ -4,7 +4,8 @@
 //! The program is the only way to stop its turn: killing it leaves the turn running at the provider. So nothing here kills a
 //! program to stop a turn, and only a program that ends by itself after an interrupt counts as stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -21,10 +22,14 @@ use crate::drivers::DriverError;
 
 /// A longer line is not an event GOAT reads.
 const MAX_LINE: usize = 8 * 1024 * 1024;
+/// Bytes kept of the agent's last message, so many ended turns stay small. The dispatcher shows less than this.
+const MAX_TEXT: usize = 64 * 1024;
 /// Turns kept after their end, so their last answer can still be read.
 const MAX_TURNS: usize = 256;
-/// How long a program may stay after it closed its output.
+/// How long a program may stay after its turn ended or it closed its output.
 const LEAVE: Duration = Duration::from_secs(10);
+/// How long output is read on after its program is gone. A helper can hold it open.
+const DRAIN: Duration = Duration::from_secs(1);
 
 /// An account and one of its sessions.
 type Key = (String, String);
@@ -32,7 +37,8 @@ type Key = (String, String);
 #[derive(Default)]
 struct Table {
     turns: HashMap<Key, Arc<Turn>>,
-    reserved: HashSet<Key>,
+    /// Sessions with a message on its way, and its program once that was started.
+    reserved: HashMap<Key, Option<Arc<Turn>>>,
 }
 
 /// One table per process, as the programs are this process's. Its lock is never held across an await.
@@ -54,8 +60,30 @@ pub(in crate::drivers) fn reserve(account: &str, session: &str) -> Option<Reserv
     let key = key(account, session);
     let mut table = table();
     let runs = (table.turns.get(&key)).is_some_and(|turn| turn.now().end.is_none());
-    // Made only when it is given out: dropping one frees the session, and takes the lock that is held here.
-    (!runs && table.reserved.insert(key.clone())).then(|| Reserved(key))
+    if runs {
+        return None;
+    }
+    match table.reserved.entry(key.clone()) {
+        Entry::Occupied(_) => None,
+        Entry::Vacant(free) => {
+            free.insert(None);
+            Some(Reserved(key))
+        }
+    }
+}
+
+/// Whether a message to the session is on its way.
+pub(in crate::drivers) fn is_reserved(account: &str, session: &str) -> bool {
+    table().reserved.contains_key(&key(account, session))
+}
+
+impl Reserved {
+    /// Lets a stop find the message's program before its turn began.
+    fn begins(&self, turn: &Arc<Turn>) {
+        if let Some(pending) = table().reserved.get_mut(&self.0) {
+            *pending = Some(Arc::clone(turn));
+        }
+    }
 }
 
 impl Drop for Reserved {
@@ -68,7 +96,7 @@ impl Drop for Reserved {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum End {
     Completed,
-    /// The program ended by itself after an interrupt.
+    /// The program ended by itself after an interrupt and reported no trouble.
     Interrupted,
     Failed,
     /// The program is gone and did not say how the turn ended. It may still run at the provider.
@@ -109,8 +137,11 @@ impl Turn {
     }
 }
 
+/// The session's newest turn, also when its program was only just started.
 pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
-    table().turns.get(&key(account, session)).cloned()
+    let (table, key) = (table(), key(account, session));
+    let pending = table.reserved.get(&key).and_then(Option::as_ref);
+    pending.or_else(|| table.turns.get(&key)).cloned()
 }
 
 fn remember(account: &str, session: &str, turn: Arc<Turn>) {
@@ -177,6 +208,9 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         seen: seen.clone(),
         interrupt: interrupt.clone(),
     });
+    if let Some(reserved) = &reserved {
+        reserved.begins(&turn);
+    }
     let mut caller = Caller(Some(interrupt));
     let program = Program {
         child,
@@ -187,6 +221,7 @@ pub(super) async fn start(start: Start) -> Result<String, DriverError> {
         reserved,
         interrupted: false,
         waiting: false,
+        trouble: false,
     };
     tokio::spawn(async move {
         if program.follow(stdout, stderr).await {
@@ -231,10 +266,12 @@ struct Program {
     turn: Arc<Turn>,
     account: String,
     reserved: Option<Reserved>,
-    /// An interrupt was sent.
+    /// An interrupt was sent while the program ran.
     interrupted: bool,
     /// An interrupt is due once the turn began. Before that the program may drop it.
     waiting: bool,
+    /// The program reported an error, so its interrupt may not have reached the provider.
+    trouble: bool,
 }
 
 impl Program {
@@ -243,9 +280,27 @@ impl Program {
         let errors = tokio::spawn(read_errors(stderr));
         let (mut line, mut buffer) = (Vec::new(), vec![0; 16 * 1024]);
         let mut too_long = false;
+        let (mut status, mut until) = (None, None);
         loop {
+            // The turn is over, or the program is: what is left has to come soon.
+            if until.is_none() && (status.is_some() || self.say.borrow().end.is_some()) {
+                let left = if status.is_some() { DRAIN } else { LEAVE };
+                until = Some(tokio::time::Instant::now() + left);
+            }
+            let over = async {
+                match until {
+                    Some(until) => tokio::time::sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            };
             let count = tokio::select! {
                 read = stdout.read(&mut buffer) => read.unwrap_or(0),
+                ended = self.child.wait(), if status.is_none() => {
+                    status = Some(ended.ok());
+                    until = None;
+                    continue;
+                }
+                () = over => 0,
                 Some(()) = self.interrupts.recv() => {
                     self.waiting = true;
                     self.interrupt();
@@ -273,12 +328,14 @@ impl Program {
             self.interrupt();
         }
         self.read(&line);
-        let status = self.child.wait();
-        let status = (tokio::time::timeout(LEAVE, status).await)
-            .ok()
-            .and_then(Result::ok);
+        let status = match status {
+            Some(status) => status,
+            None => (tokio::time::timeout(LEAVE, self.child.wait()).await)
+                .ok()
+                .and_then(Result::ok),
+        };
         // A helper that holds the output open must not keep the turn from ending.
-        let errors = tokio::time::timeout(Duration::from_secs(1), errors).await;
+        let errors = tokio::time::timeout(DRAIN, errors).await;
         let errors = errors.ok().and_then(Result::ok).unwrap_or_default();
         self.ended(status.and_then(|status| status.code()), &errors);
         status.is_some()
@@ -290,6 +347,10 @@ impl Program {
             return;
         }
         self.waiting = false;
+        // A signal to a program that is gone but was not waited for would succeed too.
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
         #[cfg(unix)]
         if let Some(pid) = self
             .child
@@ -321,11 +382,14 @@ impl Program {
                 let message =
                     (event.item).filter(|item| item.kind.as_deref() == Some("agent_message"));
                 if let Some(text) = message.and_then(|item| item.text) {
+                    let mut text = text;
+                    text.truncate(text.floor_char_boundary(MAX_TEXT));
                     self.say.send_modify(|seen| seen.text = Some(text));
                 }
             }
             "turn.completed" => self.end(End::Completed),
             "turn.failed" => self.end(End::Failed),
+            "error" => self.trouble = true,
             _ => {}
         }
     }
@@ -347,9 +411,13 @@ impl Program {
     fn ended(&self, code: Option<i32>, errors: &str) {
         let seen = self.say.borrow().clone();
         let began = seen.works || (seen.session.is_some() && self.reserved.is_none());
+        // A clean interrupt leaves nothing but the note about the standard input.
+        let quiet = (errors.lines()).all(|line| {
+            line.trim().is_empty() || line.starts_with("Reading additional input from stdin")
+        });
         self.end(if !began {
             End::NotStarted(refusal(errors))
-        } else if self.interrupted && matches!(code, Some(0 | 1)) {
+        } else if self.interrupted && !self.trouble && quiet && matches!(code, Some(0 | 1)) {
             End::Interrupted
         } else {
             End::Lost

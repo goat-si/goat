@@ -11,7 +11,7 @@ use goat2_engine_api::ProviderTarget;
 use goat2_engine_api::home::home_dir;
 use goat2_engine_api::private_fs::create_private_dir_all;
 use goat2_engine_api::process::{GroupGuard, scrub_inherited_env_for_provider};
-use goat2_engine_api::spawn_guard::spawn_locked;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use goat2_engine_codex::home_layout;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
@@ -39,8 +39,12 @@ pub(in crate::drivers) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(in crate::drivers) fn new() -> io::Result<Self> {
+        Self::within(&std::env::temp_dir())
+    }
+
+    pub(in crate::drivers) fn within(base: &Path) -> io::Result<Self> {
         let name = format!("goat2-cloud-{}", uuid::Uuid::new_v4().simple());
-        let path = std::env::temp_dir().join(name);
+        let path = base.join(name);
         create_private_dir_all(&path)?;
         Ok(Self(path))
     }
@@ -84,7 +88,7 @@ pub(in crate::drivers) fn address(repo: &Repository) -> String {
 /// provider keys of the environment.
 pub(in crate::drivers) fn command(program: &Path, args: &[String], cwd: &Path) -> Command {
     let mut command = Command::new(program);
-    command.args(args).current_dir(cwd);
+    command.args(args).current_dir(cwd).no_console_window();
     scrub_inherited_env_for_provider(&mut command, &[]);
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
     command
@@ -131,8 +135,7 @@ pub(in crate::drivers) fn spawn(command: Command) -> io::Result<Child> {
     command.kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    #[cfg(windows)]
-    command.creation_flags(goat2_engine_api::spawn_guard::CREATE_NO_WINDOW);
+    command.no_console_window();
     spawn_locked(|| command.spawn())
 }
 
@@ -152,16 +155,14 @@ pub(in crate::drivers) enum RunError {
     TimedOut,
 }
 
-async fn read_some(from: Option<impl AsyncRead + Unpin>) -> String {
-    let Some(mut from) = from else {
-        return String::new();
-    };
-    let (mut kept, mut buffer) = (Vec::new(), [0; 8192]);
+/// Reads into kept until the end, so what came is there also when the end does not come.
+async fn read_some(from: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut from) = from else { return };
+    let mut buffer = [0; 8192];
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
         let room = MAX_OUTPUT.saturating_sub(kept.len()).min(count);
         kept.extend_from_slice(&buffer[..room]);
     }
-    String::from_utf8_lossy(&kept).into_owned()
 }
 
 /// Runs a command to its end. Its whole group is killed at the limit and when the caller goes away.
@@ -188,17 +189,32 @@ pub(in crate::drivers) async fn run(
             let _ = stdin.write_all(input.as_bytes()).await;
         }
     };
+    let (mut said, mut errors) = (Vec::new(), Vec::new());
     let work = async {
-        let ((), stdout, stderr) = tokio::join!(write, read_some(stdout), read_some(stderr));
-        (child.wait().await, stdout, stderr)
+        let talk = async {
+            tokio::join!(
+                write,
+                read_some(stdout, &mut said),
+                read_some(stderr, &mut errors)
+            )
+        };
+        tokio::pin!(talk);
+        tokio::select! {
+            _ = &mut talk => child.wait().await,
+            status = child.wait() => {
+                // A helper can hold the output open after its program is gone.
+                let _ = tokio::time::timeout(Duration::from_secs(1), talk).await;
+                status
+            }
+        }
     };
-    let (status, stdout, stderr) =
-        (tokio::time::timeout(limit, work).await).map_err(|_| RunError::TimedOut)?;
+    let status = (tokio::time::timeout(limit, work).await).map_err(|_| RunError::TimedOut)?;
     group.disarm();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     Ok(Output {
         code: status.ok().and_then(|status| status.code()),
-        stdout,
-        stderr,
+        stdout: text(&said),
+        stderr: text(&errors),
     })
 }
 

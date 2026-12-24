@@ -167,7 +167,8 @@ impl Screen {
         }
     }
     fn text(&self) -> String {
-        strip_ansi(&String::from_utf8_lossy(&self.bytes))
+        // The program places words by moving the cursor, so every such step ends a word.
+        strip_ansi(&String::from_utf8_lossy(&self.bytes).replace('\x1b', " \x1b"))
     }
 }
 
@@ -259,6 +260,10 @@ mod tests {
             session_on("https://evil.test/code/session_01HJKLMN ", ""),
             None
         );
+        // The next word is placed by moving the cursor.
+        let mut screen = Screen::default();
+        screen.add(format!("{PAGE}{ID}\x1b[1200GOpen it").as_bytes());
+        assert_eq!(session_on(&screen.text(), "").as_deref(), Some(ID));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::codex::access::{Tools, default_branch_only, may_cost, only_linux};
-use super::codex::{follow, model_of, not_offered};
+use super::codex::{follow, model_of, not_offered, not_reported};
 use super::{
     CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
 };
@@ -102,6 +103,9 @@ struct Position {
     environment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// A message after this interaction had no clear answer. Its own interaction is not known and may run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsure: bool,
 }
 
 /// An id that can be part of an address.
@@ -127,6 +131,28 @@ static UNSURE: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex:
 
 fn unsure() -> MutexGuard<'static, HashSet<(String, String)>> {
     UNSURE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a message to the session was lost: as kept with it, or as known since then. One on its way is not lost yet.
+fn is_unsure(account: &str, known: &SessionRow, position: &Position) -> bool {
+    let session = known.state.session_id.as_deref().unwrap_or_default();
+    position.unsure
+        || (!follow::is_reserved(account, session)
+            && unsure().contains(&(account.to_owned(), session.to_owned())))
+}
+
+/// Time kept to store what is known when a message gets no answer.
+const ANSWER: Duration = Duration::from_secs(2);
+
+const UNSURE_NOTE: &str = "It is not known whether the last message arrived. The agent may work on it, and Google does not tell GOAT where. Start a new session to go on.";
+
+/// The session after a lost message. Its position carries the mark, so it outlives this process.
+fn lost_message(mut position: Position) -> SessionUpdate {
+    position.unsure = true;
+    SessionUpdate {
+        stream_position: serde_json::to_string(&position).ok(),
+        ..not_reported(UNSURE_NOTE)
+    }
 }
 
 /// Marks a message as unsure until its answer is there, also when its caller goes away.
@@ -262,6 +288,7 @@ pub(super) async fn spawn_with(
         interaction: id.clone(),
         environment: None,
         model,
+        unsure: false,
     };
     Ok(SessionUpdate {
         session_id: Some(id),
@@ -276,23 +303,20 @@ pub(super) async fn read_with(
 ) -> Result<SessionUpdate, DriverError> {
     let position = Position::of(known)?;
     let path = format!("/{}", position.interaction);
+    let unsure = is_unsure(&call.account_id, known, &position);
     let read = ask(origin, call, Method::GET, &path, None).await;
-    let update = match read {
-        Ok(interaction) => update(&interaction, position),
-        // Google keeps an interaction for 1 to 55 days.
+    match read {
+        // This is the turn before the lost message, so its state is not the session's.
+        Ok(_) if unsure => Ok(lost_message(position)),
+        Ok(interaction) => Ok(update(&interaction, position)),
+        // Google keeps an interaction for 1 to 55 days, and another project's key does not see it either.
         Err(DriverError::Refused(why)) if why.starts_with("The provider answered 404") => {
-            SessionUpdate {
-                lifecycle: Some(CloudAgentLifecycle::Expired),
-                message: Some("Google no longer keeps this session.".into()),
-                ..SessionUpdate::default()
-            }
+            Ok(not_reported(
+                "The account's key does not find this session. It is too old, or the key changed.",
+            ))
         }
-        Err(error) => return Err(error),
-    };
-    if let Some(session) = &known.state.session_id {
-        unsure().remove(&(call.account_id.clone(), session.clone()));
+        Err(error) => Err(error),
     }
-    Ok(update)
 }
 
 async fn send(
@@ -308,16 +332,21 @@ async fn send(
     let session = known.state.session_id.as_deref().unwrap_or_default();
     let mut position = Position::of(known)?;
     let _reserved = follow::reserve(&call.account_id, session).ok_or_else(|| {
-        DriverError::Refused("Another message to this session is on its way.".into())
+        DriverError::Refused("Another step of this session is on its way.".into())
     })?;
-    if unsure().contains(&(call.account_id.clone(), session.to_owned())) {
-        return Err(DriverError::Refused(
-            "It is not known whether the last message arrived. Refresh the session, then send it again if it is missing.".into(),
-        ));
+    let marked = unsure().contains(&(call.account_id.clone(), session.to_owned()));
+    if marked || position.unsure {
+        return Err(DriverError::Refused(UNSURE_NOTE.into()));
     }
     if position.environment.is_none() {
         let path = format!("/{}", position.interaction);
-        let last = ask(origin, call, Method::GET, &path, None).await?;
+        let last = ask(origin, call, Method::GET, &path, None).await;
+        let last = last.map_err(|error| match error {
+            DriverError::Unconfirmed(_) => DriverError::Refused(
+                "The session could not be read, so the message was not sent. Try again.".into(),
+            ),
+            error => error,
+        })?;
         position.environment = last.environment_id.filter(|id| plain(id));
     }
     let Some(environment) = &position.environment else {
@@ -334,11 +363,15 @@ async fn send(
         "background": true,
     });
     let asked = Asked::new(&call.account_id, session);
-    let answer = ask(origin, call, Method::POST, "", Some(&body)).await;
+    let answer = ask(origin, call, Method::POST, "", Some(&body));
+    let answer = tokio::time::timeout_at(call.deadline - ANSWER, answer).await;
+    let answer = answer.unwrap_or_else(|_| Err(DriverError::Unconfirmed(String::new())));
     let answer = answer.and_then(|interaction| Ok((started(&interaction)?, interaction)));
-    if !matches!(answer, Err(DriverError::Unconfirmed(_))) {
-        asked.answered();
+    // An error would leave nothing with the session, and a restart would allow the message again.
+    if matches!(answer, Err(DriverError::Unconfirmed(_))) {
+        return Ok(lost_message(position));
     }
+    asked.answered();
     let (id, interaction) = answer?;
     position.interaction = id;
     Ok(update(&interaction, position))
@@ -350,6 +383,20 @@ async fn stop(
     known: &SessionRow,
 ) -> Result<SessionUpdate, DriverError> {
     let position = Position::of(known)?;
+    let session = known.state.session_id.as_deref().unwrap_or_default();
+    // Held until the answer, so no message starts meanwhile. The interaction of one on its way is not known yet.
+    let _reserved = follow::reserve(&call.account_id, session).ok_or_else(|| {
+        DriverError::Unconfirmed(
+            "A message to this session is just being sent. The session can be stopped again."
+                .into(),
+        )
+    })?;
+    let marked = unsure().contains(&(call.account_id.clone(), session.to_owned()));
+    if marked || position.unsure {
+        return Err(DriverError::Refused(format!(
+            "GOAT cannot stop it. {UNSURE_NOTE}"
+        )));
+    }
     let path = format!("/{}/cancel", position.interaction);
     match ask(origin, call, Method::POST, &path, None).await {
         Ok(interaction) => Ok(update(&interaction, position)),
@@ -414,7 +461,8 @@ impl CloudAgentDriver for AntigravityCloud {
         _: &DriverCall<'_>,
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
-        Ok(Tools::default().probe(repos, true, None).await)
+        // The API documents public repositories, but no start of this driver was seen to clone one yet.
+        Ok(Tools::default().probe(repos, false, None).await)
     }
 
     async fn spawn(

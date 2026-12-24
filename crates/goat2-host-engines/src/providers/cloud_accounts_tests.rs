@@ -225,6 +225,13 @@ fn a_key_account_still_obeys_pause_switch_and_policy() {
     assert_eq!(f.chosen(), Err("no_open_account"));
     assert_eq!(f.named("keyed"), Err("account_paused"));
 
+    // Another reason comes first in the account's health, and the pause still counts.
+    let f = fixture();
+    f.add(keyed("keyed", "gemini-api-key"), signed_in());
+    f.signal("keyed", Code::BillingRequired);
+    f.pause("antigravity", "keyed");
+    assert_eq!(f.named("keyed"), Err("account_paused"));
+
     let f = fixture();
     let mut off = keyed("keyed", "oauth-personal");
     off.enabled = false;

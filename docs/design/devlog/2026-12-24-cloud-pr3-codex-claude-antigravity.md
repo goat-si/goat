@@ -31,9 +31,9 @@ Branch `feat/cloud-agents-pr3-codex-claude-antigravity` into `goat2`, on top of 
 
 1. **Codex runs `codex exec --cloud --json`, prompt on stdin, values as `--name=value`.** A detached task owns the program from its spawn, follows it to its end and keeps the
    latest state in memory. The start returns at `thread.started`. If the caller is gone by then, the task interrupts the turn, so no paid turn runs unseen.
-2. **A stop is SIGINT to the program itself** (a wrapper forwards it, so the group would get it twice), at `turn.started` or later. It counts as stopped only when the program then exits by itself. While it does not, the
+2. **A stop is SIGINT to the program itself** (a wrapper forwards it, so the group would get it twice), at `turn.started` or later. It counts as stopped only when the program was still running, then exits by itself, and reported no error in its events or on its error output. A program that lost its connection exits with the same code, so it is `not_reported`. While it does not, the
    answer is an unknown outcome, the program is followed on and the stop can be sent again. A stop never kills. A program that a signal ended says nothing about its turn, so the session is `not_reported`. The group is on
-   record with `owned_groups`. Without SIGINT (Windows) a stop is refused.
+   record with `owned_groups`. A stop while a message still starts is sent to that message's program and takes effect once its turn began. Without SIGINT nobody could stop a turn, so Codex is not offered on Windows. A turn also ends with its program when a helper holds the output open.
 3. **One turn per session.** A session is reserved before a resume, so of two messages at once one is refused. After GOAT restarted, Codex itself refuses a message to a running turn.
 4. **A finished or interrupted turn is `sleeping`**, so the dispatcher sends a message only with `allowWake`. Codex offers no steering.
 5. **A session GOAT cannot read is `not_reported`**, a value of the open state list. It maps to idle, has no run and can make room in the list, which is an exception to foundation decision 16. It comes with a message
@@ -47,24 +47,21 @@ Branch `feat/cloud-agents-pr3-codex-claude-antigravity` into `goat2`, on top of 
 8. **One question of the program is answered: whether to trust the folder**, and only for the folder GOAT made for this purpose, which holds an empty repository and nothing
    that can run. It is one fixed folder per Claude home, below `~/.cache/goat2/cloud-start`, private to the user, made anew for every start and never through a link. A file lock lets one start use it at a time, across GOAT apps too, and a start that has to wait
    longer than 2 s is refused as busy. An account's list of trusted folders grows by one. The first-run setup is never answered. It is refused with the advice to open `claude` once.
-9. **Claude has no official way to read or stop a session.** A read answers `not_reported` and starts nothing, a stop is refused with the page, and a message goes over stdin
-   and always needs `allowWake`, because GOAT cannot see whether the machine sleeps. No steering is offered then. No spending limit is offered. A branch other than the default one is refused, because the start in an
+9. **Claude has no official way to read or stop a session.** A read answers `not_reported` and starts nothing, a stop is refused with the page, and a message goes over stdin, is refused only for known reasons that come before sending, is an unknown outcome otherwise, and always needs `allowWake`, because GOAT cannot see whether the machine sleeps. No steering is offered then. No spending limit is offered. A branch other than the default one is refused, because the start in an
    empty repository cannot prove it.
 10. **Both programs run with the account's own home and nothing inherited from a GOAT or agent session.** Codex uses its `home_layout`, materialized as for a thread. Claude uses `instance_launch`.
     Provider keys of the environment, Claude's session variables and `CCR_FORCE_BUNDLE` are removed.
 11. **Antigravity uses the Gemini API with the stored key only**, in the background and by polling. `previous_interaction_id` and the environment id continue a session, and `/cancel`
-    stops it. An uncertain follow-up blocks the next one until the session is read again. The Google sign-in is never read.
+    stops it. After a message without a clear answer the session is `not_reported` and takes no further message or stop. The API does not name the lost interaction, so reading cannot clear this. The mark is stored with the session and outlives a restart, and the person is told to start a new session. A stop and a message of one session never run at the same time. A 404 is `not_reported` too, because a changed key answers the same. The Google sign-in is never read.
 12. **Antigravity takes public repositories only.** A private one would need this machine's GitHub token as a header for all of github.com, which would let code in the sandbox act on everything that
     sign-in reaches. Decided with the requester. A branch other than the default one is refused too.
 13. **The `agy --remote-agent` path is left out**, decided with the requester. It has no print mode and names no session.
-14. **Repository answers state only what is proven.** The check is an anonymous `git ls-remote --symref` over https, without any configuration, prompt, helper or redirect. A public repository on its
-    default branch is `accessible` with `public_repo` for Codex and Antigravity. For Claude it is `unknown_unverified` and public, because a start without the Claude app is unproven. A missing branch is
+14. **Repository answers state only what is proven.** The check is an anonymous `git ls-remote --symref` over https, without any configuration, prompt, helper or redirect. A public repository on its default branch is `accessible` with `public_repo` for Codex, which was seen to clone one. For Claude and Antigravity it is `unknown_unverified` and public until a live start was seen. A missing branch is
     `branch_not_on_remote`. Another existing branch is `unknown_unverified`. A repository that needs a sign-in is `unknown_unverified` for all three, with the Claude app's page for Claude. `gh api` on this machine then tells its visibility and default branch, if it can.
 15. **Host policy is checked in each driver before every step that can cost money.** The account has to be in the list of allowed accounts. That list also leaves out accounts that are turned
     off, so those are refused too, which narrows foundation decision 21: such a session can be read and stopped, and not messaged. Cloud-PR-2 adds a shared check in the dispatcher at the same time. Either one alone refuses.
 16. **A key account's health does not depend on the Google sign-in.** For a provider that takes only a key, the sign-in state, a missing or failing program, reported usage and a shared sign-in close nothing. In the
-    `gemini-api-key` mode the program uses the same key, so a lasting verdict (refused key, closed account, unpaid bill) still counts, and a passing limit does not. In `agent-platform` mode the stored key is a Google Cloud key and is no credential here. A pause (read from the settings), turning
-    off, host policy and the sign-in generation work as before.
+    `gemini-api-key` mode the program uses the same key, so a lasting verdict (refused key, closed account, unpaid bill) still counts, and a passing limit does not. In `agent-platform` mode the stored key is a Google Cloud key and is no credential here. A pause is read from the settings before the verdict, so a paused account with an unpaid bill cannot be named either. Turning off, host policy and the sign-in generation work as before.
 17. **Program output never leaves as it is.** Known errors become fixed sentences, and anything else becomes a general one, so no path or address of a person is answered.
 18. **Shared code of the three drivers lives below `drivers/codex/`**, because the shared driver module belongs to the foundation. One shared test changes, agreed with the requester: it called `spawn` on every real driver, which would start paid sessions from `cargo test`.
 
@@ -74,6 +71,18 @@ Independent, `claude-opus-5-6`, before any product code. Round 1: FAIL, no P0, n
 marked NOT RUN. Round 2: NEAR-PASS, no P0, two P1 (Claude output that comes from the task, a kill reported as a stop), both accepted. One P2 is solved in another way: a Codex start without a saved environment is
 labelled as read-only and not refused.
 
+## Code review
+
+Independent, `claude-opus-5-6`, on `c7b4abc58c`: no P0, five P1, nine P2. All five P1 are fixed, each with a test that failed on the reviewed code.
+
+| P1 | Fix |
+|---|---|
+| A stop during a message's start reported success while the new turn ran | decisions 2 and 11 |
+| Reading the previous interaction cleared the mark of a lost message | decision 11 |
+| A Codex program that failed after an interrupt counted as stopped | decision 2 |
+| An unknown Claude follow-up failure was told as not sent | decision 9 |
+| A paused key account with an unpaid bill could be named | decision 16 |
+
 ## Files
 
 | File | Holds |
@@ -82,7 +91,7 @@ labelled as read-only and not refused.
 | `drivers/codex/follow.rs` | the task that owns a program, reservations, the interrupt |
 | `drivers/codex/cli.rs` | program environment, empty repository, bounded run (also used by Claude) |
 | `drivers/codex/access.rs` | policy check and repository check (used by all three) |
-| `drivers/claude.rs`, `drivers/claude/terminal.rs` | the driver, and the pseudo-terminal |
+| `drivers/claude.rs`, `drivers/claude/start.rs`, `drivers/claude/terminal.rs` | the driver, the start and its screen, and the pseudo-terminal |
 | `drivers/antigravity.rs` | the driver, requests and answers |
 | `goat2-host-engines/src/providers/cloud_accounts.rs` | decision 16 |
 | `cloud/dispatch_tests.rs` | the shared test of decision 18, agreed with the requester |
@@ -104,6 +113,7 @@ labelled as read-only and not refused.
 | Driver | Steps | Result |
 |---|---|---|
 | Codex 0.179.0, `gpt-6-luna`, a public repository | repository check, start, read to the end, message, stop | start answered after 5.0 s, the end and its text were read, the message ran, the stop was confirmed after 3.1 s |
+| Codex, after the review fixes | start, read to the end, message, stop, and a stop 2 s after a second message | the stop was confirmed after 1.1 s, and the stop during the message's start ended that message's turn |
 | Claude 2.1.353, own signed-out configuration | start through the trust question, message | both refused with "not signed in", the start after 1.7 s |
 
 The first Claude run ended as an unknown outcome: the program drops keys while it draws. The driver now waits until the screen is quiet, and the fake program of the tests drops early keys too.
@@ -115,5 +125,6 @@ The first Claude run ended as an unknown outcome: the program drops keys while i
 - NOT RUN: Codex with a saved environment, and whether it may then change files.
 - Unproven: that `--model` and `--effort` reach a Claude cloud session. The program documents them for "the current session".
 - Codex threads have UUIDs, which the shared page format (`task_...`) does not match, so a session links to the list of Codex tasks.
+- If GOAT itself ends while a message to an Antigravity session is on its way, nothing marks that message as lost.
 - A Codex turn that runs when GOAT ends can no longer be followed or stopped from GOAT.
 - A Claude task is visible in this machine's process list while the start runs, because the program takes it only as an argument.

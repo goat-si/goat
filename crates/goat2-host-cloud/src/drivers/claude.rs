@@ -62,20 +62,22 @@ fn claude(
         goat2_engine_claude::process::resolve_program(&launch.binary, path.as_deref(), Some(cwd))
             .map_err(|_| cli::missing("Claude Code"))?;
     let mut command = cli::command(&program, args, cwd);
-    // Of another session, or another way to sign in than the account's own.
-    cli::forget(&mut command, |name| {
-        (name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR")
-            || ["ANTHROPIC_", "CCR_"]
-                .iter()
-                .any(|start| name.starts_with(start))
-            || name == "DEBUG"
-    });
+    cli::forget(&mut command, foreign);
     command.envs(launch.env.iter().map(|(name, value)| (name, value)));
     let set = (launch.env.iter().rev()).find(|(name, _)| name == "CLAUDE_CONFIG_DIR");
     let home = (set.map(|(_, home)| home.clone()))
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
         .unwrap_or_default();
     Ok((command, home))
+}
+
+/// A variable of another Claude session, or of another way to sign in than the account's own.
+fn foreign(name: &str) -> bool {
+    (name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR")
+        || ["ANTHROPIC_", "CCR_"]
+            .iter()
+            .any(|start| name.starts_with(start))
+        || name == "DEBUG"
 }
 
 /// Refuses a task the program would take for something else.
@@ -148,7 +150,7 @@ struct Sent {
     error: String,
 }
 
-/// Why a message was not queued, in words of GOAT.
+/// Why a message was not queued, in words of GOAT. Only known reasons mean that nothing was sent.
 fn not_sent(error: &str) -> DriverError {
     let has = |part: &str| error.contains(part);
     let refused = |message: &str| DriverError::Refused(message.to_owned());
@@ -163,8 +165,10 @@ fn not_sent(error: &str) -> DriverError {
         refused("The account cannot reach this session.")
     } else if has("policy") {
         refused("The account's organization does not allow cloud sessions, or could not be asked.")
+    } else if has("unknown option") {
+        refused("This version of Claude Code cannot send messages to cloud sessions. Update it.")
     } else {
-        refused("Claude Code could not send the message.")
+        DriverError::Unconfirmed("Claude Code did not say whether the message was sent.".into())
     }
 }
 
@@ -202,7 +206,7 @@ async fn send(
     match answer {
         Some(Sent { ok: true, .. }) => Ok(not_reported(SENT)),
         Some(Sent { error, .. }) => Err(not_sent(&error)),
-        // Settings and policy errors come without an answer, before anything is sent.
+        // Settings and policy errors come without an answer.
         None if output.code.is_some_and(|code| code != 0) => Err(not_sent(&output.stderr)),
         None => Err(DriverError::Unconfirmed(
             "Claude Code did not confirm the message.".into(),

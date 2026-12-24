@@ -8,7 +8,6 @@ use super::*;
 const NOTES: &str = r#"echo run >> "$log/runs"
 printf '%s\n' "$@" > "$log/args"
 printf '%s' "$CODEX_HOME" > "$log/home"
-printf '%s' "$CODEX_THREAD_ID$OPENAI_API_KEY$GOAT2_DATA_DIR" > "$log/leaks"
 cp .git/config "$log/config" 2>/dev/null
 cat > "$log/input"
 started() { echo "{\"type\":\"thread.started\",\"thread_id\":\"$T\"}"; }
@@ -91,6 +90,26 @@ impl Lab {
     }
 }
 
+#[test]
+fn nothing_of_an_enclosing_session_reaches_a_program() {
+    let mut command = cli::command(
+        std::path::Path::new("/bin/true"),
+        &[],
+        std::path::Path::new("/"),
+    );
+    cli::forget(&mut command, |name| name == "PATH");
+    let removed = |name: &str| command.get_envs().any(|set| set == (name.as_ref(), None));
+    for name in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOAT2_DATA_DIR",
+        "PATH",
+    ] {
+        assert!(removed(name), "{name}");
+    }
+}
+
 fn refused(result: Result<SessionUpdate, DriverError>) -> String {
     match result {
         Err(DriverError::Refused(why)) => why,
@@ -119,7 +138,6 @@ says 'All done'; echo '{"type":"turn.completed"}'"#,
     ];
     assert_eq!(args.lines().collect::<Vec<_>>(), expected);
     assert_eq!(lab.kit.log("input"), "Fix it");
-    assert_eq!(lab.kit.log("leaks"), "");
     assert!(
         lab.kit
             .log("config")
@@ -205,6 +223,73 @@ async fn a_stop_interrupts_the_program_and_a_message_goes_on() {
     assert!(refused(lab.send().await).contains("still works"));
     assert_eq!(lab.runs(), 2);
     lab.stop().await.unwrap();
+}
+
+/// The message's turn is not known yet. A stop that looked only at the last turn would report success while the new one runs.
+#[tokio::test]
+async fn a_stop_while_a_message_starts_stops_that_message() {
+    let lab = lab(
+        r#"trap ': > "$log/interrupted"; exit 1' INT; : > "$log/ready"
+while [ ! -e "$log/go" ]; do sleep 0.02; done; started; works; forever"#,
+    );
+    let stop = async {
+        lab.kit.noted("ready").await;
+        let go = async { lab.kit.note("go") };
+        tokio::join!(lab.stop(), go).0
+    };
+    let (sent, stopped) = tokio::join!(lab.send(), stop);
+    assert_eq!(stopped.unwrap().lifecycle, Some(L::Sleeping));
+    lab.kit.noted("interrupted").await;
+    sent.unwrap();
+    // Reserved, and its program not started yet: there is nothing to interrupt, and nothing is claimed.
+    let session = uuid::Uuid::new_v4().to_string();
+    let _held = follow::reserve(&lab.account, &session).unwrap();
+    let known = row(&lab.account, &session, &L::Sleeping, None);
+    let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
+    let call = lab.call(CloudWakePolicy::ReadOnlyCached);
+    let early = CodexCloud.control(&call, &known, &stop).await;
+    assert!(matches!(early, Err(DriverError::Unconfirmed(_))));
+}
+
+/// Without a connection the interrupt never reaches the provider, and the program ends with the same code.
+#[tokio::test]
+async fn a_program_that_fails_after_the_interrupt_was_not_stopped() {
+    for says in [
+        "echo 'Error: connection lost' >&2",
+        "echo '{\"type\":\"error\",\"message\":\"x\"}'",
+    ] {
+        let lab = lab(&format!(
+            "trap \"$(cat <<'E'\n{says}; exit 1\nE\n)\" INT; started; works; forever"
+        ));
+        lab.spawn(json!({})).await.unwrap();
+        let stopped = lab.stop().await.unwrap();
+        assert_eq!(
+            stopped.lifecycle,
+            Some(L::Unknown("not_reported".into())),
+            "{says}"
+        );
+    }
+}
+
+/// A helper can hold the output open after its program is gone.
+#[tokio::test]
+async fn a_turn_ends_with_its_program_and_not_with_a_helper() {
+    let lab = lab("started; works; sleep 15 & exit 1");
+    lab.spawn(json!({})).await.unwrap();
+    assert_eq!(
+        lab.ended().await.lifecycle,
+        Some(L::Unknown("not_reported".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_long_answer_is_kept_in_part() {
+    let lab = lab(
+        r#"started; works; says "$(head -c 300000 /dev/zero | tr '\0' a)"; echo '{"type":"turn.completed"}'"#,
+    );
+    lab.spawn(json!({})).await.unwrap();
+    let kept = lab.ended().await.message.unwrap().len();
+    assert!((2000..100_000).contains(&kept), "{kept}");
 }
 
 /// Killing the program would leave the turn running and take away the only way to stop it.

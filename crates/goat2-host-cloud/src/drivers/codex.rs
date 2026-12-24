@@ -6,6 +6,7 @@ pub(super) mod access;
 pub(super) mod cli;
 pub(super) mod follow;
 #[cfg(all(test, unix))]
+#[path = "codex/kit_tests.rs"]
 pub(super) mod testkit;
 
 use std::time::Duration;
@@ -204,8 +205,8 @@ async fn stop(call: &DriverCall<'_>, known: &SessionRow) -> Result<SessionUpdate
         ));
     }
     let id = session_id(known)?;
-    let Some(turn) = follow::turn(&call.account_id, id) else {
-        return if known.state.lifecycle == CloudAgentLifecycle::Sleeping {
+    let unchanged = || {
+        if known.state.lifecycle == CloudAgentLifecycle::Sleeping {
             Ok(SessionUpdate {
                 message: known.state.message.clone(),
                 ..SessionUpdate::default()
@@ -214,14 +215,30 @@ async fn stop(call: &DriverCall<'_>, known: &SessionRow) -> Result<SessionUpdate
             Err(DriverError::Refused(
                 "GOAT no longer follows this session, so it cannot stop it. Stop it on the provider's page.".into(),
             ))
-        };
+        }
+    };
+    let Some(turn) = follow::turn(&call.account_id, id) else {
+        if follow::is_reserved(&call.account_id, id) {
+            return Err(DriverError::Unconfirmed(
+                "A message to this session is just being sent. The session can be stopped again."
+                    .into(),
+            ));
+        }
+        return unchanged();
     };
     if turn.now().end.is_none() && turn.stop(call.deadline - ANSWER).await.is_none() {
         return Err(DriverError::Unconfirmed(
             "Codex has not confirmed the stop yet. The session can be stopped again.".into(),
         ));
     }
-    Ok(update(turn.now(), is_read_only(known)))
+    let seen = turn.now();
+    match seen.end {
+        // The message was refused before a turn began, so the session is as it was.
+        Some(End::NotStarted(DriverError::Refused(_) | DriverError::AccessRefused(_))) => {
+            unchanged()
+        }
+        _ => Ok(update(seen, is_read_only(known))),
+    }
 }
 
 #[async_trait]
@@ -234,8 +251,9 @@ impl CloudAgentDriver for CodexCloud {
         RULE
     }
 
+    /// Not on Windows: a turn can only be interrupted by a signal, and one that nobody can stop would cost money.
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
-        Some(CloudAgentCapabilities {
+        cfg!(unix).then(|| CloudAgentCapabilities {
             operating_systems: vec!["linux".into()],
             vm_presets: vec![CloudAgentVmPreset {
                 id: READ_ONLY.into(),

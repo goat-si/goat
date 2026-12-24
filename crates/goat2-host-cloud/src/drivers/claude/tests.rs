@@ -10,7 +10,6 @@ const ACCOUNT: &str = "claude-work";
 const NOTES: &str = r#"echo run >> "$log/runs"
 printf '%s\n' "$@" > "$log/args"
 printf '%s' "$CLAUDE_CONFIG_DIR" > "$log/home"
-printf '%s' "$CLAUDECODE$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_API_KEY$GOAT2_DATA_DIR" > "$log/leaks"
 cp .git/config "$log/config" 2>/dev/null; ls -A > "$log/files"
 terminal() { [ -t 0 ] && [ -t 1 ] || { echo 'Error: --cloud requires an interactive terminal.'; exit 1; }; }
 forever() { while :; do sleep 0.02; done; }
@@ -79,6 +78,19 @@ impl Lab {
     }
 }
 
+#[test]
+fn another_claude_session_or_sign_in_is_not_inherited() {
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CCR_FORCE_BUNDLE",
+    ] {
+        assert!(foreign(name), "{name}");
+    }
+    assert!(!foreign("CLAUDE_CONFIG_DIR") && !foreign("HTTPS_PROXY"));
+}
+
 fn refused(result: Result<SessionUpdate, DriverError>) -> String {
     match result {
         Err(DriverError::Refused(why)) => why,
@@ -113,7 +125,6 @@ async fn a_start_trusts_goats_empty_folder_and_answers_with_the_session() {
             .log("config")
             .contains("url = https://github.com/acme/app.git")
     );
-    assert_eq!(lab.kit.log("leaks"), "");
     let own = lab.kit.dir.path().canonicalize().unwrap();
     let home = std::path::PathBuf::from(lab.kit.log("home"));
     assert!(home.canonicalize().unwrap().starts_with(own));
@@ -150,8 +161,10 @@ async fn known_reasons_are_told_and_nothing_is_clicked_away() {
 /// A session may have started, so the person is sent to look and not told that nothing happened.
 #[tokio::test]
 async fn anything_else_is_an_unknown_outcome() {
-    let silent = lab("terminal; forever").spawn_for(6, json!({})).await;
+    let quiet = lab("terminal; forever");
+    let (silent, ()) = tokio::join!(quiet.spawn(json!({})), quiet.kit.noted("runs"));
     assert!(unknown_outcome(&silent), "{silent:?}");
+    assert_eq!(quiet.runs(), 1);
     let gone = lab("terminal; echo 'Error: something new'; exit 1")
         .spawn(json!({}))
         .await;
@@ -233,13 +246,19 @@ async fn a_message_that_fails_is_told_in_goats_own_words() {
             "archived",
         ),
         ("Session not found: x", "cannot reach"),
-        ("something new", "could not send"),
     ] {
         let why = refused(says(error).send().await);
         assert!(why.contains(told) && !why.contains("someone"), "{why}");
     }
-    let silent = lab("cat > /dev/null; exit 0").send().await;
-    assert!(unknown_outcome(&silent), "{silent:?}");
+    // It may have been sent before the connection was lost.
+    let lost = says("socket hang up").send().await;
+    assert!(unknown_outcome(&lost), "{lost:?}");
+    for does in ["exit 0", "echo oops >&2; exit 1"] {
+        let silent = lab(&format!("cat > /dev/null; {does}")).send().await;
+        assert!(unknown_outcome(&silent), "{does}: {silent:?}");
+    }
+    let old = lab("cat > /dev/null; echo \"error: unknown option '--cloud=x'\" >&2; exit 1");
+    assert!(refused(old.send().await).contains("Update it"));
 }
 
 #[tokio::test]

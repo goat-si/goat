@@ -8,7 +8,7 @@ use super::account_health::{
     AccountCandidate, AccountFacts, CooldownBook, choose, evaluate, is_limit, takes_work,
 };
 use super::account_select::now_ms;
-use super::account_start::AccountRefusal;
+use super::account_start::{AccountRefusal, refuse_paused};
 use super::*;
 
 /// The variable that names Devin's data folder, where the CLI keeps its sign-in.
@@ -174,10 +174,9 @@ impl Providers {
             return Err(refusal("provider_unavailable", violation.message));
         }
         if rule.secret_setting.is_some() {
-            let health = {
-                let settings = self.listing_settings();
-                self.cloud_health(&self.locked(), &settings, rule, &instance)
-            };
+            let settings = self.listing_settings();
+            refuse_paused(&settings, &instance)?;
+            let health = self.cloud_health(&self.locked(), &settings, rule, &instance);
             Self::refuse_closed(instance_id, health)?;
         } else {
             self.check_named_account(instance_id)?;

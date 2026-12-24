@@ -1,6 +1,6 @@
 //! The account of new work: a named one is checked, an omitted one is chosen.
 
-use goat2_contracts::{AccountClosedReason, AccountSelector, ProviderAccountHealth};
+use goat2_contracts::{AccountClosedReason, AccountSelector, HostSettings, ProviderAccountHealth};
 #[cfg(test)]
 use goat2_engine_api::AccountSignal;
 
@@ -20,15 +20,27 @@ pub struct AccountRefusal {
     pub retryable: bool,
 }
 
-fn paused_account(instance_id: &str) -> AccountRefusal {
-    AccountRefusal {
+/// Refuses a named account a person paused, as the settings say it.
+pub(super) fn refuse_paused(
+    settings: &HostSettings,
+    instance: &ProviderInstance,
+) -> Result<(), AccountRefusal> {
+    let instance_id = &instance.instance_id;
+    let paused = settings
+        .paused_accounts
+        .get(&instance.driver)
+        .is_some_and(|ids| ids.iter().any(|id| id == instance_id));
+    if !paused {
+        return Ok(());
+    }
+    Err(AccountRefusal {
         reason: "account_paused",
         message: format!(
             "Account {instance_id} is paused, so no new work starts on it. Resume it with provider.update (paused: false) or name another account."
         ),
         retry_at: None,
         retryable: false,
-    }
+    })
 }
 
 impl Providers {
@@ -41,13 +53,7 @@ impl Providers {
             return Ok(());
         };
         let settings = self.listing_settings();
-        let paused = settings
-            .paused_accounts
-            .get(&instance.driver)
-            .is_some_and(|ids| ids.iter().any(|id| id == instance_id));
-        if paused {
-            return Err(paused_account(instance_id));
-        }
+        refuse_paused(&settings, &instance)?;
         let health = {
             let state = self.locked();
             let auth =
@@ -57,14 +63,11 @@ impl Providers {
         Self::refuse_closed(instance_id, health)
     }
 
-    /// Refuses a named account that a person paused or that its provider closed for good.
+    /// Refuses a named account that its provider closed for good.
     pub(super) fn refuse_closed(
         instance_id: &str,
         health: ProviderAccountHealth,
     ) -> Result<(), AccountRefusal> {
-        if health.closed_reason == Some(AccountClosedReason::Paused) {
-            return Err(paused_account(instance_id));
-        }
         if !matches!(
             health.closed_reason,
             Some(

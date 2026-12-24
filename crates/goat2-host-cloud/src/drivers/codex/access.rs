@@ -2,6 +2,7 @@
 //! machine, and what is known about a repository.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -141,9 +142,28 @@ struct GithubRepo {
 }
 
 impl Tools {
+    /// git without any setting, helper, password file or prompt of this machine.
+    fn git(&self, args: &[String], scratch: &Scratch) -> Option<Command> {
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        // Git looks for a repository above the folder, unless the folder above it is a ceiling. The folder itself is none.
+        let above = scratch.path().canonicalize().ok()?;
+        let above = above.parent()?.to_owned();
+        let mut git = cli::command(&program(&self.git, scratch.path())?, args, scratch.path());
+        cli::forget(&mut git, |name| {
+            name.starts_with("GIT_") || name.starts_with("SSH_ASKPASS")
+        });
+        git.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CEILING_DIRECTORIES", above)
+            // A password file in the home folder is a sign-in too.
+            .env("HOME", scratch.path())
+            .env("LC_ALL", "C");
+        Some(git)
+    }
+
     /// Asks GitHub without any sign-in, setting or helper of this machine: only what everyone can read counts as public.
     async fn anonymous(&self, repo: &Repository, scratch: &Scratch) -> Option<cli::Output> {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut args: Vec<String> = Vec::new();
         for setting in [
             "credential.helper=",
@@ -161,18 +181,7 @@ impl Tools {
                 .as_ref()
                 .map(|name| format!("refs/heads/{name}")),
         );
-        let mut git = cli::command(&program(&self.git, scratch.path())?, &args, scratch.path());
-        cli::forget(&mut git, |name| {
-            name.starts_with("GIT_") || name.starts_with("SSH_ASKPASS")
-        });
-        git.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", null)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CEILING_DIRECTORIES", scratch.path())
-            // A password file in the home folder is a sign-in too.
-            .env("HOME", scratch.path())
-            .env("LC_ALL", "C");
-        cli::run(git, None, LOOK).await.ok()
+        cli::run(self.git(&args, scratch)?, None, LOOK).await.ok()
     }
 
     /// Asks with this machine's GitHub sign-in, for what a private repository is. It says nothing about the provider's own
@@ -224,8 +233,8 @@ impl Tools {
         }
     }
 
-    /// The answers of a preflight. public_works: this provider was seen to clone any public repository. help is a page where
-    /// a person can connect the provider to GitHub.
+    /// The answers of a preflight. public_works: this provider was seen to clone any public repository. help is a page
+    /// where a person can connect the provider to GitHub.
     pub(in crate::drivers) async fn probe(
         &self,
         repos: &[Repository],
@@ -253,7 +262,7 @@ impl Tools {
     }
 }
 
-/// Refuses a start on anything but the repository's default branch, because no provider here was seen to take another one.
+/// Refuses a start on anything but the repository's default branch, because no provider here is known to take another one.
 pub(in crate::drivers) fn default_branch_only(facts: &Facts) -> Result<(), DriverError> {
     let why = match facts.branch {
         Branch::Default => return Ok(()),
