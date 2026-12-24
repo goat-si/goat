@@ -105,8 +105,9 @@ All by this lane, open to the audit, except where the brief is named.
 | 4 | Both apps: summary row and thread sheet, with its own pages by `subId` | Done |
 | 5 | Both apps: job row and job sheet | Done |
 | 6 | Both apps: 200 cards on the first screen, with a timed test | Done |
-| 7 | Both apps: threads of a job under their job, past jobs, the same look | Open |
-| 8 | Both apps: tests against the real Rust library on a Mac | Open |
+| 7 | Both apps: threads of a job under their job, past jobs, the same look | Done |
+| 8 | Both apps: tests against the real Rust library on a Mac | Done |
+| 9 | Findings of the code review | Android and Rust done, iOS open |
 
 ## What both apps do the same way
 
@@ -146,25 +147,52 @@ Each step starts with a test that fails. New files stay between 150 and 350 line
 touched. The sheets follow `DESIGN.md` section 1.3: neutral ink, one raised surface, nothing shown for default states, and
 a sheet size that does not change with the filter or the number of threads.
 
+## Code review of `e7168acd8a..c4d9384914` (Rust and Android)
+
+0 P0, 3 P1, 8 P2, 7 P3. Each fixed finding has a test that failed with the old behavior.
+
+| Finding | What happens now |
+|---|---|
+| P1: under a project or machine filter a thread of a job had no row, and neither had the job | A thread is folded only where the row of its job can show |
+| P1: a thread sheet opened while the computer was away looked complete | The last counted groups stay its sources. Loading fails with Retry. A new source starts the sheet again |
+| P1: a read could cover news that had arrived but was not drawn | `FfiThreadGroup` has `epoch` and `latest_seq`. They are drawn with the counts, and `mark_group_read_params_json` takes the drawn group. A single thread is read up to the `appliedSeq` of the drawn card |
+| P2: frames of two computers could publish an older result last | One lock for each result |
+| P2: threads of a slow linked machine left the list for a while | Left-out threads go only for the host itself and for machines named in `cursor.remotes`, also in later frames |
+| P2: a reconnect took finished threads out of an open sheet | They stay while the computer still counts them. A deleted thread can stay until the sheet is opened again |
+| P2: the counts of a paired computer that is away won over a live copy | Its own report is used only while it is connected |
+
+Open P2 findings:
+
+- **Archived jobs.** Their threads have no row, and past jobs do not list archived ones. Only search finds them.
+- **Unread results of ended jobs.** The line of past jobs does not say that something in them is unread. The host sends no such count.
+- **Running filter.** It goes through all pages of a group when more threads are active than the phone holds. The page filter `active` exists, but the
+  sheet keeps one cursor for all filters.
+- **Job sheet.** Android reads the cards of a job, up to 200 active ones, on the main thread.
+
+A tap on one thread that woke up reads it up to the newest known sequence.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat/9f2efdd0` | Mobile lane 2B+3C | This entry and step 1 | `991e7822b8`, not pushed (2026-12-25) |
+| `goat/9f2efdd0` | Mobile lane 2B+3C | Rust, Android and iOS | `4af57f55fd`, not pushed (2026-12-25) |
+| `goat/916db042` | Lane 3A | Host side of external jobs, #7302 | `b16c7ba21e`. Its contract is the one used here |
+
+After #7302 lands, `HostFrameRouteKind` in the iOS app needs the case `external_jobs`, and its count test goes from 89 to 90. The iOS app reads these
+frames by their type before that router, so jobs do not wait for it.
 
 ## Verification Proofs
 
-Observed at `991e7822b8` on 2026-12-25:
+Observed at `4af57f55fd` on 2026-12-25, before the merge of `goat2`:
 
-- `cargo test -p goat2-client-cache -p goat2-client-ffi`: no failures.
-- Each new test failed before its code. The restart test failed with 201 cards and a saved cursor, which is the P0 of the audit.
-- `cargo test -p goat2-client-core --lib` for `thread_groups` (17) and `external_jobs` (8): passed. Clippy with `-D warnings` passed for the client
-  core before `external_jobs` was added.
+- `cargo test` for `goat2-client-core`, `goat2-client-cache` and `goat2-client-ffi`: 1,667 passed, 0 failed. Clippy with `-D warnings`: passed.
+- Android `testPreviewDebugUnitTest`: 6,107 tests, 0 failures.
+- The Android tests of this feature against the real Rust library on a Mac: 63 tests, 0 failures.
+- With the old behavior put back, five of the new Android tests failed.
 
-NOT RUN yet: Clippy for the later code, `swift test`, Android unit tests, ratchets, screenshots.
+NOT RUN: a real host with jobs or group counts, a phone, an emulator, TalkBack and VoiceOver, release builds.
 
 ## Open Gaps
 
-1. The host code of Lane 2A and Lane 3A is not pushed, so steps 7 and 8 can be tested only against the published shapes.
+1. The host code of Lane 2A is not pushed, so group counts are tested only against the published shapes.
 2. Whether `failedUnread` is part of `unread` in a group row. Asked on the board.
-3. How the rules behave in the builds without the Rust library (`uniffiStub` on Android, plain `swift test` on iOS).
