@@ -19,6 +19,12 @@ Rows of threads and bots read as two quiet lines. Pages made of cards show light
 - `EmptyState` is for a page and `EmptyList` is the line inside an empty list. Their styles are plain CSS, because Terminals, Artifacts and Media draw outside the `[data-v1]` boundary.
 - An empty thread list says so only after the host has sent every card.
 
+## Fewer pills (owner, 2026-12-24)
+
+- A card one line high takes `--radius-control` (`STRIP_SURFACE`, `.bh-strip`). The 16px card corner made it a capsule.
+- Plain facts of the bot inspector (counts, cadence, kind and source of a wait, online count, roles, the machine of a task) are quiet text (`.bh-fact`). A worker source that opens a thread stays a button.
+- The states in the top strip of Fleet are text with their dot. None of them was a control.
+
 ## Proof before the merge of lane A (2026-12-24)
 
 - Web type check, `check:ratchets`, `check:i18n` and `check-discipline` pass.

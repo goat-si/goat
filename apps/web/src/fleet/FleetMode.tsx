@@ -27,7 +27,7 @@ import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
 import "../motion/microMotion.css";
-import { CARD_SURFACE } from "../cardSurface.ts";
+import { STRIP_SURFACE } from "../cardSurface.ts";
 
 export type FleetWorkspaceTab = "table" | "devices" | "routing" | "analysis";
 
@@ -88,7 +88,7 @@ export function FleetWorkspaceContent({
             data-fleet-open-error={selectedRemoteMachine.nodeId}
             style={{
               alignItems: "center",
-              ...CARD_SURFACE,
+              ...STRIP_SURFACE,
               boxSizing: "border-box",
               display: "flex",
               gap: 10,
@@ -153,7 +153,7 @@ export function FleetWorkspaceContent({
         flexWrap: "wrap",
         gap: 10,
         padding: "10px 14px",
-        ...CARD_SURFACE,
+        ...STRIP_SURFACE,
       }}
     >
       <span style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>

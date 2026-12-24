@@ -314,9 +314,9 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
                           {runLine}
                         </span>
                         {cadence ? (
-                          <span className="bh-chip" data-tone="compact" data-chrome-chip="cadence">
+                          <span className="bh-fact" data-routine-cadence="">
                             <ClockChromeIcon size={11} />
-                            <span className="bh-chip-text">{cadence}</span>
+                            <span className="bh-fact-text">{cadence}</span>
                           </span>
                         ) : null}
                       </span>
@@ -379,7 +379,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         <span className="bh-section-head-left">
           <h3 id={titleId} className="bh-section-label">{copy.routinesTitle}</h3>
           {load.kind === "ready" && routines.length > 0 ? (
-            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-routines-count="">
+            <span data-routines-count="" className="bh-section-count">
               {routines.length}
             </span>
           ) : (

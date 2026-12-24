@@ -440,6 +440,43 @@
   font-weight: 500;
   line-height: 16px;
 }
+/* A plain fact beside a name or a state: quiet text, never a pill. */
+.bh-fact {
+  align-items: center;
+  color: var(--fg-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+  line-height: 16px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+.bh-fact svg { flex-shrink: 0; }
+.bh-fact-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The same text when it opens something: 24px to press, an underline on hover. */
+.bh-fact-button {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  margin-block: -4px;
+  padding: 4px 0;
+}
+.bh-fact-button:hover { color: var(--fg-primary); text-decoration: underline; text-underline-offset: 2px; }
+.bh-fact-button:focus-visible { outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 2px; }
 .bh-section-action {
   align-items: center;
   appearance: none;
@@ -493,6 +530,9 @@
   flex-direction: column;
   overflow: hidden;
 }
+/* One line on a card, or a card of one line: the corner of a control, so it is no capsule. */
+.bh-strip { background: var(--surface-card); border-radius: var(--radius-control); }
+.bh-group-card:has(> .bh-group-empty:only-child, > .bh-group-status-bar:only-child) { border-radius: var(--radius-control); }
 .bh-group-card[hidden] { display: none; }
 .bh-group-list {
   display: flex;

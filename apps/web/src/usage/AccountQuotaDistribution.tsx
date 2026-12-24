@@ -102,7 +102,7 @@ function FleetPartialNotice({ fleetView }: { readonly fleetView: FleetQuotaView 
     <div
       role="status"
       data-usage-fleet-partial=""
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-card) bg-(--surface-card) px-4 py-2.5 text-xs text-muted-foreground tabular-nums"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-(--radius-control) bg-(--surface-card) px-4 py-2.5 text-xs text-muted-foreground tabular-nums"
     >
       <span className="font-medium text-foreground/85">
         {t("usage.fleet.reportedOf", {

@@ -186,11 +186,9 @@ export function ProactiveInspectorSection(): ReactNode {
       <section aria-label={tr("botHome.proactive.inspectorTitle")} data-inspector-section="proactive" className="bh-inspector-section">
         <div
           data-proactive-inspector-compact=""
-          className="bh-tabular"
+          className="bh-strip bh-tabular"
           style={{
             alignItems: "center",
-            backgroundColor: "var(--surface-code-well)",
-            borderRadius: 10,
             color: "var(--fg-muted)",
             display: "flex",
             flexWrap: "wrap",
@@ -237,10 +235,6 @@ export function ProactiveInspectorSection(): ReactNode {
 
       <div
         className="bh-group-card"
-        style={{
-          backgroundColor: "var(--surface-code-well)",
-          borderRadius: 10,
-        }}
       >
         <div
           className="bh-group-status-bar bh-tabular"
