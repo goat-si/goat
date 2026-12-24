@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s reagiert nicht. Der Bot arbeitet möglicherweise noch.</string>
     <string name="b22_bot_stop_again">Erneut stoppen</string>
     <string name="b22_bot_queued_waiting">Nachrichten, die auf diesen Durchgang warten: %1$d</string>
-    <string name="b22_bot_unsent_waiting">Nicht gesendete Nachrichten: %1$d. Sie werden gesendet, sobald der Computer wieder da ist.</string>
     <string name="b22_bot_no_other_work">Keine weitere Arbeit.</string>
     <string name="b22_bot_suggest_hide">Vorschlag ausblenden: %1$s</string>
 </resources>

@@ -16,6 +16,8 @@ export class Layer implements FaceLayer {
   private used = 0;
   private contours = 0;
   private start = 0;
+  /** Folded points at the end of the contour. */
+  private folds = 0;
 
   constructor(role: FaceLayerRole, maxPoints: number, maxContours: number) {
     this.role = role;
@@ -29,18 +31,36 @@ export class Layer implements FaceLayer {
     this.used = this.contours = this.start = 0;
   }
 
-  add(x: number, y: number): void {
+  /**
+   * A folded point lies on an edge that hides it. Where folded points turn back, the way there and back covers nothing
+   * but would leave a dotted line, so both are taken out.
+   */
+  add(x: number, y: number, folded = false): void {
+    const p = this.allPoints;
+    while (folded && this.folds > 1) {
+      const at = this.used * 2;
+      const lastX = p[at - 2] ?? NaN;
+      const lastY = p[at - 1] ?? NaN;
+      if ((lastX - (p[at - 4] ?? NaN)) * (x - lastX) + (lastY - (p[at - 3] ?? NaN)) * (y - lastY) >= 0) break;
+      this.used--;
+      this.folds--;
+    }
+    this.folds = folded ? this.folds + 1 : 0;
     this.allPoints[this.used * 2] = x;
     this.allPoints[this.used * 2 + 1] = y;
     this.used++;
   }
 
-  /** Ends the contour and makes it run clockwise on screen. */
-  close(): void {
+  /** Ends the contour and makes it run clockwise on screen, or forgets it when its area is below the least one. */
+  close(least = 0): void {
     const { allPoints: p, start, used } = this;
     let area = 0;
     for (let i = start, last = used - 1; i < used; last = i++) {
       area += (p[last * 2] ?? NaN) * (p[i * 2 + 1] ?? NaN) - (p[i * 2] ?? NaN) * (p[last * 2 + 1] ?? NaN);
+    }
+    if (Math.abs(area) < 2 * least) {
+      this.used = start;
+      return;
     }
     if (area < 0) {
       for (let a = start, b = used - 1; a < b; a++, b--) {
@@ -54,11 +74,6 @@ export class Layer implements FaceLayer {
     }
     this.allEnds[this.contours++] = used;
     this.start = used;
-  }
-
-  /** Forgets the points added since the last close. */
-  drop(): void {
-    this.used = this.start;
   }
 
   /** Copies the last contours of another layer. */

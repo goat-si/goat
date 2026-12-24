@@ -52,7 +52,9 @@ public enum ThreadOpenHeld: Sendable {
 public protocol ThreadOpenClient: Sendable {
     func savedThread(threadID: String, machineID: String?) async throws -> ThreadOpenPage?
     /// The newest messages. Without a connection these are the saved ones, with `isFromHost` false.
-    func readThread(threadID: String, machineID: String?, over held: ThreadOpenHeld) async throws -> ThreadOpenPage
+    /// `shownFrom` is the oldest line on screen, when its reader loaded older messages or is among them. What this device no longer
+    /// holds of them is read again.
+    func readThread(threadID: String, machineID: String?, over held: ThreadOpenHeld, shownFrom: UInt64?) async throws -> ThreadOpenPage
     /// Keeps every subscription of this thread behind its first page until the returned closure is called.
     func holdSubscription(threadID: String, machineID: String?) -> () -> Void
     /// The `limit` lines before the ones already held; nil when there are none.
@@ -119,6 +121,12 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     }
 
     public func readThread(threadID: String, machineID: String?, over held: ThreadOpenHeld) async throws -> ThreadOpenPage {
+        try await readThread(threadID: threadID, machineID: machineID, over: held, shownFrom: nil)
+    }
+
+    public func readThread(
+        threadID: String, machineID: String?, over held: ThreadOpenHeld, shownFrom: UInt64?
+    ) async throws -> ThreadOpenPage {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
         guard !isSignInRequired(target) else { throw ThreadOpenError.signInRequired }
         let environmentID = target.transportEnvironmentID
@@ -131,6 +139,9 @@ extension LiveGoatCoreClient: ThreadOpenClient {
         let heldOldest = held == .savedPage ? historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.oldestSeq : nil
         do {
             let page = try await loadThread(threadID: threadID, machineID: machineID, limit: limit)
+            if let shownFrom, page.isFromHost, page.detail.hasMoreHistory, let oldest = page.detail.oldestHistorySeq, oldest > shownFrom {
+                return await readDown(to: shownFrom, target, threadID: threadID, machineID: machineID) ?? page
+            }
             let missing = ThreadHistoryPageMerger.defaultPageLimit - page.lineCount
             guard page.isFromHost, page.detail.hasMoreHistory, missing > 0,
                   lacksOpenRequest(target, detail: page.detail) || replaced(heldOldest, target) else { return page }
@@ -152,6 +163,20 @@ extension LiveGoatCoreClient: ThreadOpenClient {
     private func replaced(_ heldOldest: UInt64?, _ target: ReadPageTarget) -> Bool {
         guard let heldOldest, let oldest = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.oldestSeq else { return false }
         return heldOldest < oldest
+    }
+
+    /// The store dropped lines that are on screen, to free memory. Reads them again. On a slow link the new messages show first.
+    private func readDown(to seq: UInt64, _ target: ReadPageTarget, threadID: String, machineID: String?) async -> ThreadOpenPage? {
+        let scoped = target.cacheScopedID
+        let reading = Task { () -> ThreadOpenPage? in
+            guard let older = try? await self.loadOlderLines(threadID: threadID, machineID: machineID, beforeSeq: seq + 1, limit: 1, isReader: true),
+                  let page = self.historyPages.cachedParsedPage(scopedThreadID: scoped) else { return nil }
+            return ThreadOpenPage(detail: older.detail, savedAt: self.threadOpens.savedAt(scoped), isFromHost: true, lineCount: page.lines.count)
+        }
+        if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await reading.value }) { return await reading.value }
+        let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
+        Task { if await reading.value != nil { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
+        return nil
     }
 
     /// The card says the thread waits for an answer, and the first page is too short to show what it asks.
@@ -227,17 +252,17 @@ extension LiveGoatCoreClient: ThreadOpenClient {
             page = mergeLatestPageParsedWithHistoryCache(scoped: target.cacheScopedID, pageJSON: readable, requestedLimit: limit)
         }
         if historyPages.hasGap(scopedThreadID: target.cacheScopedID) {
-            // What the reader had loaded comes back with the lines between. A slow link does not hold the new messages up: then
-            // the older ones follow as an update.
-            let closing = Task {
+            // A slow link does not hold the new messages up. They show below the older ones, and the lines between follow as an update.
+            let closing = threadOpens.closeGap(scoped: target.cacheScopedID, socketID: socketID) {
                 guard let target = try? self.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
                 return await self.closeGap(target, socketID: socketID)
             }
-            if await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.value }) {
+            if closing.isNew, await ThreadRefreshRace.finishes(within: threadOpens.timing.gapWait, { _ = await closing.task.value }) {
                 page = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID) ?? page
             } else {
+                // Also when another refresh asked: its answer can be dropped, and the mark between the messages would stay.
                 let environmentID = target.logicalEnvironmentID, rawThreadID = target.wireThreadID
-                Task { if await closing.value { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
+                Task { if await closing.task.value { self.notifyThreadChanged(environmentID: environmentID, rawThreadID: rawThreadID) } }
             }
         }
         return try await openPage(target, threadID: threadID, machineID: machineID, page: page, isFromHost: true)

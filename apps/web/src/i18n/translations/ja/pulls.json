@@ -9,6 +9,8 @@
   "pulls.density.compact": "コンパクト",
   "pulls.density.detailed": "詳細",
   "pulls.detailPaneAria": "プルリクエスト {repository}#{number}",
+  "pulls.display": "表示",
+  "pulls.displayAria": "表示オプション",
   "pulls.emptyDescription": "このワークスペース内のすべてのプロジェクトのプルリクエストがここに表示されます。",
   "pulls.emptyFilteredDescription": "状態、関与、プロジェクトの条件を広げると、さらに表示されます。",
   "pulls.emptyFilteredTitle": "この条件に一致するものはありません",

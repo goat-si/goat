@@ -81,7 +81,6 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     <div
       data-settings-page="projects-git"
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

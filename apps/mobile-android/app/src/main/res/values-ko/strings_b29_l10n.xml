@@ -437,7 +437,7 @@
         <item>1일 후</item>
         <item>1시간 후</item>
         <item>1분 후</item>
-        <item>GOAT Desktop에서 설정 › 기기 › 연결할 수 있는 기기 › 기기 페어링을 열고 QR 코드를 스캔하세요.</item>
+        <item>GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 열고 QR 코드를 스캔하세요.</item>
         <item>{0}일 후</item>
         <item>{0}시간 후</item>
         <item>{0}분 후</item>
@@ -767,7 +767,7 @@
         <item>저장된 풀 리퀘스트 보기</item>
         <item>저장된 보기를 불러오지 못했어요.</item>
         <item>새 QR 스캔</item>
-        <item>goat pair의 코드를 스캔하거나 GOAT Desktop에서 설정 › 기기 › 연결할 수 있는 기기 › 기기 페어링을 열고 QR 코드를 스캔하세요.</item>
+        <item>goat pair의 코드를 스캔하거나 GOAT Desktop에서 설정 › 기기 › 연결 가능한 기기 › 기기 연결을 열고 QR 코드를 스캔하세요.</item>
         <item>프로바이더 기록 스캔 중…</item>
         <item>작성자 검색</item>
         <item>작성자 검색…</item>

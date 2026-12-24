@@ -44,7 +44,7 @@ export function IdentityCard({ bot, editable, draft, setDraft, sent, setSent }: 
         <Button primary onClick={() => void save()} disabled={!dirty || nameMissing || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
       </>}>
       <div style={{ alignItems: "flex-start", display: "flex", gap: 16 }}>
-        <div aria-hidden="true" style={{ alignItems: "center", backgroundColor: SUBTLE, border: "1px solid " + BORDER, borderRadius: 14, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 64, justifyContent: "center", width: 64 }}>
+        <div aria-hidden="true" style={{ alignItems: "center", backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 64, justifyContent: "center", width: 64 }}>
           <V1BotFaceAt shape={value.face.shape} color={value.face.color} imageUrl={value.face.imageUrl} imageCrop={value.face.imageCrop} main={isMain} size={48} place="header" state="idle" seed={bot.botId} machineId={remoteMachineId} />
         </div>
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 10, minWidth: 0 }}>

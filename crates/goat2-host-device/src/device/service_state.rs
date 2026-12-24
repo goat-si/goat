@@ -230,6 +230,75 @@ impl DeviceService {
         *self.phone_bridge.write().unwrap_or_else(|p| p.into_inner()) = Some(bridge);
     }
 
+    /// Why a device is paused, as [PhoneEngineBridge::pause_source] names it. A pause recorded here
+    /// is a person's.
+    pub fn pause_source(&self, host_id: &str, device_id: &str) -> Option<&'static str> {
+        if self.is_paused_here(host_id, device_id) {
+            return Some("operator");
+        }
+        if host_id != LOCAL_DEVICE_HOST_ID {
+            return None;
+        }
+        let bridge = self.phone_bridge();
+        bridge
+            .and_then(|bridge| bridge.pause_source(device_id))
+            .or_else(|| {
+                // The iPhone panel's own pause.
+                let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+                let mut iphones = inner.physical_ios_devices.iter();
+                iphones
+                    .any(|d| d.id.eq_ignore_ascii_case(device_id) && d.paused == Some(true))
+                    .then_some("operator")
+            })
+    }
+
+    fn is_paused_here(&self, host_id: &str, device_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .paused_devices
+            .iter()
+            .any(|(host, id)| host == host_id && id.eq_ignore_ascii_case(device_id))
+    }
+
+    /// Ends the pause of a running local emulator or simulator when no person is known to have paused
+    /// it (#7070). True when it ended. Never for a physical phone.
+    pub async fn recover_transition_pause(
+        &self,
+        host_id: &str,
+        device_id: &str,
+        may_start: bool,
+    ) -> bool {
+        let runs = host_id == LOCAL_DEVICE_HOST_ID
+            && self.is_enabled_and_active()
+            && self
+                .inner
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .state
+                .devices
+                .iter()
+                .any(|d| d.host_id == host_id && d.id == device_id && d.booted && !d.physical);
+        if !runs || self.is_paused_here(host_id, device_id) {
+            return false;
+        }
+        let Some(bridge) = self.phone_bridge() else {
+            return false;
+        };
+        let ended = bridge.recover_transition_pause(device_id, may_start).await;
+        // Paused in the panel meanwhile: that one counts.
+        if ended && self.is_paused_here(host_id, device_id) {
+            bridge.pause_device(device_id).await;
+            return false;
+        }
+        ended
+    }
+
+    /// Whether [Self::resume_all_devices] resumes the phone engine too.
+    pub fn has_phone_bridge(&self) -> bool {
+        self.phone_bridge().is_some()
+    }
+
     pub(super) fn phone_bridge(&self) -> Option<Arc<dyn PhoneEngineBridge>> {
         self.phone_bridge
             .read()
@@ -336,15 +405,27 @@ impl DeviceService {
             }
             (phys, ios_udids, asked, resumes)
         };
-        if let Some(phys) = phys {
-            for udid in &ios_udids {
-                let _ = phys.resume(udid).await;
-            }
-        }
+        let ios_pauses: Vec<u64> = match &phys {
+            Some(phys) => ios_udids.iter().map(|id| phys.pause_count(id)).collect(),
+            None => Vec::new(),
+        };
+        // The engine first: it keeps what a person pauses from here on.
         if let Some(bridge) = self.phone_bridge() {
             bridge.resume_all().await;
             for id in &asked {
                 bridge.pause_device(id).await;
+            }
+        }
+        if let Some(phys) = phys {
+            for (udid, pauses) in ios_udids.iter().zip(ios_pauses) {
+                // Not when everything was stopped again meanwhile, or could not be resumed.
+                if !self
+                    .phone_bridge()
+                    .is_some_and(|bridge| bridge.is_emergency_stopped())
+                {
+                    let _ = phys.resume_unless_paused_since(udid, pauses).await;
+                }
+                self.sync_physical_ios_policy(&phys, udid);
             }
         }
         self.publish(false, |cur, _| cur.clone());
@@ -648,7 +729,7 @@ impl DeviceService {
             .enable_device_support
     }
 
-    pub(crate) fn is_enabled_and_active(&self) -> bool {
+    pub fn is_enabled_and_active(&self) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         guard.config.enable_device_support && !guard.shutting_down
     }

@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">Новый бот</string>
+    <plurals name="b31_work_read">
+        <item quantity="other">прочитано файлов: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="other">просмотров списка файлов: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="other">изменено файлов: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="other">выполнено команд: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="other">создано веток: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="other">действий на устройстве: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="other">действий в браузере: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="other">поисков в интернете: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="other">поисков в коде: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="other">использовано инструментов: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="other">получено обновлений: %1$d</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="other">других действий: %1$d</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>Работа заняла {0}</item>
+        <item>Работа завершена</item>
+        <item>Остановлено вами через {0}</item>
+        <item>Вы остановили этот ответ</item>
+        <item>Продолжение заняло {0}</item>
+        <item>Продолжено</item>
+        <item>Предыдущая работа</item>
+        <item>В работе {0}</item>
+        <item>В работе</item>
+        <item>Остановлено через {0}</item>
+        <item>Остановлено</item>
+        <item>Размышляет</item>
+        <item>Размышление</item>
+        <item>Размышление (×{0#})</item>
+        <item>Ожидание субагента</item>
+        <item>Ожидание субагентов: {0#}</item>
+        <item>{0*} · шагов: {1#}</item>
+        <item>{0*} · шагов: {1#}</item>
+        <item>Откатить</item>
+        <item>Скопировано</item>
+        <item>Развёрнуто</item>
+        <item>Свёрнуто</item>
+        <item>Показано вызовов инструментов: {0#}</item>
+        <item>Добавлено строк: {0#}, удалено: {1#}</item>
+        <item>сбой вызова инструмента</item>
+        <item>Состояние сеанса</item>
+        <item>Закрыть состояние</item>
+        <item>Модель</item>
+        <item>Компьютер</item>
+        <item>Рабочая область</item>
+        <item>Контекст</item>
+        <item>{0} (не в сети)</item>
+        <item>Не в сети</item>
+        <item>Подключённый хост</item>
+        <item>Модель по умолчанию</item>
+        <item>Локальная рабочая область</item>
+        <item>Нет рабочей области</item>
+        <item>Ход выполняется</item>
+        <item>В очереди: {0#}</item>
+        <item>Контекст пока не использован</item>
+        <item>Сообщение во время работы</item>
+        <item>{0*}, сообщение во время работы</item>
+        <item>Направить</item>
+        <item>В очередь</item>
+        <item>Не реагирует на остановку</item>
+        <item>Остановить принудительно</item>
+        <item>Принудительная остановка…</item>
+        <item>Принудительно остановить агента</item>
+        <item>Есть удержанный ход</item>
+        <item>После перезапуска есть удержанный ход</item>
+        <item>Возобновить</item>
+        <item>Остановить удержанный ход</item>
+        <item>Изменить сообщение в очереди</item>
+        <item>Сохранить</item>
+        <item>Отмена</item>
+        <item>Направить сейчас</item>
+        <item>Вверх</item>
+        <item>Вниз</item>
+        <item>Убрать сообщение из очереди</item>
+        <item>Вложения</item>
+        <item>Сообщение в очереди</item>
+        <item>Прокрутить в конец</item>
+        <item>{0}, переход к последнему</item>
+        <item>Отправить сообщение</item>
+        <item>Добавить к сообщению</item>
+        <item>Остановить текущий ход: {0}</item>
+        <item>Останавливается текущий ход: {0}</item>
+        <item>Новый чат</item>
+        <item>Открыть закрытый чат снова</item>
+        <item>Открывает главную страницу: {0}</item>
+        <item>Сменить модель</item>
+        <item>Показать состояние сеанса</item>
+        <item>Открыть доску</item>
+        <item>Перейти в режим плана</item>
+        <item>Перейти в обычный режим</item>
+        <item>Задать отдельный вопрос</item>
+        <item>То же, что /side</item>
+        <item>Создать ответвление</item>
+        <item>Очистить контекст и начать новый сеанс</item>
+        <item>Сменить модель бота</item>
+        <item>Просмотреть доступные навыки</item>
+        <item>Упомянуть запущенное приложение</item>
+        <item>Искать файлы и папки в этой рабочей области</item>
+        <item>Сослаться на другую ветку</item>
+        <item>Видеть приложения подключённого компьютера и управлять ими в этом ходе</item>
+        <item>Использовать встроенный браузер в этом ходе</item>
+        <item>Видеть подключённое устройство или симулятор и управлять им в этом ходе</item>
+        <item>Встроенный навык</item>
+        <item>Этот хост не поддерживает управление компьютером.</item>
+        <item>Управление компьютером на этом хосте отключено.</item>
+        <item>Нужны разрешения в разделе «Настройки &gt; Компьютер».</item>
+        <item>Бот</item>
+        <item>Ветка</item>
+        <item>Ветка · {0}</item>
+        <item>Закрыть подсказки</item>
+        <item>Навыки</item>
+        <item>Приложения</item>
+        <item>Файлы</item>
+        <item>Ветки</item>
+        <item>Компьютер</item>
+        <item>Браузер</item>
+        <item>Телефон</item>
+        <item>Поиск файлов…</item>
+        <item>Загрузка…</item>
+        <item>Подходящих запросов на слияние нет.</item>
+        <item>Нет запросов на слияние по «#{0}».</item>
+        <item>Подходящих упоминаний нет.</item>
+        <item>Нет упоминаний по «@{0}».</item>
+        <item>Навыки не найдены.</item>
+        <item>Нет навыков по «${0}».</item>
+        <item>Подходящих команд нет.</item>
+        <item>Нет команд или навыков по «/{0}».</item>
+        <item>Новых сообщений: {0#}</item>
+        <item>Новых сообщений: {0#}</item>
+        <item>Новые</item>
+        <item>Удержано</item>
+        <item>Удержать</item>
+        <item>{0}, переход к первому</item>
+        <item>Скрыть уведомление о новых сообщениях</item>
+        <item>Новые сообщения</item>
+        <item>Запуск</item>
+        <item>Запуск: {0}</item>
+    </string-array>
+</resources>

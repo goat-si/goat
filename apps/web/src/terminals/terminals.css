@@ -21,7 +21,7 @@
   height: 30px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--fg-faint);
   background-color: transparent;
 }
@@ -50,7 +50,7 @@
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border-bevel-inner);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background-color: var(--surface-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
   color: var(--fg-primary);
@@ -73,41 +73,6 @@
 
 @container (max-width: 180px) { .goat-terminals-new-kbd { display: none; } }
 
-.goat-terminals-filters {
-  display: flex;
-  flex-shrink: 0;
-  gap: 2px;
-  min-width: 0;
-}
-
-.goat-terminals-filter {
-  display: inline-flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 90ms ease-out, color 90ms ease-out;
-}
-
-.goat-terminals-filter:hover { background-color: var(--surface-row-hover); color: var(--fg-primary); transition-duration: 0ms; }
-
-.goat-terminals-filter[aria-pressed="true"] {
-  border-color: var(--border-bevel-inner);
-  background-color: var(--surface-row-selected);
-  color: var(--fg-primary);
-}
-
-.goat-terminals-filter:focus-visible,
 .goat-terminals-row-main:focus-visible,
 .goat-terminals-tab-button:focus-visible,
 .goat-terminals-launcher-item:focus-visible,
@@ -121,7 +86,7 @@
 /* The waiting count is a live Needs-you signal, so it is the one pill text in hue. */
 .goat-terminals-filter-count {
   flex-shrink: 0;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--signal-needs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -134,7 +99,6 @@
   scrollbar-width: thin;
 }
 
-.goat-terminals-list-empty,
 .goat-terminals-launcher-empty {
   margin: 0;
   padding: 10px 8px;
@@ -160,14 +124,13 @@
   display: flex;
   align-items: center;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-row);
   transition: background-color 90ms ease-out;
 }
 
 .goat-terminals-row:hover { background-color: var(--surface-row-hover); transition-duration: 0ms; }
 
-/* The selected row's fill and catchlight come from the app-wide [data-selected="true"] keycap grammar (app.css). */
-.goat-terminals-row[data-selected="true"] { border-color: var(--border-bevel-inner); }
+/* The selected row's fill comes from the app-wide [data-selected="true"] rule (app.css). */
 
 .goat-terminals-row-main {
   display: flex;
@@ -177,7 +140,7 @@
   min-width: 0;
   padding: 6px 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-row) - 1px);
   background: transparent;
   color: inherit;
   text-align: start;
@@ -248,7 +211,7 @@
   height: 20px;
   padding: 0 4px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-mark);
   background-color: var(--surface-well);
   color: var(--fg-primary);
   font-size: 13px;
@@ -267,13 +230,13 @@
 }
 
 .goat-terminals-dot[data-status="needs_you"] {
-  border-color: var(--signal-needs, var(--goat2-accent-blue));
-  background-color: var(--signal-needs, var(--goat2-accent-blue));
-  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  border-color: var(--signal-needs);
+  background-color: var(--signal-needs);
+  box-shadow: 0 0 0 2px var(--surface-sidebar), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-pane .goat-terminals-dot[data-status="needs_you"] {
-  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs, var(--goat2-accent-blue));
+  box-shadow: 0 0 0 2px var(--surface-well), 0 0 0 3.5px var(--signal-needs);
 }
 
 .goat-terminals-dot[data-status="error"] {
@@ -543,7 +506,7 @@
   height: 30px;
   padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--fg-muted);
   text-align: start;
@@ -588,28 +551,12 @@
   padding-top: 12vh;
 }
 
-.goat-terminals-empty-head { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
-
-.goat-terminals-empty-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  color: var(--fg-muted);
-}
-
-.goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
-.goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
 .goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }
 
 .goat-terminals-default {
   margin-inline-start: 0.5em;
   padding: 0.125em 0.5em;
-  border-radius: 0.375em;
+  border-radius: var(--radius-mark);
   background: var(--surface-row-selected);
   color: var(--fg-muted);
 }

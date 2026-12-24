@@ -110,6 +110,10 @@ export class FaceMotion {
   private running: Running[] = [];
   private bag: string[] = [];
   private last = "";
+  /** The last move was a big one. */
+  private big = false;
+  /** The cues the last state with a choice of them started with. */
+  private opening: readonly RigCue[] | null = null;
   private turnInOrder = 0;
   private nextMove = NEVER;
   private nextBlink = NEVER;
@@ -135,7 +139,7 @@ export class FaceMotion {
   private lastDrag = 0;
   private lastTap = -NEVER;
   private quickTaps = 0;
-  private nextTap = 0;
+  private lastTapped: FaceMove | null = null;
 
   private readonly gazeYaw: Spring;
   private readonly gazePitch: Spring;
@@ -303,7 +307,8 @@ export class FaceMotion {
       // The first move starts now, so one more tap finds a face that is busy.
       this.runDue();
     } else if (this.running.length === 0) {
-      this.play(item(taps, this.nextTap++ % taps.length));
+      this.lastTapped = this.pickOne(taps.filter((move) => move !== this.lastTapped));
+      this.play(this.lastTapped);
     }
   }
 
@@ -434,9 +439,21 @@ export class FaceMotion {
     this.turnInOrder = 0;
     // An inspect that goes on keeps its look and goes home by itself.
     if (!this.plan.some((planned) => planned.kind === "cue" && planned.cue.home === true)) this.goHome();
-    for (const cue of this.rule.enter) this.planCue(start, cue, 1, false);
+    for (const cue of this.open()) this.planCue(start, cue, 1, false);
     this.nextMove = this.rule.bag.length > 0 ? start + this.steps(this.pick(this.rule.first)) : NEVER;
     this.nextBlink = this.rule.blink ? start + this.steps(this.pick(this.rig.blink.first)) : NEVER;
+  }
+
+  /** The cues the state starts with: not the same choice again, and none with a full turn too soon after another. */
+  private open(): readonly RigCue[] {
+    const { enter } = this.rule;
+    if (enter.length < 2) return enter[0] ?? [];
+    const turns = ({ play }: RigCue) => play !== undefined && this.moveData(play).fullTurn;
+    return (this.opening = this.pickOne(enter.filter((cues) => cues !== this.opening && (this.mayTurn() || !cues.some(turns)))));
+  }
+
+  private pickOne<T>(list: readonly T[]): T {
+    return item(list, Math.floor(this.random.between(0, list.length)));
   }
 
   /** Clears the stage for something the person asked for. What the state must still play comes after it. */
@@ -513,7 +530,7 @@ export class FaceMotion {
       if (cue.tilt !== undefined) this.tilt = cue.tilt * side;
       if (cue.round !== undefined) this.roundEyes = cue.round;
       if (Math.abs(this.lookYaw - before) > this.rig.blink.gazeJump) this.blink();
-      if (cue.play !== undefined) this.start(cue.play, planned.asked);
+      if (cue.play !== undefined) this.start((this.big ? cue.afterBig : undefined) ?? cue.play, planned.asked);
     }
   }
 
@@ -523,6 +540,7 @@ export class FaceMotion {
     let steps = 0;
     const gesture = name === null ? undefined : this.rig.gestures[name];
     if (gesture !== undefined) {
+      this.big = false;
       const side = gesture.mirror && this.random.between(0, 1) < 0.5 ? -1 : 1;
       steps = this.steps(this.pick(gesture.len));
       for (const cue of gesture.cues) this.planCue(this.tick, cue, side, false);
@@ -535,7 +553,7 @@ export class FaceMotion {
     this.nextMove = this.tick + steps + this.steps(this.pick(pause) * (this.isCalm ? calmPause : 1));
   }
 
-  /** Next entry of the shuffled bag: never what was drawn last, and no full turn too soon after another. */
+  /** Next entry of the shuffled bag: never what was played last, no big move after another, and no full turn too soon. */
   private draw(): string | null {
     const source = this.rule.bag;
     for (let round = 0; round < 2; round++) {
@@ -551,8 +569,9 @@ export class FaceMotion {
       for (let i = this.bag.length - 1; i >= 0; i--) {
         const name = item(this.bag, i);
         const played = this.rig.gestures[name] === undefined ? this.variant(name as FaceMove) : name;
-        const tooSoon = this.rig.moves[played as RigMove]?.fullTurn === true && !this.mayTurn();
-        if (!tooSoon && played === this.last && source.length > 1) continue;
+        const data: RigMoveData | undefined = this.rig.moves[played as RigMove];
+        const tooSoon = data?.fullTurn === true && !this.mayTurn();
+        if (!tooSoon && source.length > 1 && (played === this.last || (this.big && data?.big === true))) continue;
         this.bag.splice(i, 1);
         if (tooSoon) continue;
         this.last = played;
@@ -586,6 +605,9 @@ export class FaceMotion {
       if (!asked && !this.mayTurn()) return 0;
       this.lastFullTurn = this.tick;
     }
+    this.big = data.big === true;
+    // Also for a move from a cue or a person, so the first draw after it does not repeat it.
+    this.last = this.variant(move);
     const steps = this.steps(data.len);
     this.running.push({ data, start: this.tick, end: this.tick + steps });
     for (const cue of data.gaze ?? []) this.planCue(this.tick, cue, 1, asked);

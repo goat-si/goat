@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { CODE_JOIN_DISMISSED_KEY } from "./CodeJoinGate.tsx";
+import { WelcomeHubOffer } from "./WelcomeHubOffer.tsx";
 import { ghostButtonStyle, primaryButtonStyle, secondaryButtonStyle } from "./onboardingStyles.ts";
 
 export function WelcomeMachines({
@@ -19,6 +21,7 @@ export function WelcomeMachines({
   readonly onJoined?: (() => void) | undefined;
 }) {
   const t = useWebT();
+  const client = useOptionalHostClient();
   const [justJoined, setJustJoined] = useState(false);
   const add = useAddMachine({
     allowDispatch: false,
@@ -52,6 +55,7 @@ export function WelcomeMachines({
       {!hasMultipleMachines && tailscale !== "running" ? (
         <p>{t(add.available ? "welcome.flow.tailscaleOffAdd" : "welcome.flow.tailscaleOffContinue")}</p>
       ) : null}
+      {hasMultipleMachines && client !== null ? <WelcomeHubOffer client={client} /> : null}
       <div className="welcome-actions">
         {onBack ? (
           <button type="button" style={ghostButtonStyle} onClick={onBack}>

@@ -232,7 +232,6 @@ export function SourceControlSettingsMain({
     <div
       data-settings-page="source-control"
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: embedded ? "none" : "1 1 0%",
         justifyContent: "center",

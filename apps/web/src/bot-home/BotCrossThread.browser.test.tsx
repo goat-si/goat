@@ -124,7 +124,7 @@ it.each([["light", "en"], ["dark", "ko"]] as const)("shows whose message each ro
   expect(fromThread!.querySelector("[data-still-bot-face]")).toBeNull();
   expect(rows().flatMap((row) => row.getAnimations({ subtree: true }))).toEqual([]);
   // Another agent's words start at the left edge of the column; the person's bubble ends at its right edge.
-  const own = document.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>(".rounded-2xl")!.getBoundingClientRect();
+  const own = document.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>("[data-user-message-bubble]")!.getBoundingClientRect();
   const agent = fromBot!.getBoundingClientRect();
   expect(own.left - agent.left).toBeGreaterThan(100);
   expect(Math.abs(own.right - agent.right)).toBeLessThanOrEqual(2);

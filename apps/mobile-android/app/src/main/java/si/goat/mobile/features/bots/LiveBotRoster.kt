@@ -714,7 +714,7 @@ internal class LiveBotRoster(
         ) return CoreValueResult.Failure("Invalid bot profile.")
         val face = JSONObject().apply {
             put("shape", profile.avatar.trim().ifEmpty { "circle" })
-            put("color", profile.color ?: "#64748B") // botMethods.ts DEFAULT_FACE_COLOR
+            put("color", profile.color ?: BOT_NEUTRAL_COLOR)
             put("goat", profile.avatar == "goat")
             put("imageUrl", profile.avatarImageUrl)
             put("imageCrop", profile.avatarCrop)

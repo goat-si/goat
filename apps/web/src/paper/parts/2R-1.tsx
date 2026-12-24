@@ -6,7 +6,9 @@ import type { El } from "../parts.tsx";
 // @paper-parts-body
 // @paper-parts-segment 0
 /** 2R-1 0 */
-export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode }) {
+export function Frame({ top, rail, sidebar, main, floor = 'well' }: { top: ReactNode; rail: ReactNode; sidebar: ReactNode; main: ReactNode;
+  /** 'page' is the floor of a page made of cards (DESIGN.md §2.1 --surface-page). The page itself paints no background. */
+  floor?: 'well' | 'page' }) {
   return (
     <div data-frame="" style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, height: '100%', minHeight: '0px', overflow: 'clip', position: 'relative', width: '100%' }}>
@@ -15,7 +17,7 @@ export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: Reac
           {rail}
           <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
+            <div data-main-well="" data-floor={floor} style={{ backgroundColor: floor === 'page' ? 'var(--surface-page)' : 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
               {main}
             </div>
           </div>
@@ -180,8 +182,8 @@ export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: R
 /** 2R-1 0.0.1.0.0.1 */
 export function RailBadge({ count }: { count: ReactNode }) {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-ink, #0D0D0D)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
-      <div style={{ boxSizing: 'border-box', color: 'var(--goat2-primary-ink, #FFFFFF)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
+      <div style={{ boxSizing: 'border-box', color: 'var(--surface-well)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '8.5px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '13px', textAlign: 'center' }}>
         {count}
       </div>
     </div>
@@ -416,7 +418,7 @@ export function PinnedTile({ face, dot, name, root }: { face: ReactNode; dot: Re
 /** 2R-1 0.0.1.1.0.1.0.0.1 */
 export function TileDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', position: 'absolute', right: '-1px', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -480,7 +482,7 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'none', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
@@ -527,7 +529,7 @@ export function BotRow({ face, name, line, time, root }: { face: ReactNode; name
 /** 2R-1 0.0.1.1.0.4.0.0.1 */
 export function RowDot() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-sidebar, #F7F7F7) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -535,7 +537,7 @@ export function RowDot() {
 /** 2R-1 0.0.1.1.0.3.0.0.1 */
 export function RowDotSelected() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--signal-needs)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 
@@ -671,7 +673,7 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
 /** 2R-1 0.0.1.1.1.0.1 */
 export function Panel({ children }: { children: ReactNode }) {
   return (
-    <div style={{ borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
+    <div style={{ backgroundColor: 'var(--surface-page)', borderLeftColor: 'var(--goat2-border, #ECECEC)', borderLeftStyle: 'solid', borderLeftWidth: '1px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '16px', minWidth: '0px', overflow: 'clip', paddingBlock: '18px', paddingInline: '16px', width: 'var(--goat2-bot-panel-width, 320px)' }}>
       {children}
     </div>
   );

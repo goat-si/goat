@@ -8,6 +8,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot
     func goatBotSavedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot?
     func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
     func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String, mode: String?) async throws
@@ -54,6 +55,9 @@ public extension GoatBotClientCalls {
     func goatBotSavedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot? { nil }
     func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
+    func goatBotLoadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try await goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before)
     }
     func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { $0.finish(throwing: unattached("chatEvents")) }
@@ -156,6 +160,9 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         try await calls.goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before)
+    }
+    public func loadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try await calls.goatBotLoadOlderChat(botID: botID, chatID: chatID, before: before, limit: limit)
     }
     public func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         calls.goatBotChatEvents(botID: botID, chatID: chatID)

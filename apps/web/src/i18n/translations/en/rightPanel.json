@@ -42,6 +42,7 @@
   "rightPanel.shortcutsUnavailable": "This connection cannot change keyboard shortcuts.",
   "rightPanel.startThreadScriptHelp": "Send a message to start this thread, then run project scripts in its terminal.",
   "rightPanel.startThreadToRun": "Start a thread to run \"{name}\"",
+  "rightPanel.startTitle": "Open beside the chat",
   "rightPanel.tabSleeping": "Sleeping to save memory",
   "rightPanel.tabs": "Panel tabs",
   "rightPanel.terminalNumber": "Terminal {number}",

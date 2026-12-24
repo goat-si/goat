@@ -10,6 +10,7 @@ public protocol GoatBotFullServicing: Sendable {
     /// The messages saved on this phone, to read while the computer has not answered.
     func savedChat(botID: String, chatID: String) async -> GoatBotChatSnapshot?
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot
+    func loadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot
     /// Live feed operations for one chat. Ending the consumer (task cancellation) terminates the stream.
     func chatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error>
     func send(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws
@@ -85,6 +86,9 @@ public extension GoatBotFullServicing {
     }
     func loadOlderChat(botID: String, chatID: String, before: UInt64) async throws -> GoatBotChatSnapshot {
         GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: [], hasMoreHistory: false, oldestSeq: nil)
+    }
+    func loadOlderChat(botID: String, chatID: String, before: UInt64, limit: Int) async throws -> GoatBotChatSnapshot {
+        try await loadOlderChat(botID: botID, chatID: chatID, before: before)
     }
     func answerQuestion(botID: String, chatID: String, requestID: String, answers: [String: ThreadUserInputAnswer]) async throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "answerQuestion")

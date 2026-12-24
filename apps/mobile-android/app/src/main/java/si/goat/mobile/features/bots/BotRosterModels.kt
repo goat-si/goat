@@ -238,11 +238,11 @@ fun botPlainLine(markdown: String): String = InlineMarkScanner.strip(markdown)
     .trim()
 
 /** RN packages/goat2-client/src/shared/goatBotNames.ts:3-12. */
-fun generatedBotName(names: List<String>): String {
+fun generatedBotName(names: List<String>, base: String = "New bot"): String {
     val used = names.toSet()
     var index = 1
     while (true) {
-        val candidate = if (index == 1) "New bot" else "New bot $index"
+        val candidate = if (index == 1) base else "$base $index"
         if (candidate !in used) return candidate
         index++
     }

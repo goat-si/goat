@@ -115,6 +115,11 @@ struct MockBackend {
     target_calls: AtomicUsize,
     close_calls: Mutex<Vec<DeviceCloseInput>>,
     state: Mutex<DeviceServiceState>,
+    /// Why devices are paused, and whether that pause ends when asked.
+    pause: Mutex<(Option<&'static str>, bool)>,
+    pause_on_open: AtomicBool,
+    /// The id a started device gets.
+    started_as: Mutex<Option<String>>,
     local_host_base_url: Option<String>,
     screenshot_result: Mutex<Option<Result<DeviceScreenshot, DeviceError>>>,
 }
@@ -138,6 +143,9 @@ impl MockBackend {
             target_calls: AtomicUsize::new(0),
             close_calls: Mutex::new(Vec::new()),
             state: Mutex::new(sample_state(devices, sessions)),
+            pause: Mutex::new((None, false)),
+            pause_on_open: AtomicBool::new(false),
+            started_as: Mutex::new(None),
             local_host_base_url: None,
             screenshot_result: Mutex::new(Some(Ok(DeviceScreenshot {
                 bytes: minimal_png(390, 844),
@@ -169,16 +177,23 @@ impl DeviceBackend for MockBackend {
 
     async fn open(&self, input: DeviceOpenInput) -> Result<DeviceSession, DeviceError> {
         self.open_calls.fetch_add(1, Ordering::SeqCst);
+        let started_as = self.started_as.lock().unwrap().clone();
+        let device_id = started_as.unwrap_or(input.device_id);
         let session = DeviceSession {
             thread_id: input.thread_id,
             host_id: input
                 .host_id
                 .unwrap_or_else(|| LOCAL_DEVICE_HOST_ID.to_owned()),
-            device_id: input.device_id,
+            device_id,
             platform: input.platform,
             opened_at: "2026-12-03T00:00:00Z".to_owned(),
         };
         self.state.lock().unwrap().sessions.push(session.clone());
+        if self.pause_on_open.load(Ordering::SeqCst) {
+            for device in &mut self.state.lock().unwrap().devices {
+                device.paused = Some(true);
+            }
+        }
         if self.revoke_on_open.load(Ordering::SeqCst) {
             self.access_allowed.store(false, Ordering::SeqCst);
         }
@@ -205,6 +220,21 @@ impl DeviceBackend for MockBackend {
             Some(Err(err)) => Err(err),
             None => Ok(false),
         }
+    }
+
+    fn pause_source(&self, _host_id: &str, _device_id: &str) -> Option<&'static str> {
+        self.pause.lock().unwrap().0
+    }
+
+    async fn recover_transition_pause(&self, _host_id: &str, device_id: &str) -> bool {
+        let ends = self.pause.lock().unwrap().1;
+        if ends {
+            let mut state = self.state.lock().unwrap();
+            for device in state.devices.iter_mut().filter(|d| d.id == device_id) {
+                device.paused = None;
+            }
+        }
+        ends
     }
 
     async fn close(&self, input: DeviceCloseInput) -> Result<(), DeviceError> {
@@ -817,4 +847,121 @@ async fn device_open_waits_for_a_phone_the_listing_just_missed() {
     }
     assert!(listed.awaited.lock().unwrap().is_empty());
     assert!(empty.awaited.lock().unwrap().is_empty());
+}
+
+/// An emulator or simulator that no person paused opens again without a person (#7070). One that a
+/// person paused, and one that cannot be recovered, are refused with the real reason.
+#[tokio::test]
+async fn device_open_recovers_a_virtual_device_and_names_the_real_reason() {
+    let caller = test_caller("thr-7070");
+    for (id, platform) in [
+        ("emulator-5554", DevicePlatform::Android),
+        ("0A7ED22A-DD38-470E-8CAC-A0F706BDA4FB", DevicePlatform::Ios),
+    ] {
+        // (booted, source, ends, opened, message of the refusal)
+        let cases = [
+            (true, "sidecar_transition", true, 1, None),
+            (false, "sidecar_transition", true, 1, None),
+            (false, "unknown", true, 1, None),
+            (
+                true,
+                "sidecar_transition",
+                false,
+                0,
+                Some("No person is known to have paused it"),
+            ),
+            (
+                false,
+                "sidecar_transition",
+                false,
+                1,
+                Some("No person is known to have paused it"),
+            ),
+            (true, "unknown", false, 0, Some("does not know by whom")),
+            (
+                true,
+                "human_takeover",
+                false,
+                0,
+                Some("a person is using it"),
+            ),
+            (true, "operator", false, 0, Some("paused by the person")),
+            (false, "operator", false, 0, Some("paused by the person")),
+            (
+                true,
+                "emergency_stop",
+                false,
+                0,
+                Some("paused by the person"),
+            ),
+        ];
+        for (booted, source, ends, opened, refusal) in cases {
+            let case = format!("{id} booted: {booted}, {source}, ends: {ends}");
+            let mut device = sample_device(id, "local", platform, booted);
+            device.paused = Some(true);
+            let backend = MockBackend::new(true, vec![device], vec![]);
+            *backend.pause.lock().unwrap() = (Some(source), ends);
+            let args = json!({ "deviceId": id });
+            let res = handle_with_backend(&backend, &caller, "device.open", args).await;
+            assert_eq!(backend.open_calls.load(Ordering::SeqCst), opened, "{case}");
+            let closed = backend.close_calls.lock().unwrap().len();
+            let Some(message) = refusal else {
+                assert!(res.is_ok(), "{case}: {res:?}");
+                assert_eq!(closed, 0, "{case}");
+                continue;
+            };
+            let err = res.error().expect("refused").clone();
+            assert_eq!(err.reason, "device_paused", "{case}");
+            assert!(err.message.contains(message), "{case}: {}", err.message);
+            // A session opened to start the device does not stay.
+            assert_eq!(closed, opened, "{case}");
+            let transition = source == "sidecar_transition";
+            assert_eq!(
+                err.message.contains("by the person"),
+                !transition && refusal == Some("paused by the person"),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A virtual device that is off is listed under its name and gets its serial when it starts. A
+/// person's pause of that serial still holds.
+#[tokio::test]
+async fn device_open_checks_the_pause_of_the_device_that_started() {
+    let caller = test_caller("thr-7070-avd");
+    for (source, ends) in [("operator", false), ("sidecar_transition", true)] {
+        let off = sample_device("goat-dev", "local", DevicePlatform::Android, false);
+        let mut serial = sample_device("emulator-5554", "local", DevicePlatform::Android, true);
+        serial.paused = Some(true);
+        let backend = MockBackend::new(true, vec![off, serial], vec![]);
+        *backend.pause.lock().unwrap() = (Some(source), ends);
+        *backend.started_as.lock().unwrap() = Some("emulator-5554".to_owned());
+        let args = json!({ "deviceId": "goat-dev" });
+        let res = handle_with_backend(&backend, &caller, "device.open", args).await;
+        assert_eq!(res.is_ok(), ends, "{source}: {res:?}");
+        let closed = backend.close_calls.lock().unwrap().len();
+        assert_eq!(closed, usize::from(!ends), "{source}");
+    }
+}
+
+/// A session the thread had before stays open when the device was paused meanwhile, and a pause
+/// without a known source blames nobody.
+#[tokio::test]
+async fn device_open_keeps_an_earlier_session_and_blames_nobody_without_a_source() {
+    let caller = test_caller("thr-7070-again");
+    let device = sample_device("emulator-5554", "local", DevicePlatform::Android, true);
+    for had_session in [true, false] {
+        let session = sample_session("thr-7070-again", "local", "emulator-5554");
+        let sessions = if had_session { vec![session] } else { vec![] };
+        let backend = MockBackend::new(true, vec![device.clone()], sessions);
+        backend.pause_on_open.store(true, Ordering::SeqCst);
+        let args = json!({ "deviceId": "emulator-5554" });
+        let res = handle_with_backend(&backend, &caller, "device.open", args).await;
+        let err = res.error().expect("refused").clone();
+        assert_eq!(err.reason, "device_paused");
+        assert!(!err.message.contains("by the person"), "{}", err.message);
+        let closed = backend.close_calls.lock().unwrap().len();
+        assert_eq!(closed, usize::from(!had_session));
+    }
 }

@@ -42,6 +42,7 @@
   "rightPanel.shortcutsUnavailable": "当前连接无权修改快捷键。",
   "rightPanel.startThreadScriptHelp": "发送消息以启动此线程，然后在其终端中运行项目脚本。",
   "rightPanel.startThreadToRun": "启动线程以运行“{name}”",
+  "rightPanel.startTitle": "在聊天旁边打开",
   "rightPanel.tabSleeping": "为节省内存而休眠",
   "rightPanel.tabs": "面板标签",
   "rightPanel.terminalNumber": "终端 {number}",

@@ -73,6 +73,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let isOwnedAgent: Bool
     /// True when the card is a bot's session thread (`kind == "bot"` / `botId != nil`).
     public let botSession: Bool?
+    /// The bot of a bot's own conversation, by its ID on its computer. Nil for every other thread, also for work a bot started.
+    public let botID: String?
     /// Host `botWorkKind` (`"coding"` / `"general"`), nil when absent.
     public let botWorkKind: String?
     /// Origin launcher kind or thread id from `launchedBy`, nil when started directly.
@@ -352,6 +354,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             lastPromptAt: lastPromptAt,
             providerID: providerID ?? self.providerID,
             botSession: botSession,
+            botID: botID,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
             launchedByVia: launchedByVia,
@@ -388,6 +391,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         lastPromptAt: Date? = nil,
         providerID: String? = nil,
         botSession: Bool? = nil,
+        botID: String? = nil,
         botWorkKind: String? = nil,
         launchedBy: String? = nil,
         launchedByVia: String? = nil,
@@ -418,6 +422,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.isArchived = isArchived
         self.isOwnedAgent = isOwnedAgent
         self.botSession = botSession
+        self.botID = botID
         self.botWorkKind = botWorkKind
         self.launchedBy = launchedBy
         self.launchedByVia = launchedByVia

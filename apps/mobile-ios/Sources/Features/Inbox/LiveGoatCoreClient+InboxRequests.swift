@@ -54,7 +54,8 @@ extension LiveGoatCoreClient: InboxRequestLoading {
         // A request that waits while other work goes on can lie behind the newest page.
         for olderPages in 0... {
             try Task.checkCancellation()
-            let lines = try JSONSerialization.data(withJSONObject: historyPages.cachedParsedPage(scopedThreadID: thread)?.lines ?? [])
+            let page = historyPages.cachedParsedPage(scopedThreadID: thread)
+            let lines = try JSONSerialization.data(withJSONObject: page?.lines ?? [])
             let open = try inboxOpenRequests(linesJson: String(decoding: lines, as: UTF8.self))
             let match = inboxMatchRequest(listed: wanted, open: open, keeping: keeping, answered: answered)
             if let found = open.first(where: { $0.requestId == match }), found.readiness != .needsLoading {
@@ -64,7 +65,8 @@ extension LiveGoatCoreClient: InboxRequestLoading {
                 inboxMemory.record(Self.resolution(of: request, opened: found, listed: listed, itemID: item.id))
                 return request
             }
-            guard olderPages < 3, detail.hasMoreHistory, let before = detail.oldestHistorySeq else { break }
+            // Where these lines start. The thread on screen can start further back, with lines missing in between.
+            guard olderPages < 3, page?.hasMore ?? detail.hasMoreHistory, let before = page?.oldestSeq ?? detail.oldestHistorySeq else { break }
             detail = try await loadOlderThreadHistory(
                 threadID: threadID, machineID: machineID, beforeSeq: before, limit: ThreadHistoryPageMerger.defaultPageLimit
             ).detail
