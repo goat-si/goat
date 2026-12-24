@@ -12,12 +12,14 @@ use crate::limits::{
 use crate::model::{ModelSelection, ProviderInteractionMode, RuntimeMode};
 
 mod file;
+mod fork;
 mod request;
 mod run_wait;
 mod title;
 
 pub use crate::goal::{ProviderGoal, ProviderGoalStatus};
 pub use file::{CardFile, LimitViolation};
+pub use fork::*;
 pub use request::*;
 pub use run_wait::*;
 pub use title::*;
@@ -280,45 +282,6 @@ pub struct ThreadWorkspace {
     #[ts(optional)]
     #[schemars(with = "bool")]
     pub same_repository: Option<bool>,
-}
-
-/// Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ForkedFrom {
-    pub thread_id: ThreadId,
-    /// GOAT 2 addition: the source card epoch at fork time. Absence means unknown; history
-    /// readers must not match an unknown epoch using only threadId and seq.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
-    )]
-    #[ts(optional)]
-    #[schemars(with = "Epoch")]
-    pub epoch: Option<Epoch>,
-    #[serde(with = "crate::serde_util::safe_u64")]
-    #[ts(as = "u64")]
-    #[schemars(with = "u64")]
-    pub seq: u64,
-    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
-    #[schemars(with = "crate::serde_util::Nullable<RunId>")]
-    pub run_id: Option<RunId>,
-}
-
-/// A merge source identifies an exact log generation and stable run boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeBackSource {
-    pub thread_id: ThreadId,
-    pub epoch: Epoch,
-    #[serde(with = "crate::serde_util::safe_u64")]
-    #[ts(as = "u64")]
-    #[schemars(with = "u64")]
-    pub seq: u64,
-    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
-    #[schemars(with = "crate::serde_util::Nullable<RunId>")]
-    pub run_id: Option<RunId>,
 }
 
 crate::open_enum! {
