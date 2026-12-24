@@ -21,7 +21,13 @@ public enum RustRichMarkdownBridge {
     }
 
     private static let documentCache = ThreadMarkdownBoundedCache<DocCacheKey, RustRichMarkdownParsedDocument>(capacity: 384)
-    private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, [MarkdownInlineSpan]>(capacity: 512)
+    private static let inlineCache = ThreadMarkdownBoundedCache<InlineCacheKey, InlineText>(capacity: 512)
+
+    /// Parsed inline text: its spans, and the style bits and marks they carry beyond their case.
+    struct InlineText: Sendable {
+        let spans: [MarkdownInlineSpan]
+        let styles: MarkdownSpanStyles
+    }
 
     /// Settings > Appearance > Render math. Off leaves formulas as the text they were written in, as RN does.
     static var rendersMath: Bool { GoatReadingPreferences.shared.rendersMath }
@@ -70,12 +76,17 @@ public enum RustRichMarkdownBridge {
         preserveSoftBreaks: Bool = true,
         transient: Bool = false
     ) -> [MarkdownInlineSpan] {
-        guard !source.isEmpty else { return [] }
+        parseInlineTextCached(source, preserveSoftBreaks: preserveSoftBreaks, transient: transient).spans
+    }
+
+    static func parseInlineTextCached(_ source: String, preserveSoftBreaks: Bool = true, transient: Bool = false) -> InlineText {
+        guard !source.isEmpty else { return InlineText(spans: [], styles: [:]) }
         let key = InlineCacheKey(source: source, preserveSoftBreaks: preserveSoftBreaks)
         if let cached = inlineCache.get(key) { return cached }
-        let spans = parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
-        if !transient { inlineCache.set(key, value: spans) }
-        return spans
+        let parsed = parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
+        let text = InlineText(spans: parsed.spans, styles: parsed.styles)
+        if !transient { inlineCache.set(key, value: text) }
+        return text
     }
 
     #if canImport(GoatClientCore)
@@ -105,7 +116,7 @@ public enum RustRichMarkdownBridge {
         _ source: String,
         preserveSoftBreaks: Bool = true
     ) -> [MarkdownInlineSpan] {
-        parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks)
+        parseInlineSpansUncached(source, preserveSoftBreaks: preserveSoftBreaks).spans
     }
     #endif
 
@@ -155,7 +166,7 @@ public enum RustRichMarkdownBridge {
     private static func parseInlineSpansUncached(
         _ source: String,
         preserveSoftBreaks: Bool
-    ) -> [MarkdownInlineSpan] {
+    ) -> [RichMarkdownSpan] {
         #if canImport(GoatClientCore)
         let options = FfiRichMarkdownOptions(
             maskFrontmatter: false,
@@ -166,9 +177,9 @@ public enum RustRichMarkdownBridge {
         guard let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: source, options: options),
               !ffiDoc.blocks.isEmpty
         else {
-            return [.text(source)]
+            return InlineMarkSpans.applied(to: [.text(source)])
         }
-        var combined: [MarkdownInlineSpan] = []
+        var combined: [RichMarkdownSpan] = []
         var allParagraphs = true
         for block in ffiDoc.blocks {
             guard block.nodes.count == 1,
@@ -178,25 +189,25 @@ public enum RustRichMarkdownBridge {
                 break
             }
             if !combined.isEmpty { combined.append(.text("\n\n")) }
-            combined.append(contentsOf: convertInlineText(mapFFIText(richText), preserveSoftBreaks: preserveSoftBreaks))
+            combined.append(contentsOf: richSpans(mapFFIText(richText), preserveSoftBreaks: preserveSoftBreaks))
         }
         if allParagraphs { return combined }
         let dto = mapFFIDocument(ffiDoc, sourceMarkdown: source)
-        var flattened: [MarkdownInlineSpan] = []
+        var flattened: [RichMarkdownSpan] = []
         for node in dto.blocks.flatMap(\.nodes) {
-            let next = inlineFallback(for: node.kind, preserveSoftBreaks: preserveSoftBreaks).spans
+            let next = inlineFallback(for: node.kind, preserveSoftBreaks: preserveSoftBreaks)
             if !flattened.isEmpty, !next.isEmpty { flattened.append(.text("\n")) }
             flattened.append(contentsOf: next)
         }
-        return flattened.isEmpty ? [.text(source)] : flattened
+        return flattened.isEmpty ? InlineMarkSpans.applied(to: [.text(source)]) : flattened
         #else
         let spans = InlineMarkdownParser.parseCached(source)
-        guard !rendersMath else { return spans }
-        return spans.reduce(into: []) { result, span in
+        let shown: [MarkdownInlineSpan] = rendersMath ? spans : spans.reduce(into: []) { result, span in
             if case .inlineMath(let tex) = span { appendMathSource("$\(tex)$", to: &result) }
             else if case .text(let text) = span { appendMathSource(text, to: &result) }
             else { result.append(span) }
         }
+        return InlineMarkSpans.applied(to: shown.map { RichMarkdownSpan(span: $0) })
         #endif
     }
 
@@ -226,6 +237,11 @@ public enum RustRichMarkdownBridge {
     }
 
     static func richSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool) -> [RichMarkdownSpan] {
+        InlineMarkSpans.applied(to: parsedSpans(richText.releasingMarkEndFromBareLinks(), preserveSoftBreaks: preserveSoftBreaks))
+    }
+
+    /// The spans as parsed, with mark syntax still in their text.
+    private static func parsedSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool) -> [RichMarkdownSpan] {
         guard !richText.runs.isEmpty else {
             return richText.text.isEmpty ? [] : [.text(richText.text)]
         }
@@ -402,13 +418,13 @@ public enum RustRichMarkdownBridge {
         var spans = spans
         while case .text(let text)? = spans.first?.span {
             let trimmed = String(text.drop(while: \.isWhitespace))
-            if !trimmed.isEmpty { spans[0] = .text(trimmed); break }
+            if !trimmed.isEmpty { spans[0].span = .text(trimmed); break }
             spans.removeFirst()
         }
         while case .text(let text)? = spans.last?.span {
             var trimmed = text
             while trimmed.last?.isWhitespace == true { trimmed.removeLast() }
-            if !trimmed.isEmpty { spans[spans.count - 1] = .text(trimmed); break }
+            if !trimmed.isEmpty { spans[spans.count - 1].span = .text(trimmed); break }
             spans.removeLast()
         }
         return spans
@@ -460,11 +476,11 @@ public enum RustRichMarkdownBridge {
             guard !trimmed.isEmpty else { return [] }
             return [RichMarkdownSpan(span: rendersMath ? .inlineMath(trimmed) : .text(mathSource(trimmed)))]
         case .table(_, let header, let rows):
-            let lines = ([header] + rows).map { $0.map(\.text).joined(separator: " | ") }.filter { !$0.isEmpty }
+            let lines = ([header] + rows).map { $0.map { InlineMarkScanner.strip($0.text) }.joined(separator: " | ") }.filter { !$0.isEmpty }
             return lines.isEmpty ? [] : [.text(lines.joined(separator: "\n"))]
         case .details(let summary, let summaryText, _):
             if let summaryText { return richSpans(summaryText, preserveSoftBreaks: preserveSoftBreaks) }
-            return summary.isEmpty ? [] : [RichMarkdownSpan(span: .bold(summary))]
+            return summary.isEmpty ? [] : [RichMarkdownSpan(span: .bold(InlineMarkScanner.strip(summary)))]
         case .thematicBreak:
             return [.text("───")]
         case .blockQuote, .listBlock, .listItem:

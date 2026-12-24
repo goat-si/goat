@@ -8,6 +8,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
+import si.goat.mobile.features.richcontent.marks.repairedForMarks
+import si.goat.mobile.features.richcontent.marks.withInlineMarks
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.navigation.GoatDeepLink
@@ -112,7 +114,7 @@ internal object RustRichMarkdownBridge {
             if (idx > 0) builder.append("\n\n")
             appendRustRichText(builder, kind.text, colors, allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled)
         }
-        return builder.toAnnotatedString()
+        return builder.toAnnotatedString().withInlineMarks(colors.markLook)
     }
 
     /** [richText] of the document parse as styled text, with the same links, chips and formulas as [inlineMarkdown]. */
@@ -125,7 +127,7 @@ internal object RustRichMarkdownBridge {
         mathEnabled: Boolean,
     ): AnnotatedString = AnnotatedString.Builder().apply {
         appendRustRichText(this, richText, colors, allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled)
-    }.toAnnotatedString()
+    }.toAnnotatedString().withInlineMarks(colors.markLook)
 
     fun projectToRichBlocks(
         doc: RustRichMarkdownDocument,
@@ -366,13 +368,14 @@ internal object RustRichMarkdownBridge {
 
     private fun appendRustRichText(
         builder: AnnotatedString.Builder,
-        richText: RustRichMarkdownText,
+        parsed: RustRichMarkdownText,
         colors: InlineMarkdownColors,
         allowFileLinks: Boolean,
         canOpenAppLink: (GoatDeepLink) -> Boolean,
         canOpenThreadLink: (String) -> Boolean,
         mathEnabled: Boolean,
     ) {
+        val richText = parsed.repairedForMarks()
         if (richText.runs.isEmpty()) {
             builder.append(richText.text)
             return

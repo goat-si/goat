@@ -30,6 +30,7 @@ import si.goat.mobile.designsystem.theme.LocalGoatTextAppearance
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
@@ -71,16 +72,17 @@ fun RichMarkdownDocument(
     }
     val document = if (streaming) {
         var flushed by remember(streamingParser) { mutableStateOf<Pair<String, ParsedRichDocument>?>(null) }
-        val immediateDoc = remember(markdown, streamingParser) {
-            streamingParser.updateThrottled(markdown)
+        val written = InlineMarkScanner.heldBack(markdown)
+        val immediateDoc = remember(written, streamingParser) {
+            streamingParser.updateThrottled(written)
         }
-        LaunchedEffect(markdown, streamingParser) {
+        LaunchedEffect(written, streamingParser) {
             if (streamingParser.hasPendingProjection) {
                 delay(StreamingRichMarkdownParser.STREAMING_REPROJECT_THROTTLE_MS)
-                flushed = markdown to streamingParser.flushPending()
+                flushed = written to streamingParser.flushPending()
             }
         }
-        flushed?.takeIf { it.first == markdown }?.second ?: immediateDoc
+        flushed?.takeIf { it.first == written }?.second ?: immediateDoc
     } else {
         remember(markdown, genUiBudget) { RichMarkdownBlockCache.getOrParse(markdown, genUiBudget) }
     }
