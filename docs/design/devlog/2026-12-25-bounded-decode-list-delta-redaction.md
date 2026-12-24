@@ -34,7 +34,7 @@ Class C3. Base: goat2 at e7168acd8a.
 4. **Why 5 seconds.** The web and Android lists do not send `refresh` when a person presses Refresh, so that press can show
    check results up to 5 seconds old. iOS sends it.
 5. **Line counts** are kept by head and base commit, and only from an answer that named both commits and the counts together.
-6. **Bounds.** 16 pages, 512 line counts, 10 minutes per page, row and count, all keyed by the credential's fingerprint.
+6. **Bounds.** 16 pages, 512 line counts, 10 minutes per page, row and count (a row read again may reuse a count of up to 10 minutes), all keyed by the credential's fingerprint.
 7. **Config lock.** Up to five tries with waits of 25, 50, 100 and 200 ms plus up to half of each. Only git's lock refusal is repeated.
    Before each repeat the writer checks again that the key is still as it expects. A base that
    the lock holder recorded stays, and the push goes on. The lock file is never removed.
@@ -72,7 +72,8 @@ NOT RUN: `cargo test --workspace` and the opt-in CI jobs.
 
 - Plan audit (independent): two blockers, both fixed in the plan, passed in round 2. They were the Refresh press on web and Android
   (window cut from 30 to 5 seconds) and the Swift test's own list.
-- Code review (independent): no P0 or P1. Its four P2 and five P3 findings are fixed in the same pull request.
+- Code review (independent): no P0 or P1. Its four P2 and five P3 findings were fixed, and round 2 passed at f89e85e61a. The P3 notes it
+  left are listed under Open.
 
 ## Open
 
@@ -80,3 +81,7 @@ NOT RUN: `cargo test --workspace` and the opt-in CI jobs.
 - The iOS and Android fallback redactors keep their own rule subsets and do not have the three new rules.
 - Hiding a review may not move `updatedAt`. A review state that comes only from such a review can then stay up to 10 minutes.
 - goat2-host-media-gen still decodes without a size check. It was left out of this change on purpose.
+- When another git records only a base between this push's two writes, its base stays but the ref written here still wins the lookup.
+- Two list reads at once may cost one more full read. The rows are correct.
+- The contact sheet counts pixels after decoding each picture, so one picture over the allowance exists for a moment.
+- One-time-code URIs that are percent-encoded twice are not recognized.
