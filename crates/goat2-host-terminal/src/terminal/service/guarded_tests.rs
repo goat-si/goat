@@ -362,6 +362,10 @@ async fn an_interrupt_the_lease_refuses_still_voids_the_enter() {
         &b"\x03"[..],
         b"\x1b[99;5u",
         b"\x1b[27;5;99~",
+        b"\x1b[99;69u",
+        b"\x1b[99;133:1u",
+        b"\x1b[99:67;5u",
+        b"\x1b[1089::99;5u",
         b"\x1b[67;46;3;1;8;1_",
     ] {
         let pane = Pane::open().await;

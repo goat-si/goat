@@ -750,3 +750,102 @@ fn a_numbered_list_of_names_is_not_a_key() {
     let text = rows.join("\n");
     assert_eq!(screen(&text).text, text);
 }
+
+#[test]
+fn a_secret_under_a_prefix_that_every_row_repeats_is_hidden() {
+    let token = [
+        "eyJ",
+        "bHB8zwZruma5fhbGciOiJIUzI1NiJ9",
+        ".eyJ",
+        &"FiTLtwHmChZdq7".repeat(9),
+        ".9f4Ilud6dOStcpInq3kW8vB2xR5",
+    ]
+    .concat();
+    let known = "Tm9-harbor-Violet-0042-meadow-Copper-9981-stone-Bridge-winter-kettle";
+    let redactor = MirrorRedactor::new([known]);
+    for prefix in ["> ", "> > ", "# ", "+ ", "- ", "// ", "• ", "│ > "] {
+        for secret in [&token, &key(), known] {
+            for width in [18, 40, 78] {
+                let text = format!("the key is {secret} and so on");
+                let rows: Vec<String> = text
+                    .as_bytes()
+                    .chunks(width)
+                    .map(|row| format!("{prefix}{}", String::from_utf8_lossy(row)))
+                    .collect();
+                let text = format!("{prefix}From the notes:\n{}\n", rows.join("\n"));
+                for shown in [redactor.screen(&text), redactor.growing(&text)] {
+                    let shown = shown
+                        .text
+                        .replace(['\n', ' ', '>', '#', '+', '-', '/', '•', '│'], "");
+                    assert_hidden(&shown, &secret.replace('-', ""), 10);
+                }
+            }
+        }
+    }
+    let quote = "> some words\n>\n> - and more\n# of them";
+    assert_eq!(screen(quote).text, quote);
+}
+
+#[test]
+fn a_key_with_an_empty_row_before_its_data_is_hidden_without_its_end() {
+    let rows = key_rows(3);
+    for (label, header) in [
+        ("PGP PRIVATE KEY BLOCK", ""),
+        ("PGP PRIVATE KEY BLOCK", "Version: Example 1\n"),
+        (
+            "RSA PRIVATE KEY",
+            "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00FF\n",
+        ),
+    ] {
+        for count in 1..=3 {
+            let begin = ["-----BEGIN ", label, "-----"].concat();
+            let data = rows[..count].join("\n");
+            let text = format!("$ head key\n{begin}\n{header}\n{data}\n\nand more");
+            let shown = screen(&text);
+            assert_eq!(shown.text, format!("$ head key\n{HIDDEN}\n\nand more"));
+        }
+    }
+}
+
+#[test]
+fn key_rows_with_two_line_numbers_are_hidden() {
+    let rows: Vec<String> = key_rows(6)
+        .iter()
+        .enumerate()
+        .map(|(n, row)| format!("  {}  {} + {row}", n + 11, n + 12))
+        .collect();
+    let text = rows.join("\n") + "\n";
+    assert_eq!(screen(&text).text.trim_end(), HIDDEN);
+    assert_eq!(MirrorRedactor::default().growing(&text).text, "");
+}
+
+#[test]
+fn a_command_with_a_space_that_is_none_cannot_be_approved() {
+    for space in ["\u{a0}", "\u{3000}", "\u{2003}"] {
+        let shown = view(&approval(Some(&format!("cp a{space}b c"))));
+        assert_eq!(shown.approve_hidden, Some(ApproveHidden::Disguised));
+    }
+}
+
+#[test]
+fn a_second_shape_inside_a_long_token_does_not_show_its_start() {
+    // The part after the hyphen looks like a token of its own, and it is broken as well.
+    let token = [
+        "eyJ",
+        "aK6hcqfCUG8ftsrA6sOa963eFgAJDSUr",
+        ".eyJ",
+        &"IH0oP3FGBa".repeat(48),
+        "-hf",
+        "_glmXzApQO3dXFwYLBOp9wRrkDlyvX3",
+        &"AMEeWK0P54".repeat(8),
+        ".agxJ3eRefO5vRmfbh6NMNv8C1",
+    ]
+    .concat();
+    for width in 40..60 {
+        for prefix in ["", "- "] {
+            let rows = broken(&token, width, prefix, "");
+            let shown = screen(&format!("{prefix}to a cargo\n{rows}\n"));
+            assert_hidden(&shown.text, &token, 10);
+        }
+    }
+}

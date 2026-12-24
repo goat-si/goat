@@ -32,6 +32,35 @@ pub(super) fn is_frame(c: char) -> bool {
     c.is_whitespace() || c == '|' || ('\u{2500}'..='\u{259F}').contains(&c)
 }
 
+/// Characters a program puts before a row: of a quote, a comment, a list or a diff.
+fn is_mark(c: char) -> bool {
+    matches!(
+        c,
+        '>' | '#' | '+' | '-' | '*' | '/' | ';' | '%' | '!' | '~' | '$'
+    ) || !(c.is_ascii() || c.is_alphanumeric() || ('\u{FDD0}'..='\u{FDEF}').contains(&c))
+}
+
+/// Where the text of a row starts, after its frame and the marks before it. A program can repeat them on every row of a word
+/// that it wraps.
+pub(super) fn text_start(row: &str) -> usize {
+    let mut text = row.trim_start_matches(is_frame);
+    loop {
+        let after = text.trim_start_matches(is_mark);
+        let is_prefix = after.starts_with(char::is_whitespace)
+            || (after.trim_end().is_empty()
+                && text.trim_end().chars().all(|c| matches!(c, '>' | '#')));
+        if after.len() == text.len() || !is_prefix {
+            return row.len() - text.len();
+        }
+        text = after.trim_start_matches(is_frame);
+    }
+}
+
+/// Whether a row separates blocks of text. A quote or a comment can go on around it.
+fn is_empty(row: &str) -> bool {
+    row.chars().all(|c| is_frame(c) || matches!(c, '>' | '#'))
+}
+
 /// One row, or several that were joined: the text without frame and padding, and the column where it ends, at least and at
 /// most: programs do not agree on the width of every character.
 struct Row<'a> {
@@ -47,7 +76,7 @@ struct Row<'a> {
 
 impl<'a> Row<'a> {
     fn of(row: &'a str) -> Self {
-        let start = row.len() - row.trim_start_matches(is_frame).len();
+        let start = text_start(row);
         let end = row.trim_end_matches(is_frame).len().max(start);
         let core = &row[start..end];
         Self {
@@ -220,7 +249,7 @@ pub(super) fn key_marker(text: &str, marker: &str) -> (Option<usize>, bool) {
     let end = name[..limit].find("-----");
     let label: String = name[..end.unwrap_or(limit)]
         .chars()
-        .filter(|c| !is_frame(*c))
+        .filter(char::is_ascii_uppercase)
         .collect();
     (
         end.map(|end| marker.len() + end + 5),
@@ -234,82 +263,107 @@ pub(super) fn block_start(text: &str) -> usize {
     let mut at = 0;
     for row in text.split_inclusive('\n') {
         at += row.len();
-        if row.trim_matches(is_frame).is_empty() && at < text.len() {
+        if is_empty(row) && at < text.len() {
             start = at;
         }
     }
     start
 }
 
-/// Hides private key blocks, also inside a frame, where the shared rule does not see one. A block without its end goes on
-/// to the next empty row; one whose first rows have scrolled away starts after the last empty row before its end.
-fn hide_key_blocks(plain: &str) -> String {
-    let is_empty = |row: &str| row.trim_matches(is_frame).is_empty();
-    let mut out = String::with_capacity(plain.len());
-    let mut rest = plain;
-    loop {
-        let begin = rest.find(BEGIN);
-        let end = rest.find(END);
-        match (begin, end) {
-            (begin, Some(end)) if begin.is_none_or(|begin| end < begin) => {
-                let (marker, private) = key_marker(&rest[end..], END);
-                let after = end + marker.unwrap_or(END.len());
-                if private {
-                    out.push_str(&rest[..block_start(&rest[..end])]);
-                    out.push(HIDDEN);
-                } else {
-                    out.push_str(&rest[..after]);
-                }
-                rest = &rest[after..];
-            }
-            (Some(begin), _) => {
-                out.push_str(&rest[..begin]);
-                let block = &rest[begin..];
-                let (marker, private) = key_marker(block, BEGIN);
-                if !private {
-                    // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
-                    let after = marker.unwrap_or(BEGIN.len());
-                    out.push_str(&block[..after]);
-                    rest = &block[after..];
-                    continue;
-                }
-                let stop = match block.find(END) {
-                    Some(end) => end + key_marker(&block[end..], END).0.unwrap_or(END.len()),
-                    None => block
-                        .match_indices('\n')
-                        .map(|(at, _)| at)
-                        .find(|at| is_empty(block[at + 1..].split('\n').next().unwrap_or_default()))
-                        .unwrap_or(block.len()),
-                };
-                out.push(HIDDEN);
-                rest = &block[stop..];
-            }
-            _ => {
-                out.push_str(rest);
-                return out;
-            }
-        }
-    }
+/// Whether a row holds nothing but key data.
+fn is_key_row(row: &str) -> bool {
+    let text = numbered_text(row);
+    text.len() >= 8 && text.bytes().all(is_base64)
 }
 
-/// The text of a row without its frame, and without the number and the marks a file view or a diff puts before it.
+fn is_base64(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')
+}
+
+/// Where a private key block without its end stops: at the first empty row with no key data below it. Some formats have an
+/// empty row between their headers and the data.
+fn open_block_end(block: &str) -> usize {
+    let mut at = 0;
+    let mut empty = None;
+    for row in block.split_inclusive('\n') {
+        if is_empty(row) {
+            empty = empty.or(Some(at));
+        } else if let Some(stop) = empty.take()
+            && !is_key_row(row)
+        {
+            // Without the line break before it.
+            return stop - 1;
+        }
+        at += row.len();
+    }
+    empty.map_or(block.len(), |stop| stop - 1)
+}
+
+/// Hides private key blocks, also inside a frame, where the shared rule does not see one. A block without its end goes on
+/// to [open_block_end]; one whose first rows have scrolled away starts after the last empty row before its end.
+fn hide_key_blocks(plain: &str) -> String {
+    let find = |marker: &str, from: usize| plain[from..].find(marker).map(|at| from + at);
+    let mut out = String::with_capacity(plain.len());
+    let mut at = 0;
+    let mut next_begin = find(BEGIN, 0);
+    let mut end = find(END, 0);
+    while let Some(begin) = next_begin.or(end) {
+        if let Some(end_at) = end
+            && end_at <= begin
+        {
+            let (marker, private) = key_marker(&plain[end_at..], END);
+            let after = end_at + marker.unwrap_or(END.len());
+            if private {
+                out.push_str(&plain[at..at + block_start(&plain[at..end_at])]);
+                out.push(HIDDEN);
+            } else {
+                out.push_str(&plain[at..after]);
+            }
+            at = after;
+            end = find(END, at);
+            if next_begin.is_some_and(|begin| begin < at) {
+                next_begin = find(BEGIN, at);
+            }
+            continue;
+        }
+        out.push_str(&plain[at..begin]);
+        let (marker, private) = key_marker(&plain[begin..], BEGIN);
+        if private {
+            out.push(HIDDEN);
+            at = match end {
+                Some(end) => end + key_marker(&plain[end..], END).0.unwrap_or(END.len()),
+                None => begin + open_block_end(&plain[begin..]),
+            };
+            end = find(END, at);
+        } else {
+            // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
+            at = begin + marker.unwrap_or(BEGIN.len());
+            out.push_str(&plain[begin..at]);
+        }
+        next_begin = find(BEGIN, at);
+    }
+    out.push_str(&plain[at..]);
+    out
+}
+
+/// The text of a row without its frame, and without the numbers and the marks a file view or a diff puts before it.
 pub(super) fn numbered_text(row: &str) -> &str {
-    let core = row.trim_matches(is_frame);
-    let after = core.trim_start_matches(|c: char| c.is_ascii_digit());
-    let text = after.trim_start_matches(|c: char| {
-        is_frame(c) || matches!(c, ':' | '→' | '+' | '-' | '>' | '*')
-    });
-    if text.len() < after.len() { text } else { core }
+    let mut text = row.trim_matches(is_frame);
+    loop {
+        let after = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let next = after.trim_start_matches(|c: char| is_frame(c) || is_mark(c) || c == ':');
+        if next.len() == after.len() {
+            return text;
+        }
+        text = next;
+    }
 }
 
 /// The middle of a key that is longer than the screen has neither of its markers.
 fn hide_base64_walls(text: &str) -> String {
     let is_wall_row = |row: &str| {
         let core = numbered_text(row);
-        !core.is_empty()
-            && core
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        !core.is_empty() && core.bytes().all(is_base64)
     };
     let is_wall = |rows: &[&str]| {
         let count = |is: fn(&u8) -> bool| {
@@ -544,7 +598,8 @@ fn grow(rows: &[Row<'_>], first: usize, gap: &str) -> Option<(usize, String)> {
     Some((last, found))
 }
 
-/// The redacted rows as one text, when that hides more than each row alone and the first row has a part in it.
+/// The redacted rows as one text, when that hides more than each row alone and also more than the rows below the first one
+/// do without it: a row that has no part in a secret must not take away the edge that shows where it starts.
 fn crosses(window: &[Row<'_>], gap: &str) -> Option<String> {
     let joined = shared_rules(&join(window.iter().map(|row| &*row.core), gap));
     let apart = join(window.iter().map(|row| row.redacted.text.as_str()), gap);
@@ -552,7 +607,7 @@ fn crosses(window: &[Row<'_>], gap: &str) -> Option<String> {
         return None;
     }
     let below = shared_rules(&join(window[1..].iter().map(|row| &*row.core), ""));
-    (joined != [window[0].redacted.text.as_str(), below.as_str()].join(gap)).then_some(joined)
+    (visible(&joined) < visible(&window[0].redacted.text) + visible(&below)).then_some(joined)
 }
 
 /// The rows as one text, with `gap` at the first break only.

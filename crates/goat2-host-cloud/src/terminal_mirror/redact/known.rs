@@ -11,7 +11,7 @@ use goat2_secret_redaction::{
     LiveSecretGroup, MIN_LIVE_SECRET_BYTES, register_live_secret_variants,
 };
 
-use super::rows::{HIDDEN, is_frame};
+use super::rows::{HIDDEN, is_frame, text_start};
 
 /// The shortest part of a value that is hidden anywhere.
 const MIN_PART_CHARS: usize = 12;
@@ -163,15 +163,19 @@ struct Shown {
 }
 
 fn compact(text: &str) -> Vec<Shown> {
-    let mut starts_row = true;
     let mut out = Vec::with_capacity(text.len());
-    for (at, c) in text.char_indices() {
-        if is_frame(c) {
-            starts_row |= c == '\n';
-        } else {
-            out.push(Shown { at, c, starts_row });
-            starts_row = false;
+    let mut row_at = 0;
+    for row in text.split_inclusive('\n') {
+        let start = text_start(row);
+        let mut starts_row = true;
+        for (at, c) in row[start..].char_indices() {
+            if !is_frame(c) {
+                let at = row_at + start + at;
+                out.push(Shown { at, c, starts_row });
+                starts_row = false;
+            }
         }
+        row_at += row.len();
     }
     out
 }

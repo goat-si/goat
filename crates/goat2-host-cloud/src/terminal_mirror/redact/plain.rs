@@ -35,7 +35,10 @@ fn is_invisible(before: Option<char>, c: char) -> bool {
 pub(super) fn is_disguised(raw: &str) -> bool {
     let mut before = None;
     raw.chars().any(|c| {
-        let hides = (c.is_control() && !matches!(c, '\n' | '\t')) || is_invisible(before, c);
+        let hides = (c.is_control() && !matches!(c, '\n' | '\t'))
+            // Looks like a space, and a shell does not take it for one.
+            || (c.is_whitespace() && !c.is_ascii())
+            || is_invisible(before, c);
         before = Some(c);
         hides
     })
