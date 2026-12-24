@@ -14,6 +14,7 @@
 //   so cut-off changes and releases are counted instead.
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
+import "./i18n/groups/settings.ts";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { AboutVersionTitle } from "./components/settings/AboutVersionTitle";
@@ -236,7 +237,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
                   target="_blank"
                   rel="noreferrer noopener"
                 >
-                  {t("settings.about.manualDownload", { version: updateStatus.manualDownload.version })}
+                  {t("common.aboutManualDownload", { version: updateStatus.manualDownload.version })}
                 </a>
               ) : null}
               {updateStatus.onOpenUpdateLog ? (

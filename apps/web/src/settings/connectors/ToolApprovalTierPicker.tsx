@@ -256,7 +256,7 @@ export function ToolApprovalTierPicker({
                   <div
                     role="group"
                     aria-label={t("settings.connectors.toolTiers.groupAria", { tool: tool.toolName })}
-                    className="grid grid-cols-1 gap-1 rounded-lg bg-muted/50 p-1 sm:grid-cols-2"
+                    className="goat2-segmented !grid grid-cols-1 sm:grid-cols-2"
                   >
                     {TIER_OPTIONS.map((option) => {
                       const readOnlyBlocked =
@@ -270,14 +270,10 @@ export function ToolApprovalTierPicker({
                           data-tool-tier={option.tier}
                           disabled={disabled || pendingKey !== null || readOnlyBlocked}
                           onClick={() => void updateTier(tool.toolName, option.tier)}
-                          className={`min-w-0 rounded-md px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-                            selected
-                              ? "bg-foreground text-background"
-                              : "text-foreground hover:bg-background"
-                          }`}
+                          className="goat2-segment !flex-col !items-start !gap-0 !px-3 !py-2 !text-left !whitespace-normal"
                         >
-                          <span className="block text-sm font-semibold">{option.label(t)}</span>
-                          <span className={`block text-xs ${selected ? "text-background" : "text-muted-foreground"}`}>
+                          <span className="block text-sm font-semibold text-foreground">{option.label(t)}</span>
+                          <span className="block text-xs font-normal text-muted-foreground">
                             {readOnlyBlocked
                               ? t("settings.connectors.toolTiers.readOnlyOnly")
                               : option.description(t)}

@@ -10,6 +10,7 @@ import { readComputerUseApps, revokeComputerUseApp } from "../host/computerUseAp
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useWebT, webT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { CARD_SURFACE } from "../cardSurface.ts";
 
@@ -33,7 +34,7 @@ const cardStyle = {
 const secondaryButtonStyle = {
   background: "var(--goat2-surface, #FFFFFF)",
   border: "1px solid var(--goat2-border-strong, #DADADA)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "4px 10px",
   ...text(12, INK, 500),
@@ -42,7 +43,7 @@ const secondaryButtonStyle = {
 const dangerButtonStyle = {
   background: "var(--goat2-surface, #FFFFFF)",
   border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "4px 10px",
   ...text(12, "var(--goat2-danger, #D83A3A)", 500),
@@ -326,7 +327,7 @@ export function ComputerUseAllowedAppsCard({
                             justifyContent: "space-between",
                             gap: 12,
                             backgroundColor: "var(--surface-code-well)",
-                            borderRadius: 8,
+                            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                             padding: "7px 10px",
                           }}
                         >
@@ -354,7 +355,7 @@ export function ComputerUseAllowedAppsCard({
 
           {revokeError ? (
             <p role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), margin: 0 }}>
-              {revokeError}
+              <HostErrorText message={revokeError} />
             </p>
           ) : null}
         </>

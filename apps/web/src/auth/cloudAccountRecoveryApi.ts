@@ -17,6 +17,7 @@ import {
   type CloudAuthProvider,
   type CloudLoginStartPayload,
 } from "./cloudAccountCodec.ts";
+import { webT } from "../i18n/index.ts";
 
 /** What the person types to reset the fleet; the host and the login service ask for exactly this. */
 export const FLEET_RESET_CONFIRM_PHRASE = "RESET FLEET";
@@ -93,7 +94,7 @@ async function call(
     ...(signal ? { signal } : {}),
   });
   if (!res.ok) {
-    const details = await readErrorDetails(res, "request failed (" + res.status + ")");
+    const details = await readErrorDetails(res, webT("appError.requestFailedStatus", { status: res.status }));
     throw new AccountHttpError(details.message, res.status, details.code);
   }
   return res.json();

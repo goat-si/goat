@@ -8,6 +8,7 @@ import type { PullRequestReviewControls } from "../components/pullRequest/PullRe
 import type { ForgePort } from "./forgePort.ts";
 import type { usePrDiscussion } from "./usePrDiscussion.ts";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 // The stable port changes advertised methods when its version changes.
 function supportsReviewAtVersion(port: ForgePort, version: number): boolean {
@@ -30,7 +31,7 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
       if (cancelled) return;
       if (!page.revision) { setRevisionSnapshot(null); setError(t("pullRequestPanel.reviewMissingRevision")); return; }
       setRevisionSnapshot({ scope: scopeKey, revision: page.revision });
-    }).catch((failure: unknown) => { if (!cancelled) { setRevisionSnapshot(null); setError(failure instanceof Error ? failure.message : t("pullRequestPanel.reviewVerifyFailed")); } });
+    }).catch((failure: unknown) => { if (!cancelled) { setRevisionSnapshot(null); setError(failure instanceof Error ? localizeForgeError(failure.message) : t("pullRequestPanel.reviewVerifyFailed")); } });
     return () => { cancelled = true; };
   }, [port, scopeKey, cwd, threadId, reference.host, reference.repository, reference.number, visible, version]);
   const revision = revisionSnapshot?.scope === scopeKey ? revisionSnapshot.revision : null;

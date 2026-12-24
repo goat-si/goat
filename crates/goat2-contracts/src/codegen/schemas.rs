@@ -374,6 +374,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<AppearanceThemeReadResult>(&mut files, "AppearanceThemeReadResult");
     schema_file::<AppearanceThemeSetInput>(&mut files, "AppearanceThemeSetInput");
     schema_file::<AppearanceThemeSetResult>(&mut files, "AppearanceThemeSetResult");
+    schema_file::<ThemeBackgroundUploadResult>(&mut files, "ThemeBackgroundUploadResult");
+    schema_file::<ThemeBackgroundDeleteResult>(&mut files, "ThemeBackgroundDeleteResult");
+    schema_file::<ThemeImportResult>(&mut files, "ThemeImportResult");
+    schema_file::<OpenVsxSearchResult>(&mut files, "OpenVsxSearchResult");
+    schema_file::<OpenVsxImportResult>(&mut files, "OpenVsxImportResult");
     schema_file::<MachineColorSetInput>(&mut files, "MachineColorSetInput");
     schema_file::<MachineColorSetResult>(&mut files, "MachineColorSetResult");
     schema_file::<ReplyAddress>(&mut files, "ReplyAddress");

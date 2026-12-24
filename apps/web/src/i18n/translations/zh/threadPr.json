@@ -34,7 +34,7 @@
   "threadPr.state.closed": "已关闭",
   "threadPr.state.draft": "草稿",
   "threadPr.state.merged": "已合并",
-  "threadPr.state.open": "打开",
+  "threadPr.state.open": "已打开",
   "threadPr.stopWatching": "停止关注",
   "threadPr.switcherAria": "已关联的拉取请求",
   "threadPr.systemBrowserClickHint": "{modifier}+点击可在浏览器中打开",
@@ -55,5 +55,5 @@
   "threadPr.worst.draft": "草稿",
   "threadPr.worst.merged": "已合并",
   "threadPr.worst.none": "没有拉取请求",
-  "threadPr.worst.open": "打开"
+  "threadPr.worst.open": "已打开"
 }

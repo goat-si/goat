@@ -111,3 +111,22 @@ fn bad_requests_are_refused_and_hold_nothing() {
     assert_eq!(small["error"]["code"], "image_too_large");
     assert_eq!(images.len(), 1);
 }
+
+#[test]
+fn a_tile_over_the_decode_limit_is_refused() {
+    let mut images = vec![held("wide", (16_385, 1), [0, 0, 200])];
+    let args = json!({"captures": [{"imageRef": "wide"}]});
+    let out = call(Some(&args), &mut images, MB);
+    assert_eq!(out["error"]["code"], "invalid_image", "{out}");
+    assert_eq!(images.len(), 1);
+}
+
+#[test]
+fn tiles_share_one_pixel_allowance() {
+    // Sixteen full tablet screenshots fit. The third picture at the decode limit does not.
+    let sheet =
+        |tiles: u64, pixels: u64| (0..tiles).try_fold(0, |total, _| add_pixels(total, pixels));
+    assert!(sheet(16, 2_064 * 2_752).is_some());
+    assert!(sheet(2, 64_000_000).is_some());
+    assert!(sheet(3, 64_000_000).is_none());
+}

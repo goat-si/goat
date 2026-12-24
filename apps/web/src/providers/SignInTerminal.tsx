@@ -63,6 +63,6 @@ export function TerminalLineInput({ label, placeholder, value, onChange, onSend 
     <input aria-label={label} type="password" autoComplete="off" value={value} placeholder={placeholder}
       onChange={(ev) => onChange(ev.target.value)}
       onKeyDown={(ev) => { if (isImeComposingEvent(ev)) return; if (ev.key === "Enter") { ev.preventDefault(); onSend(); } }}
-      style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
+      style={{ all: "unset", boxSizing: "border-box", flex: "1 1 0%", height: 28, paddingInline: 8, borderRadius: "calc(var(--radius-control) - 2px)", boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
   );
 }

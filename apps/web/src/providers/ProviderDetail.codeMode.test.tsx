@@ -83,6 +83,10 @@ describe("ProviderDetail Code Mode", () => {
     expect(offBtn!.getAttribute("aria-pressed")).toBe("false");
     expect(dom.textContent).toContain("Auto enables GOAT Code Mode when this provider has no native Code Mode.");
     expect(dom.querySelector("[data-code-mode-note]")).toBeNull();
+    // The shared segmented control, still a named group of pressed buttons.
+    const group = autoBtn!.parentElement!;
+    expect([group.className, group.getAttribute("role"), group.getAttribute("aria-label")]).toEqual(["goat2-segmented", "group", "Code Mode"]);
+    expect([autoBtn!.className, offBtn!.className]).toEqual(["goat2-segment", "goat2-segment"]);
 
     // Clicking the already-selected Auto button does not emit a redundant host command.
     act(() => {

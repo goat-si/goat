@@ -105,6 +105,9 @@ describe("BotFacePicker", () => {
     expect(workingBtn).not.toBeNull();
     act(() => workingBtn!.click());
     expect(workingBtn?.getAttribute("aria-pressed")).toBe("true");
+    // The shared segmented control draws the states; the group keeps its name.
+    expect(workingBtn?.className).toBe("goat2-segment");
+    expect(workingBtn?.closest('.goat2-segmented[role="group"]')?.getAttribute("aria-label")).toBeTruthy();
 
     // Pick new character shape
     const catBtn = host.querySelector<HTMLButtonElement>('button[data-shape="cat"]');

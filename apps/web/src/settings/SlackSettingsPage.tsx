@@ -53,7 +53,7 @@ const SCOPED_STYLES = `
 }`;
 
 function SkeletonBlock({ width, height }: { readonly width: string | number; readonly height: number }) {
-  return <div aria-hidden="true" style={{ width, height, borderRadius: 6, backgroundColor: SURFACE_MUTED }} />;
+  return <div aria-hidden="true" style={{ width, height, borderRadius: "var(--radius-mark)", backgroundColor: SURFACE_MUTED }} />;
 }
 
 function SlackLoadingSkeleton() {
@@ -497,7 +497,7 @@ export function SlackSettingsPage({
                       onClick={() => updateDraft({ authMode: option.value })}
                       style={{
                         boxSizing: "border-box", textAlign: "left", display: "flex", alignItems: "flex-start", gap: 10,
-                        padding: "12px 14px", borderRadius: 10, border: `1px solid ${selected ? INK : BORDER}`,
+                        padding: "12px 14px", borderRadius: "var(--radius-control)", border: `1px solid ${selected ? INK : BORDER}`,
                         backgroundColor: selected ? SURFACE_MUTED : SURFACE, cursor: busy ? "default" : "pointer",
                       }}
                     >
@@ -685,7 +685,7 @@ export function SlackSettingsPage({
                     {draft.allowedChannelIds.length > 0 ? (
                       <ul aria-label={t("settings.slack.allowlist.listAria")} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexWrap: "wrap", gap: 6 }}>
                         {draft.allowedChannelIds.map((channelId) => (
-                          <li key={channelId} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: 6, border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE }}>
+                          <li key={channelId} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: "var(--radius-mark)", border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE }}>
                             {slackChannelLabel(channelOptions, channelId) ? <span style={text(12, INK, 500)}>{slackChannelLabel(channelOptions, channelId)}</span> : null}
                             <span style={{ ...text(12, INK, 500), fontFamily: MONO }}>{channelId}</span>
                             <button
@@ -761,7 +761,7 @@ export function SlackSettingsPage({
                       </div>
                       <ErrorLine error={bindingError} />
                       {draft.botBindings.length > 0 ? (
-                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
+                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
                           {draft.botBindings.map((binding, index) => (
                             <div key={binding.channelId} role="listitem" style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < draft.botBindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
                               <div style={{ ...rowCenter, minWidth: 0 }}>

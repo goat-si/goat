@@ -33,6 +33,16 @@ function awayButton(): HTMLButtonElement {
 
 const install = () => cleanup.push(installOverlayScrollbars());
 const color = (el: Element) => getComputedStyle(el).scrollbarColor;
+/** The scrollbar-color of a list whose thumb shows. appearance/scrollbarContrast.browser.test.tsx checks the token's contrast. */
+const shownThumb = (boundary: Element) => {
+  const probe = document.createElement("div");
+  probe.style.scrollbarColor = "var(--app-scrollbar-thumb) transparent";
+  boundary.append(probe);
+  const shown = color(probe);
+  probe.remove();
+  expect(shown).not.toBe(HIDDEN);
+  return shown;
+};
 
 it("hides a platform scrollbar at rest and brings the same bar back while the pointer is inside", async () => {
   install();
@@ -193,7 +203,7 @@ it("keeps a scrollbar-on-hover list's children at one scrollbar-color while focu
   row.append(field);
   const nested = scroller({ height: "40px" }, list);
   nested.classList.add("scrollbar-on-hover");
-  const thumb = "rgb(217, 217, 217) rgba(0, 0, 0, 0)";
+  const thumb = shownThumb(boundary);
   const children = () => [color(row), color(field), color(nested)];
 
   await userEvent.hover(away);
@@ -223,7 +233,7 @@ it("shows a GOAT 1 scrollbar-on-hover list's bar while it scrolls with the point
   expect(color(list)).toBe(HIDDEN);
   list.scrollTop = 80;
   await expect.poll(() => list.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
-  expect(color(list)).toBe("rgb(217, 217, 217) rgba(0, 0, 0, 0)");
+  expect(color(list)).toBe(shownThumb(boundary));
   await expect.poll(() => color(list), { timeout: 3000 }).toBe(HIDDEN);
 });
 
@@ -335,7 +345,7 @@ it("contains scrollbar-color inheritance so hover/scroll toggles do not restyle 
   expect(color(nestedHoverList)).toBe(HIDDEN);
 
   await userEvent.hover(v1Grandchild);
-  expect(color(v1List)).toBe("rgb(217, 217, 217) rgba(0, 0, 0, 0)");
+  expect(color(v1List)).toBe(shownThumb(boundary));
   expect(color(v1Child), "direct child of .scrollbar-on-hover must stay auto on hover").toBe("auto");
   expect(color(v1Grandchild), "grandchild of .scrollbar-on-hover must stay auto on hover").toBe("auto");
   expect(color(nestedHoverList), "nested .scrollbar-on-hover stays hidden when pointer is on sibling").toBe(HIDDEN);

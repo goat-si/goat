@@ -207,5 +207,14 @@
   "providers.usage.stale": "Stale",
   "providers.usage.staleWith": "Stale · {reset}",
   "providers.usage.title": "Usage",
-  "providers.usage.unavailable": "Usage limits unavailable"
+  "providers.usage.unavailable": "Usage limits unavailable",
+  "providers.usageWindow.cursorModels": "Cursor Models",
+  "providers.usageWindow.fiveHour": "5-hour",
+  "providers.usageWindow.monthly": "Monthly",
+  "providers.usageWindow.monthlyCredits": "Monthly credit limit",
+  "providers.usageWindow.monthlySpend": "Monthly spend",
+  "providers.usageWindow.otherModels": "Other Models",
+  "providers.usageWindow.overall": "Overall",
+  "providers.usageWindow.session": "Session",
+  "providers.usageWindow.weekly": "Weekly"
 }

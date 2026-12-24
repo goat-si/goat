@@ -40,6 +40,8 @@ import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteBrowseBag } from "./usePaletteBrowse";
 import type { PaletteViewNavigationBag } from "./usePaletteViewNavigation";
+import "../../i18n/groups/palette.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** Add-project, new-project and clone submit actions. */
 type PaletteProjectSubmitInput = Pick<
@@ -136,8 +138,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Environment unavailable",
-          description: `${environment?.label ?? "The selected environment"} is not connected.`,
+          title: webT("palette.environmentUnavailable"),
+          description: webT("palette.environmentNotConnected", { environment: environment?.label ?? webT("palette.selectedEnvironment") }),
         }),
       );
       return;
@@ -148,8 +150,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to add project",
-          description: "Windows-style paths are only supported on Windows.",
+          title: webT("settings.projects.add.errAddToastTitle"),
+          description: webT("palette.windowsPathsOnly"),
         }),
       );
       return;
@@ -159,8 +161,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to add project",
-          description: "Relative paths require an active project.",
+          title: webT("settings.projects.add.errAddToastTitle"),
+          description: webT("search.palette.relativeNeedsProject"),
         }),
       );
       return;
@@ -179,7 +181,7 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
         void updateProject({
           environmentId: existing.environmentId,
           input: { projectId: existing.id, archived: false },
-        }).then((result) => reportProjectFailure("Failed to unarchive project", result));
+        }).then((result) => reportProjectFailure(webT("palette.unarchiveFailed"), result));
       }
       const latestThread = getLatestThreadForProject(
         topLevelThreadCandidates(allThreads).filter(
@@ -204,8 +206,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Failed to open project",
-              description: error instanceof Error ? error.message : "An error occurred.",
+              title: webT("palette.openProjectFailed"),
+              description: error instanceof Error ? error.message : webT("pullRequestPanel.genericError"),
             }),
           );
           return;
@@ -219,8 +221,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Cannot add project",
-          description: "This connection cannot add projects.",
+          title: webT("palette.cannotAddProject"),
+          description: webT("search.palette.cannotAddProjects"),
         }),
       );
       return;
@@ -242,8 +244,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Failed to add project",
-            description: error instanceof Error ? error.message : "An error occurred.",
+            title: webT("settings.projects.add.errAddToastTitle"),
+            description: error instanceof Error ? error.message : webT("pullRequestPanel.genericError"),
           }),
         );
       }
@@ -258,8 +260,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Failed to add project",
-          description: error instanceof Error ? error.message : "An error occurred.",
+          title: webT("settings.projects.add.errAddToastTitle"),
+          description: error instanceof Error ? error.message : webT("pullRequestPanel.genericError"),
         }),
       );
       return;
@@ -333,8 +335,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Environment unavailable",
-          description: `${browseEnvironment?.label ?? "The selected environment"} is not connected.`,
+          title: webT("palette.environmentUnavailable"),
+          description: webT("palette.environmentNotConnected", { environment: browseEnvironment?.label ?? webT("palette.selectedEnvironment") }),
         }),
       );
       return;
@@ -354,7 +356,7 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Repository name incomplete",
+            title: webT("palette.repositoryIncomplete"),
             description: incompleteOwnerMessage,
           }),
         );
@@ -398,7 +400,7 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Repository lookup failed",
+              title: webT("palette.lookupFailed"),
               description: errorMessage(squashAtomCommandFailure(lookupResult)),
             }),
           );
@@ -434,8 +436,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Clone unavailable",
-          description: "This connection needs permission to write source control and add projects.",
+          title: webT("palette.cloneUnavailable"),
+          description: webT("search.palette.needsSourceControl"),
         }),
       );
       return;
@@ -446,8 +448,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Clone failed",
-          description: "Windows-style paths are only supported on Windows.",
+          title: webT("palette.cloneFailed"),
+          description: webT("palette.windowsPathsOnly"),
         }),
       );
       return;
@@ -457,8 +459,8 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Clone failed",
-          description: "Relative paths require an active project.",
+          title: webT("palette.cloneFailed"),
+          description: webT("search.palette.relativeNeedsProject"),
         }),
       );
       return;
@@ -491,7 +493,7 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Clone failed",
+              title: webT("palette.cloneFailed"),
               description: errorMessage(squashAtomCommandFailure(cloneResult)),
             }),
           );
@@ -520,7 +522,7 @@ export function createPaletteProjectSubmit(ctx: PaletteProjectSubmitInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Clone failed",
+            title: webT("palette.cloneFailed"),
             description: errorMessage(squashAtomCommandFailure(startResult)),
           }),
         );

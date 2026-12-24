@@ -12,6 +12,8 @@ import type {
 } from "@goat2/contracts-rs";
 import type { FleetFeed, HostClient, StorageCleanupFeed } from "./host/client.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
+import "./i18n/groups/providerSetup.ts";
+import { webT } from "./i18n/index.ts";
 
 const NO_CLEANUP_FEED: StorageCleanupFeed = { ready: false, report: null, run: null };
 
@@ -77,7 +79,7 @@ async function runStorageCleanup(
   { client, runInFlightRef, generationRef, remoteMachineRef, mountedClientRef, setRunPending, setRunUnavailable, setCleanupFeed }: RunCleanupContext,
 ): Promise<RunStorageCleanupOutcome> {
   if (!client) {
-    return { ok: false, notAvailable: false, error: "Not connected to the GOAT host." };
+    return { ok: false, notAvailable: false, error: webT("appError.notConnected") };
   }
   if (runInFlightRef.current) {
     return { ok: false, notAvailable: false, ignored: true, error: "" };
@@ -99,7 +101,7 @@ async function runStorageCleanup(
       return {
         ok: false,
         notAvailable,
-        error: result.error?.message || "Could not run storage cleanup.",
+        error: result.error?.message || webT("providerSetup.cleanupFailed"),
       };
     }
     const report = result.value?.storageCleanupReport ?? null;
@@ -114,7 +116,7 @@ async function runStorageCleanup(
     return {
       ok: false,
       notAvailable: false,
-      error: err instanceof Error && err.message ? err.message : "Could not run storage cleanup.",
+      error: err instanceof Error && err.message ? err.message : webT("providerSetup.cleanupFailed"),
     };
   } finally {
     if (mountedClientRef.current === client && generationRef.current === generation) {

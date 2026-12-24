@@ -299,7 +299,7 @@ export function TokensCostView({
     return left.label.localeCompare(right.label);
   });
 
-  const segmentLabels = { Input: t("usage.tokens.input"), "Cache read": t("usage.tokens.cacheRead"), "Cache write": t("usage.tokens.cacheWrite"), Output: t("usage.tokens.output"), Other: t("settings.memory.tree.group.other") } as Record<string, string>;
+  const segmentLabels = { Input: t("usage.tokens.input"), "Cache read": t("usage.tokens.cacheRead"), "Cache write": t("usage.tokens.cacheWrite"), Output: t("usage.tokens.output"), Other: t("common.memoryTreeGroupOther") } as Record<string, string>;
   const localizeSegments = (segments: ReturnType<typeof costTypeSegments>) => segments.map((segment) => ({ ...segment, label: segmentLabels[segment.label] ?? segment.label }));
   const tokenSegments = localizeSegments(tokenTypeSegments({
     uncachedInputTokens: breakdown.totalUncachedInputTokens,
@@ -403,7 +403,7 @@ export function TokensCostView({
             >
               {RANGE_OPTIONS.map((option) => (
                 <Toggle key={option} value={option}>
-                  {t(({ today: "settings.general.snooze.when.today", "7d": "usage.tokens.range7", "30d": "usage.tokens.range30", "90d": "usage.tokens.range90", all: "fleet.filter.all" } as const)[option])}
+                  {t(({ today: "common.generalSnoozeWhenToday", "7d": "usage.tokens.range7", "30d": "usage.tokens.range30", "90d": "usage.tokens.range90", all: "fleet.filter.all" } as const)[option])}
                 </Toggle>
               ))}
             </ToggleGroup>
@@ -595,7 +595,7 @@ export function TokensCostView({
                   <thead>
                     <tr className="border-b border-border/60 text-left text-muted-foreground">
                       <th scope="col" className="py-2 pr-3 font-medium">{t("settings.projects.modelLabel")}</th>
-                      <th scope="col" className="px-3 py-2 font-medium">{t("settings.secrets.scopes.provider")}</th>
+                      <th scope="col" className="px-3 py-2 font-medium">{t("common.secretsScopesProvider")}</th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">
                         {ledger ? t("usage.tokens.sessions") : t("nav.threads")}
                       </th>

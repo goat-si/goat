@@ -24,6 +24,9 @@ import { ProviderHostSyncDialog } from "./ProviderHostSyncDialog";
 import { ProviderInstallRow } from "./ProviderInstallRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
+import "../../i18n/groups/providers.ts";
+import "../../i18n/groups/providerSetup.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 const isHostSyncDriver = Schema.is(ProviderHostSyncDriver);
 
@@ -41,6 +44,7 @@ export function ProviderWizardAuthenticationStep({
   readonly provider: ServerProvider | undefined;
   readonly onFinish: (result: { readonly signedIn: boolean }) => void;
 }) {
+  const tr = useWebT();
   const query = useEnvironmentQuery(
     serverEnvironment.providerAuthState({ environmentId, input: { instanceId } }),
   );
@@ -72,7 +76,7 @@ export function ProviderWizardAuthenticationStep({
     }).catch(() => null);
     checkingRef.current = false;
     setChecking(false);
-    if (result?._tag !== "Success") setCheckError("Could not check the provider. Try again.");
+    if (result?._tag !== "Success") setCheckError(webT("providerSetup.checkFailed"));
   };
   const checkAgainControl = (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -82,11 +86,11 @@ export function ProviderWizardAuthenticationStep({
           variant="ghost-muted"
           render={<a href={documentationUrl} target="_blank" rel="noreferrer" />}
         >
-          Open docs
+          {tr("providerSetup.openDocs")}
         </Button>
       ) : null}
       <Button size="sm" variant="outline" disabled={checking} onClick={() => void checkAgain()}>
-        {checking ? "Checking…" : "Check again"}
+        {checking ? tr("providers.action.checking") : tr("welcome.providers.recheck")}
       </Button>
     </div>
   );
@@ -102,10 +106,10 @@ export function ProviderWizardAuthenticationStep({
         <SettingsGroup variant="plain">
           {plan.kind === "checking" ? (
             <SettingsRow
-              title="Provider"
+              title={tr("providerSetup.provider")}
               description={
                 <span role="status">
-                  Checking {label} on {environmentLabel}…
+                  {tr("providerSetup.checkingOn", { provider: label, environment: environmentLabel })}
                 </span>
               }
               status={checkErrorStatus}
@@ -121,22 +125,22 @@ export function ProviderWizardAuthenticationStep({
                 />
               ) : (
                 <SettingsRow
-                  title="Install"
+                  title={tr("providers.action.install")}
                   description={
                     <span role="status">
-                      {provider?.message ?? `${label} isn't installed on ${environmentLabel}.`}{" "}
-                      Install it there, then check again.
+                      {provider?.message ?? tr("providerSetup.notInstalledOn", { provider: label, environment: environmentLabel })}{" "}
+                      {tr("providerSetup.installThere")}
                     </span>
                   }
                   status={checkErrorStatus}
                   control={checkAgainControl}
                 />
               )}
-              <SettingsRow title="Account" description="Sign in after the install finishes." />
+              <SettingsRow title={tr("providers.auth.account")} description={tr("providerSetup.signInAfterInstall")} />
             </>
           ) : provider && plan.kind === "signedIn" && provider.setup?.canAuthenticate !== true ? (
             // Signed in through the provider's own CLI: there is no in-app flow to query.
-            <SettingsRow title="Account" description={`Signed in on ${environmentLabel}.`} />
+            <SettingsRow title={tr("providers.auth.account")} description={tr("providerSetup.signedInOn", { environment: environmentLabel })} />
           ) : provider && (plan.kind === "signIn" || plan.kind === "signedIn") ? (
             <ProviderAuthenticationSection
               environmentId={environmentId}
@@ -158,18 +162,18 @@ export function ProviderWizardAuthenticationStep({
             />
           ) : plan.kind === "discovering" ? (
             <SettingsRow
-              title="Account"
-              description={<span role="status">Discovering sign-in methods…</span>}
+              title={tr("providers.auth.account")}
+              description={<span role="status">{tr("providerSetup.discovering")}</span>}
               control={
                 <Button disabled size="sm" variant="outline">
-                  Sign in
+                  {tr("providers.auth.signIn")}
                 </Button>
               }
             />
           ) : plan.kind === "command" ? (
             <SettingsRow
-              title="Account"
-              description={`${label} signs in from its own terminal. Run this on ${environmentLabel}, then check again.`}
+              title={tr("providers.auth.account")}
+              description={tr("providerSetup.signInCommand", { provider: label, environment: environmentLabel })}
               status={checkErrorStatus}
               control={checkAgainControl}
             >
@@ -181,7 +185,7 @@ export function ProviderWizardAuthenticationStep({
                   <TooltipTrigger
                     render={
                       <Button
-                        aria-label="Copy sign-in command"
+                        aria-label={tr("providerSetup.copySignInCommand")}
                         size="icon-sm"
                         variant="ghost-muted"
                         onClick={() => void writeTextToClipboard(plan.command, "Sign-in command")}
@@ -190,17 +194,17 @@ export function ProviderWizardAuthenticationStep({
                       </Button>
                     }
                   />
-                  <TooltipPopup>Copy command</TooltipPopup>
+                  <TooltipPopup>{tr("welcome.providers.copyCommand")}</TooltipPopup>
                 </Tooltip>
               </div>
             </SettingsRow>
           ) : (
             <SettingsRow
-              title="Account"
+              title={tr("providers.auth.account")}
               description={
                 query.error ??
                 auth?.message ??
-                "No in-app sign-in advertised. Follow the provider's docs, then check again."
+                tr("providerSetup.noInAppCheckAgain")
               }
               status={checkErrorStatus}
               control={checkAgainControl}
@@ -211,7 +215,7 @@ export function ProviderWizardAuthenticationStep({
       <WizardFooter>
         {plan.kind === "signedIn" && syncDriver && canSyncHosts ? (
           <Button size="sm" variant="ghost-muted" onClick={() => setSyncOpen(true)}>
-            Sync to other hosts…
+            {tr("providerSetup.syncHosts")}
           </Button>
         ) : null}
         <Button
@@ -220,7 +224,7 @@ export function ProviderWizardAuthenticationStep({
           disabled={active}
           onClick={() => onFinish({ signedIn: plan.kind === "signedIn" })}
         >
-          {plan.kind === "signedIn" || plan.kind === "manual" ? "Done" : "Skip for now"}
+          {plan.kind === "signedIn" || plan.kind === "manual" ? tr("fleet.add.done") : tr("welcome.providers.skip")}
         </Button>
       </WizardFooter>
       {syncDriver && syncOpen ? (

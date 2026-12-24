@@ -55,5 +55,11 @@
   "app.hostStartRelaunchHint": "解决问题后，退出 GOAT 并重新打开以重试。",
   "app.loading": "正在加载…",
   "app.loadingBots": "正在加载机器人…",
-  "app.reload": "重新加载"
+  "app.reload": "重新加载",
+  "app.spinner": "正在加载",
+  "app.toast.copyError": "复制错误",
+  "app.toast.copyFailed": "复制失败",
+  "app.toast.dismiss": "关闭通知",
+  "app.toast.errorCopied": "已复制错误",
+  "app.toast.showDetails": "显示详情"
 }

@@ -344,7 +344,7 @@ export function CertTrustSettingsCard() {
                     flexDirection: "column",
                     gap: 8,
                     padding: "8px 10px",
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     backgroundColor: "var(--surface-code-well)",
                   }}
                 >

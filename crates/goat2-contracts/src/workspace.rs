@@ -418,9 +418,17 @@ pub enum WorkspaceStrategy {
         #[schemars(with = "GitRefName")]
         branch: Option<GitRefName>,
     },
+    /// A new managed worktree with the folder's `HEAD` and uncommitted changes, for threads that
+    /// read or verify: what they write in their folder never reaches the source checkout.
+    Snapshot {},
 }
 
 impl WorkspaceStrategy {
+    /// Whether the host makes a new managed worktree for this strategy.
+    pub fn makes_worktree(&self) -> bool {
+        matches!(self, Self::Worktree { .. } | Self::Snapshot {})
+    }
+
     /// Whether this strategy requests managed bare-repository bootstrap via `repoUrl` or `githubRepo`.
     pub fn has_repo_source(&self) -> bool {
         matches!(
@@ -494,6 +502,8 @@ enum WorkspaceStrategyWire {
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         branch: Option<GitRefName>,
     },
+    // Braces, not a unit variant: serde drops extra keys of a unit variant unseen.
+    Snapshot {},
 }
 
 impl<'de> Deserialize<'de> for WorkspaceStrategy {
@@ -522,6 +532,7 @@ impl<'de> Deserialize<'de> for WorkspaceStrategy {
                 worktree_path,
                 branch,
             },
+            WorkspaceStrategyWire::Snapshot {} => Self::Snapshot {},
         };
         if let Err(msg) = strategy.repo_source_url() {
             return Err(serde::de::Error::custom(msg));

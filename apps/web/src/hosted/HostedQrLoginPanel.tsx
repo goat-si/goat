@@ -84,7 +84,7 @@ export function HostedQrLoginPanel({ onBack }: HostedQrLoginPanelProps) {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: 20,
             display: "flex",
             alignItems: "center",
@@ -106,7 +106,7 @@ export function HostedQrLoginPanel({ onBack }: HostedQrLoginPanelProps) {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: 14,
             display: "flex",
             flexDirection: "column",
@@ -119,7 +119,7 @@ export function HostedQrLoginPanel({ onBack }: HostedQrLoginPanelProps) {
             style={{
               backgroundColor: "#FFFFFF",
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: 10,
               lineHeight: 0,
             }}
@@ -140,7 +140,7 @@ export function HostedQrLoginPanel({ onBack }: HostedQrLoginPanelProps) {
                 width: "100%",
                 backgroundColor: "var(--onb-bevel-inner, var(--surface-well))",
                 border: `1px solid ${BORDER}`,
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 padding: "10px 12px",
                 display: "flex",
                 flexDirection: "column",

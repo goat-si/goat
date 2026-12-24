@@ -9,6 +9,8 @@ import { useGT } from "gt-react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function ThreadDetailsLimits({
   providerInstanceId,
@@ -22,6 +24,7 @@ export function ThreadDetailsLimits({
   sources: UsageLimitSourceSnapshots;
 }) {
   const gt = useGT();
+  const t = useWebT();
   const now = Date.parse(`${useNowMinute()}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
   if (!resolved) return null;
@@ -51,7 +54,7 @@ export function ThreadDetailsLimits({
         {windows.map((window) => (
           <span key={window.id} className="flex justify-between gap-2">
             <span>{window.label}</span>
-            <span>{window.remaining}% left</span>
+            <span>{t("threadView.percentLeft", { percent: window.remaining })}</span>
           </span>
         ))}
       </Link>

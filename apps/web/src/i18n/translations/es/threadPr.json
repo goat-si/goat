@@ -34,7 +34,7 @@
   "threadPr.state.closed": "Cerrada",
   "threadPr.state.draft": "Borrador",
   "threadPr.state.merged": "Fusionada",
-  "threadPr.state.open": "Abrir",
+  "threadPr.state.open": "Abierta",
   "threadPr.stopWatching": "Dejar de vigilar",
   "threadPr.switcherAria": "Solicitudes de incorporación vinculadas",
   "threadPr.systemBrowserClickHint": "{modifier}+clic para abrir en el navegador",
@@ -55,5 +55,5 @@
   "threadPr.worst.draft": "Borrador",
   "threadPr.worst.merged": "Fusionada",
   "threadPr.worst.none": "Sin solicitudes de incorporación",
-  "threadPr.worst.open": "Abrir"
+  "threadPr.worst.open": "Abierta"
 }

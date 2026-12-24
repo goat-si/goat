@@ -49,6 +49,7 @@ import { shortcutLabelForCommand } from "../keybindings.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { cloudAgentsOn } from "../cloud-agents/cloudAgentsFlag.ts";
 import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
+import "../i18n/groups/threadMenu.ts";
 
 function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string | null>> {
   const keybindings = getResolvedKeybindings();
@@ -66,7 +67,7 @@ function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string
 }
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
-export const LATER_UPDATE = "Comes with a later update";
+const laterUpdate = () => webT("threadMenu.laterUpdate");
 
 // "project-settings": no host forwards it, so on a remote card it is always disabled and its pick does nothing (this
 // machine's Settings would open with another machine's project id).
@@ -111,7 +112,7 @@ function disableRemoteActions(items: ReadonlyArray<ContextMenuItem<ThreadActionM
 const LATER: ReadonlySet<ThreadActionMenuId> = new Set();
 
 function laterDisabled(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): ContextMenuItem<ThreadActionMenuId>[] {
-  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: LATER_UPDATE } : item));
+  return items.map((item) => (LATER.has(item.id) ? { ...item, disabled: true, detail: laterUpdate() } : item));
 }
 
 /** A snoozed card: the one rule every screen uses (host/cardSnooze.ts, the host's rules.rs is_snoozed, v1
@@ -545,9 +546,24 @@ export function runThreadMenuPick(
   }
 }
 
+function copyFailedMessage(what: string): string {
+  switch (what) {
+    case "path":
+      return webT("thread.copy.couldNot.path");
+    case "branch":
+      return webT("thread.copy.couldNot.branch");
+    case "thread link":
+      return webT("thread.copy.couldNot.threadLink");
+    case "thread ID":
+      return webT("thread.copy.couldNot.threadId");
+    default:
+      return webT("thread.copy.clipboardUnavailable");
+  }
+}
+
 /** Copies text to the clipboard and shows a confirmation toast (or notifies onError when unavailable). */
 export function copySidebarText(text: string, what: string, onError: (message: string) => void): void {
-  const failed = () => onError(`Could not copy the ${what}: the clipboard is not available.`);
+  const failed = () => onError(copyFailedMessage(what));
   if (typeof navigator === "undefined" || !navigator.clipboard) {
     failed();
     return;

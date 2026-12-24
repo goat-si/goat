@@ -241,13 +241,15 @@ pub fn request(
         _ => None,
     };
     let resume = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => {
+        WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::Snapshot {} => {
             from_card.or_else(|| saved.and_then(|s| s.created.clone()))
         }
         _ => None,
     };
     let planned_branch = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => saved.and_then(|s| s.planned_branch.clone()),
+        WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::Snapshot {} => {
+            saved.and_then(|s| s.planned_branch.clone())
+        }
         _ => None,
     };
     let root = PathBuf::from(&workspace.root);

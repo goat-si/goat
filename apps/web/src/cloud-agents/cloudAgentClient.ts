@@ -6,6 +6,7 @@ import type { CloudAgentControl, CloudAgentPreflightRequest, CloudAgentProviderO
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { newId, type HostClient } from "../host/client.ts";
 import { forgetStart, needsStartAnother, openStarts, rememberStart, requestPrint } from "./cloudStartKeys.ts";
+import { webT } from "../i18n/index.ts";
 
 export type CloudClient = Pick<HostClient, "command">;
 
@@ -33,7 +34,7 @@ export function cloudFailure(error: CommandError | undefined): CloudFailure {
   return {
     ok: false,
     reason,
-    message: localizeHostError(error?.message ?? "The host did not answer."),
+    message: error ? localizeHostError(error.message) : webT("appError.hostDidNotAnswer"),
     judged: error !== undefined && (error.code === "failed_precondition" || error.code === "not_found" || error.reason === "rate_limited") && !NEVER_RAN.has(error.reason),
     outcome: error?.reason === "unknown_outcome" ? "unknown" : error && nothingHappened(error) ? "refused" : "lost",
   };

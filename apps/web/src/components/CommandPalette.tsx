@@ -29,6 +29,7 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { deferredSurface } from "../deferredSurface";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed";
 import type { OpenCommandPaletteDialogProps } from "../palette/command-palette/types";
+import { webT } from "../i18n/index.ts";
 
 // GOAT 2 entry split: the open palette's body (its groups, browse, add-project and search rows) is its own chunk. The
 // popup mounts it only while the palette is open; preloadDeferredSurfaces (surfaces.ts) fetches it once the page is idle
@@ -102,7 +103,9 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         } else {
           toastManager.add({
             id: "appearance-cycle",
-            title: `Appearance: ${APPEARANCE_OPTIONS.find((option) => option.mode === nextMode)?.label}`,
+            title: webT("search.palette.appearanceNow", {
+              mode: webT(APPEARANCE_OPTIONS.find((option) => option.mode === nextMode)?.labelKey ?? "rail.account.themeSystem"),
+            }),
             timeout: 1500,
           });
         }

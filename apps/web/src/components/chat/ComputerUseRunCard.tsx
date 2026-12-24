@@ -11,7 +11,10 @@ import {
   type ComputerUseRunStatus,
 } from "@goat2/client/work-log";
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
-import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { computerUseNoteLabel, computerUseSummaryLabel, computerUseTargetLabel } from "../../timeline/computerUseText.ts";
+import { screenOutcomeLabel } from "../../timeline/screenCellRow.ts";
 import { ComputerUseIcon } from "../icons/SurfaceUseIcons.tsx";
 import { ChevronDownIcon, ClockIcon } from "../solar";
 import { Badge } from "../ui/badge";
@@ -194,6 +197,7 @@ function extractActionSteps(
 
 export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [stepsOpen, setStepsOpen] = useState(false);
   const wireItem = props.projectedItem.item;
   const wireOutput = wireItem.type === "dynamic_tool" ? wireItem.output : undefined;
@@ -212,8 +216,8 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
   const steps = extractActionSteps(props.run, wireItem);
   const rawSummary = props.run.summary.trim();
   const summaryText = isGenericScreenSummary(rawSummary)
-    ? (screenRunSummary(screenRun) ?? rawSummary)
-    : rawSummary;
+    ? (screenRunSummary(screenRun) ?? computerUseSummaryLabel(props.run, locale))
+    : computerUseSummaryLabel(props.run, locale);
 
   if (status === null && target === null && !summaryText && steps.length === 0) {
     return null;
@@ -238,7 +242,7 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
           ) : null}
           {target !== null ? (
             <span data-computer-use-target="" className="min-w-0 truncate text-muted-foreground">
-              {target}
+              {computerUseTargetLabel(target, locale)}
             </span>
           ) : null}
         </div>
@@ -248,14 +252,14 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
             className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground tabular-nums"
           >
             <ClockIcon aria-hidden="true" className="size-3" />
-            {formatDuration(durationMs)}
+            {localizeDurationText(formatDuration(durationMs), locale)}
           </span>
         ) : null}
       </div>
 
       {note !== null ? (
         <p data-computer-use-note="" className="text-xs text-muted-foreground">
-          {note}
+          {computerUseNoteLabel(note, locale)}
         </p>
       ) : null}
 
@@ -284,7 +288,7 @@ export function ComputerUseRunCard(props: ComputerUseRunCardProps) {
                 <li key={step.id} className="leading-snug">
                   <span className="text-foreground/90">{step.label}</span>
                   {step.status ? (
-                    <span className="ml-1.5 text-2xs text-muted-foreground">({step.status})</span>
+                    <span className="ml-1.5 text-2xs text-muted-foreground">({screenOutcomeLabel(step.status, locale)})</span>
                   ) : null}
                 </li>
               ))}

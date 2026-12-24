@@ -160,7 +160,7 @@ export function FontFamilyPicker({
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
             {isDefault ? (
-              <span className="text-xs text-muted-foreground/60">{gt("default")}</span>
+              <span className="text-xs text-secondary-label">{gt("default")}</span>
             ) : null}
             {item === selectedValue ? (
               <CheckIcon className="size-3.5 text-muted-foreground" />

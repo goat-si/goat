@@ -110,7 +110,7 @@ export function ResetBotMemoryDialog({
         style={{
           backgroundColor: "var(--surface-popover)",
           border: "1px solid var(--border-bevel-inner, " + BORDER + ")",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           boxShadow: "var(--composer-float)",
           display: "flex",
           flexDirection: "column",
@@ -133,7 +133,7 @@ export function ResetBotMemoryDialog({
           style={{
             backgroundColor: "var(--surface-code-well, " + SUBTLE + ")",
             border: "1px solid " + BORDER,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             display: "flex",
             flexDirection: "column",
             gap: 10,

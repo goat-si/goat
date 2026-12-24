@@ -179,7 +179,10 @@ fn signature_shows_all_keys_for_normal_schemas_and_preserves_oversized_keys() {
         .iter()
         .filter_map(|v| v["properties"]["type"]["const"].as_str())
         .collect();
-    assert_eq!(variant_types, ["root", "worktree", "existing_worktree"]);
+    assert_eq!(
+        variant_types,
+        ["root", "worktree", "existing_worktree", "snapshot"]
+    );
     let worktree_variant = variants
         .iter()
         .find(|v| v["properties"]["type"]["const"] == "worktree")

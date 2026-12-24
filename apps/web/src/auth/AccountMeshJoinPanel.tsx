@@ -297,7 +297,7 @@ function MeshJoinState({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: 14,
               display: "flex",
               flexDirection: "column",
@@ -311,7 +311,7 @@ function MeshJoinState({
                 style={{
                   backgroundColor: "#FFFFFF",
                   border: `1px solid ${BORDER}`,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   padding: 10,
                   lineHeight: 0,
                 }}
@@ -331,7 +331,7 @@ function MeshJoinState({
                 style={{
                   width: 184,
                   height: 184,
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   border: `1px dashed ${BORDER}`,
                   display: "flex",
                   alignItems: "center",
@@ -404,7 +404,7 @@ function MeshJoinState({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: "12px 14px",
               display: "flex",
               flexDirection: "column",
@@ -437,7 +437,7 @@ function MeshJoinState({
             style={{
               backgroundColor: CODE_WELL,
               border: `1px solid ${BORDER}`,
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               padding: "12px 14px",
               display: "flex",
               flexDirection: "column",
@@ -456,7 +456,7 @@ function MeshJoinState({
                 style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
               >
                 {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyCodeAction")}</span>
+                <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyCodeAction")}</span>
               </button>
             </div>
             <output
@@ -644,7 +644,7 @@ function MeshJoinState({
               style={{
                 backgroundColor: CODE_WELL,
                 border: `1px solid ${BORDER}`,
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 padding: "10px 12px",
                 display: "flex",
                 flexDirection: "column",
@@ -663,7 +663,7 @@ function MeshJoinState({
                   style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
                 >
                   {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                  <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyIdShort")}</span>
+                  <span>{copiedId ? tr("common.accountCopiedAction") : tr("common.accountCopyIdShort")}</span>
                 </button>
               </div>
               <output

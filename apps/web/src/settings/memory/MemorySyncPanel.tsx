@@ -147,7 +147,7 @@ export function MemorySyncPanel({
             flexWrap: "wrap",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
           }}
         >
@@ -218,7 +218,7 @@ export function MemorySyncPanel({
               gap: 8,
             }}
           >
-            <div style={{ ...text(12, FAINT, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <div style={text(12, FAINT, 600)}>
               {webT("settings.memory.sync.pairedDevices")}
             </div>
 
@@ -234,7 +234,7 @@ export function MemorySyncPanel({
                 <thead>
                   <tr>
                     <th style={{ textAlign: "left", padding: "6px 8px 6px 0", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
-                      {webT("settings.memory.sync.columnDevice")}
+                      {webT("common.memorySyncColumnDevice")}
                     </th>
                     <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
                       {webT("settings.memory.sync.columnStatus")}
@@ -384,7 +384,7 @@ export function MemorySyncPanel({
                 justifyContent: "space-between",
                 gap: 8,
                 backgroundColor: "var(--surface-code-well)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
               }}
             >
@@ -401,7 +401,7 @@ export function MemorySyncPanel({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-danger, #D83A3A)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
                 ...text(12, "var(--goat2-danger, #D83A3A)", 500),
               }}

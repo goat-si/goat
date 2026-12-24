@@ -28,6 +28,8 @@ import {
 } from "./MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { PierreEntryIcon } from "./PierreEntryIcon";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const MAX_HIGHLIGHT_CACHE_ENTRIES = 500;
 // GOAT 2 Perf #10: cap syntax-highlight LRU memory at 16 MB (down from v1's 50 MB).
@@ -72,7 +74,7 @@ export function MarkdownCodeBlockFrame({
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-[10px] border border-border/70 bg-[var(--surface-code-well,var(--code-background))] leading-snug"
+      className="chat-markdown-codeblock text-start group/codeblock my-[0.65rem] overflow-hidden rounded-lg border border-border/70 bg-[var(--surface-code-well,var(--code-background))] leading-snug"
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >
@@ -112,6 +114,7 @@ function MarkdownCodeBlockTitleContent({
   language: string;
   theme: "light" | "dark";
 }) {
+  const t = useWebT();
   if (fenceTitle) {
     return (
       <>
@@ -129,7 +132,7 @@ function MarkdownCodeBlockTitleContent({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="inline-flex shrink-0 rounded-sm" aria-label={`Language: ${language}`} />
+          <span className="inline-flex shrink-0 rounded-sm" aria-label={t("threadView.codeLanguage", { language })} />
         }
       >
         <PierreEntryIcon pathValue={fileName} kind="file" theme={theme} className="size-3.5" />
@@ -162,6 +165,7 @@ export function MarkdownCodeBlock({
   diagram?: boolean;
   children: ReactNode;
 }) {
+  const t = useWebT();
   const { copyToClipboard, isCopied: copied } = useCopyToClipboard({
     timeout: 1200,
     onError: (cause) =>
@@ -176,8 +180,8 @@ export function MarkdownCodeBlock({
   });
   const defaultWrapped = useClientSettings((settings) => settings.wordWrap);
   const [wrapped, setWrapOverride] = useWordWrap(defaultWrapped);
-  const wrapLabel = wrapped ? "Disable line wrap" : "Wrap lines";
-  const copyLabel = copied ? "Copied" : "Copy code";
+  const wrapLabel = wrapped ? t("threadView.wrapOff") : t("threadView.wrapOn");
+  const copyLabel = copied ? t("chat.tableCopied") : t("threadView.copyCode");
   const command = code.trim();
   const canRun =
     onRunShellCommand !== undefined &&
@@ -242,7 +246,7 @@ export function MarkdownCodeBlock({
         <span
           className={cn("flex items-center gap-0.5", HOVER_REVEAL)}
           role="toolbar"
-          aria-label="Code block actions"
+          aria-label={t("threadView.codeActions")}
         >
           {canWrap ? (
             <Tooltip>
@@ -272,13 +276,13 @@ export function MarkdownCodeBlock({
                     variant="ghost-muted"
                     size="icon-xs"
                     onClick={() => onRunShellCommand(command)}
-                    aria-label="Run in terminal"
+                    aria-label={t("threadView.runInTerminal")}
                   />
                 }
               >
                 <PlayIcon className="size-3" />
               </TooltipTrigger>
-              <TooltipPopup side="top">Run in terminal</TooltipPopup>
+              <TooltipPopup side="top">{t("threadView.runInTerminal")}</TooltipPopup>
             </Tooltip>
           ) : null}
           {viewToggle}

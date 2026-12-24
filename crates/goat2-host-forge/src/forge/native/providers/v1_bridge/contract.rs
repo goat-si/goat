@@ -153,6 +153,7 @@ fn list_request(params: &Value) -> Result<PullRequestListRef, ForgeError> {
         involvement: decode(params, "involvement")?,
         limit: decode(params, "limit")?,
         cursor: decode(params, "cursor")?,
+        refresh: false,
     })
 }
 

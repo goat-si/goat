@@ -20,6 +20,7 @@ import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 import type { DiscoveredPeer, UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { cardSurfaceStyle, eyebrowStyle, headingStyle, headerStackStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
+import { attachModalFocusTrap } from "../ui-state/modalFocusTrap.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const DeferredOnboardingJoinPeer = deferredSurface(
@@ -86,6 +87,21 @@ type Phase =
   | { readonly kind: "code"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
   | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
   | { readonly kind: "joined"; readonly peerName: string; readonly peerNodeId: string };
+
+/** The overlay itself takes the focus: it comes up unasked, and a key meant for the page must not press one of its buttons. */
+function holdFocus(overlay: HTMLDivElement | null) {
+  if (overlay === null) return undefined;
+  const release = attachModalFocusTrap(overlay);
+  overlay.focus();
+  return release;
+}
+
+/** The button that had the focus is gone or disabled in the next step, so the overlay takes it back. */
+function keepFocus(mark: HTMLSpanElement | null) {
+  const overlay = mark?.parentElement;
+  const active = document.activeElement;
+  if (overlay && (active === null || active === document.body || overlay.contains(active))) overlay.focus();
+}
 
 function CodeJoinGateImpl() {
   const webT = useWebT();
@@ -222,10 +238,19 @@ function CodeJoinGateImpl() {
     setPhase({ kind: "list" });
   };
 
+  const title =
+    phase.kind === "list" ? webT("onboarding.j2.title")
+    : phase.kind === "joined" ? webT("fleet.add.joined", { name: phase.peerName })
+    : webT("onboarding.j3.title");
+
   // Same two slots on every render (overlay, dialog), so the dialog keeps its state when the overlay goes away.
   return (
     <>
     <div
+      ref={holdFocus}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       data-code-join-overlay=""
       tabIndex={-1}
       onKeyDown={(event) => {
@@ -246,8 +271,11 @@ function CodeJoinGateImpl() {
         padding: 24,
         boxSizing: "border-box",
         backgroundColor: "var(--goat2-backdrop-scrim)",
+        outline: "none",
       }}
     >
+      {/* A new one for each step, so its ref runs again. */}
+      <span key={phase.kind + (connecting ?? "")} ref={keepFocus} hidden />
       <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       {phase.kind === "list" ? (
         <DeferredOnboardingJoinPeer

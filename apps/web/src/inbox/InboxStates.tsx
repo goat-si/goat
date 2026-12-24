@@ -35,10 +35,11 @@ export function InboxDetailLoadingSkeleton() {
         <span className="sr-only">{t("inbox.loadingSr")}</span>
         <div className="goat2-inbox-detail-header" data-goat-skeleton-delay="" aria-hidden="true">
           <div className="goat2-inbox-detail-header-meta">
-            <span className="goat2-skeleton-bar h-4 w-52 max-w-full" />
-            <span className="goat2-skeleton-bar mt-1.5 h-3 w-36 max-w-full" />
+            {/* The header stands on --surface-page, where the usual bar fill would not show. */}
+            <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-4 w-52 max-w-full" />
+            <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar mt-1.5 h-3 w-36 max-w-full" />
           </div>
-          <span className="goat2-skeleton-bar h-7 w-24 shrink-0 rounded-md" />
+          <span style={{ backgroundColor: "var(--segment-track)" }} className="goat2-skeleton-bar h-7 w-24 shrink-0 rounded-md" />
         </div>
         <div className="goat2-inbox-detail-scroll" data-goat-skeleton-delay="" aria-hidden="true">
           <div className="goat2-inbox-detail-inner">

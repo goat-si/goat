@@ -382,7 +382,7 @@
 [data-rate-limit-recovery] {
   background-color: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-composer);
   color: var(--fg-primary);
   display: flex;
   flex-direction: column;
@@ -390,7 +390,7 @@
   font-size: 12px;
   gap: 8px;
   line-height: 17px;
-  padding: 10px 12px;
+  padding: 10px 14px;
 }
 
 [data-rate-limit-recovery] p {

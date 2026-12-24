@@ -5220,7 +5220,8 @@ async fn remote_artifact_commands_and_feed_run_on_owner() {
         "{list}"
     );
     let caller = Caller {
-        thread_id: ThreadId::new("artifact-thread"),
+        // A real thread of the owner on B: one B does not know may not touch another's artifact.
+        thread_id: start_thread(&mesh.b.host).await,
         run_id: goat2_contracts::RunId::new("artifact-run"),
         process_generation: 1,
         kind: ThreadKind::User,

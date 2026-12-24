@@ -22,6 +22,12 @@ launchChildren?: boolean,
  */
 crossMachineLaunchChildren?: boolean,
 /**
+ * Leave archived threads out of the answer and of later changes, until one is unarchived
+ * or read ([ARCHIVED_PAGES_CAPABILITY]). `card_page` then has one page per machine with
+ * `archived: true` that counts them. Omitted when false.
+ */
+archivedPages?: boolean,
+/**
  * Also hold back finished subagents and quiet launched threads whose descendants are all
  * quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
  * waiting threads, unread failures and everything above them are always sent. Omitted when false.
@@ -79,5 +85,25 @@ sort?: string,
 limit?: number,
 /**
  * Opaque keyset cursor from the previous `card_page`.
+ */
+before?: string, } | { "kind": "archived",
+/**
+ * Optional case-insensitive title substring filter.
+ */
+query?: string,
+/**
+ * Defaults to `archived_at`. Also supports `created_at`.
+ */
+sort?: string,
+/**
+ * Only threads of these projects. Omit for every thread.
+ */
+scopes?: Array<ProjectCardScope>,
+/**
+ * Page size (default [ARCHIVED_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).
+ */
+limit?: number,
+/**
+ * Opaque cursor from the previous `card_page` of the same query, sort and scopes.
  */
 before?: string, };

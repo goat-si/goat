@@ -382,7 +382,7 @@ export function PermissionsSettingsMain({
               setRechecking(true);
               setRecheckNonce((n) => n + 1);
             }}
-            style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: rechecking ? "default" : "pointer", opacity: rechecking ? 0.6 : 1, padding: "5px 10px", ...text(12, INK, 500) }}
+            style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: rechecking ? "default" : "pointer", opacity: rechecking ? 0.6 : 1, padding: "5px 10px", ...text(12, INK, 500) }}
           >
             {t("settings.permissions.recheck")}
           </button>
@@ -395,7 +395,7 @@ export function PermissionsSettingsMain({
       ) : null}
       {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, ...CARD_SURFACE }}>
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
-        <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
+        <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
       </div>}
       {error && <p role="alert" style={text(13, "var(--goat2-danger-text, var(--goat2-danger, #B42318))")}>{error}</p>}
       {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>{t("settings.permissions.disabled")}</p>}
@@ -409,8 +409,8 @@ export function PermissionsSettingsMain({
         const grantee = grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? grants.grantee.name : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", ...(index > 0 ? { borderTop: "1px solid var(--goat2-line, #eee)" } : {}) }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{grantee ? t("settings.permissions.statusWithApp", { status, app: grantee }) : status}</div>}</div>
-          {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
-          <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
+          {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
+          <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
         </div>;
       })}</div> : platform === "windows" ? (
         <div data-permissions-windows="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -428,7 +428,7 @@ export function PermissionsSettingsMain({
                   <a
                     href={row.uri}
                     data-permissions-deeplink={row.id}
-                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", textDecoration: "none", ...text(12, INK, 500) }}
+                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", textDecoration: "none", ...text(12, INK, 500) }}
                   >
                     {t("settings.permissions.windows.openSettings")}
                   </a>
@@ -437,7 +437,7 @@ export function PermissionsSettingsMain({
                   type="button"
                   data-permissions-copy-uri={row.id}
                   onClick={() => copyText(row.id, row.uri)}
-                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
+                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
                 >
                   {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
                 </button>
@@ -461,7 +461,7 @@ export function PermissionsSettingsMain({
                 type="button"
                 data-permissions-copy-command={row.id}
                 onClick={() => copyText(row.id, row.command)}
-                style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
+                style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: "var(--radius-mark)", cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
               >
                 {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
               </button>

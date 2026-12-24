@@ -10,8 +10,8 @@
 
 use goat2_contracts::{
     AppearanceLayoutSlots, AppearanceTypography, CssSanitizerErrorCode, CssSanitizerRejection,
-    HIDEABLE_TOOLBAR_ACCESSORIES, MAX_FONT_FAMILY_CHARS, MAX_FONT_SCALE, MIN_FONT_SCALE,
-    PROTECTED_TOOLBAR_CONTROLS,
+    HIDEABLE_TOOLBAR_ACCESSORIES, MAX_FONT_FAMILY_CHARS, MAX_FONT_SCALE, MAX_SIDEBAR_ROW_SPACERS,
+    MIN_FONT_SCALE, PROTECTED_TOOLBAR_CONTROLS, SidebarRowSlots, SidebarRowSlotsError,
 };
 
 /// Most `toolbarVisibility` entries (every known key once).
@@ -48,11 +48,45 @@ fn check_typography(typography: &AppearanceTypography) -> Result<(), CssSanitize
     Ok(())
 }
 
+fn check_row_slots(slots: &SidebarRowSlots) -> Result<(), CssSanitizerRejection> {
+    let (code, why) = match slots.validate() {
+        Ok(()) => return Ok(()),
+        Err(SidebarRowSlotsError::TitleHidden) => (
+            CssSanitizerErrorCode::ProtectedUiHidden,
+            "title must stay visible".to_owned(),
+        ),
+        Err(SidebarRowSlotsError::SpacerHidden) => (
+            CssSanitizerErrorCode::CssParseError,
+            "hidden cannot name spacer".to_owned(),
+        ),
+        Err(SidebarRowSlotsError::TooManySpacers) => (
+            CssSanitizerErrorCode::CssParseError,
+            format!("at most {MAX_SIDEBAR_ROW_SPACERS} spacers"),
+        ),
+        Err(SidebarRowSlotsError::Repeated(kind)) => (
+            CssSanitizerErrorCode::CssParseError,
+            format!("{kind:?} appears more than once"),
+        ),
+        Err(SidebarRowSlotsError::RepeatedLine) => (
+            CssSanitizerErrorCode::CssParseError,
+            "keep names a line more than once".to_owned(),
+        ),
+    };
+    Err(CssSanitizerRejection::new(
+        code,
+        "Invalid sidebarRowSlots.",
+        Some(why),
+    ))
+}
+
 /// Checks one layout. Ok means every slot can be applied as is (a font scale outside its range is clamped by the
 /// caller, [crate::appearance_theme_set::plan_theme_set]).
 pub fn validate_layout(layout: &AppearanceLayoutSlots) -> Result<(), CssSanitizerRejection> {
     if let Some(typography) = &layout.typography {
         check_typography(typography)?;
+    }
+    if let Some(slots) = &layout.sidebar_row_slots {
+        check_row_slots(slots)?;
     }
     let Some(visibility) = &layout.toolbar_visibility else {
         return Ok(());
@@ -217,6 +251,44 @@ mod tests {
         ] {
             let err = validate_layout(&with_family(name)).unwrap_err();
             assert_eq!(err.code, CssSanitizerErrorCode::CssParseError, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn row_slots_take_each_item_once_and_never_hide_the_title() {
+        let check = |slots: serde_json::Value| {
+            let layout: AppearanceLayoutSlots =
+                serde_json::from_value(serde_json::json!({ "sidebarRowSlots": slots })).unwrap();
+            validate_layout(&layout).map_err(|e| e.code)
+        };
+        let ok = serde_json::json!({
+            "top": ["projectIcon", "projectName", "spacer", "time"],
+            "middle": ["title:wrap"],
+            "bottom": ["environment:wide", "spacer", "terminals", "subagents", "pullRequest", "issues", "agents"],
+            "hidden": ["branch:wide"],
+            "keep": ["middle", "bottom"]
+        });
+        assert_eq!(check(ok), Ok(()));
+        assert_eq!(check(serde_json::json!({})), Ok(()));
+        assert_eq!(check(serde_json::json!({"top": vec!["spacer"; 6]})), Ok(()));
+        for title in ["title", "title:truncate", "title:wrap"] {
+            assert_eq!(
+                check(serde_json::json!({ "hidden": [title] })),
+                Err(CssSanitizerErrorCode::ProtectedUiHidden)
+            );
+        }
+        for bad in [
+            serde_json::json!({"hidden": ["spacer"]}),
+            serde_json::json!({"top": ["spacer", "spacer", "spacer", "spacer"], "bottom": ["spacer", "spacer", "spacer"]}),
+            serde_json::json!({"top": ["time"], "hidden": ["time"]}),
+            serde_json::json!({"top": ["branch"], "bottom": ["branch:compact"]}),
+            serde_json::json!({"keep": ["middle", "middle"]}),
+        ] {
+            assert_eq!(
+                check(bad.clone()),
+                Err(CssSanitizerErrorCode::CssParseError),
+                "{bad}"
+            );
         }
     }
 

@@ -100,6 +100,7 @@ mod tests {
             involvement: PullRequestInvolvement::All,
             limit: 10,
             cursor: None,
+            refresh: false,
         };
         let context = ExecutionContext {
             execution: "local".into(),

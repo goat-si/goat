@@ -75,7 +75,7 @@ export function RemoteWorktreeRemove({ client, threadId, machine, path, children
   return <>
     {children({ action, notice })}
     <AlertDialog open={open} onOpenChange={setOpen}>
-      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("settings.storage.worktrees.confirmTitle")}</AlertDialogTitle><AlertDialogDescription>{t("settings.storage.worktrees.confirmDescription", { path })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setOpen(false)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => void remove()}>{gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
+      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("common.storageWorktreesConfirmTitle")}</AlertDialogTitle><AlertDialogDescription>{t("common.storageWorktreesConfirmDescription", { path })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setOpen(false)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => void remove()}>{gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
   </>;
 }

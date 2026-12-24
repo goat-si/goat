@@ -3,7 +3,8 @@
 // never leaks onto Paper surfaces, while wrapping children in a non-DOM context provider so sub-screens see
 // useHasAppRootToastProvider() === true on render 1 with zero fallback-provider remount flicker.
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { AnchoredToastProvider, ToastProvider, toastManager } from "./components/ui/toast";
+import { toastManager } from "./components/ui/toast";
+import { AppAnchoredToastProvider, AppToastProvider } from "./popup/AppToasts.tsx";
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
@@ -88,16 +89,16 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
   return (
     <AppRootToastContext.Provider value={true}>
       <V1Boundary data-app-overlays="" style={{ display: "contents" }}>
-        <ToastProvider>
-          <AnchoredToastProvider>
+        <AppToastProvider>
+          <AppAnchoredToastProvider>
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
             <CloudDialogHost />
             <LazyHistorySearchDialogHost />
             <LazyThreadCleanupDialogHost />
             <ThemeCssRejectionNotice />
-          </AnchoredToastProvider>
-        </ToastProvider>
+          </AppAnchoredToastProvider>
+        </AppToastProvider>
       </V1Boundary>
       {children}
     </AppRootToastContext.Provider>
@@ -112,8 +113,8 @@ export function FallbackToastProviders({ children }: { readonly children: ReactN
   const hasRoot = useHasAppRootToastProvider();
   if (hasRoot) return <>{children}</>;
   return (
-    <ToastProvider>
-      <AnchoredToastProvider>{children}</AnchoredToastProvider>
-    </ToastProvider>
+    <AppToastProvider>
+      <AppAnchoredToastProvider>{children}</AppAnchoredToastProvider>
+    </AppToastProvider>
   );
 }

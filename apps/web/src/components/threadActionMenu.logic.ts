@@ -1,6 +1,8 @@
 import type { ContextMenuItem } from "@goat2/contracts";
 import { threadRuntimeCanArchive } from "@goat2/client/runtime/state/models";
 import type { SnoozePreset } from "@goat2/client/snooze-presets";
+import "../i18n/groups/threadMenu.ts";
+import { webT } from "../i18n/index.ts";
 
 export type ThreadActionMenuId =
   | "bot-follow"
@@ -53,22 +55,22 @@ export function buildDraftActionMenuItems(options: {
   return [
     {
       id: "copy",
-      label: "Copy",
+      label: webT("composer.snapshotCopy"),
       icon: "copy",
       disabled: !options.hasPath && !options.hasBranch,
       children: [
-        ...(options.hasPath ? [{ id: "copy-path" as const, label: "Path", icon: "folder" }] : []),
+        ...(options.hasPath ? [{ id: "copy-path" as const, label: webT("threadMenu.path"), icon: "folder" }] : []),
         ...(options.hasBranch
-          ? [{ id: "copy-branch" as const, label: "Branch", icon: "git-branch" }]
+          ? [{ id: "copy-branch" as const, label: webT("threadMenu.branch"), icon: "git-branch" }]
           : []),
       ],
     },
     ...(options.hasProject
-      ? [{ id: "project-settings" as const, label: "Project settings", icon: "settings" }]
+      ? [{ id: "project-settings" as const, label: webT("threadMenu.projectSettings"), icon: "settings" }]
       : []),
     {
       id: "discard",
-      label: "Discard draft",
+      label: webT("sidebar.row.discardDraft"),
       icon: "trash",
       destructive: true,
       separatorBefore: true,
@@ -140,17 +142,17 @@ export function buildForkMenuItems(
   canOperate = true,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   if (!fork) return [];
-  const currentLabel = fork.inWorktree ? "Fork thread in same worktree" : "Fork thread";
+  const currentLabel = fork.inWorktree ? webT("fork.sameWorktree") : webT("fork.thread");
   if (fork.canForkIntoWorktree) {
     return [
       {
         id: "fork",
-        label: "Fork thread",
+        label: webT("fork.thread"),
         icon: "git-fork",
         disabled: !fork.canFork || !canOperate,
         children: [
           { id: "fork:current", label: currentLabel },
-          { id: "fork:worktree", label: "Fork thread in new worktree" },
+          { id: "fork:worktree", label: webT("fork.newWorktree") },
         ],
       },
     ];
@@ -158,7 +160,7 @@ export function buildForkMenuItems(
   return [
     {
       id: "fork:current",
-      label: fork.needsServerUpdate ? `${currentLabel} (update this server)` : currentLabel,
+      label: fork.needsServerUpdate ? webT("threadMenu.forkNeedsUpdate", { label: currentLabel }) : currentLabel,
       icon: "git-fork",
       disabled: !fork.canFork || !canOperate,
     },
@@ -221,7 +223,7 @@ export function buildBulkMarkUnreadContextMenu<
   return {
     threads: eligible,
     items:
-      eligible.length > 0 ? [{ id: "mark-unread", label: `Mark unread (${eligible.length})` }] : [],
+      eligible.length > 0 ? [{ id: "mark-unread", label: webT("threadMenu.markUnreadCount", { count: eligible.length }) }] : [],
   };
 }
 
@@ -231,47 +233,47 @@ export function buildThreadActionMenuItems(
   const allItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.canFollowWithBot && state.canOperate && !state.globalAgent
       ? [
-          { id: "bot-follow" as const, label: "Ask a bot to follow…" },
-          { id: "bot-stop-following" as const, label: "Stop following" },
+          { id: "bot-follow" as const, label: webT("threadMenu.askBotToFollow") },
+          { id: "bot-stop-following" as const, label: webT("threadMenu.stopFollowing") },
         ]
       : []),
     ...(state.canPromote
       ? [
           {
             id: "promote" as const,
-            label: "Promote to thread",
+            label: webT("threadMenu.promote"),
             icon: "arrow-up-from-line",
           },
         ]
       : []),
     ...(state.canFind
-      ? [{ id: "find" as const, label: "Find in thread", icon: "text-search" }]
+      ? [{ id: "find" as const, label: webT("threadMenu.find"), icon: "text-search" }]
       : []),
     ...(state.branch
       ? [
           {
             id: "new-thread-on-branch" as const,
-            label: `New thread on ${state.branch}`,
+            label: webT("threadMenu.newOnBranch", { branch: state.branch }),
             icon: "message-square-plus",
           },
         ]
       : []),
     ...buildForkMenuItems(state.fork),
     ...(state.canOpenSshHandoff
-      ? [{ id: "continue-on-ssh" as const, label: "Continue on SSH host…", icon: "terminal" }]
+      ? [{ id: "continue-on-ssh" as const, label: webT("threadMenu.continueOnSsh"), icon: "terminal" }]
       : []),
     ...(state.supports.pinning
       ? [
           state.isPinned
-            ? { id: "unpin" as const, label: "Unpin thread", icon: "pin-off" }
-            : { id: "pin" as const, label: "Pin thread", icon: "pin" },
+            ? { id: "unpin" as const, label: webT("sidebar.row.unpinThread"), icon: "pin-off" }
+            : { id: "pin" as const, label: webT("threadMenu.pin"), icon: "pin" },
         ]
       : []),
     ...(state.supports.settlement
       ? [
           state.isSettled
-            ? { id: "unsettle" as const, label: "Reopen", icon: "circle-check" }
-            : { id: "settle" as const, label: "Mark done", icon: "circle-check" },
+            ? { id: "unsettle" as const, label: webT("sidebar.row.reopen"), icon: "circle-check" }
+            : { id: "settle" as const, label: webT("sidebar.row.markDone"), icon: "circle-check" },
         ]
       : []),
     ...(state.supports.snooze
@@ -279,12 +281,12 @@ export function buildThreadActionMenuItems(
           state.isSnoozed
             ? {
                 id: "unsnooze" as const,
-                label: state.snoozeLabels?.wake ?? "Wake thread",
+                label: state.snoozeLabels?.wake ?? webT("threadMenu.wake"),
                 icon: "clock",
               }
             : {
                 id: "snooze" as const,
-                label: state.snoozeLabels?.snooze ?? "Snooze",
+                label: state.snoozeLabels?.snooze ?? webT("botHome.proactive.snooze"),
                 icon: "clock",
                 disabled: !state.canSnoozeNow,
                 children: [
@@ -295,7 +297,7 @@ export function buildThreadActionMenuItems(
                   })),
                   {
                     id: "snooze:custom" as const,
-                    label: state.snoozeLabels?.custom ?? "Custom…",
+                    label: state.snoozeLabels?.custom ?? webT("sidebar.snooze.custom"),
                     separatorBefore: state.snoozePresets.length > 0,
                   },
                 ],
@@ -304,7 +306,7 @@ export function buildThreadActionMenuItems(
       : []),
     {
       id: "rename",
-      label: "Rename thread",
+      label: webT("thread.rename.title"),
       icon: "pencil",
       disabled: state.canRename === false,
       separatorBefore: true,
@@ -313,25 +315,25 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "regenerate-title" as const,
-            label: state.isRegeneratingTitle ? "Regenerating…" : "Regenerate title",
+            label: state.isRegeneratingTitle ? webT("threadMenu.regenerating") : webT("threadMenu.regenerateTitle"),
             icon: "refresh-cw",
             disabled: state.isRegeneratingTitle,
           },
         ]
       : []),
     ...(state.hasCompletedRun && !state.isRunning
-      ? [{ id: "mark-unread" as const, label: "Mark unread", icon: "mail-open" }]
+      ? [{ id: "mark-unread" as const, label: webT("threadMenu.markUnread"), icon: "mail-open" }]
       : []),
     ...(state.canShareWithGuest
-      ? [{ id: "share-guest" as const, label: "Share with guest", icon: "user-plus" }]
+      ? [{ id: "share-guest" as const, label: webT("threadMenu.shareGuest"), icon: "user-plus" }]
       : []),
     ...(state.projectFilter
       ? [
           {
             id: "filter-by-project" as const,
             label: state.projectFilter.isActive
-              ? "Show all projects"
-              : `Filter by ${state.projectFilter.label}`,
+              ? webT("threadMenu.showAllProjects")
+              : webT("threadMenu.filterBy", { project: state.projectFilter.label }),
             icon: "folder-tree",
           },
         ]
@@ -340,7 +342,7 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "turn-into-project" as const,
-            label: "Turn into project",
+            label: webT("threadMenu.turnIntoProject"),
             icon: "folder-plus",
             disabled: state.isRunning,
           },
@@ -350,17 +352,17 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "auto-settle" as const,
-            label: "Auto-settle behavior",
+            label: webT("threadMenu.autoSettle"),
             icon: "timer",
             children: [
               {
                 id: "auto-settle:enabled" as const,
-                label: "Follow settings",
+                label: webT("threadMenu.autoSettleFollow"),
                 checked: state.autoSettleEnabled,
               },
               {
                 id: "auto-settle:disabled" as const,
-                label: "Never",
+                label: webT("threadMenu.never"),
                 checked: !state.autoSettleEnabled,
               },
             ],
@@ -369,29 +371,29 @@ export function buildThreadActionMenuItems(
       : []),
     {
       id: "copy",
-      label: "Copy",
+      label: webT("composer.snapshotCopy"),
       icon: "copy",
       separatorBefore: true,
       children: [
-        { id: "copy-path", label: "Path", icon: "folder" },
+        { id: "copy-path", label: webT("threadMenu.path"), icon: "folder" },
         ...(state.branch
-          ? [{ id: "copy-branch" as const, label: "Branch", icon: "git-branch" }]
+          ? [{ id: "copy-branch" as const, label: webT("threadMenu.branch"), icon: "git-branch" }]
           : []),
-        { id: "copy-thread", label: "Thread", icon: "hash" },
-        { id: "copy-thread-id", label: "Thread ID", icon: "hash" },
+        { id: "copy-thread", label: webT("composer.thread"), icon: "hash" },
+        { id: "copy-thread-id", label: webT("threadMenu.threadId"), icon: "hash" },
       ],
     },
-    { id: "project-settings", label: "Project settings", icon: "settings" },
+    { id: "project-settings", label: webT("threadMenu.projectSettings"), icon: "settings" },
     {
       id: "archive",
-      label: "Archive thread",
+      label: webT("threadMenu.archive"),
       icon: "archive",
       disabled: state.isRunning,
       separatorBefore: true,
     },
     {
       id: "delete",
-      label: "Delete",
+      label: webT("sidebar.childMenu.delete"),
       destructive: true,
       icon: "trash",
     },

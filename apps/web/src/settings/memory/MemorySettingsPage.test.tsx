@@ -44,7 +44,7 @@ afterEach(() => {
   }
 });
 
-describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () => {
+describe("Settings > Memory UI (Memory v2 + backward compatibility)", () => {
   it("registers Memory & Storage as a live section under Workspace in SettingsNav", () => {
     const section = settingsSection(SETTINGS_MEMORY_PATH);
     expect(section).not.toBeNull();
@@ -203,7 +203,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
   });
 
-  it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
+  it("renders the page and its two views on scene 'memory' end-to-end: Open Folder, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     (window as { goat2Desktop?: { revealInFinder: (path: string) => Promise<void> } }).goat2Desktop = {
       revealInFinder,
@@ -228,27 +228,35 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       expect(revealInFinder).toHaveBeenCalledWith("/Users/demo/.goat/memory");
     });
 
-    // Neutral segmented tabs + keyboard arrow navigation
-    const overviewTab = container.querySelector<HTMLButtonElement>('[data-memory-tab="overview"]');
-    const historyTab = container.querySelector<HTMLButtonElement>('[data-memory-tab="history"]');
-    const configureTab = container.querySelector<HTMLButtonElement>('[data-memory-tab="configure"]');
-    expect(overviewTab?.getAttribute("aria-selected")).toBe("true");
-    expect(historyTab?.getAttribute("aria-selected")).toBe("false");
-    expect(configureTab?.getAttribute("aria-selected")).toBe("false");
+    // One row of tabs only (Memory, Storage, Archived threads, outside this page): the page is the overview, and
+    // History and Configure are buttons in the title row.
+    expect(container.querySelector('[role="tablist"], [role="tab"]')).toBeNull();
+    const historyButton = container.querySelector<HTMLButtonElement>('[data-memory-tab="history"]');
+    const configureButton = container.querySelector<HTMLButtonElement>('[data-memory-tab="configure"]');
+    expect(historyButton?.closest("header")?.querySelector("h1")?.textContent).toBe("Memory");
+    expect(configureButton?.closest("header")).toBe(historyButton?.closest("header"));
+    expect(container.querySelector('[data-memory-panel="overview"]')).not.toBeNull();
+    expect(container.querySelector('[data-settings-subpage-back="memory"]')).toBeNull();
+    expect(historyButton?.getAttribute("aria-current")).toBeNull();
 
-    await act(async () => {
-      overviewTab?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    });
+    await switchTab(container, "history");
     await waitForCondition(() => {
-      expect(
-        container.querySelector('[data-memory-tab="history"]')?.getAttribute("aria-selected"),
-      ).toBe("true");
       expect(container.textContent).toContain("Recent changes");
       expect(container.querySelector('[data-memory-run-revert]')).not.toBeNull();
     });
+    expect(historyButton?.getAttribute("aria-current")).toBe("page");
+    expect(configureButton?.getAttribute("aria-current")).toBeNull();
+    const historyPanel = container.querySelector('[data-memory-panel="history"]');
+    expect(historyPanel?.getAttribute("aria-labelledby")).toBe(historyButton?.id);
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
 
+    // Back names the page it returns to and leaves the focus on the button that opened the view.
+    const back = container.querySelector<HTMLButtonElement>('[data-settings-subpage-back="memory"]');
+    expect(back?.textContent).toBe("Back to Memory");
+    back?.focus();
     await switchTab(container, "overview");
+    expect(document.activeElement).toBe(historyButton);
+    expect(container.querySelector('[data-settings-subpage-back="memory"]')).toBeNull();
 
     // Header switch toggles HostSettings.memoryEnabled via update_settings
     const enableSwitch = container.querySelector<HTMLButtonElement>(
@@ -902,13 +910,13 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
   });
 
-  it("renders Korean locale cleanly across all 3 tabs with zero forbidden jargon or em-dashes", async () => {
+  it("renders Korean locale cleanly across the page and its views with zero forbidden jargon or em-dashes", async () => {
     setWebLocaleForTest("ko");
     const { container } = await renderMemoryPage("memory");
 
     expect(container.textContent).toContain("메모리");
     expect(container.textContent).toContain("폴더 열기");
-    expect(container.textContent).toContain("개요");
+    expect(container.querySelector('[data-memory-panel="overview"]')?.getAttribute("aria-label")).toBe("개요");
     expect(container.textContent).toContain("기록");
     expect(container.textContent).toContain("설정");
     expect(container.textContent ?? "").not.toContain("—");
