@@ -291,20 +291,35 @@ internal class LiveInboxAndThreadsActions(
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult =
         answer(ref, inboxActionOf(decision), InboxKind.APPROVAL)
 
-    /** An answer that names only the item or the request, as older screens give one. Null when no list has it. */
-    private fun listedRef(id: String): InboxRequestRef? = runtime.frames.inbox.find(InboxRef(itemId = id))?.row?.let {
-        InboxRequestRef(it.itemId, it.ownerId, it.ownerId, it.threadId, it.requestId.orEmpty())
+    /**
+     * An answer that names only the item or the request, as older screens give one. The shared core says which computer and request that is.
+     * [unlisted] is only for an id that no list has: one that several computers list is answered nowhere.
+     */
+    private suspend fun answerById(
+        id: String, unlisted: suspend () -> CoreActionResult, listed: suspend (InboxRequestRef) -> CoreActionResult,
+    ): CoreActionResult {
+        val inbox = runtime.frames.inbox
+        val wanted = InboxRef(itemId = id)
+        inbox.find(wanted)?.row?.let { return listed(InboxRequestRef(it.itemId, it.ownerId, it.ownerId, it.threadId, it.requestId.orEmpty())) }
+        return when (val route = inbox.answerTarget(wanted, loadedRequestId = null)) {
+            InboxRoute.Refused(InboxRefusal.NOT_FOUND) -> unlisted()
+            is InboxRoute.Refused -> refusal(route.why)
+            is InboxRoute.To -> refusal(InboxRefusal.REQUEST_CHANGED)
+        }
     }
 
     suspend fun respondToInboxItem(id: String, approve: Boolean): CoreActionResult {
         val decision = if (approve) "accept" else "decline"
-        return listedRef(id)?.let { respondInboxApproval(it, decision) } ?: actions.respondToThreadRequest(id, decision)
+        return answerById(id, unlisted = { actions.respondToThreadRequest(id, decision) }) { respondInboxApproval(it, decision) }
     }
 
     /** Typed words, or the label of an offered choice. */
     suspend fun answerInboxText(id: String, text: String): CoreActionResult {
         if (text.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
-        val ref = listedRef(id) ?: return actions.respondToThreadRequest(id, "answered") { put("text", text) }
+        return answerById(id, unlisted = { actions.respondToThreadRequest(id, "answered") { put("text", text) } }) { answerListedText(it, text) }
+    }
+
+    private suspend fun answerListedText(ref: InboxRequestRef, text: String): CoreActionResult {
         val meta = cards.cards.value[ref.itemId]?.listing?.meta
         val option = meta?.options?.firstOrNull { (id, label) -> id.equals(text, ignoreCase = true) || label.equals(text, ignoreCase = true) }?.first
         if (meta?.source == "decision" && option != null) return answerInboxDecision(ref, option)

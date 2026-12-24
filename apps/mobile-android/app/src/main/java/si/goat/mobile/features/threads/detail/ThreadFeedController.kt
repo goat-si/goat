@@ -140,6 +140,7 @@ class ThreadFeedController(
 
     private val inboxQueueFlow: StateFlow<InboxQueueSnapshot> =
         (coreClient as? InboxQueueClient)?.inboxQueue ?: MutableStateFlow(InboxQueueSnapshot())
+    internal val listedSecrets = ThreadListedSecrets(threadId, coreClient as? InboxQueueClient, inboxQueueFlow, scope)
 
     val uiState: StateFlow<ThreadFeedUiState> = combine(
         threadFlow,
@@ -440,7 +441,7 @@ class ThreadFeedController(
     /** [send] carries the answer over the connection the card checked. Without it the current connection is looked up here. */
     fun submitSecret(requestId: String, reply: InboxSecretReply, send: (suspend () -> CoreActionResult)? = null) {
         val req = uiState.value.secretRequest?.takeIf { it.requestId == requestId } ?: return
-        if (!isSecretReplyValid(req.kind, reply) || local.value.respondingRequestId != null) return
+        if (!req.isNamed || !isSecretReplyValid(req.kind, reply) || local.value.respondingRequestId != null) return
         respond(requestId, onAccepted = { bump { it.copy(closedRequestIds = it.closedRequestIds + requestId) } }) {
             val inboxClient = coreClient as? InboxQueueClient
             val ref = req.inboxItem?.requestRef()

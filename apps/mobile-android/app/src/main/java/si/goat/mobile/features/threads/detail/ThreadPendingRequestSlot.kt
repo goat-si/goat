@@ -165,7 +165,7 @@ internal fun ThreadPendingRequestSlot(
                     onPrev = { controller.selectSecret(-1) },
                     onNext = { controller.selectSecret(1) },
                 )
-                ThreadSecretRequestCard(
+                if (!secret.isNamed) ThreadSecretSummaryCard(secret) { controller.listedSecrets.retry(secret) } else ThreadSecretRequestCard(
                     request = secret,
                     canOperateThread = feed.canOperateThread,
                     responding = feed.respondingRequestId == secret.requestId,

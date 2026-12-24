@@ -297,9 +297,9 @@ object ThreadRequestWireParser {
         )
     }
 
-    /** Converts a thread-matched [InboxQueueItem] (`SECRET`) into [ThreadPendingSecretRequest]. */
+    /** Converts a thread-matched [InboxQueueItem] (`SECRET`), which is not [ThreadPendingSecretRequest.isNamed] while only its summary is here. */
     fun fromInboxSecret(item: InboxQueueItem): ThreadPendingSecretRequest? {
-        if (item.kind != InboxQueueKind.SECRET) return null
+        if (item.kind != InboxQueueKind.SECRET || item.isClosedSummary()) return null
         val reqId = item.requestId?.takeIf { it.isNotBlank() } ?: item.id
         val facts = SecretRequestFactsStore.of(reqId) // An inbox item does not say what kind of secret it asks for.
         return ThreadPendingSecretRequest(
