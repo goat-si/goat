@@ -154,9 +154,9 @@ test("desktop: a popped-out thread opens its links outside its window", async ({
     { method: "openExternal", arg: PR },
     { method: "openExternal", arg: WEB },
     { method: "open", arg: { threadId: "t-links", machineId: null, surface: "file", environmentId: "goat2-local", targetPath: "src/lib/format.ts", line: 3 } },
-    { method: "dock", arg: { threadId: "t-links", machineId: null, keepOpen: true } },
-    { method: "dock", arg: { threadId: "t-links", machineId: null, keepOpen: true } },
-    { method: "dock", arg: { threadId: "t-copy", machineId: null } },
+    { method: "dock", arg: { threadId: "t-links", machineId: null, keepOpen: true, panelTab: expect.stringContaining(OUTSIDE) } },
+    { method: "dock", arg: { threadId: "t-links", machineId: null, keepOpen: true, panelTab: expect.stringContaining("Sidebar flicker report") } },
+    { method: "dock", arg: { threadId: "t-copy", machineId: null, keepOpen: true } },
   ]);
 });
 

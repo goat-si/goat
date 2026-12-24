@@ -5,7 +5,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
-import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
 import * as P from "../paper/parts.tsx";
@@ -26,6 +26,9 @@ import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLooku
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
 import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
+import { installRightPanelHost } from "../rightPanel/panelHost.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { LazyAgentsPanel } from "../threads/thread-mode/agentsPanelLazy.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
@@ -248,6 +251,31 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   useEffect(
     () => (botPanelThreadId === null ? undefined : subscribeBotPanelFileOpens(botPanelThreadId, showBotThreadPanel)),
     [botPanelThreadId, showBotThreadPanel],
+  );
+  // The panel a clicked link opens in (rightPanel/openPanelTab.ts): the thread's, the bot's or the Artifacts page's. A
+  // worker's panel and the thread beside a Bot Chat are other threads, so their links open outside this window.
+  const panelRefHere = useStableCallback(() =>
+    ui.mode === "threads" ? rightPanelThreadRef(ui.threadId)
+      : ui.mode === "bots" ? (bot?.threadId && botPanelThreadId !== null ? rightPanelThreadRef(botPanelThreadId) : null)
+      : ui.mode === "artifacts" ? rightPanelThreadRef(ARTIFACTS_PAGE_PANEL_ID)
+      : null);
+  const revealPanelHere = useStableCallback(() => {
+    if (ui.mode === "bots") showBotThreadPanel();
+  });
+  const openThreadWithPanel = useStableCallback((ref: ReturnType<typeof rightPanelThreadRef>) => {
+    const owner = rows.find((row) => row.threadId && botThreadKey(row) === ref.threadId);
+    if (!owner?.threadId) {
+      setUi({ mode: "threads", threadId: ref.threadId, nativeAgent: null });
+      return;
+    }
+    setBotDiffThreadId(owner.threadId);
+    setUi({ mode: "bots", botId: owner.botId, splitThreadId: null, panelThreadId: null, panelOpen: true });
+    responsiveRightPanel.openOverlay();
+  });
+  // ratchet-allow react-effect-hooks -- installs this window's right panel host, before a queued deep link asks for it
+  useLayoutEffect(
+    () => installRightPanelHost({ panelRef: panelRefHere, reveal: revealPanelHere, openThread: openThreadWithPanel }),
+    [panelRefHere, revealPanelHere, openThreadWithPanel],
   );
   const splitThreadId = ui.splitThreadId;
   // Switching the thread of an open split keeps the message the split was first opened from: Close returns there.
@@ -620,6 +648,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
                 container={botPanelRow}
                 siblingMinWidth={BOT_CHAT_MIN_WIDTH}
                 ownsDesktopTitleBar={false}
+                agentsSurface={(key, revision, sourceThreadId) => {
+                  const threadId = sourceThreadId ?? botPanelThreadId;
+                  return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision}
+                    onOpenThread={(id) => setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true })}
+                    onOpenAgent={(agent) => setUi(agent.childThreadId ? { splitThreadId: null, panelThreadId: agent.viewThreadId ?? agent.childThreadId, panelOpen: true } : { mode: "threads", threadId, nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } })} /></Suspense>;
+                }}
                 back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
               />
             </V1Boundary>

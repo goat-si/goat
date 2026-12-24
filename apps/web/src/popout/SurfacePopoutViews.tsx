@@ -219,6 +219,7 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
         projectName={project ?? basenameOf(resolvedCwd)}
         isRemote={remoteMachine !== null}
         activePath={currentFilePath}
+        line={activeFilePath === popout.targetPath ? popout.line : undefined}
         onSelectPath={setActiveFilePath}
       />
     );
@@ -292,6 +293,7 @@ function FilePopoutSurface({
   projectName,
   isRemote,
   activePath,
+  line,
   onSelectPath,
 }: {
   readonly client: HostClient;
@@ -300,6 +302,7 @@ function FilePopoutSurface({
   readonly projectName: string;
   readonly isRemote: boolean;
   readonly activePath: string;
+  readonly line: number | undefined;
   readonly onSelectPath: (nextPath: string) => void;
 }) {
   const keybindings = useResolvedKeybindings();
@@ -357,7 +360,7 @@ function FilePopoutSurface({
               keybindings={keybindings}
               availableEditors={availableEditors}
               openInShortcutEnabled={availableEditors.length > 0}
-              revealLine={null}
+              revealLine={line ?? null}
               revealRequestId={revealId}
               onOpenFile={(nextPath) => {
                 setFolderTrail(undefined);

@@ -271,6 +271,8 @@ interface RightPanelStoreState {
     live: readonly SideChatTab[],
     gone: ReadonlySet<string>,
   ) => void;
+  /** Shows a tab another window handed over (rightPanel/panelHandoff.ts), added at the end when new. */
+  showSurface: (ref: ScopedThreadRef, surface: RightPanelSurface) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
@@ -741,6 +743,13 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               return upsertSurface(current, existing ?? browserSurface(null));
             }
             return showSingleton(current, kind);
+          }),
+        ),
+      showSurface: (ref, surface) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const next = upsertSurface(current, surface);
+            return { ...next, surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)) };
           }),
         ),
       openDiff: (ref, sourceThreadId) =>

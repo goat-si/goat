@@ -205,17 +205,22 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (request === null) throw new Error("Invalid thread popout request.");
     return popouts().open(request);
   };
-  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout). */
+  /** A handed right panel tab is one surface's JSON; the main page checks it (apps/web rightPanel/panelHandoff.ts). */
+  const MAX_PANEL_TAB_LENGTH = 16_384;
+  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout), and with
+   * keepOpen the popout stays (a tab clicked in it opens over there). */
   const closeThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
     if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
     const ref = b.lazy().parseThreadPopoutRef(payload);
     if (ref === null) throw new Error("Invalid thread popout request.");
-    const closed = threadPopouts?.close(ref) ?? false;
-    if ((payload as { readonly dock?: unknown }).dock === true) {
+    const { dock, keepOpen, panelTab } = payload as { readonly dock?: unknown; readonly keepOpen?: unknown; readonly panelTab?: unknown };
+    const closed = dock === true && keepOpen === true ? false : (threadPopouts?.close(ref) ?? false);
+    if (dock === true) {
       deliverDeepLink({
         kind: "thread",
         threadId: b.lazy().threadOpenKey(ref),
         url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
+        ...(typeof panelTab === "string" && panelTab.length <= MAX_PANEL_TAB_LENGTH ? { panelTab } : {}),
       });
       const main = b.mainWindow();
       if (main !== undefined && !main.isDestroyed()) b.reveal(main);

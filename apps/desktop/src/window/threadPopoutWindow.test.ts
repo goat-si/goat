@@ -20,6 +20,7 @@ import {
   threadOpenKey,
   threadPopoutBounds,
   threadPopoutNavigation,
+  threadPopoutKey,
   threadPopoutUrl,
   type ThreadPopoutRequest,
 } from "./threadPopoutWindow.ts";
@@ -596,5 +597,25 @@ describe("thread popout requests and placement", () => {
       }),
       true,
     );
+  });
+});
+
+describe("file windows at a line and diff windows per turn", () => {
+  const file = { threadId: "t1", machineId: null, surface: "file", targetPath: "src/a.ts" };
+  const diff = { threadId: "t1", machineId: null, surface: "diff", diffScope: "turn" };
+
+  it("takes a line for a file, puts it in the page's address and refuses anything else", () => {
+    const ref = parseThreadPopoutRef({ ...file, line: 20 });
+    assert.equal(ref?.line, 20);
+    assert.equal(new URL(threadPopoutUrl("goat2://app/", ref!)).searchParams.get("line"), "20");
+    for (const line of [0, -1, 1.5, "20", 1e9, Number.NaN]) assert.equal(parseThreadPopoutRef({ ...file, line }), null);
+  });
+
+  it("gives another line, turn or base its own window, and the same one its open window", () => {
+    const key = (raw: object) => threadPopoutKey(parseThreadPopoutRef(raw)!);
+    assert.notEqual(key({ ...file, line: 10 }), key({ ...file, line: 200 }));
+    assert.equal(key({ ...file, line: 10 }), key({ ...file, line: 10 }));
+    assert.notEqual(key({ ...diff, turnId: "run-1" }), key({ ...diff, turnId: "run-2" }));
+    assert.notEqual(key({ ...diff, diffScope: "branch", baseRef: "main" }), key({ ...diff, diffScope: "branch", baseRef: "dev" }));
   });
 });

@@ -36,6 +36,8 @@ export interface ThreadPopoutRef {
   readonly surface?: PopoutSurfaceKind;
   readonly environmentId?: string;
   readonly targetPath?: string;
+  /** The line a file window opens at. */
+  readonly line?: number;
   readonly terminalId?: string;
   readonly diffScope?: PopoutDiffScope;
   readonly baseRef?: string;
@@ -145,11 +147,14 @@ export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (surface === "file") {
     const targetPath = record["targetPath"];
     if (!validTargetPath(targetPath)) return null;
+    const line = record["line"] ?? undefined;
+    if (line !== undefined && !(typeof line === "number" && Number.isInteger(line) && line > 0 && line < 1e9)) return null;
     return {
       ...base,
       surface: "file",
       ...(environmentId !== undefined ? { environmentId } : {}),
       targetPath,
+      ...(line !== undefined ? { line } : {}),
     };
   }
 
@@ -242,6 +247,11 @@ export function threadPopoutKey(ref: ThreadPopoutRef): string {
     ref.environmentId ?? DEFAULT_SURFACE_ENVIRONMENT_ID,
     ref.targetPath ?? "",
     ref.terminalId ?? "",
+    // Another line, turn or comparison is another view: focusing the window that has the old one would not show it.
+    ref.line ?? "",
+    ref.diffScope ?? "",
+    ref.turnId ?? "",
+    ref.baseRef ?? "",
   ]);
 }
 
@@ -263,6 +273,7 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
     params.set("surface", ref.surface);
     if (ref.environmentId !== undefined) params.set("env", ref.environmentId);
     if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+    if (ref.line !== undefined) params.set("line", String(ref.line));
     if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
     if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
     if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);
