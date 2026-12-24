@@ -237,6 +237,7 @@ impl Actor {
                     announced: std::cell::Cell::new(false),
                     positions: HashMap::new(),
                     outputs: HashMap::new(),
+                    mcp_progress: Default::default(),
                     completed: HashSet::new(),
                     accepted_steers: HashMap::new(),
                     consumed_client_ids: HashSet::new(),

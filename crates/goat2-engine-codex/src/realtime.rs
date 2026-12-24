@@ -437,6 +437,7 @@ pub fn locked_down_ephemeral_thread_params(model: Option<String>) -> ThreadStart
         developer_instructions: None,
         ephemeral: Some(true),
         service_name: Some("goat-live-voice".into()),
+        disable_implicit_project_trust: Some(true),
     }
 }
 

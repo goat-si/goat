@@ -22,6 +22,8 @@ pub enum GrokMediaToolKind {
 }
 
 impl GrokMediaToolKind {
+    const ALL: [Self; 3] = [Self::ImageGenerate, Self::ImageEdit, Self::VideoGenerate];
+
     pub fn kind_str(self) -> &'static str {
         match self {
             Self::ImageGenerate | Self::ImageEdit => "image",
@@ -76,6 +78,16 @@ pub fn classify_grok_media_tool(tool: &ToolState) -> Option<GrokMediaToolKind> {
             _ => {}
         }
     }
+    // The running row's title took the place of the tool's name, and the finished call's output
+    // replaces the metadata read above: GOAT's own title still says which tool it was.
+    let own_title = GrokMediaToolKind::ALL.into_iter().find(|kind| {
+        [true, false]
+            .map(|running| Some(kind.display_title(running)))
+            .contains(&tool.title.as_deref())
+    });
+    if own_title.is_some() {
+        return own_title;
+    }
     let mut candidates: Vec<String> = Vec::new();
     if let Some(t) = tool.title.as_deref() {
         candidates.push(t.trim().to_ascii_lowercase());
@@ -99,6 +111,8 @@ pub fn classify_grok_media_tool(tool: &ToolState) -> Option<GrokMediaToolKind> {
             "generate_video_tool_call"
             | "generatevideotoolcall"
             | "generate_video"
+            | "generatevideo"
+            | "videogen"
             | "image_to_video"
             | "imagetovideo"
             | "reference_to_video"

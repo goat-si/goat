@@ -485,11 +485,19 @@ impl AcpFlavor for Grok {
     /// follows the merged launch environment after the stored key filled it, so a blank override
     /// that masks an inherited key, with nothing stored, signs in with the cached token (final
     /// review 6 finding B2). `has_api_key` only answers [Self::auth_policy], which has no session.
+    ///
+    /// A key signs in before the session opens. Grok 1.x refuses `session/new` until then and no
+    /// longer lists `xai.api_key` among its methods, though it takes it, so signing in on the
+    /// refusal would find no listed method (checked with 0.2.69, 1.0.33, 1.0.116 and 1.0.117).
     fn auth_policy_for(&self, spec: &SessionSpec) -> AuthPolicy {
         let stored = self.stored_key_for(spec);
         let (has_key, _) = grok_auth::resolve_for_spec(spec, stored.as_ref());
+        let method_id = grok_auth::auth_method_id(has_key).to_owned();
+        if has_key {
+            return AuthPolicy::Eager { method_id };
+        }
         AuthPolicy::OnRequired {
-            method_id: Some(grok_auth::auth_method_id(has_key).into()),
+            method_id: Some(method_id),
         }
     }
     fn is_prompt_auth_error(&self, error: &PromptError) -> Option<String> {
@@ -717,6 +725,10 @@ impl AcpFlavor for Grok {
 }
 
 #[cfg(test)]
+#[path = "grok_handshake_tests.rs"]
+mod handshake_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::flavor::BackgroundStatus;
@@ -866,8 +878,8 @@ mod tests {
         );
         assert_eq!(
             g.auth_policy_for(&spec),
-            AuthPolicy::OnRequired {
-                method_id: Some("xai.api_key".into())
+            AuthPolicy::Eager {
+                method_id: "xai.api_key".into()
             }
         );
         assert_eq!(
@@ -885,8 +897,8 @@ mod tests {
         assert!(!command.env.iter().any(|(k, _)| k == "XAI_API_KEY"));
         assert_eq!(
             Grok::default().auth_policy_for(&spec),
-            AuthPolicy::OnRequired {
-                method_id: Some("xai.api_key".into())
+            AuthPolicy::Eager {
+                method_id: "xai.api_key".into()
             }
         );
     }

@@ -71,7 +71,8 @@ pub(super) fn config_args(paths: &[String]) -> Vec<OsString> {
 }
 
 /// Lists, on a short-lived app-server of `launch`, the skills Codex would load for `spec` that its
-/// scope does not allow. Any failure refuses the start (the scope cannot be proven).
+/// scope does not allow. Any failure refuses the start (the scope cannot be proven), after one
+/// repair of a damaged database it named (crate::state_rebuild).
 pub(super) async fn disallowed_paths(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
@@ -80,10 +81,32 @@ pub(super) async fn disallowed_paths(
     let refused = |e: String| {
         EngineError::StartFailed(format!("the bot's skill limits could not be read: {e}"))
     };
-    let mut child = ChildProcess::spawn(launch).map_err(|e| refused(e.to_string()))?;
+    let spawned = std::time::SystemTime::now();
+    let listed = match list_once(options, spec, launch).await {
+        Err((_, stderr))
+            if crate::state_rebuild::after_failed_start(
+                options, spec, launch, &stderr, spawned,
+            )
+            .await =>
+        {
+            list_once(options, spec, launch).await
+        }
+        listed => listed,
+    };
+    let listed = listed.map_err(|(error, _)| refused(error))?;
+    Ok(not_allowed(&spec.skills, &listed))
+}
+
+/// The enabled skills of a fresh app-server, or why they could not be read and its stderr.
+async fn list_once(
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+    launch: &Launch,
+) -> Result<Vec<(String, String)>, (String, String)> {
+    let mut child = ChildProcess::spawn(launch).map_err(|e| (e.to_string(), String::new()))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
-        return Err(refused("codex stdio unavailable".into()));
+        return Err(("codex stdio unavailable".into(), String::new()));
     };
     let (conn, inbound) = Connection::start_with(
         stdin,
@@ -103,7 +126,7 @@ pub(super) async fn disallowed_paths(
     conn.close_input();
     let _ = child.terminate_group().await;
     drop(inbound);
-    Ok(not_allowed(&spec.skills, &listed.map_err(refused)?))
+    listed.map_err(|error| (error, child.stderr_tail()))
 }
 
 /// On the session's own app-server, before its thread opens: every enabled skill is one the scope
