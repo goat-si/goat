@@ -146,7 +146,7 @@ fn registry_status(err: RegistryError) -> Response<Body> {
         RegistryError::AccountFull => {
             text(StatusCode::CONFLICT, "too many devices for this account")
         }
-        RegistryError::Full | RegistryError::Closed => {
+        RegistryError::Full | RegistryError::Closed | RegistryError::Erased => {
             text(StatusCode::SERVICE_UNAVAILABLE, "push registry unavailable")
         }
         RegistryError::Store => text(StatusCode::SERVICE_UNAVAILABLE, "push store unavailable"),
@@ -224,10 +224,7 @@ where
     if !ed25519_verify(&sign_pub, &msg, &sig) {
         return text(StatusCode::UNAUTHORIZED, "bad signature");
     }
-    if let Err((status, msg)) = entitlement(gate, &parts, peer, &b.account_id, &sign_pub, false) {
-        return text(status, msg);
-    }
-    let reg = Registration {
+    let mut reg = Registration {
         account: b.account_id,
         device: device_id,
         platform: b.platform,
@@ -235,9 +232,22 @@ where
         token: b.push_token,
         owner: sign_pub,
         ts_ms: b.ts,
+        erasures: 0,
     };
-    let p = Arc::clone(push);
-    match blocking(move || p.register(reg)).await {
+    let registered = loop {
+        // Read before the check: an account erased after it makes register refuse, and the entitlement is checked again.
+        reg.erasures = push.erasures();
+        if let Err((status, msg)) = entitlement(gate, &parts, peer, &reg.account, &reg.owner, false)
+        {
+            return text(status, msg);
+        }
+        let (p, r) = (Arc::clone(push), reg.clone());
+        match blocking(move || p.register(r)).await {
+            Some(Err(RegistryError::Erased)) => {}
+            done => break done,
+        }
+    };
+    match registered {
         Some(Ok(at)) => json(
             StatusCode::OK,
             strictjson::encode(&Value::Object(vec![

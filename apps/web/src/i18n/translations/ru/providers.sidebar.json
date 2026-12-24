@@ -1,4 +1,5 @@
 {
+  "providers.sidebar.accountCount": "аккаунтов: {count}",
   "providers.sidebar.addCustomProvider": "Добавить своего провайдера",
   "providers.sidebar.addPill": "+ Добавить",
   "providers.sidebar.addQuery": "Добавить «{query}»",

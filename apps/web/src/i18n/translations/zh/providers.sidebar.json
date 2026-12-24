@@ -1,4 +1,5 @@
 {
+  "providers.sidebar.accountCount": "{count} 个账户",
   "providers.sidebar.addCustomProvider": "添加自定义提供方",
   "providers.sidebar.addPill": "+ 添加",
   "providers.sidebar.addQuery": "添加“{query}”",

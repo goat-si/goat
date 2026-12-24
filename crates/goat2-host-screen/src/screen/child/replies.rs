@@ -89,6 +89,8 @@ pub(super) fn serialize_phone_error(error: &crate::screen::phone_port::PhoneErro
     }
     if !error.candidates().is_empty() {
         err.insert("candidates".into(), json!(error.candidates()));
+    } else if !error.app_candidates().is_empty() {
+        err.insert("candidates".into(), json!(error.app_candidates()));
     }
     json!({"error": Value::Object(err)})
 }

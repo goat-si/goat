@@ -19,6 +19,8 @@ export interface ComposerDock {
   readonly placeholder: string | null;
   readonly inputDisabled: boolean;
   readonly error: string | null;
+  /** An open request's waiting item is in an older page: its card can only be dismissed until that page is here. */
+  readonly missingItems: boolean;
   /** Active Computer Use dock status derived from open permission / pause / approval requests. */
   readonly cuaState: ThreadComputerUseDockState;
   /** Resolves an active "Paused, you used the screen" prompt with accept (when one is open). */
@@ -109,8 +111,8 @@ export function useComposerDock(input: {
   // A request's waiting item may sit in an older page: load pages until it is here (the dock fails closed meanwhile).
   // ratchet-allow react-effect-hooks -- Loads older thread pages while an open request's waiting item is not yet in memory.
   useEffect(() => {
-    if (dock.missingItems && hasOlder && threadId) client.readOlder(threadId);
-  }, [dock.missingItems, hasOlder, threadId, client, input.requestItems]);
+    if (dock.missingItems && hasOlder && key) client.readOlder(key); // the store key: a remote thread's bare id finds nothing
+  }, [dock.missingItems, hasOlder, key, client, input.requestItems]);
   const wrap = (node: ReactNode) => (node ? <V1Boundary style={{ display: "contents" }}>{node}</V1Boundary> : null);
   // The drawer fills the composer frame (board 2TLS-3), so v1's attachment inset is 0 (seam dock.css drops its tuck).
   const drawer = dock.drawer ? (
@@ -124,6 +126,7 @@ export function useComposerDock(input: {
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,
     error: dock.error,
+    missingItems: dock.missingItems,
     cuaState: dock.cuaState,
     ...(dock.resumeComputerUsePause ? { resumeComputerUsePause: dock.resumeComputerUsePause } : {}),
     onInput: dock.onInput,

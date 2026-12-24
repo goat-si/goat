@@ -371,3 +371,22 @@ fn image_from_wire(image: RemotePhoneImage) -> Option<AppImage> {
     };
     image.well_formed().then_some(image)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_assert_keeps_the_condition_it_names_across_machines() {
+        for condition in ["text", "gone", "label", "foreground_bundle"] {
+            let error = PhoneError::new("assertion_failed", "Not shown.", Effect::NotSent)
+                .with_detail(SafeRefusalCode::parse_or_unknown(condition));
+            let local = error.detail().map(|d| d.as_str().to_owned());
+            assert_eq!(local.as_deref(), Some(condition));
+            let far = outcome_reply(error_to_wire(&error)).unwrap_err();
+            assert_eq!(far.code(), "assertion_failed");
+            assert_eq!(far.detail().map(|d| d.as_str().to_owned()), local);
+            assert!(far.nothing_sent());
+        }
+    }
+}
