@@ -1254,7 +1254,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const active = current.surfaces.find(
               (surface) => surface.id === current.activeSurfaceId,
             );
-            if (current.isOpen && active?.kind === kind) {
+            // A tab another thread opened turns to this thread first; the next toggle hides it.
+            if (current.isOpen && active?.kind === kind && !(active.id === kind && "threadId" in active)) {
               return { ...current, isOpen: false };
             }
             if (kind === "preview") {

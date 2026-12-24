@@ -17,10 +17,14 @@ export async function openFileAfterLookup(input: {
   readonly isLatest: () => boolean;
 }): Promise<void> {
   const { panelRef, written, line, lookup, isLatest } = input;
+  const revision = () => useRightPanelStore.getState().getUserActionRevision(panelRef);
+  // Another tab the person opens, picks or closes while the search runs is where they want to be.
+  const clickedAt = revision();
+  const stillHere = () => isLatest() && revision() === clickedAt;
   const panel = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
   let early: { readonly surfaceId: string | null; readonly added: boolean } | null = null;
   const timer = setTimeout(() => {
-    if (!isLatest()) return;
+    if (!stillHere()) return;
     const before = new Set(panel().surfaces.map((surface) => surface.id));
     useRightPanelStore.getState().openFile(panelRef, written, line);
     const surfaceId = panel().activeSurfaceId;
@@ -30,6 +34,7 @@ export async function openFileAfterLookup(input: {
   if (!isLatest()) return;
   const opened = early as { readonly surfaceId: string | null; readonly added: boolean } | null;
   if (opened === null) {
+    if (!stillHere()) return;
     useRightPanelStore.getState().openFile(panelRef, match ?? written, line);
     return;
   }

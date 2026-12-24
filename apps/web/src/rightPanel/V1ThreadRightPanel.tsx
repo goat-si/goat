@@ -21,7 +21,7 @@ import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { closeHostBrowserTabs } from "../browser/hostBrowserTabClose.ts";
-import { worktreeNotReadyReason } from "../host/threadCwd.ts";
+import { effectiveThreadCwd, worktreeNotReadyReason } from "../host/threadCwd.ts";
 import { useWebT } from "../i18n/index.ts";
 import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -281,6 +281,9 @@ function PresentRightPanel(
     !hasWorkspace && client && props.threadId
       ? worktreeNotReadyReason(findThreadCard(client.getSnapshot().state.cards, props.threadId))
       : null;
+  // A tab another thread opened reads that thread's folder: an agent can run in its own worktree.
+  const sourceCwd = (threadId: string | undefined) =>
+    (threadId !== undefined && client ? effectiveThreadCwd(findThreadCard(client.getSnapshot().state.cards, threadId)) : null) ?? props.cwd;
   const { port: forgePort, enabled: forgeEnabled, reconnecting, version: forgeVersion } = useForgePort(client);
   const showForge = forgeEnabled || reconnecting;
   const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
@@ -640,7 +643,7 @@ function PresentRightPanel(
     // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
     <div data-right-panel="diff" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* A diff opened from a Side Chat reads that thread, whose runs and checkpoints the main thread does not have. */}
-      <V1ChangesSurface key={activeSurface.threadId ?? props.threadId} threadId={activeSurface.threadId ?? props.threadId} cwd={props.cwd} visible={open} />
+      <V1ChangesSurface key={activeSurface.threadId ?? props.threadId} threadId={activeSurface.threadId ?? props.threadId} cwd={sourceCwd(activeSurface.threadId)} panelCwd={props.cwd} visible={open} />
     </div>
   ) : showForge && activeSurface.kind === "pull-requests" ? (
     // P3-G / S12: the Pull Requests list tab (gated on host forge capability).

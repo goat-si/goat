@@ -18,7 +18,10 @@ export const diffRepositoryRoot = (
 ) => (thread?.worktreePath ? undefined : project?.repositoryIdentity?.rootPath);
 
 interface OpenDiffFilePrimaryActionInput {
+  /** The thread whose right panel shows the file. */
   readonly threadRef: ScopedThreadRef | null;
+  /** That thread's folder, when it can differ from activeCwd. */
+  readonly panelCwd?: string | null | undefined;
   readonly filePath: string;
   readonly activeCwd: string | undefined;
   readonly repositoryRoot?: string | undefined;
@@ -99,6 +102,7 @@ export function resolveDiffPathForWorkspace(input: {
 
 export function openDiffFilePrimaryAction({
   threadRef,
+  panelCwd,
   filePath,
   activeCwd,
   repositoryRoot,
@@ -112,7 +116,9 @@ export function openDiffFilePrimaryAction({
   if (!workspaceFilePath) return;
 
   if (threadRef) {
-    useRightPanelStore.getState().openFile(threadRef, workspaceFilePath);
+    // The panel reads relative paths from its own thread's folder.
+    const otherFolder = activeCwd && panelCwd && activeCwd !== panelCwd;
+    useRightPanelStore.getState().openFile(threadRef, otherFolder ? resolvePathLinkTarget(workspaceFilePath, activeCwd) : workspaceFilePath);
     return;
   }
 

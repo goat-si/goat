@@ -348,6 +348,18 @@ it("leaves the person where they are when a late search answer arrives after the
   expect(panelOf(parentRef).activeSurfaceId).toBe("side-chat:side-back");
 });
 
+it("does not pull the person out of a tab they opened while the search was still running", async () => {
+  const { host, parentRef, client } = mountSideTimeline({ ...localPair("away"), text: "See `http.ts:20`.", passExplicitPanelThreadId: true });
+  const answerSearch = heldSearch(client);
+  vi.useFakeTimers();
+  await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
+  act(() => useRightPanelStore.getState().open(parentRef, "diff"));
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  await answerSearch("src/cloud/http.ts");
+  expect(panelOf(parentRef).activeSurfaceId).toBe("diff");
+  expect(panelOf(parentRef).surfaces.some((s) => s.kind === "file")).toBe(false);
+});
+
 it("opens a media file link from a Side Chat as a tab", async () => {
   const { host, parentRef, sideRef } = mountSideTimeline({ ...localPair("media"), text: "Look at [shot.png](/other/shots/shot.png).", passExplicitPanelThreadId: true });
   await click(host.querySelector<HTMLElement>("button[data-markdown-file-link]"));
@@ -438,6 +450,13 @@ it("shows the Side Chat's own turn in Changes, and Changes opened for the main t
   expect(panelOf(ref).surfaces).toEqual([{ id: "diff", kind: "diff", threadId: "side-diff" }]);
   store.open(ref, "diff");
   expect(panelOf(ref).surfaces).toEqual([{ id: "diff", kind: "diff" }]);
+  // The diff shortcut on a side chat's Changes turns to the main thread's first, then hides the panel.
+  store.openDiff(ref, "side-diff");
+  store.toggle(ref, "diff");
+  expect(panelOf(ref)).toMatchObject({ isOpen: true, surfaces: [{ id: "diff", kind: "diff" }] });
+  expect(panelOf(ref).surfaces[0]).not.toHaveProperty("threadId");
+  store.toggle(ref, "diff");
+  expect(panelOf(ref).isOpen).toBe(false);
   store.openAgents(ref, "agent-1", "side-diff");
   expect(panelOf(ref).surfaces.at(-1)).toMatchObject({ kind: "agents", selectedAgentKey: "agent-1", threadId: "side-diff" });
   store.open(ref, "agents");

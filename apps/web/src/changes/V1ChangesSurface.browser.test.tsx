@@ -1,17 +1,21 @@
 // P3-D Changes tab in Chromium: the lifted v1 DiffPanel over the host's vcs_diff / vcs_patch frames. The list comes
 // first and carries no patch; each file's patch is its own vcs_patch read for that file (PRD part3/diff.md section 5);
 // the scope menu holds This turn, Thread and Uncommitted (section 3).
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import { ThreadId } from "@goat2/contracts";
+import { RunId, ThreadId } from "@goat2/contracts";
 import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, DiffList, HostFrame, ThreadCard } from "../host/wire.ts";
 import { useDiffPanelStore } from "../diffPanelStore";
+import { V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useChangesScopeStore } from "../state/review";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -140,6 +144,7 @@ afterEach(() => {
   useDiffPanelStore.setState({ byThreadKey: {}, branchBaseRefByThreadKey: {} });
   useChangesScopeStore.setState({ threadScope: {} });
   useChangesFilterStore.setState({ byThreadId: {} });
+  useRightPanelStore.setState({ byThreadKey: {} });
   localStorage.clear();
 });
 
@@ -148,15 +153,16 @@ function mount(
   connection: ConnectionState = "open",
   cardOverrides?: Partial<ThreadCard>,
   configureHost?: (host: VcsHost) => void,
+  panel?: { readonly cards: readonly ThreadCard[]; readonly render: (row: HTMLElement) => ReactNode },
 ) {
   const host = new VcsHost();
   host.state = connection;
   configureHost?.(host);
   const card = makeCard(threadId, cardOverrides);
-  host.cards = [card];
+  host.cards = [card, ...(panel?.cards ?? [])];
   const client = new HostClient(host, {
     outbox: memoryStorage(),
-    cache: { load: () => ({ cards: { [threadId]: card }, bots: {}, lines: {} }), save: () => {} },
+    cache: { load: () => ({ cards: Object.fromEntries(host.cards.map((entry) => [entry.id, entry])), bots: {}, lines: {} }), save: () => {} },
     demo: null,
   });
   const row = document.createElement("div");
@@ -168,7 +174,7 @@ function mount(
   root.render(
     <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
       <V1Boundary style={{ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0 }}>
-        <V1ChangesSurface threadId={threadId} cwd="/work/repo" visible />
+        {panel ? panel.render(row) : <V1ChangesSurface threadId={threadId} cwd="/work/repo" visible />}
       </V1Boundary>
     </HostProvider>,
   );
@@ -499,3 +505,35 @@ it("a pr scope the host cannot compare shows the host's reason and ways out", as
   await expect.poll(() => diffs(host).some((f) => f.scope === "uncommitted")).toBe(true);
 });
 
+
+/** The first element matching selector, looking inside the diff viewer's shadow roots too. */
+function deepQuery(root: ParentNode, selector: string, matches: (element: Element) => boolean): HTMLElement | null {
+  for (const element of root.querySelectorAll("*")) {
+    if (element.matches(selector) && matches(element)) return element as HTMLElement;
+    const inner = element.shadowRoot && deepQuery(element.shadowRoot, selector, matches);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+it.each([
+  ["the main thread's folder", "/work/repo", "src/a.ts"],
+  ["its own folder", "/work/side-tree", "/work/side-tree/src/a.ts"],
+])("a side chat's diff reads that thread and opens its files in the panel on screen, from %s", async (_name, sideCwd, opened) => {
+  await page.viewport(1280, 800);
+  const main = rightPanelThreadRef("t-main");
+  const side = makeCard("t-side", { sideChatOf: "t-main", engine: { provider: "codex", model: "gpt-5", cwd: sideCwd } } as unknown as Partial<ThreadCard>);
+  useDiffPanelStore.getState().selectTurn(rightPanelThreadRef("t-side"), RunId.make("run-1"));
+  useRightPanelStore.getState().openDiff(main, "t-side");
+  const { host, row } = mount("t-main", "open", {}, undefined, {
+    cards: [side],
+    render: (container) => <V1ThreadRightPanel threadId="t-main" cwd="/work/repo" container={container} />,
+  });
+  await expect.poll(() => diffs(host).at(-1)).toMatchObject({ scope: "turn", threadId: "t-side", runId: "run-1" });
+  await expect.poll(() => deepQuery(row, "[data-title]", (element) => element.textContent === "src/a.ts")).not.toBeNull();
+  // The timeline offers no restore in a side chat, and neither does its diff here.
+  expect(row.querySelector("[data-changes-rollback-turn]")).toBeNull();
+  deepQuery(row, "[data-title]", (element) => element.textContent === "src/a.ts")!.click();
+  await expect.poll(() => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, main).activeSurfaceId).toBe("file:" + opened);
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-side")).surfaces).toEqual([]);
+});
