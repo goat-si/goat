@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectSupervisorUniFfi
 import si.goat.mobile.core.ffi.RustFoldedMachineInterestPlan
 import si.goat.mobile.core.ffi.RustHubCandidate
@@ -269,7 +270,7 @@ internal class LiveGoatCoreClientReconnect(
         foreground = active
         val now = nowMs()
         if (!active) {
-            reconnectJobs.keys.toList().forEach(::cancelPendingTimer)
+            reconnectJobs.keys.copyWhileShared().forEach(::cancelPendingTimer)
             stopFleetTicker()
             stopOfflineWatchdog()
             socketMonitors.values.forEach { it.awaitingPongDeadlineMs = null; it.activeProbeSubId = null }
@@ -654,7 +655,7 @@ internal class LiveGoatCoreClientReconnect(
             lastFocusedEnvId = activeEnv
             dispatchSupervisorActions(supervisor.focusHost(activeEnv, now), now)
         }
-        for ((envId, tracked) in socketMonitors.entries.toList()) {
+        for ((envId, tracked) in socketMonitors.entries.copyWhileShared()) {
             if (!tracked.monitor.isSameSocketConnected()) { unregisterKeepaliveMonitor(envId); continue }
             val latestInbound = tracked.monitor.lastInboundMsProvider()
             if (latestInbound > tracked.lastSyncedInboundMs) {
@@ -674,7 +675,7 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     private fun evictExpiredDirectIdlePeers(now: Long) {
-        for ((envId, tracked) in socketMonitors.entries.toList()) {
+        for ((envId, tracked) in socketMonitors.entries.copyWhileShared()) {
             val deadline = tracked.directIdleDeadlineMs ?: continue
             if (envId == homeHostId || now < deadline) continue
             if (!tracked.monitor.isSameSocketConnected()) { unregisterKeepaliveMonitor(envId); continue }
