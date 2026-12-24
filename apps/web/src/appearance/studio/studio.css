@@ -1,4 +1,5 @@
-/* The Theme Studio panel: an opaque overlay (DESIGN.md L3) at the right edge, over the app it restyles. */
+/* The Theme Studio panel: an opaque overlay (DESIGN.md L3) at the right edge, over the app it restyles. Edge, corner and
+   shadow are those of every dialog. trialBar.tsx knows its width. */
 .theme-studio-panel {
   position: fixed;
   z-index: 40;
@@ -8,12 +9,25 @@
   flex-direction: column;
   width: min(400px, calc(100vw - 24px));
   overflow: hidden;
-  border: var(--hairline-width, 1px) solid var(--border-strong);
-  border-radius: 12px;
+  border: var(--hairline-width, 1px) solid var(--goat2-overlay-border-dialog, var(--border-subtle));
+  border-radius: var(--radius-card);
   outline: none;
   background: var(--surface-popover);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.18);
+  box-shadow: var(--goat2-overlay-shadow-dialog);
   color: var(--fg-primary);
+
+  /* "Choose a part" is a choice to read, and the placeholder color is below 4.5 on the dark panel. */
+  & [data-slot="select-value"][data-placeholder] {
+    color: var(--fg-muted);
+  }
+}
+
+/* The shared segmented control (app.css). Its labels share the width by length, so all six fit one row in every language.
+   A wider font may take a second row. */
+.theme-studio-tabs {
+  flex: none;
+  flex-wrap: wrap;
+  margin: 8px 12px 0;
 }
 
 .theme-studio-footer {
@@ -24,37 +38,6 @@
   padding: 10px 12px 12px;
 }
 
-.theme-studio-tab {
-  border-radius: 6px;
-  padding: 4px 8px;
-  color: var(--fg-muted);
-  font-size: 13px;
-  line-height: 20px;
-  white-space: nowrap;
-
-  &:hover {
-    background: var(--surface-row-hover);
-  }
-
-  &[aria-selected="true"] {
-    background: var(--surface-row-selected);
-    color: var(--fg-primary);
-    font-weight: 500;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
-  }
-}
-
-@media (forced-colors: active) {
-  .theme-studio-tab[aria-selected="true"] {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
-}
-
 .theme-studio-hint {
   margin: 0;
   color: var(--fg-muted);
@@ -63,17 +46,24 @@
 }
 
 .theme-studio-quiet {
-  border-radius: 4px;
-  padding: 2px 4px;
+  border-radius: var(--radius-mark);
+  padding: 2px 6px;
   color: var(--fg-muted);
   font-size: 12px;
+  transition: color 90ms ease-out;
+
+  /* Its words line up with the text above them. */
+  &.self-start {
+    margin-inline-start: -6px;
+  }
 
   &:hover:not(:disabled) {
     color: var(--fg-primary);
+    transition-duration: 0ms;
   }
 
   &:focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--goat2-focus-ring);
   }
 
   &:disabled {
@@ -85,8 +75,9 @@
   flex: none;
   width: 22px;
   height: 22px;
-  border: var(--hairline-width, 1px) solid var(--border-strong);
-  border-radius: 6px;
+  /* Ink, so the edge shows in a theme whose own borders or panel have the color of the swatch. */
+  border: 1px solid color-mix(in srgb, var(--fg-primary) 45%, transparent);
+  border-radius: var(--radius-mark);
   padding: 0;
   background: none;
   cursor: pointer;
@@ -97,12 +88,17 @@
 
   &::-webkit-color-swatch {
     border: 0;
-    border-radius: 5px;
+    border-radius: calc(var(--radius-mark) - 1px);
   }
 
   &:focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--goat2-focus-ring);
     outline-offset: 2px;
+  }
+
+  /* The browser leaves a color field its own colors here, edge included. */
+  @media (forced-colors: active) {
+    border-color: CanvasText;
   }
 }
 
@@ -112,7 +108,7 @@
   resize: none;
   overflow: auto;
   border: var(--hairline-width, 1px) solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 10px;
   outline: none;
   background: var(--surface-code-well);
@@ -123,8 +119,13 @@
   tab-size: 2;
   white-space: pre;
 
+  &[aria-invalid="true"] {
+    border-color: var(--signal-danger);
+  }
+
   &:focus-visible {
-    border-color: var(--ring);
+    outline: 2px solid var(--goat2-focus-ring);
+    outline-offset: -1px;
   }
 }
 
@@ -134,7 +135,7 @@
   z-index: 39;
   top: 0;
   left: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-mark);
   outline: 2px solid var(--fg-primary);
   outline-offset: -2px;
   background: color-mix(in srgb, var(--fg-primary) 8%, transparent);
@@ -144,7 +145,7 @@
     position: absolute;
     bottom: 100%;
     left: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-mark);
     padding: 2px 6px;
     background: var(--fg-primary);
     color: var(--fg-on-primary);
@@ -160,4 +161,10 @@
 
 .theme-studio-outline[hidden] {
   display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-studio-quiet {
+    transition: none;
+  }
 }

@@ -181,6 +181,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     endInspector();
     const stopBar = startTrial({
       name: kept.theme.label,
+      onFocusLost: () => document.getElementById(panelId)?.focus(),
       onUndo: () => {
         endTrial();
         setThemePreview(null);
@@ -249,7 +250,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         </Button>
       </header>
 
-      <div role="tablist" aria-label={webT("themeStudio.title")} className="flex flex-wrap gap-0.5 px-2 pt-2" onKeyDown={tabKey}>
+      <div role="tablist" aria-label={webT("themeStudio.title")} className="theme-studio-tabs goat2-segmented" data-size="lg" data-fill="auto" onKeyDown={tabKey}>
         {TABS.map((name) => (
           <button
             key={name}
@@ -260,7 +261,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
             aria-controls={`${id}-panel`}
             tabIndex={tab === name ? 0 : -1}
             data-studio-tab={name}
-            className="theme-studio-tab"
+            className="goat2-segment"
             onClick={() => goTo(name)}
           >
             {webT(`themeStudio.tab.${name}` as WebTranslationKey)}
