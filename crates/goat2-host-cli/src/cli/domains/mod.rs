@@ -4,6 +4,7 @@ pub mod auth_cmd;
 pub mod board_cmd;
 pub mod bot_cmd;
 pub mod channel_cmd;
+pub mod cloud_cmd;
 pub mod config_cmd;
 mod console;
 pub mod decommission_cmd;
