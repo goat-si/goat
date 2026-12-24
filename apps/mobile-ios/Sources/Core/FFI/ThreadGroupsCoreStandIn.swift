@@ -19,6 +19,8 @@ struct FfiThreadGroup: Sendable, Equatable, Hashable {
     var groupKey, ownerThreadId: String
     var ownerNodeId: String?
     var counts: FfiGroupCounts
+    var epoch: String
+    var latestSeq: UInt64
     var isStale: Bool
 }
 
@@ -69,6 +71,12 @@ func groupPageJson(groupKey: String, nodeId: String?, filter: FfiGroupPageFilter
     ]
     if let nodeId { page["nodeId"] = nodeId }
     return LiveGoatCoreClientProjections.encodeJSON(page)
+}
+
+func markGroupReadParamsJson(shown: FfiThreadGroup, machineName: String?) -> String {
+    var params: [String: Any] = ["groupKey": shown.groupKey, "untilSeq": shown.latestSeq, "epoch": shown.epoch]
+    if let nodeId = shown.nodeId { params["machine"] = ["nodeId": nodeId, "name": machineName ?? nodeId] }
+    return LiveGoatCoreClientProjections.encodeJSON(params)
 }
 
 func sheetPageSubId(unique: String) -> String { "sheet:" + unique }
@@ -151,18 +159,9 @@ final class ThreadGroupsHandle: CoreStandInState<[String?: ThreadGroupsStandInMa
                 return FfiThreadGroup(
                     nodeId: nodeId, groupKey: row.groupKey, ownerThreadId: owner, ownerNodeId: row.ownerNodeId,
                     counts: FfiGroupCounts(total: row.total, running: row.running, needsYou: row.needsYou, unread: row.unread),
-                    isStale: machine.isStale
+                    epoch: machine.epoch, latestSeq: row.latestSeq, isStale: machine.isStale
                 )
             }
-        }
-    }
-
-    func markReadParamsJson(nodeId: String?, groupKey: String, machineName: String?) -> String? {
-        with { machines in
-            guard let machine = machines[nodeId], let row = machine.rows[groupKey] else { return nil }
-            var params: [String: Any] = ["groupKey": groupKey, "untilSeq": row.latestSeq, "epoch": machine.epoch]
-            if let nodeId { params["machine"] = ["nodeId": nodeId, "name": machineName ?? nodeId] }
-            return LiveGoatCoreClientProjections.encodeJSON(params)
         }
     }
 }

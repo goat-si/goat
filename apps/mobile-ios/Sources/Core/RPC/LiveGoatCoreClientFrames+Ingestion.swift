@@ -91,7 +91,7 @@ extension LiveGoatCoreClientFrames {
             let jobs = groupsAndJobs.updateJobSupport(root, environmentID: environmentID, socketID: socketID)
             if caps || pool || tabs || pages || jobs { workspaceChanged = true }
         case "group_rollups":
-            if groupsAndJobs.applyRollups(root, rawJSON: rawJSON, environmentID: environmentID, catalog: catalog) { groupCountsChanged(); workspaceChanged = true }
+            if fleetPages.mayCountGroups(for: environmentID), groupsAndJobs.applyRollups(root, rawJSON: rawJSON, environmentID: environmentID, catalog: catalog) { groupCountsChanged(); workspaceChanged = true }
         case "external_jobs":
             if groupsAndJobs.applyJobs(rawJSON: rawJSON, environmentID: environmentID) { workspaceChanged = true }
         case "cards_reset":
@@ -122,7 +122,7 @@ extension LiveGoatCoreClientFrames {
             if outcome.changed { workspaceChanged = true }
         case "cards_caught_up":
             if threadList.finishCatchUp(environmentID: environmentID) { workspaceChanged = true }
-            if dropUnansweredCards(environmentID: environmentID) { workspaceChanged = true }
+            if dropUnansweredCards(root, environmentID: environmentID) { workspaceChanged = true }
             if handleCardsCaughtUpFrame(root, environmentID: environmentID) {
                 workspaceChanged = true; workspaceUrgent = true; cardsCaughtUpEnv = environmentID
             }
@@ -207,7 +207,7 @@ extension LiveGoatCoreClientFrames {
             else { pushSealSupportedEnvs.remove(environmentID) }
             pushCoalesceSupportedByEnv[environmentID] = supportsPush
         }
-        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID)
+        fleetPages.updateCapabilitiesFromPhoneHello(capabilities, environmentID: environmentID, socketID: socketID)
         _ = catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
         if let pushObj = root["push"] as? [String: Any],
            let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue,
@@ -215,7 +215,10 @@ extension LiveGoatCoreClientFrames {
             let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
         }
-        groupsAndJobs.refreshGroups(catalog: catalog)
+        // What a host counted before means nothing once it says that it does not count.
+        if fleetPages.mayCountGroups(for: environmentID) { groupsAndJobs.refreshGroups(catalog: catalog) }
+        else { groupsAndJobs.resetRollups(environmentID: environmentID, nodeID: nil, catalog: catalog) }
+        groupCountsChanged()
         onPhoneHello?(environmentID, socketID)
         if supportsPush { onPushCapabilityAdvertised?(environmentID, socketID) }
         memory.handle("phone_hello", root: root, environmentID: environmentID, socketID: socketID)

@@ -1,18 +1,21 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
-/// Read calls. What the person saw is noted at the tap, and only that is read: news that arrives while the call is on its way
-/// stays unread.
+/// Read calls. They end where the cards and counts on screen end: news that was not drawn yet, or arrives while the call is on
+/// its way, stays unread.
 extension LiveGoatCoreClient: ThreadReadNotingClient {
     /// Marks a thread read on the host (`ClientFrame::MarkRead`) and advances the local `visitedAt`
     /// watermark ONLY after the host accepts the RPC (clearing both unread and Woke indicators).
     public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
-        guard let target = try noteThreadRead(threadID: threadID, held: nil) else { return notifyWorkspaceChanged() }
+        guard let target = try noteThreadRead(threadID: threadID, shown: 0, held: nil) else { return notifyWorkspaceChanged() }
         try await sendThreadRead(target, visitedAt: visitedAt)
     }
 
-    func noteReads(threadIDs: [String], targets: [String: ThreadReadTarget]) -> [ThreadReadRequest] {
+    func noteReads(threadIDs: [String], sequences: [String: UInt64], targets: [String: ThreadReadTarget]) -> [ThreadReadRequest] {
         threadIDs.map { id in
-            let noted = Result { try noteThreadRead(threadID: id, held: targets[id]) }
+            let noted = Result { try noteThreadRead(threadID: id, shown: sequences[id] ?? 0, held: targets[id]) }
             return ThreadReadRequest(threadIDs: [id]) { [weak self] visitedAt in
                 guard let self, let target = try noted.get() else { return }
                 try await self.sendThreadRead(target, visitedAt: visitedAt)
@@ -20,18 +23,23 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         }
     }
 
-    func noteGroupReads(threadID: String, machineID: String) -> [ThreadReadRequest]? {
-        let scoped = HostScopedThreadID.format(environmentID: machineID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
-        let groups = frames.groupsAndJobs.groups(ownedBy: scoped).filter { frames.fleetPages.supportsZeroIdle(for: $0.environmentID) }
-        guard !groups.isEmpty else { return nil }
-        let unread = launchedChildren(of: scoped).filter { $0.unreadCount > 0 }
-        return groups.filter { $0.group.counts.unread > 0 }.compactMap { held in
-            let machineName = held.group.nodeId.map { frames.catalog.fleetPeer(nodeID: $0)?.label ?? $0 }
-            guard let params = frames.groupsAndJobs.markReadParams(for: held, machineName: machineName) else { return nil }
-            let seen = unread.filter { $0.machineID == held.machineID }.compactMap { heldReadTarget(scopedID: $0.id) }
-            return ThreadReadRequest(threadIDs: seen.map(\.scopedID)) { [weak self] visitedAt in
+    func noteGroupReads(_ plan: ThreadGroupReadPlan) -> [ThreadReadRequest] {
+        plan.groups.filter { $0.group.counts.unread > 0 }.map { shown in
+            let machineName = shown.group.nodeId.map { frames.catalog.fleetPeer(nodeID: $0)?.label ?? $0 }
+            let params = markGroupReadParamsJson(shown: shown.group, machineName: machineName)
+            let covered = plan.children.filter { $0.machineID == shown.machineID }
+            let seen = covered.compactMap { child -> ThreadReadTarget? in
+                guard child.sequence > 0, var target = child.target ?? heldReadTarget(scopedID: child.id) else { return nil }
+                target.sequence = child.sequence
+                return target
+            }
+            return ThreadReadRequest(threadIDs: covered.map(\.id)) { [weak self] visitedAt in
                 guard let self else { return }
-                try await self.sendRead(environmentID: held.environmentID, method: "mark_group_read", paramsJSON: params, key: "group::\(params)")
+                // Without a hello on this connection the host may not know the call.
+                guard self.frames.fleetPages.supportsZeroIdle(for: shown.environmentID) else {
+                    throw GoatCoreError.environmentOffline(environmentID: shown.environmentID)
+                }
+                try await self.sendRead(environmentID: shown.environmentID, method: "mark_group_read", paramsJSON: params, key: "group::\(params)")
                 for target in seen { self.noteAcceptedRead(target, visitedAt: visitedAt) }
                 self.notifyWorkspaceChanged()
             }
@@ -46,16 +54,11 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         notifyWorkspaceChanged()
     }
 
-    /// The threads the list folds under this one.
-    func launchedChildren(of scopedID: String) -> [ThreadSummary] {
-        let index = ThreadsViewModel.LiveThreadsLookupIndex(threads: frames.liveThreads())
-        return (index.childrenByParentID[scopedID] ?? []).map { index.sourceThreads[$0] }
-    }
-
     // MARK: - Noting
 
     /// Nil when only this phone marked the thread unread, so the host has nothing to do.
-    private func noteThreadRead(threadID: String, held: ThreadReadTarget?) throws -> ThreadReadTarget? {
+    /// `shown` is where the card on screen ended, or zero.
+    private func noteThreadRead(threadID: String, shown: UInt64, held: ThreadReadTarget?) throws -> ThreadReadTarget? {
         // The unread mark lives on this phone, so it goes whatever the host answers.
         let wasMarked = frames.threadList.facts.manualUnread.clear([threadID])
         // A thread that is unread only on this phone leaves the host nothing to do, and an older host could refuse the call.
@@ -70,8 +73,7 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         )
         frames.threadList.facts.manualUnread.clear([scoped])
         let record = frames.threadList.lifecycleRecord(forScopedID: scoped) ?? frames.threadList.lifecycleRecord(forScopedID: threadID)
-        let known = lock.withLock { maxSeqByScopedThread[scoped] ?? maxSeqByScopedThread[threadID] }
-        let sequence = max(record?.appliedSeq ?? 0, known ?? 0)
+        let sequence = shown > 0 ? shown : max(newestSequence(ofScopedID: scoped), newestSequence(ofScopedID: threadID))
         // RN `commandMethod.ts:1230-1240`. A guessed sequence would also read news the person never saw.
         guard sequence > 0 else {
             throw GoatCoreError.rpcFailure(message: target.remoteMachineWire == nil
@@ -85,7 +87,12 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
         )
     }
 
-    private func heldReadTarget(scopedID: String) -> ThreadReadTarget? {
+    /// The newest sequence that arrived for the thread, or zero.
+    private func newestSequence(ofScopedID scopedID: String) -> UInt64 {
+        max(frames.threadList.lifecycleRecord(forScopedID: scopedID)?.appliedSeq ?? 0, lock.withLock { maxSeqByScopedThread[scopedID] ?? 0 })
+    }
+
+    func heldReadTarget(scopedID: String) -> ThreadReadTarget? {
         guard let record = frames.threadList.lifecycleRecord(forScopedID: scopedID), record.appliedSeq > 0 else { return nil }
         return Self.readTarget(record, scopedID: scopedID)
     }
@@ -118,7 +125,7 @@ extension LiveGoatCoreClient: ThreadReadNotingClient {
 
     /// A thread with newer activity than the person saw stays unread.
     private func noteAcceptedRead(_ target: ThreadReadTarget, visitedAt: Date?) {
-        if let current = frames.threadList.lifecycleRecord(forScopedID: target.scopedID), current.appliedSeq > target.sequence { return }
+        guard newestSequence(ofScopedID: target.scopedID) <= target.sequence else { return }
         let visitedMs = visitedAt.map { Int64($0.timeIntervalSince1970 * 1000.0) } ?? target.hostTimeMs
             ?? Int64(Date().timeIntervalSince1970 * 1000.0)
         frames.markCardLocallyRead(scopedID: target.scopedID, visitedAtMs: visitedMs)

@@ -95,6 +95,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let childCounts: ThreadChildCounts
     /// The external job this thread works for.
     public let externalJob: ExternalJobRef?
+    /// Where the card of this row ended (`appliedSeq`), so a read ends there too. Zero when the card named none.
+    public let cardSequence: UInt64
 
     public var runState: ThreadRunState { status.runState }
 
@@ -365,7 +367,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             launchOrigin: launchOrigin,
             organizedParent: organizedParent,
             childCounts: childCounts ?? self.childCounts,
-            externalJob: externalJob
+            externalJob: externalJob,
+            cardSequence: cardSequence
         )
     }
 
@@ -401,7 +404,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         launchOrigin: ThreadLaunchOrigin? = nil,
         organizedParent: ThreadOrganizedParentOverride = .unspecified,
         childCounts: ThreadChildCounts = .zero,
-        externalJob: ExternalJobRef? = nil
+        externalJob: ExternalJobRef? = nil,
+        cardSequence: UInt64 = 0
     ) {
         self.id = id
         self.title = title
@@ -434,5 +438,6 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.organizedParent = organizedParent
         self.childCounts = childCounts
         self.externalJob = externalJob
+        self.cardSequence = cardSequence
     }
 }

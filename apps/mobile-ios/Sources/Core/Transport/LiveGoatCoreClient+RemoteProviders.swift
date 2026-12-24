@@ -644,7 +644,7 @@ extension LiveGoatCoreClient {
             launchedByVia: s.launchedByVia, launchedByEnvironmentID: s.launchedByEnvironmentID,
             lineageParentThreadID: s.lineageParentThreadID, lineageRelationship: s.lineageRelationship,
             sideChatOfThreadID: s.sideChatOfThreadID, parentThreadID: s.parentThreadID, launchOrigin: s.launchOrigin,
-            organizedParent: s.organizedParent, childCounts: s.childCounts, externalJob: s.externalJob
+            organizedParent: s.organizedParent, childCounts: s.childCounts, externalJob: s.externalJob, cardSequence: s.cardSequence
         )
     }
 

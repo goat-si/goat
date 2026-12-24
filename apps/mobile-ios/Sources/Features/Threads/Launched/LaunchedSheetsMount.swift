@@ -129,7 +129,7 @@ struct LaunchedSheetContent: View {
             canMoveUp: false, canMoveDown: false, hasLaunchGroup: false
         )
         // Actions need a thread that the list holds too.
-        let isHeld = thread.read == nil
+        let isHeld = thread.isListed
         let context = viewModel.rowActionContext(for: row, destinations: destinations, client: workspace.client)
         return ThreadRowView(
             row: row, swipe: isHeld ? ThreadRowActionResolver.swipe(context) : ThreadRowSwipe(primary: nil, snooze: nil),

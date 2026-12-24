@@ -34,14 +34,18 @@ extension ThreadsViewModel {
     /// Puts the threads that the phone holds for the coordinator into its sheet.
     func syncGroupSheet(_ model: GroupSheetModel, client: any GoatCoreClientProtocol) async {
         guard let threads = workspaceThreads else { return }
+        let turn = model.beginSync()
         let index = liveLookupIndex(for: threads)
         let children = (index.childrenByParentID[model.id] ?? []).map { index.sourceThreads[$0] }
         let ids = children.map(\.id)
         let snapshot = try? await ThreadListClientResolver.resolve(client)?.loadThreadListLifecycle(threadIDs: ids)
-        let sequences = ReadyClient.find(client, as: (any LaunchedGroupsClient).self)?.cardSequences(threadIDs: ids) ?? [:]
+        guard model.isLatestSync(turn) else { return }
+        let groups = ReadyClient.find(client, as: (any LaunchedGroupsClient).self)
+        let targets = groups?.readTargets(threadIDs: ids) ?? [:]
         func launched(_ thread: ThreadSummary) -> LaunchedThread {
             LaunchedThread(
-                thread: thread, lifecycle: (snapshot ?? lifecycle).lifecycle(for: thread.id), sequence: sequences[thread.id] ?? 0, read: nil
+                thread: thread, lifecycle: (snapshot ?? lifecycle).lifecycle(for: thread.id), sequence: thread.cardSequence,
+                read: targets[thread.id], isListed: true
             )
         }
         func counts(of thread: ThreadSummary) -> LaunchedGroupCounts? {
@@ -50,10 +54,12 @@ extension ThreadsViewModel {
             }
         }
         let coordinator = index.indexByID[model.id].map { index.sourceThreads[$0] }
+        let startsAgain = model.takeSources(of: groups)
         model.takeLive(
             children.map(launched), coordinator: coordinator, counts: coordinator.flatMap(counts),
-            nested: children.reduce(into: [:]) { nested, child in nested[child.id] = counts(of: child) }
+            nested: children.reduce(into: [:]) { nested, child in nested[child.id] = counts(of: child) }, isInList: { index.indexByID[$0] != nil }
         )
+        if startsAgain { Task { await model.loadMore() } }
     }
 
     /// The counts of a host that does not report them, worked out as the line in the list does it.
@@ -107,12 +113,13 @@ extension ThreadsViewModel {
     /// Marks every unread thread of the open coordinator read, also those the phone does not hold.
     func markGroupRead(_ model: GroupSheetModel, client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
         guard model.canMarkAllRead else { return }
-        // Noted before anything is sent: what arrives from here on stays unread.
+        // The threads and counts of the sheet, which are on screen. What arrived since then stays unread.
         let seen = model.unreadThreads
-        let targets = seen.reduce(into: [String: ThreadReadTarget]()) { $0[$1.id] = $1.read }
-        let reads = noteReads(
-            of: ThreadGroupReadPlan(threadID: model.id, machineID: model.thread.machineID, childIDs: seen.map(\.id)), targets: targets, client: client
-        )
+        let reads = noteReads(of: ThreadGroupReadPlan(
+            threadID: model.id, machineID: model.thread.machineID,
+            children: seen.map { .init(id: $0.id, machineID: $0.thread.machineID, sequence: $0.sequence, target: $0.read) },
+            groups: model.counted, isCountedByHost: model.thread.childCounts.group != nil
+        ), client: client)
         model.markingRead(true)
         let failed = await send(reads, visitedAt: nil, refresh: refresh)
         model.markingRead(false)

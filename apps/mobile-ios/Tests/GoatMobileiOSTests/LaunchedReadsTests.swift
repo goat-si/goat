@@ -40,7 +40,7 @@ final class LaunchedReadsTests: XCTestCase {
     func testNewsThatArrivesAfterTheTapStaysUnread() async throws {
         let host = try await Host.connect(capabilities: ["launch_pages/1"]), calls = calls(host)
         await host.emit(["type": "card_changed", "card": Host.card("a", unread: true, seq: 7)])
-        let read = try XCTUnwrap(host.client.noteReads(threadIDs: [Host.scoped("a")], targets: [:]).first)
+        let read = try XCTUnwrap(host.client.noteReads(threadIDs: [Host.scoped("a")], sequences: [:], targets: [:]).first)
         await host.emit(["type": "card_changed", "card": Host.card("a", unread: true, seq: 9)])
         try await read.send(nil)
         XCTAssertEqual(calls.named("mark_read").map { $0["seq"] as? Int }, [7])
@@ -71,6 +71,86 @@ final class LaunchedReadsTests: XCTestCase {
         XCTAssertTrue(calls.named("mark_read").isEmpty)
         XCTAssertFalse(isUnread(host, "c"))
         XCTAssertNil(viewModel.alert)
+    }
+
+    // MARK: News that arrived and was not drawn yet
+
+    func testMarkAllAsReadEndsWhereTheCountsOnScreenEnd() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await host.emit(["type": "cards_changed", "cards": [
+            Host.card("lead"), Host.card("c", unread: true, launcher: "lead"), Host.card("d", unread: true, launcher: "lead"),
+        ]])
+        await host.emit(Host.rollups("lead", total: 900, unread: 42, latestSeq: 77))
+        let (viewModel, drawn) = await viewModel(host)
+        await host.emit(["type": "card_changed", "card": Host.card("c", unread: true, seq: 9, launcher: "lead")])
+        await host.emit(Host.rollups("lead", total: 900, unread: 43, latestSeq: 900))
+        await viewModel.markAllRead(threads: drawn, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["untilSeq"] as? Int }, [77])
+        XCTAssertTrue(isUnread(host, "c"), "it has news that was not on screen")
+        XCTAssertFalse(isUnread(host, "d"))
+    }
+
+    func testASingleThreadIsReadUpToItsCardOnScreen() async throws {
+        let host = try await Host.connect(capabilities: ["launch_pages/1"]), calls = calls(host)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("a", unread: true, seq: 7), Host.card("b", unread: true, seq: 3)]])
+        let (viewModel, drawn) = await viewModel(host)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("a", unread: true, seq: 9), Host.card("b", unread: true, seq: 6)]])
+        await viewModel.markAllRead(threads: drawn, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_read").compactMap { $0["seq"] as? Int }.sorted(), [3, 7])
+        XCTAssertTrue(isUnread(host, "a") && isUnread(host, "b"))
+        let row = try XCTUnwrap(drawn.first { $0.id == Host.scoped("a") })
+        await viewModel.markRead(row, visitedAt: nil, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_read").last?["seq"] as? Int, 7, "the action of one row ends there too")
+    }
+
+    func testTheNewestKnownPlaceStandsInOnlyForACardThatNamedNone() async throws {
+        let host = try await Host.connect(capabilities: ["launch_pages/1"]), calls = calls(host)
+        await host.emit(["type": "card_changed", "card": Host.card("a", unread: true).filter { $0.key != "appliedSeq" }])
+        let (viewModel, drawn) = await viewModel(host)
+        await host.emit(["type": "card_changed", "card": Host.card("a", unread: true, seq: 8)])
+        await viewModel.markAllRead(threads: drawn, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_read").map { $0["seq"] as? Int }, [8])
+    }
+
+    func testTheSheetReadsUpToTheCountsItShows() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("lead"), Host.card("c", unread: true, launcher: "lead")]])
+        await host.emit(Host.rollups("lead", total: 900, unread: 42, latestSeq: 77))
+        let (viewModel, drawn) = await viewModel(host)
+        let lead = try XCTUnwrap(drawn.first { $0.id == Host.scoped("lead") })
+        let model = GroupSheetModel(thread: lead, counts: try XCTUnwrap(lead.childCounts.group), client: host.client)
+        await viewModel.syncGroupSheet(model, client: host.client)
+        await host.emit(Host.rollups("lead", total: 901, unread: 43, latestSeq: 900))
+        await viewModel.markGroupRead(model, client: host.client, refresh: {})
+        XCTAssertEqual(calls.named("mark_group_read").map { $0["untilSeq"] as? Int }, [77])
+        XCTAssertTrue(calls.named("mark_read").isEmpty)
+    }
+
+    // MARK: Hosts that can not be asked
+
+    func testAGroupIsNotReadBeforeTheHostSaysHelloAgain() async throws {
+        let host = try await Host.connect(capabilities: Host.newHost), calls = calls(host)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("lead"), Host.card("c", unread: true, launcher: "lead")]])
+        await host.emit(Host.rollups("lead", total: 900, unread: 42))
+        let (viewModel, drawn) = await viewModel(host)
+        await host.goAway()
+        for next in [host, await host.connectAgain()] {
+            viewModel.alert = nil
+            await viewModel.markAllRead(threads: drawn, client: next.client, refresh: {})
+            XCTAssertNotNil(viewModel.alert)
+        }
+        XCTAssertTrue(calls.named("mark_group_read").isEmpty && calls.named("mark_read").isEmpty)
+        XCTAssertTrue(isUnread(host, "c"))
+    }
+
+    func testSavedCountsCanNotBeRead() async throws {
+        var children = ThreadChildCounts()
+        children.group = LaunchedGroupCounts(total: 900, unread: 42)
+        let lead = try JSONDecoder().decode(ThreadChildCounts.self, from: JSONEncoder().encode(children))
+        let model = GroupSheetModel(thread: ThreadListFixtures.thread("lead").copying(childCounts: lead), counts: try XCTUnwrap(lead.group), client: nil)
+        let viewModel = ThreadListFixtures.viewModel()
+        await viewModel.markGroupRead(model, client: PreviewGoatCoreClient(), refresh: {})
+        XCTAssertNotNil(viewModel.alert)
     }
 
     func testAnOlderHostIsReadThreadByThread() async throws {

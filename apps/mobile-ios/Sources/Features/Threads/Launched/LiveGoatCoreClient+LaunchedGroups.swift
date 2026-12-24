@@ -30,6 +30,7 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
     func launchedGroupSources(threadID: String, machineID: String) -> [LaunchedGroupSource] {
         let rawID = HostScopedThreadID.rawThreadID(from: threadID)
         let scoped = HostScopedThreadID.format(environmentID: machineID, threadID: rawID)
+        // While a host is away its groups stay. Asking for one fails, which the sheet shows, so the sheet never looks complete.
         let groups = frames.groupsAndJobs.groups(ownedBy: scoped)
         guard groups.isEmpty else {
             return groups.map { held in
@@ -51,7 +52,12 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
     }
 
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage {
-        guard let socketID = lock.withLock({ socketIDByEnv[source.environmentID] }), !socketID.isEmpty else {
+        // A host that has not said hello on this connection is not asked: it could refuse the request.
+        let isOffered = switch source.kind {
+        case .group: frames.fleetPages.supportsZeroIdle(for: source.environmentID)
+        case .children: frames.fleetPages.supportsLaunchPages(for: source.environmentID)
+        }
+        guard isOffered, let socketID = lock.withLock({ socketIDByEnv[source.environmentID] }), !socketID.isEmpty else {
             throw GoatCoreError.environmentOffline(environmentID: source.environmentID)
         }
         let subID = sheetPageSubId(unique: UUID().uuidString.lowercased())
@@ -96,8 +102,8 @@ extension LiveGoatCoreClient: LaunchedGroupsClient {
         }
     }
 
-    func cardSequences(threadIDs: [String]) -> [String: UInt64] {
-        threadIDs.reduce(into: [:]) { $0[$1] = frames.threadList.lifecycleRecord(forScopedID: $1)?.appliedSeq }
+    func readTargets(threadIDs: [String]) -> [String: ThreadReadTarget] {
+        threadIDs.reduce(into: [:]) { $0[$1] = heldReadTarget(scopedID: $1) }
     }
 
     // MARK: - Cards of a sheet

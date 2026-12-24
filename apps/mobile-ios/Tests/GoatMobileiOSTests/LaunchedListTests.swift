@@ -17,9 +17,9 @@ final class LaunchedListTests: XCTestCase {
         return F.thread(id, runState: runState).copying(childCounts: children)
     }
 
-    private func job(_ id: String, _ status: FfiJobStatus, needsYou: UInt64 = 0) -> ExternalJobItem {
-        ExternalJobItem(environmentID: "mac-studio", job: FfiExternalJob(
-            jobId: id, title: "Job \(id)", clientLabel: "Client A", clientKind: "other", repo: nil, branch: nil, updatedAt: "",
+    private func job(_ id: String, _ status: FfiJobStatus, needsYou: UInt64 = 0, updatedAt: String = "", on machine: String = "mac-studio") -> ExternalJobItem {
+        ExternalJobItem(environmentID: machine, job: FfiExternalJob(
+            jobId: id, title: "Job \(id)", clientLabel: "Client A", clientKind: "other", repo: nil, branch: nil, updatedAt: updatedAt,
             status: status, counts: FfiGroupCounts(total: 4, running: 1, needsYou: needsYou, unread: 0), failed: 0, unavailable: 0
         ))
     }
@@ -90,6 +90,31 @@ final class LaunchedListTests: XCTestCase {
             "threads-divider", "row:quiet",
         ])
         XCTAssertEqual(shown.first, .priorityHeader(count: 5))
+    }
+
+    func testJobsAndThreadsOfOneUrgencyAreOrderedByTime() throws {
+        func at(_ time: String) throws -> Date { try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-24T\(time):00Z")) }
+        func thread(_ id: String, _ status: ThreadListStatus, _ time: String, group: LaunchedGroupCounts? = nil) throws -> ThreadSummary {
+            var children = ThreadChildCounts()
+            children.group = group
+            return ThreadSummary(
+                id: id, title: id, projectName: "goat", machineName: "Studio", previewText: "", runState: status.runState, unreadCount: 0, isPinned: false,
+                machineID: "mac-studio", status: status, updatedAt: try at("23:00"), lastPromptAt: try at(time), childCounts: children
+            )
+        }
+        let items = ThreadListPartition.build(ThreadListPartitionInput(threads: [
+            try thread("asks", .approval, "08:00"), try thread("w12", .working, "12:00", group: LaunchedGroupCounts(total: 2, running: 1)),
+            try thread("w10", .working, "10:00"),
+        ])).items
+        // The jobs of one host after those of another.
+        let shown = ThreadsListDisplayItems.build(items: items, pending: [], jobs: [
+            job("r11", .running, updatedAt: "2026-12-24T11:00:00Z"), job("r09", .running, updatedAt: "2026-12-24T09:00:00Z"),
+            job("n07", .needsYou, updatedAt: "2026-12-24T07:00:00Z", on: "mini"), job("r13", .running, updatedAt: "2026-12-24T13:00:00Z", on: "mini"),
+        ])
+        XCTAssertEqual(shown.map(\.id), [
+            "priority-header", "row:asks", "job:mini::n07", "job:mini::r13", "row:w12", "launch-group:w12", "job:mac-studio::r11", "row:w10",
+            "job:mac-studio::r09",
+        ])
     }
 
     func testAJobAloneStillOpensPriority() {

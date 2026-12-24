@@ -11,6 +11,8 @@ import GoatClientCore
 final class GroupSheetModel: Identifiable {
     private(set) var thread: ThreadSummary
     private(set) var counts: LaunchedGroupCounts
+    /// The groups that were added up for `counts`.
+    private(set) var counted: [CountedGroup]
     private(set) var threads: [LaunchedThread] = []
     /// Lines of threads that started threads themselves.
     private(set) var nestedCounts: [String: LaunchedGroupCounts] = [:]
@@ -22,11 +24,13 @@ final class GroupSheetModel: Identifiable {
         didSet { if oldValue != filter { publish() } }
     }
 
-    @ObservationIgnored private let client: (any LaunchedGroupsClient)?
-    @ObservationIgnored private let sources: [LaunchedGroupSource]
-    @ObservationIgnored private let handle = GroupSheetHandle()
+    @ObservationIgnored private var client: (any LaunchedGroupsClient)?
+    @ObservationIgnored private var sources: [LaunchedGroupSource]
+    @ObservationIgnored private var handle = GroupSheetHandle()
     @ObservationIgnored private var held: [FfiSheetThreadKey: LaunchedThread] = [:]
     @ObservationIgnored private var liveKeys: Set<FfiSheetThreadKey> = []
+    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var lastSync = 0
 
     nonisolated let id: String
 
@@ -34,6 +38,7 @@ final class GroupSheetModel: Identifiable {
         id = thread.id
         self.thread = thread
         self.counts = counts
+        counted = thread.childCounts.counted
         self.client = client
         sources = client?.launchedGroupSources(threadID: thread.id, machineID: thread.machineID) ?? []
         filter = Self.firstFilter(counts)
@@ -45,15 +50,57 @@ final class GroupSheetModel: Identifiable {
         return counts.unread > 0 ? .unread : .all
     }
 
+    // MARK: - Lists of the hosts
+
+    /// Starts the sheet again when a host has a list that it does not ask for, as after that host connected. True when it did.
+    /// A list that is gone stays, so asking for the rest of it fails and nothing looks complete.
+    func takeSources(of client: (any LaunchedGroupsClient)?) -> Bool {
+        guard !isClosed, let client else { return false }
+        self.client = client
+        let now = client.launchedGroupSources(threadID: thread.id, machineID: thread.machineID)
+        guard now.contains(where: { new in !sources.contains { $0.isSameList(as: new) } }) else {
+            sources = sources.map { old in now.first { $0.isSameList(as: old) } ?? old }
+            return false
+        }
+        sources = now
+        handle.dismiss()
+        handle = GroupSheetHandle()
+        held = [:]
+        liveKeys = []
+        publish()
+        return true
+    }
+
     // MARK: - Threads the phone holds anyway
 
-    /// The threads of this coordinator in the live list, as they are now.
-    func takeLive(_ children: [LaunchedThread], coordinator: ThreadSummary?, counts: LaunchedGroupCounts?, nested: [String: LaunchedGroupCounts]) {
+    /// A number for the threads that are about to be collected. Collecting waits, so an older turn can end after a newer one.
+    func beginSync() -> Int {
+        lastSync += 1
+        return lastSync
+    }
+
+    func isLatestSync(_ turn: Int) -> Bool { turn == lastSync && !isClosed }
+
+    /// The threads of this coordinator in the live list, as they are now. `isInList` knows every thread of that list.
+    func takeLive(
+        _ children: [LaunchedThread], coordinator: ThreadSummary?, counts: LaunchedGroupCounts?, nested: [String: LaunchedGroupCounts],
+        isInList: (String) -> Bool = { _ in false }
+    ) {
+        guard !isClosed else { return }
+        let totalBefore = self.counts.total
         if let coordinator, coordinator != thread { thread = coordinator }
-        if let counts, counts != self.counts { self.counts = counts }
+        if let counts {
+            if counts != self.counts { self.counts = counts }
+            if let coordinator, coordinator.childCounts.counted != counted { counted = coordinator.childCounts.counted }
+        }
         if nested != nestedCounts { nestedCounts = nested }
         let keys = Set(children.map(Self.key))
         for gone in liveKeys.subtracting(keys) {
+            // After a new connection a host that counts its groups sends finished threads no more. It still counts them.
+            if !counted.isEmpty, self.counts.total >= totalBefore, held[gone]?.isQuiet == true, !isInList(gone.threadId) {
+                held[gone]?.isListed = false
+                continue
+            }
             handle.remove(key: gone)
             held[gone] = nil
         }
@@ -76,11 +123,14 @@ final class GroupSheetModel: Identifiable {
 
     /// Loads the next page. Unread goes on until it has as many threads as the line counts.
     func loadMore() async {
+        let handle = handle
         repeat {
             guard let load = handle.beginLoad() else { return }
             publish()
-            await self.load(load)
+            await self.load(load, into: handle)
             publish()
+            // The sheet started again and loads by itself.
+            guard handle === self.handle else { return }
         } while filter == .unread && isShort && hasMore && !loadFailed && !Task.isCancelled
     }
 
@@ -90,10 +140,12 @@ final class GroupSheetModel: Identifiable {
         await loadMore()
     }
 
-    private func load(_ load: FfiSheetLoad) async {
+    private func load(_ load: FfiSheetLoad, into handle: GroupSheetHandle) async {
         let place = Place(load.cursor)
         guard let client, sources.indices.contains(place.source) else {
-            _ = handle.finishLoad(token: load.token, threads: [], nextCursor: nil, remaining: 0)
+            // Counts of a host that nobody can ask yet, as on the saved first screen.
+            if thread.childCounts.group != nil, counts.total > held.count { _ = handle.failLoad(token: load.token) }
+            else { _ = handle.finishLoad(token: load.token, threads: [], nextCursor: nil, remaining: 0) }
             return
         }
         do {
@@ -149,6 +201,7 @@ final class GroupSheetModel: Identifiable {
     // MARK: - State
 
     func close() {
+        isClosed = true
         handle.dismiss()
         held = [:]
         liveKeys = []

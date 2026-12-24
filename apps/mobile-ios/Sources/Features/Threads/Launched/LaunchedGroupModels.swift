@@ -39,6 +39,14 @@ public struct LaunchedGroupCounts: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+/// A group of a coordinator as one paired host counted it.
+struct CountedGroup: Sendable, Equatable, Hashable {
+    let environmentID: String
+    /// The machine the threads run on, as the phone names it.
+    let machineID: String
+    let group: FfiThreadGroup
+}
+
 /// One list of a coordinator's threads that a host serves by page. A coordinator has one for each machine its threads run on.
 struct LaunchedGroupSource: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
@@ -56,6 +64,11 @@ struct LaunchedGroupSource: Sendable, Equatable {
     let kind: Kind
     /// Nil when the host has not said.
     var counts: LaunchedGroupCounts?
+
+    /// The same list, also when it counts something else now.
+    func isSameList(as other: LaunchedGroupSource) -> Bool {
+        environmentID == other.environmentID && nodeID == other.nodeID && kind == other.kind
+    }
 }
 
 /// What reading a thread needs, noted from the card on screen.
@@ -65,7 +78,7 @@ struct ThreadReadTarget: Sendable, Equatable {
     let scopedID, environmentID, rawThreadID: String
     /// Set when the paired host forwards the call to another machine.
     let machine: Machine?
-    let sequence: UInt64
+    var sequence: UInt64
     /// The latest time the host gave for this card.
     let hostTimeMs: Int64?
 }
@@ -75,11 +88,19 @@ struct LaunchedThread: Sendable, Equatable, Identifiable {
     var thread: ThreadSummary
     var lifecycle: ThreadListLifecycle
     var sequence: UInt64
-    /// Nil for a card this phone already holds, which is looked up at the tap.
+    /// Nil when its card named no sequence.
     var read: ThreadReadTarget?
+    /// The thread list holds it too, so it has the actions of a row there.
+    var isListed = false
 
     var id: String { thread.id }
     var isUnread: Bool { Self.isUnread(thread, lifecycle: lifecycle) }
+
+    /// It neither runs nor needs the person, and there is nothing new in it.
+    var isQuiet: Bool {
+        let state = core
+        return !state.running && !state.needsYou && !state.unread
+    }
 
     /// An open request is counted as one that needs the person.
     static func isUnread(_ thread: ThreadSummary, lifecycle: ThreadListLifecycle) -> Bool {
@@ -137,7 +158,7 @@ protocol LaunchedGroupsClient: Sendable {
     /// Empty when the host sent every thread already.
     func launchedGroupSources(threadID: String, machineID: String) -> [LaunchedGroupSource]
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage
-    func cardSequences(threadIDs: [String]) -> [String: UInt64]
+    func readTargets(threadIDs: [String]) -> [String: ThreadReadTarget]
     func activeExternalJobs() -> [ExternalJobItem]
     /// Only hosts that have any.
     func pastExternalJobs() -> [PastJobsCount]
@@ -152,11 +173,12 @@ protocol LaunchedGroupsClient: Sendable {
     func launchedThreads(cards: [String], environmentID: String) -> [LaunchedThread]
 }
 
-/// Read calls whose sequence is noted when the person taps, so news that arrives later stays unread.
+/// Read calls that end where the cards and counts on screen end, so news that was not drawn yet stays unread.
 protocol ThreadReadNotingClient: Sendable {
-    func noteReads(threadIDs: [String], targets: [String: ThreadReadTarget]) -> [ThreadReadRequest]
-    /// One call for each machine of the group. Nil when the host reads thread by thread.
-    func noteGroupReads(threadID: String, machineID: String) -> [ThreadReadRequest]?
+    /// `sequences` says where each card on screen ended. The newest known sequence stands in only for a card that named none.
+    func noteReads(threadIDs: [String], sequences: [String: UInt64], targets: [String: ThreadReadTarget]) -> [ThreadReadRequest]
+    /// One call for each machine with unread threads in the group. It covers the threads on that machine.
+    func noteGroupReads(_ plan: ThreadGroupReadPlan) -> [ThreadReadRequest]
 }
 
 /// Finds a protocol behind the wrappers of the client, without starting it.

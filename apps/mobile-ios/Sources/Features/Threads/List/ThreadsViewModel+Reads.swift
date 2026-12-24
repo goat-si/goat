@@ -5,7 +5,18 @@ public struct ThreadGroupReadPlan: Sendable, Equatable {
     public let threadID: String
     public let machineID: String
     /// Its unread threads that the phone holds.
-    public let childIDs: [String]
+    let children: [Child]
+    /// The groups that were added up for the counts on screen.
+    let groups: [CountedGroup]
+    /// The counts on screen came from a host. Without `groups` they are saved ones, which can not be read.
+    let isCountedByHost: Bool
+
+    struct Child: Sendable, Equatable {
+        let id, machineID: String
+        /// Where its card on screen ended, or zero.
+        let sequence: UInt64
+        var target: ThreadReadTarget?
+    }
 }
 
 /// Reading from Priority and from a sheet. A tap notes every sequence before the first call goes out.
@@ -31,7 +42,7 @@ extension ThreadsViewModel {
         var plan = PriorityReadPlanBuilder()
         for id in currentLayout.priorityThreadIDs {
             guard let thread = threadsByID[id] else { continue }
-            plan.add(thread, lifecycle: lifecycle, foldedUnseen: currentLayout.foldedUnseenByParentID[id] ?? [])
+            plan.add(thread, lifecycle: lifecycle, foldedUnseen: (currentLayout.foldedUnseenByParentID[id] ?? []).compactMap { threadsByID[$0] })
         }
         return plan.plan
     }
@@ -57,7 +68,8 @@ extension ThreadsViewModel {
                                  refresh: @escaping @MainActor () async -> Void) async {
         let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
         let released = Dictionary(uniqueKeysWithValues: plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } })
-        let reads = noteReads(of: plan.markReadIDs, client: client) + plan.groups.flatMap { noteReads(of: $0, targets: [:], client: client) }
+        let sequences = Dictionary(threads.map { ($0.id, $0.cardSequence) }, uniquingKeysWith: { first, _ in first })
+        let reads = noteReads(of: plan.markReadIDs, sequences: sequences, client: client) + plan.groups.flatMap { noteReads(of: $0, client: client) }
         releasePriorityHolds(plan.releaseIDs)
         guard !reads.isEmpty else { return }
         let start = now()
@@ -66,15 +78,22 @@ extension ThreadsViewModel {
         for id in failed { holdInPriority(id, settled: released[id] ?? lifecycle.lifecycle(for: id).settled) }
     }
 
+    /// Reads one row, up to its card on screen.
+    func markRead(_ thread: ThreadSummary, visitedAt: Date?, client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
+        let reads = noteReads(of: [thread.id], sequences: [thread.id: thread.cardSequence], client: client)
+        guard !reads.isEmpty else { return }
+        await run(GoatL10n.sourceText("Mark thread as read"), refresh) { for read in reads { try await read.request.send(visitedAt) } }
+    }
+
     // MARK: - Noting
 
-    /// One call for each thread.
-    func noteReads(of ids: [String], rowID: String? = nil, targets: [String: ThreadReadTarget] = [:],
+    /// One call for each thread, up to the card on screen.
+    func noteReads(of ids: [String], sequences: [String: UInt64], rowID: String? = nil, targets: [String: ThreadReadTarget] = [:],
                    client: any GoatCoreClientProtocol) -> [NotedRead] {
         guard !ids.isEmpty else { return [] }
         let requests: [ThreadReadRequest]
         if let noting = ReadyClient.find(client, as: (any ThreadReadNotingClient).self) {
-            requests = noting.noteReads(threadIDs: ids, targets: targets)
+            requests = noting.noteReads(threadIDs: ids, sequences: sequences, targets: targets)
         } else if let list = ThreadListClientResolver.resolve(client) {
             requests = ids.map { id in
                 ThreadReadRequest(threadIDs: [id]) { visitedAt in try await list.markThreadRead(threadID: id, visitedAt: visitedAt) }
@@ -85,15 +104,21 @@ extension ThreadsViewModel {
         return requests.map { NotedRead(rowID: rowID ?? $0.threadIDs.first ?? "", request: $0) }
     }
 
-    /// One call for the group where the host has one, else one for each thread it does not cover.
-    func noteReads(of group: ThreadGroupReadPlan, targets: [String: ThreadReadTarget], client: any GoatCoreClientProtocol) -> [NotedRead] {
-        let whole = ReadyClient.find(client, as: (any ThreadReadNotingClient).self)?
-            .noteGroupReads(threadID: group.threadID, machineID: group.machineID) ?? []
+    /// One call for each group a host counted, and one for each thread that these do not cover.
+    func noteReads(of plan: ThreadGroupReadPlan, client: any GoatCoreClientProtocol) -> [NotedRead] {
+        if plan.isCountedByHost, plan.groups.isEmpty {
+            let machineID = plan.machineID
+            return [NotedRead(rowID: plan.threadID, request: ThreadReadRequest(threadIDs: plan.children.map(\.id)) { _ in
+                throw GoatCoreError.environmentOffline(environmentID: machineID)
+            })]
+        }
+        let whole = ReadyClient.find(client, as: (any ThreadReadNotingClient).self)?.noteGroupReads(plan) ?? []
         let covered = Set(whole.flatMap(\.threadIDs))
-        // A page of the group belongs to the group call too.
-        let others = group.childIDs.filter { !covered.contains($0) && (whole.isEmpty || targets[$0] == nil) }
-        return whole.map { NotedRead(rowID: group.threadID, request: $0) }
-            + noteReads(of: others, targets: targets, client: client)
+        let others = plan.children.filter { !covered.contains($0.id) }
+        return whole.map { NotedRead(rowID: plan.threadID, request: $0) } + noteReads(
+            of: others.map(\.id), sequences: others.reduce(into: [:]) { $0[$1.id] = $1.sequence },
+            targets: others.reduce(into: [:]) { $0[$1.id] = $1.target }, client: client
+        )
     }
 
     // MARK: - Sending
@@ -134,19 +159,23 @@ struct PriorityReadPlanBuilder {
 
     /// True when the row has something to read.
     @discardableResult
-    mutating func add(_ thread: ThreadSummary, lifecycle: ThreadListLifecycleSnapshot, foldedUnseen: [String]) -> Bool {
+    mutating func add(_ thread: ThreadSummary, lifecycle: ThreadListLifecycleSnapshot, foldedUnseen: [ThreadSummary]) -> Bool {
         let own = lifecycle.lifecycle(for: thread.id)
         let isUnread = own.canOperate && (thread.unreadCount > 0 || own.isWoke || own.isMarkedUnread)
-        let folded = foldedUnseen.filter { lifecycle.lifecycle(for: $0).canOperate && !seen.contains($0) }
+        let folded = foldedUnseen.filter { lifecycle.lifecycle(for: $0.id).canOperate && !seen.contains($0.id) }
         let hasUnreadGroup = own.canOperate && (thread.childCounts.group?.unread ?? 0) > 0
         guard isUnread || !folded.isEmpty || hasUnreadGroup else { return false }
         release.insert(thread.id)
         if isUnread, seen.insert(thread.id).inserted { markRead.append(thread.id) }
-        seen.formUnion(folded)
+        seen.formUnion(folded.map(\.id))
         if hasUnreadGroup {
-            groups.append(ThreadGroupReadPlan(threadID: thread.id, machineID: thread.machineID, childIDs: folded))
+            groups.append(ThreadGroupReadPlan(
+                threadID: thread.id, machineID: thread.machineID,
+                children: folded.map { .init(id: $0.id, machineID: $0.machineID, sequence: $0.cardSequence) },
+                groups: thread.childCounts.counted, isCountedByHost: true
+            ))
         } else {
-            markRead += folded
+            markRead += folded.map(\.id)
         }
         return true
     }

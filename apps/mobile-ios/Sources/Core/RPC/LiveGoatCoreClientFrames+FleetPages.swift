@@ -89,7 +89,7 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         var capabilities = LiveFleetCardPagesCapabilities()
         /// What the host announced, for the core's first cards request. Empty until its hello.
         var announced: Set<String> = []
-        var hasNegotiatedHello = false, isReady = false
+        var hasNegotiatedHello = false, isReady = false, helloSocketID = ""
         var pages: [LiveProjectCardPage] = []
         var lastSubID: String?
         var activeOneShotReads: [String: LiveFleetThreadListQuery] = [:]
@@ -101,12 +101,13 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     private let lock = NSLock()
     private var statesByEnv: [String: EnvironmentState] = [:]
 
-    func updateCapabilitiesFromPhoneHello(_ capabilities: [String], environmentID: String) {
+    func updateCapabilitiesFromPhoneHello(_ capabilities: [String], environmentID: String, socketID: String = "") {
         let caps = Set(capabilities.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
         let launch = caps.contains(GoatFleetCardPagesCapability.launchPages)
         lock.withLock {
             var s = statesByEnv[environmentID] ?? EnvironmentState()
             s.hasNegotiatedHello = true
+            s.helloSocketID = socketID
             s.announced = caps
             s.capabilities = LiveFleetCardPagesCapabilities(
                 launchPages: launch,
@@ -146,6 +147,18 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
     func supportsZeroIdle(for environmentID: String) -> Bool {
         lock.withLock { statesByEnv[environmentID]?.announced.contains(GoatFleetCardPagesCapability.zeroIdleBootstrap) ?? false }
     }
+    /// False only when the host said on this connection that it does not count groups. Without a hello its last counts stand.
+    func mayCountGroups(for environmentID: String) -> Bool { !hasNegotiatedHello(for: environmentID) || supportsZeroIdle(for: environmentID) }
+
+    /// For a socket that took the place of another one. True when the last hello came through the old one, and is forgotten.
+    func forgetHello(notFrom socketID: String, environmentID: String) -> Bool {
+        lock.withLock {
+            guard let s = statesByEnv[environmentID], s.hasNegotiatedHello, !s.helloSocketID.isEmpty, s.helloSocketID != socketID else { return false }
+            statesByEnv[environmentID] = EnvironmentState()
+            return true
+        }
+    }
+
     /// `projectPage` of the first cards request, with only the fields the host announced.
     func firstPageJSON(for environmentID: String) -> String {
         initialCardsPageJson(capabilities: lock.withLock { statesByEnv[environmentID]?.announced.sorted() ?? [] })

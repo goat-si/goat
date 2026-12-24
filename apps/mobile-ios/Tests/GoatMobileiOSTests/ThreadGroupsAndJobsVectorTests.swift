@@ -71,9 +71,9 @@ final class ThreadGroupsAndJobsVectorTests: XCTestCase {
             if let frame = step["apply"] {
                 XCTAssertEqual(held.applyFrameJson(frameJson: try json(frame)), flag(step["taken"]))
             } else if let read = step["markRead"] as? Object {
-                let params = held.markReadParamsJson(
-                    nodeId: nil, groupKey: try XCTUnwrap(text(read["groupKey"])), machineName: text(read["machineName"])
-                )
+                let key = try XCTUnwrap(text(read["groupKey"]))
+                let params = held.threadGroups(nodeId: nil).first { $0.groupKey == key }
+                    .map { markGroupReadParamsJson(shown: $0, machineName: text(read["machineName"])) }
                 try assertJSON(params, equals: step["params"])
             }
             if let totals = step["totals"] as? [String: Int] {
@@ -81,6 +81,24 @@ final class ThreadGroupsAndJobsVectorTests: XCTestCase {
                 XCTAssertEqual(now, totals)
             }
         }
+    }
+
+    func testAGroupIsReadOnlyUpToTheCountsThatWereDrawn() throws {
+        let held = ThreadGroupsHandle()
+        func frame(_ seq: Int, latest: Int) throws -> String {
+            let row: Object = ["groupKey": "g", "kind": "thread", "ownerThreadId": "t", "total": 2, "running": 0, "needsYou": 0, "unread": 1, "latestSeq": latest]
+            return try json(["nodeId": "n", "epoch": "e", "seq": seq, "reset": seq == 1, "rows": [row]] as Object)
+        }
+        XCTAssertTrue(held.applyFrameJson(frameJson: try frame(1, latest: 7)))
+        let drawn = try XCTUnwrap(held.threadGroups(nodeId: "n").first)
+        XCTAssertTrue(held.applyFrameJson(frameJson: try frame(2, latest: 900)))
+        XCTAssertEqual(held.threadGroups(nodeId: "n").first?.latestSeq, 900)
+        try assertJSON(markGroupReadParamsJson(shown: drawn, machineName: "N"), equals: [
+            "groupKey": "g", "untilSeq": 7, "epoch": "e", "machine": ["nodeId": "n", "name": "N"],
+        ] as Object)
+        try assertJSON(markGroupReadParamsJson(shown: drawn, machineName: nil), equals: [
+            "groupKey": "g", "untilSeq": 7, "epoch": "e", "machine": ["nodeId": "n", "name": "n"],
+        ] as Object)
     }
 
     private func threads(_ value: Any?) throws -> [FfiSheetThread] {

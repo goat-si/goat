@@ -49,16 +49,21 @@ enum ThreadsListDisplayItems {
 
     private enum Section { case none, priority, active, shelf }
 
-    /// Jobs that need the person follow the threads that do, and the other jobs follow the threads at work. Within each part
-    /// they keep the order of the core.
+    /// The jobs among the threads, by urgency and then the newest first. The threads keep their own order.
     private static func placing(_ jobs: [ExternalJobItem], among entries: [ThreadsListDisplayItem]) -> [ThreadsListDisplayItem] {
         guard !jobs.isEmpty else { return entries }
-        func end(ofRank rank: Int) -> Int {
-            entries.firstIndex { if case .row(let row) = $0 { row.priorityRank > rank } else { false } } ?? entries.endIndex
+        let ordered = jobs.enumerated().map { (rank: $1.priorityRank, at: $1.updatedAtMs, offset: $0, item: $1) }
+            .sorted { ($0.rank, -$0.at, $0.offset) < ($1.rank, -$1.at, $1.offset) }
+        var placed: [ThreadsListDisplayItem] = [], rest = entries[...]
+        for job in ordered {
+            while case .row(let row)? = rest.first, (row.priorityRank, -row.promptedAtMs) <= (job.rank, -job.at) {
+                placed.append(rest.removeFirst())
+                // The line of its group stays under the row.
+                while case .launchGroup? = rest.first { placed.append(rest.removeFirst()) }
+            }
+            placed.append(.externalJob(job.item))
         }
-        let asking = jobs.filter { $0.job.status == .needsYou }, others = jobs.filter { $0.job.status != .needsYou }
-        let first = end(ofRank: 0), second = end(ofRank: 1)
-        return entries[..<first] + asking.map { .externalJob($0) } + entries[first..<second] + others.map { .externalJob($0) } + entries[second...]
+        return placed + rest
     }
 
     /// `pendingError` is a failed pending-creations listing, shown under Unsent with a retry.
@@ -150,4 +155,20 @@ private extension ThreadListRowModel {
         let own = ThreadListPartition.priorityRank(thread, lifecycle: lifecycle, settled: lifecycle.settled, heldSettled: nil)
         return liftedPriorityRank(own, lift: lift) ?? 2
     }
+
+    /// What orders the threads of one rank.
+    var promptedAtMs: Int64 { Int64(((thread.lastPromptAt ?? thread.updatedAt)?.timeIntervalSince1970 ?? 0) * 1000) }
+}
+
+private extension ExternalJobItem {
+    /// As for a thread.
+    var priorityRank: Int {
+        switch job.status {
+        case .needsYou: 0
+        case .running: 1
+        default: 2
+        }
+    }
+
+    var updatedAtMs: Int64 { LiveGoatCoreClientFrames.parseRFC3339Ms(job.updatedAt) ?? 0 }
 }

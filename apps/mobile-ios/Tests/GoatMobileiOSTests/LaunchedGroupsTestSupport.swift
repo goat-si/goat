@@ -51,14 +51,32 @@ struct LaunchedHost {
         await client.waitForDrainIdle()
     }
 
+    func goAway() async {
+        fake.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.env, socketID: socketID, state: "closed", detail: "network-drop")], hasMore: false
+        ))
+        await client.waitForDrainIdle()
+    }
+
+    /// A new connection. The host has not said hello on it.
+    func connectAgain() async -> LaunchedHost {
+        let next = LaunchedHost(client: client, fake: fake, socketID: socketID + "-next")
+        fake.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: Self.env, socketID: next.socketID, state: "connected", detail: nil)], hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        return next
+    }
+
     static func scoped(_ id: String) -> String { HostScopedThreadID.format(environmentID: env, threadID: id) }
 
-    static func card(_ id: String, running: Bool = false, unread: Bool = false, seq: Int = 5, launcher: String? = nil) -> [String: Any] {
+    static func card(_ id: String, running: Bool = false, unread: Bool = false, seq: Int = 5, launcher: String? = nil, node: String? = nil) -> [String: Any] {
         var card: [String: Any] = [
             "id": id, "kind": "thread", "title": "Thread \(id)", "status": running ? "running" : "idle", "unread": unread,
             "appliedSeq": seq, "updatedAt": "2026-12-24T08:00:00Z",
         ]
         if let launcher { card["launchedBy"] = ["kind": "launch", "threadId": launcher, "via": "thread_launch"] }
+        if let node { card["machine"] = ["nodeId": node, "name": node] }
         return card
     }
 
@@ -75,7 +93,12 @@ struct LaunchedHost {
          "changedJobIds": changed]
     }
 
-    static func rollups(_ owner: String, total: Int, running: Int = 0, unread: Int = 0, latestSeq: Int = 40) -> [String: Any] {
+    static func rollups(_ owner: String, total: Int, running: Int = 0, unread: Int = 0, latestSeq: Int = 40, node: String? = nil) -> [String: Any] {
+        let frame = rollups(owner, total: total, running: running, unread: unread, latestSeq: latestSeq)
+        return node.map { frame.merging(["nodeId": $0]) { $1 } } ?? frame
+    }
+
+    private static func rollups(_ owner: String, total: Int, running: Int, unread: Int, latestSeq: Int) -> [String: Any] {
         ["type": "group_rollups", "subId": "cards", "epoch": "e1", "seq": 1, "reset": true, "groupCount": 1,
          "totals": ["total": total, "running": running, "needsYou": 0, "failedUnread": 0, "unread": unread],
          "rows": [["groupKey": "thread:\(owner)", "kind": "thread", "ownerThreadId": owner, "total": total, "running": running, "needsYou": 0,
@@ -123,6 +146,8 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     private var listed: [(environmentID: String, cursor: String?)] = []
     private var reads: [String] = []
     var readFailure: (any Error)?
+    /// Runs while a page is on its way.
+    var onLoad: (@MainActor () -> Void)?
     var jobs: [ExternalJobItem] = [], past: [PastJobsCount] = [], places = ExternalJobPlaces()
     var sources: [LaunchedGroupSource] = [ScriptedGroupsClient.source("g")]
 
@@ -140,12 +165,13 @@ final class ScriptedGroupsClient: LaunchedGroupsClient, @unchecked Sendable {
     func launchPageTargets() -> [String: ThreadLaunchPageTarget] { [:] }
     func launchedGroupSources(threadID: String, machineID: String) -> [LaunchedGroupSource] { sources }
     func loadLaunchedGroupPage(_ source: LaunchedGroupSource, cursor: String?) async throws -> LaunchedGroupPage {
-        try lock.withLock {
+        if let onLoad { await onLoad() }
+        return try lock.withLock {
             asked.append((source, cursor))
             return pages.isEmpty ? LaunchedGroupPage() : try pages.removeFirst().get()
         }
     }
-    func cardSequences(threadIDs: [String]) -> [String: UInt64] { [:] }
+    func readTargets(threadIDs: [String]) -> [String: ThreadReadTarget] { [:] }
     func activeExternalJobs() -> [ExternalJobItem] { jobs }
     func pastExternalJobs() -> [PastJobsCount] { past }
     func externalJobPlaces() -> ExternalJobPlaces { places }

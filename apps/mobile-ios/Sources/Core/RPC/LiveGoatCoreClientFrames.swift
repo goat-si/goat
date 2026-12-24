@@ -650,7 +650,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for item in survivingLifecycles { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
-        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID)
+        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID, catalog: catalog); groupCountsChanged()
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

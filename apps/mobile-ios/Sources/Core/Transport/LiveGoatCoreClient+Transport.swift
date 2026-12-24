@@ -42,6 +42,7 @@ extension LiveGoatCoreClient {
         ensureRustFFIBridgesAttached()
         let homeEnvID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let includeRemote = (homeEnvID == nil || homeEnvID == environmentID)
+        if frames.fleetPages.forgetHello(notFrom: socketID, environmentID: environmentID) { frames.groupsWentAway(environmentID: environmentID) }
         // Before the hello of the host this holds no optional field, which an older host would refuse.
         let firstPage = frames.fleetPages.firstPageJSON(for: environmentID)
         let isZeroIdle = frames.fleetPages.supportsZeroIdle(for: environmentID)
@@ -452,7 +453,7 @@ extension LiveGoatCoreClient {
         guard wasActive else { return }
         presenceAndPush.clearSocket(socketID)
         sealedPush.forgetSocket(socketID)
-        frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsAndJobs.disconnect(environmentID: environmentID)
+        frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
         frames.livePreview.handleDisconnected(environmentID: environmentID)
         frames.botSettings.cancelHostStatusWaiters(for: environmentID)

@@ -139,7 +139,7 @@ final class JobThreadsListTests: XCTestCase {
         XCTAssertNotEqual(host.client.externalJobPlaces(), places, "the list is built again")
         let connected = host.client.externalJobPlaces()
         XCTAssertEqual(rows(layout(Array(threads.values), places: connected)).count, 1, "its job has ended")
-        host.client.frames.groupsAndJobs.disconnect(environmentID: Host.env)
+        host.client.frames.groupsAndJobs.disconnect(environmentID: Host.env, catalog: host.client.frames.catalog)
         XCTAssertNotEqual(host.client.externalJobPlaces(), connected)
         XCTAssertEqual(rows(layout(Array(threads.values), places: host.client.externalJobPlaces())).count, 3, "not certain while offline")
         await host.emit(["type": "host_status"])

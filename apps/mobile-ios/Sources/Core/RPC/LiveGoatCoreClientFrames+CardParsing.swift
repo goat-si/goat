@@ -95,7 +95,8 @@ extension LiveGoatCoreClientFrames {
             lineageParentThreadID: lineageParent, lineageRelationship: lineageRel, sideChatOfThreadID: sideChatOf,
             parentThreadID: foldMeta.parentThreadID, launchOrigin: foldMeta.launchOrigin,
             organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts,
-            externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) }
+            externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) },
+            cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
         )
         let meta = LiveThreadCardMetadata(
             projectID: projectID, workspaceRoot: effectiveCwd, currentBranch: currentBranch, sideChatOfThreadID: sideChatOf,
@@ -111,7 +112,7 @@ extension LiveGoatCoreClientFrames {
         return (
             scopedID,
             CardEntry(
-                summary: summary, updatedMs: parsedUpdatedMs ?? 0, appliedSeq: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0,
+                summary: summary, updatedMs: parsedUpdatedMs ?? 0, appliedSeq: summary.cardSequence,
                 activeRunID: Self.cleanStr(obj["activeRunId"]), metadata: meta, isDirect: isDirect,
                 transportEnvironmentID: environmentID, pinOrderKey: pinKey
             ),

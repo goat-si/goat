@@ -510,7 +510,7 @@ public final class ThreadsViewModel {
                 guard let thread = threadsByID[id] else { continue }
                 let life = lifecycle.lifecycle(for: id)
                 guard effectiveUnheldRank(for: id, thread: thread, life: life) == 2 else { continue }
-                plan.add(thread, lifecycle: lifecycle, foldedUnseen: currentLayout.foldedUnseenByParentID[id] ?? [])
+                plan.add(thread, lifecycle: lifecycle, foldedUnseen: (currentLayout.foldedUnseenByParentID[id] ?? []).compactMap { threadsByID[$0] })
             }
         }
         return plan.plan

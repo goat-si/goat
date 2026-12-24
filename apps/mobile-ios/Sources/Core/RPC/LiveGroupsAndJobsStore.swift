@@ -14,23 +14,22 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     /// Answers to these subscriptions belong to a sheet. Neither this list nor the saved list of the core takes them.
     static let sheetSubIDPrefix = sheetPageSubId(unique: "")
 
-    struct HeldGroup: Sendable, Equatable {
-        let environmentID: String
-        let ownerScopedID: String
-        /// The machine the threads run on, as the phone names it.
-        let machineID: String
-        let group: FfiThreadGroup
-    }
-
     private struct Host {
         let groups = ThreadGroupsHandle()
         let jobs = ExternalJobsHandle()
         /// Linked machines that sent counts. The core answers for one named machine at a time.
         var nodeIDs: Set<String> = []
         var jobsSocketID: String?
-        /// Cards of an answer without a cursor that is still arriving. Nil when none is.
-        var answered: Set<String>?
+        /// Its counts are from before it went away.
+        var isAway = false
+        /// Nil when the open request had a cursor.
+        var answer: Answer?
     }
+
+    /// The cards a host sent since it was asked for its whole list, and the machines whose part of that list is complete.
+    private struct Answer { var ids: Set<String> = [], complete: Set<String> = [] }
+
+    private struct Coordinator { var counts = LaunchedGroupCounts(), groups: [CountedGroup] = [] }
 
     private struct PageWait {
         let environmentID: String
@@ -40,9 +39,11 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    /// Every host has its own connection. One result after the other, so an older one never replaces a newer one.
+    private let refreshLock = NSLock()
     private var hosts: [String: Host] = [:]
-    private var heldGroups: [HeldGroup] = []
-    private var countsByOwner: [String: LaunchedGroupCounts] = [:]
+    /// By the scoped id of the thread that started the groups.
+    private var coordinators: [String: Coordinator] = [:]
     private var waits: [String: PageWait] = [:]
     /// Counts what can move a thread behind its job or back into the list.
     private var jobsRevision: UInt64 = 0
@@ -59,13 +60,15 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
 
     /// True when the counts changed.
     func applyRollups(_ root: [String: Any], rawJSON: String, environmentID: String, catalog: LiveHostCatalogStore) -> Bool {
-        let handle = lock.withLock { () -> ThreadGroupsHandle in
+        let (handle, wasAway) = lock.withLock { () -> (ThreadGroupsHandle, Bool) in
             var host = hosts[environmentID] ?? Host()
+            let wasAway = host.isAway
+            host.isAway = false
             if let nodeID = LiveHostCatalogStore.nonEmpty(root["nodeId"]) { host.nodeIDs.insert(nodeID) }
             hosts[environmentID] = host
-            return host.groups
+            return (host.groups, wasAway)
         }
-        guard handle.applyFrameJson(frameJson: rawJSON) else { return false }
+        guard handle.applyFrameJson(frameJson: rawJSON) || wasAway else { return false }
         refreshGroups(catalog: catalog)
         return true
     }
@@ -74,73 +77,77 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     func resetRollups(environmentID: String, nodeID: String?, catalog: LiveHostCatalogStore) {
         guard let host = host(environmentID) else { return }
         if let nodeID { host.groups.clearMachine(nodeId: nodeID) } else { host.groups.clear() }
-        lock.withLock { if hosts[environmentID]?.answered != nil { hosts[environmentID]?.answered = [] } }
+        let names = nodeID.map { [$0, catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0] }
+        lock.withLock {
+            guard hosts[environmentID]?.answer != nil else { return }
+            if let names { hosts[environmentID]?.answer?.complete.subtract(names) } else { hosts[environmentID]?.answer = Answer() }
+        }
         refreshGroups(catalog: catalog)
     }
 
     /// Groups by the ids the phone uses. A machine that is paired itself and also linked to another host reports its groups
-    /// twice, and its own report is used.
+    /// twice. Its own report is used, or the other one while it is away itself.
     func refreshGroups(catalog: LiveHostCatalogStore) {
-        let known = lock.withLock { hosts.map { ($0.key, $0.value) } }.sorted { $0.0 < $1.0 }
-        guard !known.isEmpty else { return }
-        func scoped(_ nodeID: String?, _ environmentID: String) -> String {
-            nodeID.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 } ?? environmentID
-        }
-        var held: [HeldGroup] = [], seen = Set<[String]>()
-        for isLinked in [false, true] {
-            for (environmentID, host) in known {
-                let nodes: [String?] = isLinked ? host.nodeIDs.sorted() : [nil]
-                for group in nodes.flatMap({ host.groups.threadGroups(nodeId: $0) }) {
-                    let machineID = scoped(group.nodeId, environmentID)
-                    guard seen.insert([machineID, group.groupKey]).inserted else { continue }
-                    let owner = HostScopedThreadID.format(
-                        environmentID: scoped(group.ownerNodeId ?? group.nodeId, environmentID), threadID: group.ownerThreadId
-                    )
-                    held.append(HeldGroup(environmentID: environmentID, ownerScopedID: owner, machineID: machineID, group: group))
+        refreshLock.withLock {
+            let known = lock.withLock { hosts.map { ($0.key, $0.value) } }.sorted { $0.0 < $1.0 }
+            func scoped(_ nodeID: String?, _ environmentID: String) -> String {
+                nodeID.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 } ?? environmentID
+            }
+            var found: [String: Coordinator] = [:], seen = Set<[String]>()
+            for (isAway, isLinked) in [(false, false), (false, true), (true, false), (true, true)] {
+                for (environmentID, host) in known where host.isAway == isAway {
+                    let nodes: [String?] = isLinked ? host.nodeIDs.sorted() : [nil]
+                    for group in nodes.flatMap({ host.groups.threadGroups(nodeId: $0) }) {
+                        let machineID = scoped(group.nodeId, environmentID)
+                        guard seen.insert([machineID, group.groupKey]).inserted else { continue }
+                        let owner = HostScopedThreadID.format(
+                            environmentID: scoped(group.ownerNodeId ?? group.nodeId, environmentID), threadID: group.ownerThreadId
+                        )
+                        var coordinator = found[owner] ?? Coordinator()
+                        coordinator.counts = coordinator.counts + LaunchedGroupCounts(group.counts)
+                        coordinator.groups.append(CountedGroup(environmentID: environmentID, machineID: machineID, group: group))
+                        found[owner] = coordinator
+                    }
                 }
             }
+            lock.withLock { coordinators = found }
         }
-        let counts = held.reduce(into: [String: LaunchedGroupCounts]()) { sums, item in
-            sums[item.ownerScopedID] = (sums[item.ownerScopedID] ?? LaunchedGroupCounts()) + LaunchedGroupCounts(item.group.counts)
-        }
-        lock.withLock { heldGroups = held; countsByOwner = counts }
     }
 
-    func groups(ownedBy scopedID: String) -> [HeldGroup] { lock.withLock { heldGroups.filter { $0.ownerScopedID == scopedID } } }
+    func groups(ownedBy scopedID: String) -> [CountedGroup] { lock.withLock { coordinators[scopedID]?.groups ?? [] } }
 
     /// The same threads, with the hosts' own counts on each coordinator.
     func withGroupCounts(_ threads: [ThreadSummary]) -> [ThreadSummary] {
-        let counts = lock.withLock { countsByOwner }
-        guard !counts.isEmpty else { return threads }
+        let coordinators = lock.withLock { self.coordinators }
+        guard !coordinators.isEmpty else { return threads }
         return threads.map { thread in
-            guard let group = counts[thread.id] else { return thread }
+            guard let coordinator = coordinators[thread.id] else { return thread }
             var children = thread.childCounts
-            children.group = group
+            children.group = coordinator.counts
+            children.counted = coordinator.groups
             return thread.copying(childCounts: children)
         }
     }
 
-    func markReadParams(for held: HeldGroup, machineName: String?) -> String? {
-        host(held.environmentID)?.groups.markReadParamsJson(
-            nodeId: held.group.nodeId, groupKey: held.group.groupKey, machineName: machineName
-        )
-    }
-
     // MARK: - The first answer of a host that sends only active cards
 
-    func beginAnswer(environmentID: String) { lock.withLock { hosts[environmentID, default: Host()].answered = [] } }
+    func beginAnswer(environmentID: String) { lock.withLock { hosts[environmentID, default: Host()].answer = Answer() } }
 
     func noteAnswered(_ scopedIDs: @autoclosure () -> [String], environmentID: String) {
-        guard lock.withLock({ hosts[environmentID]?.answered != nil }) else { return }
-        let ids = scopedIDs()
-        lock.withLock { hosts[environmentID]?.answered?.formUnion(ids) }
+        guard let complete = lock.withLock({ hosts[environmentID]?.answer?.complete }) else { return }
+        let ids = scopedIDs().filter { !complete.contains(HostScopedThreadID.environmentID(from: $0) ?? environmentID) }
+        guard !ids.isEmpty else { return }
+        lock.withLock { hosts[environmentID]?.answer?.ids.formUnion(ids) }
     }
 
-    /// The cards the answer had, once.
-    func endAnswer(environmentID: String) -> Set<String>? {
+    /// The cards the answer had so far, and which of these machines are complete only now. Nil when none is.
+    func completeAnswer(environmentID: String, machines: Set<String>) -> (ids: Set<String>, machines: Set<String>)? {
         lock.withLock {
-            defer { hosts[environmentID]?.answered = nil }
-            return hosts[environmentID]?.answered
+            guard let answer = hosts[environmentID]?.answer else { return nil }
+            let now = machines.subtracting(answer.complete)
+            guard !now.isEmpty else { return nil }
+            hosts[environmentID]?.answer?.complete.formUnion(now)
+            return (answer.ids, now)
         }
     }
 
@@ -233,26 +240,23 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
     // MARK: - Connection
 
     /// The last counts and jobs stay on screen until the host sends them again.
-    func disconnect(environmentID: String) {
+    func disconnect(environmentID: String, catalog: LiveHostCatalogStore) {
         let (jobs, lost) = lock.withLock { () -> (ExternalJobsHandle?, [PageWait]) in
             hosts[environmentID]?.jobsSocketID = nil
-            hosts[environmentID]?.answered = nil
+            hosts[environmentID]?.answer = nil
+            hosts[environmentID]?.isAway = true
             let ids = waits.filter { $0.value.environmentID == environmentID }.map(\.key)
             return (hosts[environmentID]?.jobs, ids.compactMap { waits.removeValue(forKey: $0) })
         }
+        refreshGroups(catalog: catalog)
         jobs?.disconnected()
         jobPlacesChanged()
         lost.forEach { $0.finish(.failure(GoatCoreError.environmentOffline(environmentID: environmentID))) }
     }
 
-    func clearEnvironment(_ environmentID: String) {
-        disconnect(environmentID: environmentID)
-        lock.withLock {
-            hosts.removeValue(forKey: environmentID)
-            heldGroups.removeAll { $0.environmentID == environmentID }
-            countsByOwner = heldGroups.reduce(into: [:]) { sums, item in
-                sums[item.ownerScopedID] = (sums[item.ownerScopedID] ?? LaunchedGroupCounts()) + LaunchedGroupCounts(item.group.counts)
-            }
-        }
+    func clearEnvironment(_ environmentID: String, catalog: LiveHostCatalogStore) {
+        disconnect(environmentID: environmentID, catalog: catalog)
+        lock.withLock { _ = hosts.removeValue(forKey: environmentID) }
+        refreshGroups(catalog: catalog)
     }
 }

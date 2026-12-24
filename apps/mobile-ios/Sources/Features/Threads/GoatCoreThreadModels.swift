@@ -9,6 +9,10 @@ public struct ThreadChildCounts: Sendable, Equatable, Hashable, Codable {
     public let done: Int
     /// The counts of the coordinator's group from a host that reports groups. They cover threads the phone does not hold.
     public var group: LaunchedGroupCounts?
+    /// The groups that were added up for `group`, so a read ends where the numbers on screen end. They are not saved.
+    var counted: [CountedGroup] = []
+
+    private enum CodingKeys: String, CodingKey { case running, total, needsYou, failed, done, group }
 
     public static let zero = ThreadChildCounts()
 
