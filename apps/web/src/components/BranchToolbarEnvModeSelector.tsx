@@ -94,7 +94,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
         <TooltipTrigger render={lockedRow} />
         <TooltipPopup>
           {forceNewWorktree
-            ? "Each model starts in its own worktree."
+            ? t("thread.runContext.eachModelWorktree")
             : (activeWorktreePath ?? workspaceLabel)}
         </TooltipPopup>
       </Tooltip>
@@ -108,7 +108,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           render={
             <MenuTrigger
               render={<ComposerControl size="xs" />}
-              aria-label="Workspace"
+              aria-label={t("details.workspace")}
               data-composer-shortcut="composer.workspace"
               data-composer-context-control
               onMouseDownCapture={stopContextMenuMouseDown}
