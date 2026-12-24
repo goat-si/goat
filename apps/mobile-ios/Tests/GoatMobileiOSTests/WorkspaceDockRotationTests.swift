@@ -24,17 +24,27 @@ final class WorkspaceDockRotationTests: XCTestCase {
 
     private var window: UIWindow?
     private var lastKeyboardNotification = ContinuousClock.now
+    /// What UIKit said about the keyboard, for the message of a failed check.
+    private var keyboardLog: [String] = []
 
     override func setUp() async throws {
         for name in [
             UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
             UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification,
         ] {
-            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved(_:)), name: name, object: nil)
         }
     }
 
-    @objc private func keyboardMoved() { lastKeyboardNotification = .now }
+    @objc private func keyboardMoved(_ note: Notification) {
+        lastKeyboardNotification = .now
+        let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .null
+        let screen = (note.object as? UIScreen)?.bounds.size ?? .zero
+        let focus = window.flatMap { HostedScreen.views(in: $0).first(where: \.isFirstResponder) }.map { "\(type(of: $0))" } ?? "none"
+        let time = String(format: "%.2f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))
+        let name = note.name.rawValue.replacingOccurrences(of: "UIKeyboard", with: "").replacingOccurrences(of: "Notification", with: "")
+        keyboardLog.append("\(time) \(name) \(endFrame) on \(screen), focus \(focus), key window \(window?.isKeyWindow == true)")
+    }
 
     override func tearDown() async throws {
         if let scene = window?.windowScene, scene.effectiveGeometry.interfaceOrientation.isLandscape {
@@ -72,20 +82,6 @@ final class WorkspaceDockRotationTests: XCTestCase {
             postShow(CGRect(x: 0, y: screen.height - 328, width: screen.width, height: 328))
             await expectTabs("\(tab), back in portrait with a frame at the bottom and no focus")
         }
-    }
-
-    func testTheTabsStillLeaveForAKeyboardOnTheScreen() async throws {
-        try requirePhone()
-        _ = await openShell(in: nil)
-        await expectTabs("before typing")
-        let field = try addField()
-        XCTAssertTrue(field.becomeFirstResponder())
-        let screen = UIScreen.main.bounds
-        postShow(CGRect(x: 0, y: screen.height - 328, width: screen.width, height: 328))
-        await expectNoTabs("the keyboard is up")
-        field.resignFirstResponder()
-        NotificationCenter.default.post(name: UIResponder.keyboardDidHideNotification, object: UIScreen.main)
-        await expectTabs("the keyboard went away")
     }
 
     // MARK: - Real turns (these need the test bundle in a host app, which gives a scene)
@@ -129,7 +125,9 @@ final class WorkspaceDockRotationTests: XCTestCase {
         try requirePhone()
         _ = await openShell(in: try hostScene())
         let field = try addField()
-        field.becomeFirstResponder()
+        // Before the shell is drawn there are no tabs either.
+        await expectTabs("before typing")
+        await waitForTheKeyboard { field.becomeFirstResponder() }
         await expectNoTabs("typing in portrait")
         await turn(to: .landscapeRight)
         await expectNoTabs("typing in landscape")
@@ -137,6 +135,25 @@ final class WorkspaceDockRotationTests: XCTestCase {
         await expectNoTabs("typing back in portrait")
         field.resignFirstResponder()
         await expectTabs("done typing")
+    }
+
+    /// The Bots search is a SwiftUI field, whose first responder is SwiftUI's own.
+    func testRealTurnsKeepTheTabsAwayWhileSearchingBots() async throws {
+        try requirePhone()
+        _ = await openShell(in: try hostScene())
+        await expectTabs("before the search")
+        try await waitForTheKeyboard { try press("Search bots") }
+        await expectNoTabs("searching in portrait")
+        await turn(to: .landscapeRight)
+        await expectNoTabs("searching in landscape")
+        await turn(to: .portrait)
+        await expectNoTabs("searching back in portrait")
+        try press("Cancel")
+        await expectTabs("the search is closed")
+        await turn(to: .landscapeLeft)
+        await expectTabs("landscape after the search")
+        await turn(to: .portrait)
+        await expectTabs("portrait after the search")
     }
 
     /// The iPad's bottom bar has Settings as a fifth tab and stays whether or not the window has room for columns. iPadOS does
@@ -201,9 +218,19 @@ final class WorkspaceDockRotationTests: XCTestCase {
     }
 
     private func typeOnAPushedPage(_ workspace: WorkspaceViewModel) async {
+        await waitForTheKeyboard { XCTAssertTrue(workspace.navigator.navigate(.goatBot())) }
+    }
+
+    /// The first keyboard after a while takes several seconds.
+    private func waitForTheKeyboard(after focus: () throws -> Void) async rethrows {
         let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
-        XCTAssertTrue(workspace.navigator.navigate(.goatBot()))
-        await fulfillment(of: [shown], timeout: 15)
+        try focus()
+        await fulfillment(of: [shown], timeout: 30)
+    }
+
+    private func press(_ label: String) throws {
+        let button = try XCTUnwrap(window.flatMap { HostedScreen.button(label, in: $0) }, "the button \(label)")
+        XCTAssertTrue(button.accessibilityActivate(), "\(label) takes the tap")
     }
 
     /// A text field on the tab itself.
@@ -273,7 +300,9 @@ final class WorkspaceDockRotationTests: XCTestCase {
         let areGone = await wait { self.tabs(Self.tabTitles).isEmpty }
         XCTAssertTrue(areGone, "\(moment): \(tabs(Self.tabTitles).map(\.accessibilityFrame))", file: file, line: line)
         await letTheDockChange()
-        XCTAssertTrue(tabs(Self.tabTitles).isEmpty, "\(moment): the tabs stay away", file: file, line: line)
+        XCTAssertTrue(
+            tabs(Self.tabTitles).isEmpty, "\(moment): the tabs stay away. \(keyboardLog.suffix(8).joined(separator: " | "))", file: file, line: line
+        )
     }
 
     /// Time for a dock that must not come or go to do so anyway.

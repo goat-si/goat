@@ -3,7 +3,8 @@ import Observation
 import XCTest
 @testable import GoatMobileiOSCore
 
-/// Which keyboard shows hide the bottom tabs. The frames were recorded on an iPhone with a 402 x 874 screen (iOS 27.3 Simulator).
+/// Which keyboard shows hide the bottom tabs. The turns' frames were recorded on an iPhone with a 402 x 874 screen (iOS 27.3
+/// Simulator). The bar of a hardware keyboard and the small screen are calculated.
 @MainActor
 final class WorkspaceKeyboardStateTests: XCTestCase {
     private static let portrait = CGRect(x: 0, y: 0, width: 402, height: 874)
