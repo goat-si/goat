@@ -107,8 +107,11 @@ function largestFirst<T extends { readonly count: number }>(items: Iterable<T>, 
 type ProjectTitle = (machine: MachineRef | null, projectId: string) => string | null;
 type CountedPart = { readonly machine: MachineRef | null; readonly facets: ArtifactFacetsValue };
 
-/** The projects the machines counted, by key, each with its id on every machine that has it. */
-export function countedProjects(parts: readonly CountedPart[], projectTitle: ProjectTitle): ReadonlyMap<string, LibraryProject> {
+/**
+ * The projects of the machines, by key, each with its id on every machine that has it. The parts are counts without a
+ * filter: under a filter one of two projects with the same title may be missing, and the other would take its key.
+ */
+export function libraryProjects(parts: readonly CountedPart[], projectTitle: ProjectTitle): ReadonlyMap<string, LibraryProject> {
   const projects = new Map<string, { key: string; title: string; ids: Record<string, string> }>();
   for (const { machine, facets } of parts) {
     const taken = new Set<string>();
@@ -128,11 +131,28 @@ export function countedProjects(parts: readonly CountedPart[], projectTitle: Pro
   return projects;
 }
 
+/** The projects that counts under a filter have and the unfiltered ones do not: all their artifacts are archived. */
+export function otherProjects(parts: readonly CountedPart[], known: readonly LibraryProject[], projectTitle: ProjectTitle): readonly LibraryProject[] {
+  return parts.flatMap(({ machine, facets }) => {
+    const key = machineKey(machine);
+    return facets.byProject.flatMap(({ value }) => {
+      const title = known.some((one) => one.ids[key] === value) ? null : projectTitle(machine, value);
+      return title === null ? [] : [{ key: title + "\u0000" + key + "\u0000" + value, title, ids: { [key]: value } }];
+    });
+  });
+}
+
+/** The chosen project with its id on every machine: one chosen before a machine had counted names only some. */
+export function wholeProject(chosen: LibraryProject, projects: Iterable<LibraryProject>): LibraryProject {
+  for (const { ids } of projects) if (Object.keys(chosen.ids).some((key) => ids[key] === chosen.ids[key])) return { ...chosen, ids: { ...ids, ...chosen.ids } };
+  return chosen;
+}
+
 /** The counts of every machine as one. */
 export function mergeCounts(
   parts: readonly CountedPart[],
   choice: LibraryChoice,
-  projectTitle: ProjectTitle,
+  known: Iterable<LibraryProject>,
 ): LibraryCounts {
   let total = 0;
   const sums = { view: new Map<string, number>(), kind: new Map<string, number>(), purpose: new Map<string, number>() };
@@ -151,7 +171,7 @@ export function mergeCounts(
     }
   }
   const projects: (LibraryProject & { readonly count: number })[] = [];
-  for (const project of countedProjects(parts, projectTitle).values()) {
+  for (const project of known) {
     let count = 0;
     for (const { machine, facets } of parts) {
       const key = machineKey(machine);

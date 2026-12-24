@@ -49,10 +49,11 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
   const [box, setBox] = useState(UNMEASURED);
   const [scrollTop, setScrollTop] = useState(position.scrollTop);
   const [currentKey, setCurrentKey] = useState(position.key);
-  // What the list held when the person last scrolled away from its top.
-  const [seen, setSeen] = useState<{ readonly of: readonly T[]; readonly keys: ReadonlySet<string> } | null>(null);
-  const { items, arrived } = holdArrivals(props.items, seen?.keys ?? null, [currentKey, props.reveal]);
   const geometry = itemsGeometry(layout, box.width);
+  // What the list held, in its order, when the person last scrolled below its top.
+  const [seen, setSeen] = useState<{ readonly of: readonly T[]; readonly places: ReadonlyMap<string, number> } | null>(null);
+  const top = Math.floor(scrollTop / (geometry.height + geometry.gap)) * geometry.columns;
+  const { items, arrived } = holdArrivals(props.items, seen?.places ?? null, top, [currentKey, props.reveal]);
   const { from, to } = itemsInView(geometry, items.length, scrollTop, box.height);
   const known = items.findIndex((item) => item.key === currentKey);
   const current = known === -1 ? Math.min(from + (from > 0 ? geometry.columns : 0), items.length - 1) : known;
@@ -94,7 +95,7 @@ export function VirtualItems<T extends { readonly key: string }>(props: VirtualI
     const stride = geometry.height + geometry.gap;
     if (Math.floor(top / stride) !== Math.floor(scrollTop / stride) || (top === 0) !== (scrollTop === 0)) setScrollTop(top);
     if (top <= 1) setSeen(null);
-    else if (seen?.of !== props.items) setSeen({ of: props.items, keys: new Set(items.map((item) => item.key)) });
+    else if (seen?.of !== props.items) setSeen({ of: props.items, places: new Map(items.map((item, at) => [item.key, at])) });
     readOn(top, element.clientHeight);
   };
   const goTo = (index: number) => {

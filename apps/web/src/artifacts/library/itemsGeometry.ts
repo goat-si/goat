@@ -50,14 +50,49 @@ export function scrollToItem(geometry: ItemsGeometry, index: number, scrollTop: 
   return top + geometry.height > scrollTop + viewport ? top + geometry.height - viewport : scrollTop;
 }
 
+/** The places in the list of the most items that are still in the order they were seen in; the others moved. */
+function inSeenOrder(order: readonly number[]): ReadonlySet<number> {
+  const before = new Int32Array(order.length).fill(-1);
+  // ends[n]: where the run of n + 1 rising numbers that ends lowest ends.
+  const ends: number[] = [];
+  order.forEach((seen, at) => {
+    if (seen < 0) return;
+    let from = 0;
+    for (let to = ends.length; from < to;) {
+      const middle = (from + to) >> 1;
+      if ((order[ends[middle] ?? 0] ?? 0) < seen) from = middle + 1;
+      else to = middle;
+    }
+    before[at] = ends[from - 1] ?? -1;
+    ends[from] = at;
+  });
+  const kept = new Set<number>();
+  for (let at = ends.at(-1) ?? -1; at >= 0; at = before[at] ?? -1) kept.add(at);
+  return kept;
+}
+
 /**
- * What a list shows while the person is further down: items that came in between the ones already seen wait, so nothing
- * on screen moves. The items to keep are in use and never wait.
+ * What a list shows while the person is further down, so nothing on screen moves: items that came in between the ones
+ * already seen wait, and so do seen ones that moved up from top (the place of the first item on screen) or below it.
+ * seen has each key's place when the list was last scrolled. The items to keep are in use and never wait.
  */
-export function holdArrivals<T extends { readonly key: string }>(items: readonly T[], seen: ReadonlySet<string> | null, keep: readonly (string | null)[]): { readonly items: readonly T[]; readonly arrived: number } {
+export function holdArrivals<T extends { readonly key: string }>(items: readonly T[], seen: ReadonlyMap<string, number> | null, top: number, keep: readonly (string | null)[]): { readonly items: readonly T[]; readonly arrived: number } {
   if (seen === null) return { items, arrived: 0 };
-  const last = items.findLastIndex((item) => seen.has(item.key));
-  const shown = items.filter((item, i) => i > last || seen.has(item.key) || keep.includes(item.key));
+  const order = items.map((item) => seen.get(item.key) ?? -1);
+  const last = order.findLastIndex((place) => place >= 0);
+  let highest = -1;
+  const moved = order.some((place) => { if (place < 0) return false; if (place < highest) return true; highest = place; return false; });
+  const stayed = moved ? inSeenOrder(order) : null;
+  // The next item that stayed was seen before this one: this one moved up past it.
+  let next = Infinity;
+  const waits = order.map(() => false);
+  for (let at = last; at >= 0; at -= 1) {
+    const place = order[at] ?? -1;
+    if (place < 0) waits[at] = true;
+    else if (stayed === null || stayed.has(at)) next = place;
+    else waits[at] = place >= top && place > next;
+  }
+  const shown = items.filter((item, at) => !waits[at] || keep.includes(item.key));
   return shown.length === items.length ? { items, arrived: 0 } : { items: shown, arrived: items.length - shown.length };
 }
 

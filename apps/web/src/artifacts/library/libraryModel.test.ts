@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArtifactFacetsValue, ArtifactRecord } from "@goat2/contracts-rs";
 import { holdArrivals, itemAfterKey, itemsGeometry, itemsHeight, itemsInView, scrollToItem } from "./itemsGeometry.ts";
-import { machineCountFilter, machineFilter, mergeCounts, mergeLibrary, type LibraryChoice } from "./libraryModel.ts";
+import { libraryProjects, machineCountFilter, machineFilter, mergeCounts, mergeLibrary, wholeProject, type LibraryChoice } from "./libraryModel.ts";
 
 const A = { nodeId: "a", name: "Atlas" };
 const B = { nodeId: "b", name: "Birch" };
@@ -63,17 +63,33 @@ describe("one set of counts", () => {
     { machine: A, facets: facets({ total: 5, byKind: [{ value: "code", count: 5 }], byProject: [{ value: "p7", count: 4 }, { value: "gone", count: 1 }] }) },
   ];
 
+  const projects = [...libraryProjects(parts, title).values()];
+
+  it("tells two projects of one title apart when a filter leaves only one of them", () => {
+    const filtered = [{ machine: null, facets: facets({ total: 1, byProject: [{ value: "p3", count: 1 }] }) }];
+    const [host] = mergeCounts(filtered, CHOICE, projects).projects;
+    expect(host?.ids).toEqual({ local: "p3" });
+    expect(host?.key).toBe(projects.find((p) => p.ids.local === "p3")?.key);
+    expect(host?.key).not.toBe(projects.find((p) => p.ids.local === "p2")?.key);
+  });
+
+  it("completes a choice by its ids, which win over a project that only has its key", () => {
+    const known = [{ key: "Host", title: "Host", ids: { local: "p2", a: "p9" } }, { key: "Host 2", title: "Host", ids: { local: "p3", a: "p8" } }];
+    expect(wholeProject({ key: "Host", title: "Host", ids: { local: "p3" } }, known).ids).toEqual({ local: "p3", a: "p8" });
+    expect(wholeProject({ key: "Host", title: "Host", ids: { b: "p1" } }, known).ids).toEqual({ b: "p1" });
+  });
+
   it("adds machines up and joins a project with one title across them", () => {
-    const counts = mergeCounts(parts, CHOICE, title);
+    const counts = mergeCounts(parts, CHOICE, projects);
     expect(counts.total).toBe(9);
     expect(counts.byKind).toEqual([{ value: "code", count: 6 }, { value: "html", count: 3 }]);
     expect(counts.projects.map((p) => [p.title, p.count, p.ids])).toEqual([["Web", 6, { local: "p1", a: "p7" }], ["Host", 1, { local: "p2" }], ["Host", 1, { local: "p3" }]]);
   });
 
   it("keeps the other machines and projects countable while one is chosen", () => {
-    const one = mergeCounts(parts, { ...CHOICE, machine: "a" }, title);
+    const one = mergeCounts(parts, { ...CHOICE, machine: "a" }, projects);
     expect([one.total, [...one.byMachine]]).toEqual([5, [["local", 4], ["a", 5]]]);
-    const host = mergeCounts(parts, { ...CHOICE, project: { key: "Host", title: "Host", ids: { local: "p2" } } }, title);
+    const host = mergeCounts(parts, { ...CHOICE, project: { key: "Host", title: "Host", ids: { local: "p2" } } }, projects);
     expect(host.byMachine.get("a")).toBe(0);
     expect(host.total).toBe(4);
     expect(host.projects.find((p) => p.title === "Web")?.count).toBe(6);
@@ -82,15 +98,27 @@ describe("one set of counts", () => {
 
 describe("what arrives while the person is further down", () => {
   const of = (...keys: string[]) => keys.map((key) => ({ key }));
-  const seen = new Set(["b", "c", "d"]);
+  const places = (...keys: string[]) => new Map(keys.map((key, at) => [key, at]));
+  const seen = places("b", "c", "d");
 
   it("waits when it came in between seen items, and shows what follows them", () => {
-    expect(holdArrivals(of("new", "b", "newer", "c", "d", "next page"), seen, [])).toEqual({ items: of("b", "c", "d", "next page"), arrived: 2 });
+    expect(holdArrivals(of("new", "b", "newer", "c", "d", "next page"), seen, 1, [])).toEqual({ items: of("b", "c", "d", "next page"), arrived: 2 });
   });
 
   it("keeps waiting when the first seen item goes, and never hides the item in use", () => {
-    expect(holdArrivals(of("new", "c", "d"), seen, [])).toEqual({ items: of("c", "d"), arrived: 1 });
-    expect(holdArrivals(of("open", "new", "b", "d"), seen, [null, "open"])).toEqual({ items: of("open", "b", "d"), arrived: 1 });
+    expect(holdArrivals(of("new", "c", "d"), seen, 1, [])).toEqual({ items: of("c", "d"), arrived: 1 });
+    expect(holdArrivals(of("open", "new", "b", "d"), seen, 1, [null, "open"])).toEqual({ items: of("open", "b", "d"), arrived: 1 });
+  });
+
+  it("waits when a seen item moves up from the screen or below it, unless it is in use", () => {
+    const order = places("a", "b", "c", "d", "e", "f");
+    expect(holdArrivals(of("f", "a", "b", "c", "d", "e"), order, 2, [])).toEqual({ items: of("a", "b", "c", "d", "e"), arrived: 1 });
+    expect(holdArrivals(of("f", "a", "b", "c", "d", "e"), order, 2, ["f"]).arrived).toBe(0);
+    // The first one on screen goes to the top: the others are the ones that stayed.
+    expect(holdArrivals(of("c", "a", "b", "d", "e", "f"), order, 2, [])).toEqual({ items: of("a", "b", "d", "e", "f"), arrived: 1 });
+    // Above the screen the number of items stays the same, and what moves down is shown where it is now.
+    expect(holdArrivals(of("b", "a", "c", "d", "e", "f"), order, 2, []).arrived).toBe(0);
+    expect(holdArrivals(of("b", "c", "d", "e", "f", "a"), order, 2, []).arrived).toBe(0);
   });
 });
 

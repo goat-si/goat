@@ -1,15 +1,15 @@
 // The artifact library as the page shows it: every machine's pages and counts for one choice, as one list. A machine
 // without the library is listed as before (its newest 2,000) and browsed here by the same rules.
-import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { artifactsScopeKey, browseArtifacts, libraryOrder, librarySource, servesArtifactLibrary, type ArtifactsFeed } from "../../host/artifacts.ts";
+import { artifactsScopeKey, browseArtifacts, libraryOrder, librarySource, servesArtifactLibrary, type ArtifactLibraryFilter, type ArtifactsFeed } from "../../host/artifacts.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useArtifactFacets, useArtifactScopes, useArtifactWindows } from "../useArtifacts.ts";
-import { countedProjects, machineCountFilter, machineFilter, machineKey, mergeCounts, mergeLibrary, type LibraryChoice, type LibraryCounts, type LibraryPart, type LibraryProject, type LibraryRow } from "./libraryModel.ts";
+import { libraryProjects, otherProjects, machineCountFilter, machineFilter, machineKey, mergeCounts, mergeLibrary, type LibraryChoice, type LibraryCounts, type LibraryPart, type LibraryRow, wholeProject } from "./libraryModel.ts";
 
 /** Artifacts of one page: fewer from other machines, of which there may be many. */
 const PAGE = 40;
 const REMOTE_PAGE = 20;
+const NO_FILTER: ArtifactLibraryFilter = {};
 
 export interface LibraryTrouble {
   readonly machine: MachineRef | null;
@@ -47,20 +47,23 @@ export function useArtifactLibrary(
   chosen: LibraryChoice,
   projectTitle: (machine: MachineRef | null, projectId: string) => string | null,
 ): ArtifactLibrary {
-  // A machine that counted after the project was chosen has it under an id the choice does not name.
-  const [learned, setLearned] = useState<LibraryProject | null>(null);
-  const project = chosen.project !== null && learned?.key === chosen.project.key ? learned : chosen.project;
-  const choice: LibraryChoice = { ...chosen, project };
   const served = machines.filter((machine) => servesArtifactLibrary(feed, machine));
+  const limited = machines.filter((machine) => !served.includes(machine));
+  const lists = useArtifactScopes(client, limited).scopes;
+  // Which projects there are does not depend on the filters.
+  const all = useArtifactFacets(client, served.map((machine) => ({ machine, filter: NO_FILTER })));
+  const unfiltered = [
+    ...served.flatMap((machine, i) => { const facets = all[i]?.facets; return facets ? [{ machine, facets }] : []; }),
+    ...limited.flatMap((machine) => { const list = lists[artifactsScopeKey(machine)]; return list ? [{ machine, facets: browseArtifacts(list.artifacts, NO_FILTER, "updated").facets }] : []; }),
+  ];
+  const projects = [...libraryProjects(unfiltered, projectTitle).values()];
+  const choice: LibraryChoice = { ...chosen, project: chosen.project && wholeProject(chosen.project, projects) };
   const facets = useArtifactFacets(client, served.map((machine) => ({ machine, filter: machineCountFilter(choice, machine) })));
   const asked = served.flatMap((machine) => {
     const filter = machineFilter(choice, machine);
     return filter === null ? [] : [{ machine, source: librarySource(filter, choice.sort, machine === null ? PAGE : REMOTE_PAGE) }];
   });
   const windows = useArtifactWindows(client, asked);
-
-  const limited = machines.filter((machine) => !served.includes(machine));
-  const lists = useArtifactScopes(client, limited).scopes;
 
   const parts: LibraryPart[] = [];
   const counted: Parameters<typeof mergeCounts>[0][number][] = [];
@@ -95,10 +98,7 @@ export function useArtifactLibrary(
     if (filter !== null) parts.push({ machine, artifacts: browseArtifacts(list.artifacts, filter, choice.sort).artifacts, hasMore: false, end: null });
     if (list.status === "ready") counted.push({ machine, facets: browseArtifacts(list.artifacts, machineCountFilter(choice, machine), choice.sort).facets });
   }
-  const found = project === null ? undefined : countedProjects(counted, projectTitle).get(project.key);
-  if (project !== null && found && Object.keys(found.ids).some((key) => project.ids[key] === undefined)) {
-    setLearned({ ...project, ids: { ...found.ids, ...project.ids } });
-  }
+  const others = otherProjects(counted.filter(({ machine }) => unfiltered.some((one) => one.machine === machine)), projects, projectTitle);
   const { rows, next } = mergeLibrary(parts, libraryOrder(choice.view, choice.sort));
   const sourceOf = new Map(asked.map(({ machine, source }) => [machineKey(machine), source]));
   const readOn = (from: readonly (MachineRef | null)[]) => {
@@ -110,7 +110,7 @@ export function useArtifactLibrary(
   };
   return {
     rows,
-    counts: counted.length === 0 ? null : mergeCounts(counted, choice, projectTitle),
+    counts: counted.length === 0 ? null : mergeCounts(counted, choice, [...projects, ...others]),
     loading: answered === 0 && waiting > 0,
     reading: waiting > 0,
     hasMore: next.length > 0,

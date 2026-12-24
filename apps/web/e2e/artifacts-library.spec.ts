@@ -131,6 +131,15 @@ test("what arrives while the person is further down waits at the top", async ({ 
   const fresh = page.locator("[data-library-new]");
   await expect(fresh).toContainText("2");
   await expect(page.locator(ROW + " .library-entry-name").nth(6)).toHaveText(seen!);
+  // A loaded one from below the screen that is saved again waits as well.
+  await items.evaluate((el) => { el.scrollTop += 1; });
+  const below = await page.locator(ROW).last().getAttribute("data-artifact-row");
+  await page.evaluate((artifactId) => {
+    const store = (window as unknown as { __goat2Fake: { artifactsStore: { command(frame: unknown, origin: string): unknown } } }).__goat2Fake.artifactsStore;
+    store.command({ type: "artifact_update", clientRequestId: "again", artifactId, expectedVersion: 1, text: "Newer" }, "");
+  }, below);
+  await expect(fresh).toContainText("3");
+  await expect(page.locator(ROW + " .library-entry-name").nth(6)).toHaveText(seen!);
   await fresh.click();
   await expect(page.locator(ROW).filter({ hasText: "Fresh two" })).toBeVisible();
   await expect(fresh).toHaveCount(0);

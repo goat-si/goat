@@ -62,6 +62,14 @@ it("reads a chosen project on every machine that has it, whichever machine it wa
   expect(h.last().counts?.total).toBe(6);
 });
 
+it("offers a project in the archive when everything in it is archived", async () => {
+  const h = await probe((store) => { seed(store, null, 1, "here"); });
+  const [artifact] = (h.store.command({ type: "artifact_query" }, "") as unknown as { value: { artifactQuery: { items: { artifactId: string }[] } } }).value.artifactQuery.items;
+  h.store.command({ type: "artifact_set_archived", artifactId: artifact!.artifactId, archived: true }, "");
+  await h.show([null], { ...EVERYTHING, view: "archived" });
+  expect(h.last().counts?.projects.map((one) => [one.title, one.count, one.ids])).toEqual([["Web", 1, { local: "here" }]]);
+});
+
 it("keeps the pages it has read when a machine joins", async () => {
   const h = await probe((store) => { seed(store, null, 130, "here"); seed(store, STUDIO, 1, "there"); });
   await h.show([null]);
