@@ -13,7 +13,8 @@ Both engines replay the same new `face-frames.json`. The rest pictures stay with
 ## Proof
 
 - `packages/bot-face/test/engine.test.ts`: "each keep one outline without a dent in every move and state" and "keeps a frown that can be read". On the old engine the first fails, the second fails for the star and the clover.
-- `apps/web/src/face/oneMovingFace.browser.test.tsx` counts the moving faces on every frame. On the old stage three of its five cases fail, the first with the row, the face beside the name and the preview all moving.
+- `apps/web/src/face/oneMovingFace.browser.test.tsx` counts the moving faces on every frame. On the old stage New bot has the row, the face beside the name and the preview all moving.
+- An independent review found no P0 or P1. Its five smaller findings are fixed: the browser's own `dialog` and the code join overlay count as dialogs, a card in a panel that calls itself modal does not, a touch made while the engine loads ends when a dialog opens, a tie between two outline points goes to the first one in both engines, and a sheet that stays on the page after closing has a test.
 
 ## Still open
 
