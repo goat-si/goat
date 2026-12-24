@@ -46,6 +46,10 @@ impl Refused {
         }
     }
 
+    /// See [Refusal::nothing_written].
+    pub(super) fn nothing_written(&self) -> bool {
+        self.passing && self.error.reason != Reason::RestartRequired.as_str()
+    }
     /// The same refusal, replayed by the dedupe.
     pub(super) fn cached(self) -> Self {
         Self {

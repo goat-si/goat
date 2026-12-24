@@ -353,7 +353,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   useEffect(() => {
     if (triggers.open) composer.setStashMenuOpen(false);
   }, [triggers.open, composer.setStashMenuOpen]);
-  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
+  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until its log is written again.
   // P0 "A running thread looks finished": the card's run counts while the loaded log has not caught up (cardActiveRun),
   // as in the bot's timeline, so Stop shows whenever the timeline says Working.
   const cardRun = fenced ? null : cardActiveRun(bot.card, view?.lines ?? []);

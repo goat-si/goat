@@ -19,6 +19,8 @@ mod detach;
 mod invalid_send;
 #[path = "core_behaviour/launch_placement.rs"]
 mod launch_placement;
+#[path = "core_behaviour/oversized_log.rs"]
+mod oversized_log;
 #[path = "core_behaviour/persistence.rs"]
 mod persistence;
 #[path = "core_behaviour/private_output.rs"]

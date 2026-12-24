@@ -41,6 +41,8 @@ impl Default for StoreOptions {
 pub struct Faults {
     /// Opening or probing a thread's log or folder fails with an I/O error.
     pub fail_log_reads: bool,
+    /// Checking a thread's log fails with an I/O error once its segments are in order.
+    pub fail_tail_check: bool,
     /// Syncing a thread's log fails with an I/O error.
     pub fail_log_syncs: bool,
     /// An index rebuild stops (returns an error) before it writes its rows.

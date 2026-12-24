@@ -2875,6 +2875,17 @@
             }
           ]
         },
+        "fullItem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was too large for its line even without that text or output (#7241): the\nline then keeps the start and end of each long text around a marker with the bytes left\nout, and the first entries of each long list. This blob holds the whole item as JSON, with\nwhat `blob` holds left out of it as on the line."
+        },
         "item": {
           "$ref": "#/$defs/TurnItem",
           "description": "The item; its `id` is the itemId."

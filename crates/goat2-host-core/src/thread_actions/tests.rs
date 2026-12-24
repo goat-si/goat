@@ -2299,7 +2299,7 @@ mod promote_and_delete_receipt_tests {
                         seq: 1,
                     },
                 },
-                delivered_in_wait: false,
+                only_if_running: false,
             }
         ));
         let late = || {

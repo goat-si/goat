@@ -132,6 +132,26 @@ pub struct ItemCompleted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub blob: Option<BlobRef>,
+    /// Set when the item was too large for its line even without that text or output (#7241): the
+    /// line then keeps the start and end of each long text around a marker with the bytes left
+    /// out, and the first entries of each long list. This blob holds the whole item as JSON, with
+    /// what `blob` holds left out of it as on the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub full_item: Option<BlobRef>,
+}
+
+impl ItemCompleted {
+    /// A finished item as its writer hands it to the store, which sets the blob references.
+    pub fn new(run_id: RunId, item: TurnItem, engine_locator: Option<EngineItemLocator>) -> Self {
+        Self {
+            run_id,
+            item,
+            engine_locator,
+            blob: None,
+            full_item: None,
+        }
+    }
 }
 
 /// One completed step recorded before a `goat_run` code cell paused for human approval.
@@ -277,6 +297,38 @@ pub struct RequestOpened {
     #[ts(optional)]
     #[schemars(with = "crate::CodeCellApprovalMeta")]
     pub code_cell_approval: Option<Box<CodeCellApprovalMeta>>,
+}
+
+impl RequestOpened {
+    /// A request with only what every request has; a writer fills in the rest.
+    pub fn new(
+        request_id: RequestId,
+        run_id: Option<RunId>,
+        kind: RequestKind,
+        summary: String,
+    ) -> Self {
+        Self {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
+            opened_at: None,
+            computer_use_app: None,
+            request_id,
+            run_id,
+            item_id: None,
+            kind,
+            summary,
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval: None,
+        }
+    }
 }
 
 crate::open_enum! {

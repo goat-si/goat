@@ -33,4 +33,11 @@ item: TurnItem, engineLocator: EngineItemLocator | null,
  * empty output (`""`, `null`) stays on the line and has no blob. Lines written before this
  * have no blob for these items.
  */
-blob?: BlobRef, };
+blob?: BlobRef,
+/**
+ * Set when the item was too large for its line even without that text or output (#7241): the
+ * line then keeps the start and end of each long text around a marker with the bytes left
+ * out, and the first entries of each long list. This blob holds the whole item as JSON, with
+ * what `blob` holds left out of it as on the line.
+ */
+fullItem?: BlobRef, };
