@@ -1,5 +1,4 @@
 // Lifted from GOAT 1 PullRequestTimelineTab.tsx @ 916b5ccc1b2, with GOAT 2 discussion callbacks.
-import { capitalizeTerm } from "@goat2/client/runtime/sourceControlClients";
 import { useContext, useState, type ReactNode, Children, isValidElement } from "react";
 import type { PullRequestActivity, PullRequestActor, PullRequestReaction } from "@goat2/contracts";
 import { LegendList } from "@legendapp/list/react";
@@ -20,14 +19,17 @@ import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { Button } from "../ui/button";
-import { useWebT } from "~/forge/webI18n";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
+import { READ_ONLY_REACTION_NAME_KEYS } from "./pullRequestReactionText";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 type PullRequestCommentWithHunk = PullRequestThreadComment;
 
 const REVIEW_OUTCOME_PRESENTATION = {
   approved: {
-    label: "Approved",
+    labelKey: "prDetail.approved",
+    staleLabelKey: "prDetail.approvedEarlier",
     Icon: CircleCheckIcon,
     toneClassName: "text-success-foreground",
     ringClassName: "ring-2 ring-success",
@@ -35,7 +37,8 @@ const REVIEW_OUTCOME_PRESENTATION = {
     badgeVariant: "success",
   },
   "changes-requested": {
-    label: "Changes requested",
+    labelKey: "prDetail.changesRequested",
+    staleLabelKey: "prDetail.changesRequestedEarlier",
     Icon: CircleXIcon,
     toneClassName: "text-destructive",
     ringClassName: "ring-2 ring-destructive",
@@ -43,7 +46,8 @@ const REVIEW_OUTCOME_PRESENTATION = {
     badgeVariant: "error",
   },
   dismissed: {
-    label: "Review dismissed",
+    labelKey: "prDetail.reviewDismissed",
+    staleLabelKey: "prDetail.reviewDismissedEarlier",
     Icon: CircleDashedIcon,
     toneClassName: "text-muted-foreground/70",
     ringClassName: "ring-2 ring-muted-foreground/60",
@@ -54,7 +58,8 @@ const REVIEW_OUTCOME_PRESENTATION = {
 } as const satisfies Record<
   PullRequestReviewOutcome,
   {
-    label: string;
+    labelKey: WebTranslationKey;
+    staleLabelKey: WebTranslationKey;
     Icon: typeof CircleCheckIcon;
     toneClassName: string;
     ringClassName: string;
@@ -76,8 +81,8 @@ function pullRequestReviewOutcomeRingClassName(
   return stale ? presentation.staleRingClassName : presentation.ringClassName;
 }
 
-function pullRequestReviewOutcomeStaleLabel(outcome: PullRequestReviewOutcome): string {
-  return `${REVIEW_OUTCOME_PRESENTATION[outcome].label} earlier changes`;
+function pullRequestReviewOutcomeStaleLabelKey(outcome: PullRequestReviewOutcome): WebTranslationKey {
+  return REVIEW_OUTCOME_PRESENTATION[outcome].staleLabelKey;
 }
 
 function PullRequestReviewOutcomeIcon({
@@ -96,8 +101,8 @@ function PullRequestReviewOutcomeIcon({
   );
 }
 
-function pullRequestReviewOutcomeLabel(outcome: PullRequestReviewOutcome): string {
-  return REVIEW_OUTCOME_PRESENTATION[outcome].label;
+function pullRequestReviewOutcomeLabelKey(outcome: PullRequestReviewOutcome): WebTranslationKey {
+  return REVIEW_OUTCOME_PRESENTATION[outcome].labelKey;
 }
 
 function PullRequestActorAvatar({
@@ -227,29 +232,41 @@ function ActorTimelineMarker({
   );
 }
 
-function friendlyReviewState(value: string): string {
+const REVIEW_STATE_KEYS: ReadonlyMap<string, WebTranslationKey> = new Map([
+  ["approved", "threadPr.worst.approved"],
+  ["changes requested", "threadPr.worst.changesRequested"],
+  ["commented", "prDetail.stateCommented"],
+  ["dismissed", "prDetail.stateDismissed"],
+  ["pending", "pullRequestPanel.deploymentsStatusPending"],
+]);
+
+function friendlyReviewState(value: string, t: ReturnType<typeof useWebT>): string {
   const words = value.toLowerCase().replaceAll("_", " ").replaceAll("-", " ");
+  const key = REVIEW_STATE_KEYS.get(words);
+  if (key !== undefined) return t(key);
   return words.replace(/^\w/u, (letter) => letter.toUpperCase());
 }
 
 function ReviewStateBadge({ state }: { state: string }) {
+  const t = useWebT();
   return (
-    <span className="text-3xs font-medium text-muted-foreground">{friendlyReviewState(state)}</span>
+    <span className="text-3xs font-medium text-muted-foreground">{friendlyReviewState(state, t)}</span>
   );
 }
 
 
 const reactionIcons: Record<PullRequestReaction["content"], string> = { "thumbs-up": "👍", "thumbs-down": "👎", laugh: "😄", hooray: "🎉", confused: "😕", heart: "❤️", rocket: "🚀", eyes: "👀" };
 export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<PullRequestReaction> }) {
+  const t = useWebT();
   if (reactions.length === 0) return null;
   return (
     <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
       {reactions.map((reaction) => (
         <Tooltip key={reaction.content}>
-          <TooltipTrigger render={<span aria-label={`${reaction.content}, ${reaction.count}`} className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs outline-none transition-colors", reaction.viewerHasReacted ? "border-primary/60 bg-primary/10 text-foreground" : "border-border/70 bg-muted/40 text-muted-foreground", "cursor-default")} />}>
+          <TooltipTrigger render={<span aria-label={`${t(READ_ONLY_REACTION_NAME_KEYS[reaction.content])}, ${reaction.count}`} className={cn("inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs outline-none transition-colors", reaction.viewerHasReacted ? "border-primary/60 bg-primary/10 text-foreground" : "border-border/70 bg-muted/40 text-muted-foreground", "cursor-default")} />}>
             <span aria-hidden>{reactionIcons[reaction.content]}</span><span className="tabular-nums">{reaction.count}</span>
           </TooltipTrigger>
-          <TooltipPopup side="top">{reaction.actors.join(", ") || reaction.content}</TooltipPopup>
+          <TooltipPopup side="top">{reaction.actors.join(", ") || t(READ_ONLY_REACTION_NAME_KEYS[reaction.content])}</TooltipPopup>
         </Tooltip>
       ))}
     </div>
@@ -275,7 +292,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false, reviewTh
           <div className="min-w-0 flex-1">
             <h2 className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
               <ActorName actor={event.actor} />
-              <span className="text-muted-foreground">{event.title}</span>
+              <span className="text-muted-foreground">{t(event.kind === "review" ? "prDetail.reviewed" : "prDetail.commented")}</span>
 
               {event.reviewState ? <ReviewStateBadge state={event.reviewState} /> : null}
             </h2>
@@ -291,17 +308,17 @@ function ConversationCard({ event, cwd, showPath = true, reply = false, reviewTh
               ) : null}
             </PullRequestMetaLine>
           </div>
-          {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
+          {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label={t("prDetail.editComment")} onClick={() => setEditing(true)} /> : null}
           {comment && controls?.canDelete(comment) && !editing ? confirmDelete ? <><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => { void controls.deleteComment(comment).then((ok) => { if (ok) setConfirmDelete(false); }); }}>{t("pullRequestPanel.confirmDeleteComment")}</Button><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => setConfirmDelete(false)}>{t("pullRequestPanel.cancelDeleteComment")}</Button></> : <Button size="xs" variant="ghost" disabled={controls.pending || controls.blocked} onClick={() => setConfirmDelete(true)}>{t("pullRequestPanel.deleteComment")}</Button> : null}
-          {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label="Add to chat" onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>Add to chat</TooltipPopup></Tooltip> : null}
+          {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label={t("prDetail.addToChat")} onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>{t("prDetail.addToChat")}</TooltipPopup></Tooltip> : null}
           {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
           {(() => {
             const safeEventUrl = safeHttpUrl(event.url);
-            return safeEventUrl ? <a href={safeEventUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">Open on host</a> : null;
+            return safeEventUrl ? <a href={safeEventUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground hover:underline">{t("prDetail.openOnHost")}</a> : null;
           })()}
         </div>
       </div>
-      {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Edit comment" value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>Cancel</Button><Button size="xs" variant="outline" aria-label="Save comment" disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>Save</Button></div></div> : event.body ? (
+      {editing && comment && controls ? <div className="space-y-2 px-2 pb-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label={t("prDetail.editComment")} value={draft} onValueChange={(value) => { setLocalDraft(value); controls.setDraft(draftKey, value); }} /><div className="flex justify-end gap-2"><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => { controls.setDraft(draftKey, null); setEditing(false); }}>{t("pullRequest.cancel")}</Button><Button size="xs" variant="outline" aria-label={t("prDetail.saveComment")} disabled={controls.pending || controls.blocked || !controls.canEdit(comment) || !draft.trim()} onClick={() => { void controls.edit(comment, draft).then((ok) => { if (ok) setEditing(false); }); }}>{t("thread.rename.save")}</Button></div></div> : event.body ? (
         <div className="px-2 pb-2"><TimelineBody body={event.body} markdown={event.markdown} cwd={cwd} suggestions={reviewThread} suggestionBefore={comment ? suggestionOriginal(comment as PullRequestCommentWithHunk, suggestionRight) : undefined} /></div>
       ) : null}
     </article>
@@ -318,6 +335,8 @@ function uniqueConversationActors(events: ReadonlyArray<PullRequestTimelineEvent
 }
 
 function ConversationGroup({ events, cwd }: { events: ReadonlyArray<PullRequestTimelineEvent>; cwd: string }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const [open, setOpen] = useState(
     () => false,
   );
@@ -343,10 +362,10 @@ function ConversationGroup({ events, cwd }: { events: ReadonlyArray<PullRequestT
           >
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold">
-                {events.length.toLocaleString()} {events.length === 1 ? "comment" : "comments"}
+                {t(events.length === 1 ? "prDetail.commentsOne" : "prDetail.commentsOther", { count: events.length.toLocaleString(locale) })}
               </span>
               <span className="block truncate text-3xs text-muted-foreground">
-                {actors.length.toLocaleString()} {actors.length === 1 ? "author" : "authors"} ·{" "}
+                {t(actors.length === 1 ? "prDetail.authorsOne" : "prDetail.authorsOther", { count: actors.length.toLocaleString(locale) })} ·{" "}
                 <RelativeTime timestamp={first.at} />
               </span>
             </span>
@@ -379,6 +398,8 @@ function ConversationGroup({ events, cwd }: { events: ReadonlyArray<PullRequestT
 }
 
 function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineEvent; thread: PullRequestTimelineThread; cwd: string }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const controls = useContext(PullRequestDiscussionContext);
   const [replyOpen, setReplyOpen] = useState(false);
   const [localReply, setLocalReply] = useState("");
@@ -406,7 +427,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
           onClick={() => setExpanded((current) => !current)}
         >
           {thread.path === null ? (
-            <span className="min-w-0 truncate">Overview</span>
+            <span className="min-w-0 truncate">{t("fleet.sidebar.overview")}</span>
           ) : (
             <>
               <FileCode2Icon aria-hidden className="size-3 shrink-0" />
@@ -418,18 +439,18 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
           {thread.isResolved ? (
             <span className="inline-flex shrink-0 items-center gap-1 font-medium text-success-foreground">
               <CircleCheckIcon aria-hidden className="size-3" />
-              Resolved
+              {t("prDetail.resolved")}
             </span>
           ) : null}
-          {dismissed ? <span className="shrink-0 font-medium">Review dismissed</span> : null}
-          {thread.isOutdated ? <span className="shrink-0 font-medium">Outdated</span> : null}
+          {dismissed ? <span className="shrink-0 font-medium">{t("prDetail.reviewDismissed")}</span> : null}
+          {thread.isOutdated ? <span className="shrink-0 font-medium">{t("prDetail.outdated")}</span> : null}
           {expanded ? null : (
             <span className="shrink-0">
               · {event.actor?.login ?? "ghost"}
               {replyCount > 0 ? (
                 <>
                   {" "}
-                  · {replyCount.toLocaleString()} {replyCount === 1 ? "reply" : "replies"}
+                  · {t(replyCount === 1 ? "prDetail.repliesOne" : "prDetail.repliesOther", { count: replyCount.toLocaleString(locale) })}
                 </>
               ) : null}
             </span>
@@ -468,8 +489,8 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
               ))}
             </div>
           ) : null}
-          {controls && (controls.canReply || controls.canResolve(thread.canResolve)) ? <div className="flex flex-wrap items-center gap-2 px-2 py-2">{controls.canReply ? <Button size="xs" variant="outline" disabled={controls.pending} onClick={() => setReplyOpen((value) => !value)}>Reply to thread</Button> : null}{controls.canResolve(thread.canResolve) ? <Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>{thread.isResolved ? "Unresolve thread" : "Resolve thread"}</Button> : null}</div> : null}
-          {replyOpen && controls ? <div className="space-y-2 px-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label="Reply to review thread" value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} /><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplyOpen(false); } }); }}>Send reply</Button></div> : null}
+          {controls && (controls.canReply || controls.canResolve(thread.canResolve)) ? <div className="flex flex-wrap items-center gap-2 px-2 py-2">{controls.canReply ? <Button size="xs" variant="outline" disabled={controls.pending} onClick={() => setReplyOpen((value) => !value)}>{t("prDetail.replyToThread")}</Button> : null}{controls.canResolve(thread.canResolve) ? <Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => void controls.resolve(thread.id, !thread.isResolved)}>{t(thread.isResolved ? "prDetail.unresolveThread" : "prDetail.resolveThread")}</Button> : null}</div> : null}
+          {replyOpen && controls ? <div className="space-y-2 px-2"><PullRequestMarkdownTextarea completionScope={null} disabled={controls.pending} aria-label={t("prDetail.replyToReviewThread")} value={reply} onValueChange={(value) => { setLocalReply(value); controls.setDraft(replyKey, value); }} /><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked || !controls.canReply || !reply.trim()} onClick={() => { void controls.reply(thread.id, reply).then((ok) => { if (ok) { setLocalReply(""); setReplyOpen(false); } }); }}>{t("prDetail.sendReply")}</Button></div> : null}
         </>
       ) : null}
       {thread.hasMoreReplies ? (
@@ -488,11 +509,12 @@ function CommitEvent({
   event: PullRequestTimelineEvent;
   onOpen?: ((oid: string) => void) | undefined;
 }) {
+  const t = useWebT();
   return (
     <button
       type="button"
       disabled={!onOpen}
-      aria-label={`View commit ${event.id}`}
+      aria-label={t("prDetail.viewCommit", { sha: event.id })}
       onClick={() => onOpen?.(event.id)}
       className="group relative mb-5 block w-full rounded-sm pl-12 text-left outline-none [contain-intrinsic-block-size:48px] [content-visibility:auto] enabled:cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
@@ -503,7 +525,7 @@ function CommitEvent({
       <div className="flex min-w-0 items-center gap-2.5 py-1.5">
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs font-semibold text-foreground">
-            {event.body ?? "Untitled commit"}
+            {event.body ?? t("prDetail.untitledCommit")}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-3xs text-muted-foreground">
             <code className="font-mono">{event.id.slice(0, 7)}</code>
@@ -524,22 +546,22 @@ function CommitEvent({
   );
 }
 
-function LifecycleEvent({ event, term }: { event: PullRequestTimelineEvent; term: string }) {
-  const title = capitalizeTerm(term);
+function LifecycleEvent({ event }: { event: PullRequestTimelineEvent }) {
+  const t = useWebT();
   const presentation =
     event.kind === "opened"
       ? {
           icon: <PullRequestGlyph.pullRequest className="size-3.5" />,
-          label: `${title} opened`,
+          label: t("prDetail.opened"),
         }
       : event.kind === "merged"
         ? {
             icon: <PullRequestGlyph.merged className="size-3.5" />,
-            label: `${title} merged`,
+            label: t("prDetail.merged"),
           }
         : {
             icon: <PullRequestGlyph.closed className="size-3.5" />,
-            label: `${title} closed`,
+            label: t("prDetail.closed"),
           };
 
   return (
@@ -597,10 +619,10 @@ function ReviewVerdictEvent({
                   />
                 }
               >
-                {pullRequestReviewOutcomeLabel(outcome)}
-                {stale ? <span className="sr-only">, before the latest commits</span> : null}
+                {t(pullRequestReviewOutcomeLabelKey(outcome))}
+                {stale ? <span className="sr-only">{t("prDetail.beforeLatestCommits")}</span> : null}
               </TooltipTrigger>
-              <TooltipPopup>{pullRequestReviewOutcomeStaleLabel(outcome)}</TooltipPopup>
+              <TooltipPopup>{t(pullRequestReviewOutcomeStaleLabelKey(outcome))}</TooltipPopup>
             </Tooltip>
           </h2>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -644,7 +666,7 @@ export function PullRequestTimelineTab({ activity, summary, cwd, lifecycle, onOp
     if (event.kind === "commit") return <CommitEvent event={event} onOpen={onOpenCommit} />;
     const outcome = pullRequestReviewOutcome(event.reviewState);
     if (outcome !== null) return <ReviewVerdictEvent event={event} outcome={outcome} stale={isPullRequestVerdictStale(event.at, newestCommitAt)} cwd={cwd} />;
-    return <LifecycleEvent event={event} term="pull request" />;
+    return <LifecycleEvent event={event} />;
   };
   return <LegendList<PullRequestTimelineRow> data={rows} keyExtractor={(row) => row.kind === "comments" ? `comments:${row.events[0]?.id ?? "empty"}` : row.event.id} renderItem={renderRow} estimatedItemSize={140} className="scrollbar-gutter-both h-full px-4" contentContainerClassName="relative mx-auto w-full max-w-3xl before:absolute before:bottom-10 before:left-[15px] before:top-6 before:w-px before:bg-border/45" ListHeaderComponent={<div className="h-5" />} ListFooterComponent={<div className="h-5" />} />;
 }
