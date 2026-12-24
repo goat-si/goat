@@ -637,6 +637,11 @@ include-system-site-packages = false
     file(&environment.join("pyvenv.cfg"), &line);
     let python = environment.join("bin/python");
     link(&python, &base.join("bin/python3.13"));
+    // Every real environment has this folder, and its name says which Python it uses.
+    file(
+        &environment.join("lib/python3.13/site-packages/awscli/__init__.py"),
+        "",
+    );
     file(
         &environment.join("bin/aws"),
         &format!(

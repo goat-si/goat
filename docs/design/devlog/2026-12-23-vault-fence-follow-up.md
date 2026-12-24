@@ -135,6 +135,10 @@ Unfinished code for the engine start, the agent listener and the crash dump prot
 - macOS at `8e1b8165a4`: Clippy for the changed crates, the fence tests of `goat2-sandbox`, `goat2-engine-api`,
   `goat2-host-kit` and `goat2-host-projects`, the library tests of `goat2-host-core` and `goat2-host`, and two tests
   with the real launcher passed.
+- macOS with the protection of shared libraries, on `13f5d61d48` and the test fix that follows it: Clippy for the four fence
+  crates, 299 library tests of `goat2-host-projects`, the tests of `goat2-host-kit` and `goat2-engine-api`, the library,
+  launcher and `vault_fence_stdio` tests of `goat2-sandbox`, and four tests with the real launcher passed. NOT RUN on Linux
+  yet.
 
 Failing tests that are not from this work:
 
