@@ -27,12 +27,12 @@ final class ComposerMultiAccountTests: XCTestCase {
         ComposerPickerState(models: models, config: ComposerConfiguration(modelID: model, modelLabel: model, providerInstanceID: instance), stage: .models)
     }
 
-    func testEachAccountHasItsOwnTab() {
+    func testEachAccountHasItsOwnModels() {
         var picker = state(sameLabel)
-        XCTAssertEqual(picker.dockTabs, [.favorites, .provider("codex"), .provider("codex-2")])
+        XCTAssertEqual(picker.providers, ["codex", "codex-2"])
         picker.selectTab(.provider("codex-2"))
         XCTAssertEqual(picker.visibleModels.map(\.providerInstanceID), ["codex-2"])
-        XCTAssertEqual(picker.searchPlaceholder, "Search Codex models", "the tab key is never shown")
+        XCTAssertEqual(picker.searchPlaceholder(locale: Locale(identifier: "en")), "Search Codex models", "the tab key is never shown")
     }
 
     func testTheHeaderNamesTheAccountAndItsSiblings() throws {
@@ -104,8 +104,6 @@ final class ComposerMultiAccountTests: XCTestCase {
         let work = accounts[2]
         let config = ComposerConfiguration(modelID: "gpt-6", modelLabel: "GPT 6", providerInstanceID: "work")
         let phrase = ComposerRailPhrase(config: config, supportsEffort: false, providerLabel: "work", model: work, models: accounts)
-        XCTAssertEqual(ComposerRailPhraseView.slots(for: phrase, iconOnly: false), [.provider, .account("work"), .modelLabel("GPT 6"), .chevron])
-        XCTAssertEqual(ComposerRailPhraseView.slots(for: phrase, iconOnly: true), [.provider, .chevron])
         XCTAssertEqual(phrase.account?.kind, .codex)
         XCTAssertEqual(phrase.account?.accentColor, "#DB2777")
         XCTAssertTrue(phrase.accessibilityLabel.contains("Codex · work"))

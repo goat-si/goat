@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import android.net.Uri
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -282,7 +283,8 @@ internal fun ThreadRunFoldRowWithDiff(
 ) {
     val colors = GoatTheme.colors
     val state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed)
-    val fullLabel = if (!deferredError.isNullOrBlank()) "$label · $deferredError" else label
+    val shown = threadCopy()(label)
+    val fullLabel = if (!deferredError.isNullOrBlank()) "$shown · $deferredError" else shown
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier

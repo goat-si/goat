@@ -18,8 +18,7 @@ extension GoatBotFullViewModel {
     /// Leaves the message as it was.
     func cancelQueuedEdit() {
         guard queuedEdit != nil else { return }
-        queuedEdit = nil
-        composerText = ""
+        finishQueuedEdit()
     }
 
     func submitQueuedEdit() async {
@@ -32,7 +31,7 @@ extension GoatBotFullViewModel {
         }
         guard let queued = rows.first(where: { $0.id == edit.rowID && $0.delivery == .queued }) else {
             // The bot took the message meanwhile. The words stay, as a message of their own.
-            queuedEdit = nil
+            finishQueuedEdit(keeping: composerText)
             banner = BotL10n.queuedEditTooLate(GoatL10n.activeLocale)
             return
         }
@@ -58,9 +57,8 @@ extension GoatBotFullViewModel {
                 return changed
             })
             guard queuedEdit == edit else { return }
-            queuedEdit = nil
             // Words typed while the edit was on its way are the next message.
-            if composerText == typed { composerText = "" }
+            finishQueuedEdit(keeping: composerText == typed ? "" : composerText)
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             let message = Self.message(for: error)

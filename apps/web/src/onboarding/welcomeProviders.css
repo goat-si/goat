@@ -34,7 +34,7 @@
   margin: 0;
   padding: 0;
   border: 1px solid var(--goat2-border);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--goat2-surface);
   overflow: hidden;
 }
@@ -149,7 +149,7 @@
   box-sizing: border-box;
   min-height: 32px;
   border: 1px solid var(--goat2-border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 5px 11px;
   background: var(--goat2-surface);
   color: var(--goat2-ink);
@@ -217,7 +217,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle, var(--goat2-border));
   background: var(--surface-code-well, var(--goat2-surface-subtle));
   min-width: 0;
@@ -276,6 +276,7 @@
 }
 
 .welcome-provider-fallback-hint {
+  margin: 0;
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -289,13 +290,24 @@
   min-width: 0;
 }
 
+.welcome-provider-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcome-provider-help-actions .welcome-provider-inline-link {
+  align-self: center;
+}
+
 .welcome-provider-code {
   flex: 1 1 180px;
   min-width: 0;
   overflow-wrap: anywhere;
   padding: 5px 8px;
   border: 1px solid var(--border-subtle, var(--goat2-border));
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--surface-well, var(--goat2-surface));
   color: var(--goat2-ink);
   font-family: var(--font-mono, "SF Mono", Menlo, Consolas, monospace);
@@ -312,7 +324,7 @@
 
 .welcome-provider-inline-link {
   align-self: flex-start;
-  color: var(--signal-needs, var(--goat2-accent-blue));
+  color: var(--fg-link);
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -368,20 +380,6 @@
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.welcome-provider-manual {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--goat2-border);
-  border-radius: 10px;
-  background: var(--goat2-surface-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.welcome-provider-manual button {
-  margin-inline-start: 8px;
 }
 
 .welcome-provider-signin-dot {

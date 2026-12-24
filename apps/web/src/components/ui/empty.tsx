@@ -1,6 +1,7 @@
 import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "~/lib/utils";
+import "./empty.css";
 
 const emptySizeClassName = {
   compact:
@@ -46,7 +47,7 @@ const emptyMediaVariants = cva(
     variants: {
       variant: {
         default: "bg-transparent",
-        icon: "flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-transparent bg-[var(--surface-code-well)] text-[var(--fg-muted)] dark:border-[var(--border-subtle)] [&_svg:not([class*='size-'])]:size-4.5",
+        icon: "text-(--fg-faint) [&_svg:not([class*='size-'])]:size-6",
       },
     },
   },
@@ -102,4 +103,57 @@ function EmptyContent({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-export { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia };
+/**
+ * The one empty state of a page (inbox, threads, terminals, artifacts, media): a face or an icon, a name, one sentence
+ * and at most one next action below them. No tile, no frame: the page around it keeps its shape (DESIGN.md PHIL-04).
+ */
+function EmptyState({
+  icon,
+  title,
+  titleAs: Title = "p",
+  description,
+  wide = false,
+  children,
+  className,
+  ...props
+}: Omit<React.ComponentProps<"div">, "title"> & {
+  icon: React.ReactNode;
+  title: React.ReactNode;
+  titleAs?: "p" | "h1" | "h2";
+  description?: React.ReactNode;
+  /** Room for an action that wraps, such as Media's three ideas. */
+  wide?: boolean;
+  /** The next action. */
+  children?: React.ReactNode;
+}) {
+  return (
+    <div data-slot="empty-state" data-wide={wide ? "" : undefined} className={cn("goat2-empty", className)} {...props}>
+      <span data-slot="empty-media" className="goat2-empty-icon">
+        {icon}
+      </span>
+      <Title data-slot="empty-title" className="goat2-empty-title">
+        {title}
+      </Title>
+      {description ? (
+        <p data-slot="empty-description" className="goat2-empty-sentence">
+          {description}
+        </p>
+      ) : null}
+      {children ? <div className="goat2-empty-action">{children}</div> : null}
+    </div>
+  );
+}
+
+/** The line an empty list shows inside its own frame, where its first row would start. */
+function EmptyList({ className, ...props }: React.ComponentProps<"p">) {
+  return (
+    <p
+      role="status"
+      data-slot="empty-list"
+      className={cn("goat2-empty-list", className)}
+      {...props}
+    />
+  );
+}
+
+export { Empty, EmptyState, EmptyList, EmptyHeader, EmptyTitle, EmptyDescription, EmptyContent, EmptyMedia };

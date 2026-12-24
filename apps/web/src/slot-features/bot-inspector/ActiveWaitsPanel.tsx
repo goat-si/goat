@@ -23,11 +23,6 @@ export const ACTIVE_WAITS_REFRESH_MS = 30_000;
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-const CARD_STYLE = {
-  backgroundColor: "var(--surface-code-well)",
-  borderColor: "var(--border-subtle)",
-} as const;
-
 const PRIMARY_TEXT = {
   color: "var(--fg-primary)",
   fontSize: 12,
@@ -226,7 +221,7 @@ function RefreshGlyph() {
 
 function WaitsSkeleton({ label }: { readonly label: string }) {
   return (
-    <div className="bh-group-card" data-waits-loading="" role="status" aria-label={label} aria-busy="true" style={CARD_STYLE}>
+    <div className="bh-group-card" data-waits-loading="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((row) => (
         <div key={row} aria-hidden="true" className="bh-group-item" data-divider={row > 0 ? "true" : undefined} style={{ gap: 6 }}>
           <span style={{ backgroundColor: "var(--border-subtle)", borderRadius: 4, display: "block", height: 12, width: row === 0 ? "64%" : "48%" }} />
@@ -239,7 +234,7 @@ function WaitsSkeleton({ label }: { readonly label: string }) {
 
 function StatusCard({ marker, role, children }: { readonly marker: string; readonly role: "status" | "alert"; readonly children: ReactNode }) {
   return (
-    <div className="bh-group-card" style={CARD_STYLE}>
+    <div className="bh-group-card">
       <div data-waits-status={marker} role={role} className="bh-group-empty" style={MUTED_TEXT}>
         {children}
       </div>
@@ -266,7 +261,7 @@ function TargetLine({ kind, target }: { readonly kind: string; readonly target: 
   );
 }
 
-function SourceBadge({
+function WaitSource({
   workerThreadId,
   workerLabel,
   botLabel,
@@ -282,10 +277,8 @@ function SourceBadge({
       return (
         <button
           type="button"
-          className="bh-chip"
-          data-tone="compact"
+          className="bh-fact-button"
           data-wait-source="worker"
-          style={{ color: "var(--fg-muted)", cursor: "pointer" }}
           onClick={() => onOpenThread(workerThreadId)}
         >
           {workerLabel}
@@ -293,13 +286,13 @@ function SourceBadge({
       );
     }
     return (
-      <span className="bh-chip" data-tone="compact" data-wait-source="worker" style={{ color: "var(--fg-muted)" }}>
+      <span className="bh-fact" data-wait-source="worker">
         {workerLabel}
       </span>
     );
   }
   return (
-    <span className="bh-chip" data-tone="compact" data-wait-source="bot" style={{ color: "var(--fg-muted)" }}>
+    <span className="bh-fact" data-wait-source="bot">
       {botLabel}
     </span>
   );
@@ -344,17 +337,29 @@ function WaitRow({
               {labelText}
             </span>
           ) : null}
-          <span data-wait-kind-label="" className={labelText ? "bh-chip" : undefined} data-tone={labelText ? "compact" : undefined} style={labelText ? { color: "var(--fg-muted)" } : PRIMARY_TEXT}>
-            {kindText}
-          </span>
-          <TargetLine kind={wait.kind} target={wait.target} />
-          <span style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
-            <SourceBadge
+          {labelText ? null : (
+            <span data-wait-kind-label="" style={PRIMARY_TEXT}>
+              {kindText}
+            </span>
+          )}
+          <span data-wait-facts="" style={{ ...MUTED_TEXT, alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
+            {labelText ? (
+              <>
+                <span data-wait-kind-label="" className="bh-fact">
+                  {kindText}
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            ) : null}
+            <WaitSource
               workerThreadId={wait.workerThreadId}
               workerLabel={tr("botHome.waits.sourceWorker")}
               botLabel={tr("botHome.waits.sourceBot")}
               {...(onOpenThread ? { onOpenThread } : {})}
             />
+          </span>
+          <TargetLine kind={wait.kind} target={wait.target} />
+          <span style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
             {expires ? (
               <span data-wait-expiry="" className="bh-tabular" style={FAINT_TEXT}>
                 {tr("botHome.waits.expiresAt", { time: expires })}
@@ -550,7 +555,7 @@ export function ActiveWaitsPanel({
   let body: ReactNode;
   if (ready && (open || hasRows)) {
     body = hasRows ? (
-      <div className="bh-group-card" style={CARD_STYLE}>
+      <div className="bh-group-card">
         {!open && connection === "offline" ? (
           <div data-waits-offline="" role="status" className="bh-group-status-bar" style={MUTED_TEXT}>
             {tr("botHome.waits.offline")}
@@ -576,7 +581,7 @@ export function ActiveWaitsPanel({
         {pending.length > 0 ? (
           <>
             <div data-pending-wakes="" className="bh-group-status-bar" style={{ ...MUTED_TEXT, alignItems: "center", display: "flex", gap: 6 }}>
-              <span aria-hidden="true" style={{ backgroundColor: "var(--signal-needs)", borderRadius: 999, flexShrink: 0, height: 6, width: 6 }} />
+              <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-status-info)", borderRadius: 999, flexShrink: 0, height: 6, width: 6 }} />
               {tr("botHome.waits.pendingWakesHeading", { count: pending.length })}
             </div>
             <ul data-pending-wakes-list="" className="bh-group-list">
@@ -634,7 +639,7 @@ export function ActiveWaitsPanel({
             {tr("botHome.waits.title")}
           </h3>
           {waits.length > 0 ? (
-            <span className="bh-chip" data-tone="compact" data-waits-count="">
+            <span className="bh-section-count" data-waits-count="">
               {waits.length}
             </span>
           ) : null}

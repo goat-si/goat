@@ -181,6 +181,7 @@ fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): Settin
         else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::navigate)
     },
     back = { navigator.goBack() },
+    machineRemoved = navigator::leaveRemovedMachine,
 )
 
 /** The one Settings view model of the running core client, shared by the list and every page. */

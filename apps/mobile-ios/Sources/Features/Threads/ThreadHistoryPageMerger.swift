@@ -99,6 +99,12 @@ struct ThreadParsedPage {
     let inheritedStatus: String?
     /// The page is empty because the machine cannot decode its lines, not because the thread is.
     let isUndecodable: Bool
+    /// The log these lines come from. Nil when the machine does not say.
+    let epoch: String?
+    /// Loaded lines above a hole. The other fields speak of the newest lines without one.
+    let behind: ThreadLinesBehind?
+    /// A newer answer came first, so this one said nothing about the end of the thread.
+    var isOvertaken = false
 
     init(
         lines: [[String: Any]],
@@ -110,7 +116,9 @@ struct ThreadParsedPage {
         inheritedSegments: [[String: Any]] = [],
         inheritedNextCursor: [String: Any]? = nil,
         inheritedStatus: String? = nil,
-        isUndecodable: Bool = false
+        isUndecodable: Bool = false,
+        epoch: String? = nil,
+        behind: ThreadLinesBehind? = nil
     ) {
         self.lines = lines
         self.hasMore = hasMore
@@ -122,6 +130,8 @@ struct ThreadParsedPage {
         self.inheritedNextCursor = inheritedNextCursor
         self.inheritedStatus = inheritedStatus
         self.isUndecodable = isUndecodable
+        self.epoch = epoch
+        self.behind = behind
     }
 
     static var empty: ThreadParsedPage {
@@ -158,6 +168,8 @@ public enum ThreadHistoryPageMerger {
         public let inheritedStatus: String?
         /// The host counts lines it cannot decode toward a page but does not send them, so a page can be empty with more before it.
         public let isUndecodable: Bool
+        /// The log these lines were read from. A log that was written anew has another one. Nil from older hosts.
+        public let epoch: String?
 
         /// The host cannot read the thread this one was forked from.
         var isParentUnavailable: Bool { inheritedStatus == "incomplete" && inheritedNextCursor == nil && inheritedSegments.isEmpty }
@@ -173,7 +185,8 @@ public enum ThreadHistoryPageMerger {
             inheritedSegments: [[String: Any]] = [],
             inheritedNextCursor: [String: Any]? = nil,
             inheritedStatus: String? = nil,
-            isUndecodable: Bool = false
+            isUndecodable: Bool = false,
+            epoch: String? = nil
         ) {
             self.lines = lines
             self.hasMore = hasMore
@@ -186,6 +199,7 @@ public enum ThreadHistoryPageMerger {
             self.inheritedNextCursor = inheritedNextCursor
             self.inheritedStatus = inheritedStatus
             self.isUndecodable = isUndecodable
+            self.epoch = epoch
         }
     }
 
@@ -246,7 +260,8 @@ public enum ThreadHistoryPageMerger {
             inheritedSegments: inheritedSegments,
             inheritedNextCursor: inheritedNextCursor,
             inheritedStatus: inheritedStatus,
-            isUndecodable: lines.isEmpty && hasMore && inheritedSegments.isEmpty && inheritedNextCursor == nil
+            isUndecodable: lines.isEmpty && hasMore && inheritedSegments.isEmpty && inheritedNextCursor == nil,
+            epoch: ((pageObj["epoch"] as? String) ?? (root["epoch"] as? String)).flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 
@@ -307,7 +322,8 @@ public enum ThreadHistoryPageMerger {
         foldedTurns: [[String: Any]]? = nil,
         inheritedSegments: [[String: Any]] = [],
         inheritedNextCursor: [String: Any]? = nil,
-        inheritedStatus: String? = nil
+        inheritedStatus: String? = nil,
+        epoch: String? = nil
     ) -> String? {
         ThreadHistoryPagePerfCounters.recordEncode()
         var payload: [String: Any] = [
@@ -319,6 +335,7 @@ public enum ThreadHistoryPageMerger {
         if let foldedTurns, !foldedTurns.isEmpty {
             payload["foldedTurns"] = foldedTurns
         }
+        if let epoch { payload["epoch"] = epoch }
         if !inheritedSegments.isEmpty || inheritedNextCursor != nil {
             var inherited: [String: Any] = [
                 "status": inheritedStatus ?? (inheritedNextCursor != nil ? "pending" : "resolved"),

@@ -458,7 +458,7 @@ describe("Settings > Bots connection and saving states", () => {
     // The only filled (ink) controls are primary actions; member colors appear only in faces and color swatches.
     for (const b of host.querySelectorAll<HTMLButtonElement>("button")) {
       const bg = b.style.backgroundColor;
-      if (bg && bg !== "unset" && !b.dataset.color) expect(bg, b.textContent ?? "").toMatch(/^var\(--goat2-(ink|selected|selected-strong|surface-subtle|toggle-off)/);
+      if (bg && bg !== "unset" && !b.dataset.color) expect(bg, b.textContent ?? "").toMatch(/^var\(--(raised-row-selected|goat2-(ink|selected-strong|surface-subtle|toggle-off))/);
     }
   });
 });

@@ -1,10 +1,10 @@
-import type { CSSProperties, ReactNode } from "react";
+import { Children, Fragment, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 
 export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";
 
 export const PAGE_SHELL: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
   display: "flex",
   flex: "1 1 0%",
   justifyContent: "center",
@@ -19,13 +19,11 @@ export const PAGE_COLUMN: CSSProperties = {
   padding: "28px min(28px, 5vw) 48px",
   display: "flex",
   flexDirection: "column",
-  gap: 18,
+  gap: 24,
 };
 
 export const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
@@ -38,8 +36,7 @@ export const DANGER_CARD_STYLE: CSSProperties = {
 };
 
 export const SUBTLE_BOX_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+  backgroundColor: "var(--surface-code-well)",
   borderRadius: 8,
   padding: "10px 12px",
   display: "flex",
@@ -95,27 +92,6 @@ export const PRIMARY_BUTTON: CSSProperties = {
   ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 500),
 };
 
-export const SEGMENT_TRACK: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 2,
-  padding: 2,
-  borderRadius: 8,
-  backgroundColor: "var(--goat2-seg-track, #F3F3F3)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-};
-
-export function segmentButtonStyle(active: boolean): CSSProperties {
-  return {
-    backgroundColor: active ? "var(--goat2-seg-active, #FFFFFF)" : "transparent",
-    border: active ? "1px solid var(--goat2-border, #ECECEC)" : "1px solid transparent",
-    borderRadius: 6,
-    cursor: "pointer",
-    padding: "4px 10px",
-    ...text(12, active ? INK : MUTED, active ? 500 : undefined),
-  };
-}
-
 export function disabledStyle(disabled?: boolean): CSSProperties {
   return disabled ? { opacity: 0.55, cursor: "default" } : {};
 }
@@ -125,7 +101,7 @@ function toneDotColor(tone: PillTone): string {
     case "ready":
       return "var(--goat2-status-ready, #1F9D55)";
     case "info":
-      return "var(--signal-needs, var(--goat2-status-info, #0169CC))";
+      return "var(--goat2-status-info)";
     case "warn":
       return "var(--goat2-status-warn, #C27A0E)";
     case "danger":
@@ -135,26 +111,32 @@ function toneDotColor(tone: PillTone): string {
   }
 }
 
+/** The words of a failure (DESIGN.md §2.3). */
+export const DANGER_TEXT = "var(--goat2-danger-text, var(--goat2-danger, #B42318))";
+
+/**
+ * A state as quiet text, with a dot when the state has a colour to show (DESIGN.md §2.3: no pill for a state). A failure
+ * also colours its words. data-* and aria attributes go to the outer element.
+ */
 export function StatusPill({
   label,
   tone = "muted",
   dot = false,
+  ...rest
 }: {
-  readonly label: string;
+  readonly label: ReactNode;
   readonly tone?: PillTone;
   readonly dot?: boolean;
-}) {
+} & Omit<HTMLAttributes<HTMLSpanElement>, "children" | "style">) {
   return (
     <span
+      {...rest}
       style={{
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-        border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, tone === "danger" ? "var(--goat2-danger-text, var(--goat2-danger, #B42318))" : MUTED, 500),
+        ...text(12, tone === "danger" ? DANGER_TEXT : MUTED),
+        fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
       }}
     >
@@ -172,6 +154,20 @@ export function StatusPill({
       )}
       {label}
     </span>
+  );
+}
+
+/** Facts beside each other on one line, a middle dot between them. */
+export function FactRow({ children }: { readonly children: ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+      {Children.toArray(children).map((child, index) => (
+        <Fragment key={index}>
+          {index > 0 ? <span aria-hidden="true" style={text(12, FAINT)}>·</span> : null}
+          {child}
+        </Fragment>
+      ))}
+    </div>
   );
 }
 

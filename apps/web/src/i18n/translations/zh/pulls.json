@@ -9,6 +9,8 @@
   "pulls.density.compact": "紧凑",
   "pulls.density.detailed": "详细",
   "pulls.detailPaneAria": "拉取请求 {repository}#{number}",
+  "pulls.display": "显示",
+  "pulls.displayAria": "显示选项",
   "pulls.emptyDescription": "此工作区中所有项目的拉取请求会显示在这里。",
   "pulls.emptyFilteredDescription": "放宽状态、参与方式或项目筛选即可查看更多。",
   "pulls.emptyFilteredTitle": "这些筛选条件下没有结果",

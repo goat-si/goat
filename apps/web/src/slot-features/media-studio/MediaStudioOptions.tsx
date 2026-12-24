@@ -59,9 +59,9 @@ function ModeIcon({ mode }: { readonly mode: MediaStudioMode }) {
 export function ModePicker({ mode, onChange }: { readonly mode: MediaStudioMode; readonly onChange: (mode: MediaStudioMode) => void }) {
   const t = useWebT();
   return (
-    <div className="ms-seg" role="radiogroup" aria-label={t("mediaGen.studio.mode")} data-media-mode-picker="">
+    <div className="goat2-segmented" data-fill="" role="radiogroup" aria-label={t("mediaGen.studio.mode")} data-media-mode-picker="">
       {MEDIA_STUDIO_MODES.map((m) => (
-        <button key={m} type="button" role="radio" aria-checked={mode === m} className="ms-seg-btn" data-media-mode={m} onClick={() => onChange(m)}>
+        <button key={m} type="button" role="radio" aria-checked={mode === m} className="goat2-segment" data-media-mode={m} onClick={() => onChange(m)}>
           <ModeIcon mode={m} />
           {t(modeLabelKey(m))}
         </button>

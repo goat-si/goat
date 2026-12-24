@@ -33,7 +33,10 @@ import {
 import { UpdateDiagnostic } from "../../apps/desktop/src/updates/UpdateDiagnostic.ts";
 import {
   buildWindowsNsisScript,
+  buildWindowsUninstallCloseScript,
   collectWindowsUninstallInventory,
+  windowsInstalledPrograms,
+  WINDOWS_UNINSTALL_CLOSE_SCRIPT,
   WINDOWS_UPDATE_FOLDER_MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
 } from "./windows-nsis-script.ts";
@@ -212,11 +215,14 @@ async function main(): Promise<void> {
       await copyFile(exe, join(stage, "resources", "bin", "conpty", "x64", "OpenConsole.exe"));
       await writeFile(join(stage, "resources", version === "1" ? "old-only.dll" : "new-only.dll"), "v" + version);
       const setup = join(updatesDir, "cache", "GOAT-2-probe-" + version + ".0.0-win-x64-setup.exe");
+      const programs = windowsInstalledPrograms(await collectWindowsUninstallInventory(stage));
+      await writeFile(join(stage, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")), buildWindowsUninstallCloseScript(IDENTITY.exeName, programs));
       const nsi = buildWindowsNsisScript({
         appName: APP,
         exeName: IDENTITY.exeName,
         version: version + ".0.0",
         channel: "nightly",
+        arch: process.arch === "arm64" ? "arm64" : "x64",
         stageDir: stage,
         outputExePath: setup,
         uninstallInventory: await collectWindowsUninstallInventory(stage),

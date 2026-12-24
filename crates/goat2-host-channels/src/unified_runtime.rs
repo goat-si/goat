@@ -3,7 +3,7 @@
 //! Managed `BridgeWsRunner` (nonce-correlated `telegram_deeplink_bound` + inbound events),
 //! and host inbound/outbound glue (`UnifiedChannelInboundSink`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -189,10 +189,59 @@ pub async fn download_inbound_attachments_with_text(
     (text, batch.attachments)
 }
 
+/// An input that is in its thread's log while the Hub may still have to confirm it.
+#[derive(Clone, Copy, Debug)]
+pub struct AcceptedInbound<'a> {
+    pub thread: &'a ThreadId,
+    /// A redelivery of an input the thread already had.
+    pub repeated: bool,
+    /// The thread works now or has input waiting.
+    pub running: bool,
+}
+
+/// Accepted inputs the Hub has not confirmed, by client request id: their redelivery belongs to the
+/// same thread, whatever the conversation points to by then. A restart forgets them.
+#[derive(Default)]
+struct Unconfirmed(Mutex<VecDeque<(String, ThreadId)>>);
+
+impl Unconfirmed {
+    const MAX: usize = 1024;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(String, ThreadId)>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn thread(&self, request: &str) -> Option<ThreadId> {
+        let inputs = self.lock();
+        let known = inputs.iter().find(|(id, _)| id == request);
+        known.map(|(_, thread)| thread.clone())
+    }
+    fn accepted(&self, request: &str, thread: &ThreadId) {
+        let mut inputs = self.lock();
+        inputs.retain(|(id, _)| id != request);
+        if inputs.len() >= Self::MAX {
+            inputs.pop_front();
+        }
+        inputs.push_back((request.to_owned(), thread.clone()));
+    }
+    fn confirmed(&self, request: &str) {
+        self.lock().retain(|(id, _)| id != request);
+    }
+}
+
+/// Told once per delivery, as soon as the input is accepted.
+pub type OnAccepted<'a> = &'a (dyn Fn(AcceptedInbound<'_>) + Send + Sync);
+
 /// Host seam wired by `goat2-host-core` so Layer 2 runtime loops stay decoupled from `Host`.
 #[async_trait]
 pub trait UnifiedChannelInboundSink: Send + Sync {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String>;
+    /// Returns once the Hub confirmed the input, which can take the whole turn. `accepted` runs
+    /// before that wait: an error after it means unconfirmed, never lost, so the connector keeps
+    /// the conversation and lets the message be redelivered. An error without it: not accepted.
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String>;
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         None
     }
@@ -343,6 +392,7 @@ struct RuntimeDeps {
     slack_http: Arc<OnceLock<Arc<SlackHttp>>>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
     app_event_sink: AppEventSinkSlot,
+    unconfirmed: Arc<Unconfirmed>,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
@@ -434,6 +484,7 @@ impl UnifiedChannelSupervisor {
                 slack_http: Arc::default(),
                 supervisor_state: Arc::downgrade(&state),
                 app_event_sink,
+                unconfirmed: Arc::default(),
             },
             state,
         }

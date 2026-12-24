@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { installRightPanelHost } from "../rightPanel/panelHost.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -138,6 +141,27 @@ describe("useDesktopBridges", () => {
 
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a tab a popout handed over in its thread's panel, and still marks an unknown thread", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = { onDeepLink: (listener) => { deepLinkListener = listener; return () => {}; } };
+    const openThread = vi.fn();
+    const uninstall = installRightPanelHost({ panelRef: () => null, reveal: () => {}, view: () => ({ key: "", panel: true }), openThread });
+    const setUi = vi.fn();
+    const mounted = mountHook({ cards: { "t-known": makeCard({ id: "t-known" }) }, rows: [], activeThreadId: null, setUi, ready: true, keepAwakeWhileAgentsWork: true });
+    const tab = JSON.stringify({ id: "file:/etc/hosts", kind: "file", relativePath: "/etc/hosts", revealLine: 3, revealRequestId: 1 });
+    act(() => {
+      deepLinkListener!({ kind: "thread", threadId: "t-known", url: "goat-thread://v1/t-known", panelTab: tab });
+      deepLinkListener!({ kind: "thread", threadId: "t-gone", url: "goat-thread://v1/t-gone", panelTab: "not a tab" });
+    });
+    expect(openThread.mock.calls.map(([ref]) => ref.threadId)).toEqual(["t-known", "t-gone"]);
+    expect(setUi).not.toHaveBeenCalled();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef("t-known")).activeSurfaceId).toBe("file:/etc/hosts");
+    expect([isLinkedThreadKey("t-known"), isLinkedThreadKey("t-gone")]).toEqual([false, true]);
+    forgetLinkedThreadKey("t-gone");
+    uninstall();
+    mounted.unmount();
   });
 
   // #5910: a link to an id this app holds no card for is recorded, so thread mode shows not-found for it instead of the

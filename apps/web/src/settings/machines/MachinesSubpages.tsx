@@ -25,6 +25,7 @@ import {
 import { HubStandbySection } from "./HubStandbySection.tsx";
 import { HubVoterSection, type SetVotersHandler } from "./HubVoterControls.tsx";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -60,7 +61,7 @@ function healthLabel(
   return webT("settings.machines.home.healthHealthy");
 }
 
-/** Outside the Fleet panel: blue-only for attention, grey when away/unreported, none when healthy. */
+/** Outside the Fleet panel: amber only for attention, grey when away/unreported, none when healthy. */
 function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unknown"): string | null {
   if (health === "attention") return NEEDS_YOU;
   if (health === "reconnecting" || health === "unknown") return "var(--goat2-disabled-icon, #BDBDBD)";
@@ -151,8 +152,7 @@ export function FleetTopologySummaryCard({
       aria-label={webT("settings.machines.fleetSummaryAria")}
       data-machines-topology-summary=""
       style={{
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         display: "flex",
         flexDirection: "column",
         overflow: "clip",
@@ -393,13 +393,9 @@ export function MachinesHomeSubpage({
               <span
                 style={{
                   alignItems: "center",
-                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                  borderRadius: 999,
                   display: "inline-flex",
                   gap: 6,
-                  paddingBlock: 2,
-                  paddingInline: 9,
-                  ...mText(12, 16, INK, 500),
+                  ...mText(12, 16, MUTED),
                 }}
               >
                 {badgeDot === null ? null : (
@@ -427,9 +423,7 @@ export function MachinesHomeSubpage({
         <section
           data-home-single-device=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 6,
@@ -451,9 +445,7 @@ export function MachinesHomeSubpage({
         <section
           data-home-not-reported=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 4,
@@ -467,9 +459,7 @@ export function MachinesHomeSubpage({
         <>
           <section
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+              ...CARD_SURFACE,
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -481,7 +471,7 @@ export function MachinesHomeSubpage({
               <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
                 <Laptop size={18} />
                 <div style={mText(14, 20, INK, 600)}>{home?.name ?? overview.hubName}</div>
-                {machines.length >= 2 ? <HubBadge compact /> : null}
+                {machines.length >= 2 ? <HubBadge /> : null}
               </div>
             ) : (
               <p data-home-unassigned-note="" style={{ margin: 0, ...mText(13, 18, MUTED) }}>
@@ -565,9 +555,7 @@ export function MachinesRelaySubpage({
         <section
           data-relay-not-reported=""
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            ...CARD_SURFACE,
             display: "flex",
             flexDirection: "column",
             gap: 4,
@@ -582,9 +570,7 @@ export function MachinesRelaySubpage({
           <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
             <div
               style={{
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                borderRadius: 12,
-                boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                ...CARD_SURFACE,
                 display: "flex",
                 flexDirection: "column",
                 gap: 4,
@@ -601,9 +587,7 @@ export function MachinesRelaySubpage({
               <div
                 data-relay-cap-detail=""
                 style={{
-                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                  borderRadius: 12,
-                  boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                  ...CARD_SURFACE,
                   display: "flex",
                   flexDirection: "column",
                   gap: 8,
@@ -621,11 +605,10 @@ export function MachinesRelaySubpage({
           </div>
 
           <section aria-label={webT("settings.machines.relay.perMachineTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.relay.perMachineTitle")}</div>
+            <div style={{ ...mText(12, 16, MUTED, 500), paddingInline: 4 }}>{webT("settings.machines.relay.perMachineTitle")}</div>
             <div
               style={{
-                borderRadius: 12,
-                boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                ...CARD_SURFACE,
                 display: "flex",
                 flexDirection: "column",
                 overflow: "clip",
