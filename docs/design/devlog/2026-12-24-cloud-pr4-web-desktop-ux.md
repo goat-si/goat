@@ -81,7 +81,7 @@ Baseline `2634dfb3097` (2026-12-24), which contains #7212 (`1fbf6b871e4`). Obser
       has no upstream, and needs a separate confirmation that they hold no secrets.
     - Order: check the account, commit and push, check that the push reached this branch on the expected remote, check the account against the new branch, start. Nothing starts when a step
       fails.
-    - Trying again reads `git_status` first and goes on from there: the branch exists, so commit without making it, or the commit exists, so only push. The first branch is remembered before the
+    - (Replaced after round 3, see Code Review.) Trying again reads `git_status` first and goes on from there: the branch exists, so commit without making it, or the commit exists, so only push. The first branch is remembered before the
       first write.
     - The folder ends up on the new branch. "Switch back to <branch>" first names the files that leave the folder and says that they and the remote branch stay. When Git refuses, its reason is shown.
 13. **The composer sends text only.** Attachments, thread references and secrets cannot reach a provider's cloud, so a cloud start with them is refused before anything is
@@ -172,7 +172,19 @@ Round 2 (last, same reviewer, on 05a317b8ce): the P0 and five of the six P1 were
 - P2, all three fixed: files Git left out are not proposed again, a start refused for its rate ends its key, and only accounts of this machine are proposed.
 cloudHandoff.git.test.ts runs these sequences against real Git with the host's staging arguments. No third round was held, because the repository allows two.
 
-What stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
+Round 3 (independent, ordered by the origin thread, on 91e99fe1d4): no P0, three P1. All were reproduced here first with tests that failed, then fixed:
+- A file unticked after a step that never began was still pushed, because the first choice was kept for the retry. A choice is not kept any more: the list on screen is what goes out.
+- The state after a failure was taken as seen, so a commit someone made in between went along. Now only one thing is tried again without another look: the push of the handoff's own
+  commit. Its id comes from the host's answer to the failed step, and the branch has to be at exactly that id, so an amended commit is noticed too. After any other failure, a refused
+  commit included, the folder is shown again and commits need their confirmation again.
+- Switching back and trying again could run together, and the retry could commit on main. In the dialog one excludes the other. Below it, every commit now goes on a branch that does
+  not exist yet, made in the same host step under the repository lock. No commit can land on an existing branch, whatever moves the folder. git_run_action has no expectedBranch.
+- Cost of this: each new look after a failure uses a new branch name, so a refused commit leaves an empty local goat-handoff branch behind.
+
+What stays open: git_status has no commit id. Before the first push, an amend that adds a file nobody saw to commits that were already waiting, and were confirmed by their number, keeps
+that number and is not noticed. An id in git_status, or an expected head in git_run_action, would close this and the next one.
+
+What also stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
 
 ## Verification Proofs
 On the final code merged with goat2 at 5500c996f8, 2026-12-24, Linux:
@@ -182,6 +194,6 @@ On the final code merged with goat2 at 5500c996f8, 2026-12-24, Linux:
 - NOT RUN: Rust tests (no Rust file changed), the packaged desktop app, a screen reader, live IME input, a real cloud provider.
 
 ## Open Gaps
-- The fixes for the second review round were not reviewed again. Tests cover them.
+- The fixes for the third review round wait for their review.
 - No real provider has been used, because no driver works yet. Every proof here uses the demo host.
 - The planning step of the loop asks for an architect consultation as well. It was skipped, because an independent plan audit covers the same plan.

@@ -1,5 +1,4 @@
-// The Git steps of a handoff, on the machine that has the folder. Each press sends its own request: what already happened is read from
-// the folder, not remembered from an answer that may have been lost (cloudHandoff.ts pushHandoff).
+// The Git steps of a handoff, on the machine that has the folder. Each press sends its own request.
 import type { CommandResult } from "../host/wire.ts";
 import type { HostClient } from "../host/client.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
@@ -7,10 +6,15 @@ import { webT } from "../i18n/index.ts";
 import { notifyWorkspaceMutation } from "../forge/vcsLiveWatch.ts";
 import { checkoutGoat2Branch, createGoat2Branch } from "../state/vcsOps.ts";
 import { readGitStatus, type CloudCheckout } from "./cloudCheck.ts";
-import type { HandoffPort } from "./cloudHandoff.ts";
+import { HandoffStepError, type HandoffPort } from "./cloudHandoff.ts";
 import "../i18n/groups/cloudAgents.ts";
 
-const failed = (result: CommandResult) => new Error(localizeHostError(result.error?.message ?? webT("cloudAgents.handoff.gitFailed")));
+/** The commit a failed action made before it failed (git_ops.rs git_run_action: details.completed). */
+function madeCommit(details: unknown): string | null {
+  const sha = (details as { readonly completed?: { readonly commit?: { readonly commitSha?: unknown } } } | null | undefined)?.completed?.commit?.commitSha;
+  return typeof sha === "string" && sha !== "" ? sha : null;
+}
+const failed = (result: CommandResult) => new HandoffStepError(localizeHostError(result.error?.message ?? webT("cloudAgents.handoff.gitFailed")), madeCommit(result.error?.details));
 
 export function handoffPort(client: HostClient, checkout: CloudCheckout, root: () => string): HandoffPort {
   const machine = checkout.machine ? { machine: checkout.machine } : {};
@@ -31,11 +35,11 @@ export function handoffPort(client: HostClient, checkout: CloudCheckout, root: (
       if (!answer.ok) throw new Error(answer.message);
       return answer.value;
     },
-    async createBranch(branch) { await createGoat2Branch({ cwd: checkout.cwd, branch, checkout: true, ...scope }); },
-    commitAndPush: ({ branch, newBranch, paths, message }) =>
-      act({ action: "commit_push", commitMessage: message, filePaths: [...paths], ...(newBranch ? { featureBranch: true, branchName: branch } : {}) }),
+    createBranch: async (branch) => (await createGoat2Branch({ cwd: checkout.cwd, branch, checkout: true, ...scope })).commitSha,
+    commitAndPush: ({ branch, paths, message }) =>
+      act({ action: "commit_push", commitMessage: message, filePaths: [...paths], featureBranch: true, branchName: branch }),
     push: () => act({ action: "push" }),
-    async checkout(branch) { await checkoutGoat2Branch({ cwd: checkout.cwd, branch, ...scope }); },
+    checkout: async (branch) => (await checkoutGoat2Branch({ cwd: checkout.cwd, branch, ...scope })).commitSha,
     async list(folder) {
       const result = await client.workspaceListEntries(root(), folder, checkout.threadId ? { threadId: checkout.threadId, ...machine } : undefined);
       const listing = result.value?.workspaceListing;

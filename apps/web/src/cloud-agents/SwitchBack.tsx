@@ -9,8 +9,9 @@ const NAMED = 5;
 /** Where the handed-over files are: still changed in the folder, committed on this machine only, or on the remote too. */
 export type HandedOver = "folder" | "local" | "remote";
 
-export function SwitchBack({ from, branch, paths, kept, checkout, onDone }: {
+export function SwitchBack({ from, branch, paths, kept, disabled, checkout, onDone }: {
   readonly from: string; readonly branch: string; readonly paths: ReadonlyArray<string>; readonly kept: HandedOver;
+  readonly disabled: boolean;
   readonly checkout: (branch: string) => Promise<void>; readonly onDone: () => void;
 }) {
   const t = useWebT();
@@ -29,7 +30,7 @@ export function SwitchBack({ from, branch, paths, kept, checkout, onDone }: {
           {leaving.length > NAMED ? <li className="font-sans">{t("cloudAgents.handoff.backMore", { count: leaving.length - NAMED })}</li> : null}
         </ul>
       ) : null}
-      <Button size="xs" variant="outline" disabled={state.busy} onClick={go}>{t("cloudAgents.handoff.back", { from })}</Button>
+      <Button size="xs" variant="outline" disabled={state.busy || disabled} onClick={go}>{t("cloudAgents.handoff.back", { from })}</Button>
       {state.message ? <p role="alert" className="text-(--signal-danger)">{state.message}</p> : null}
     </div>
   );

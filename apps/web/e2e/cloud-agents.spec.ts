@@ -8,7 +8,7 @@ const shotDir = process.env.GOAT2_SHOT_DIR;
 const PARTS = "[data-cloud-panel],[data-cloud-sessions],[data-cloud-session-dialog],[data-cloud-handoff],[data-new-thread-toolbar]";
 
 interface Seen { readonly type: string; readonly request?: { readonly kind: string; readonly id?: string; readonly refresh?: boolean; readonly control?: { readonly kind: string; readonly allowWake?: boolean }; readonly input?: Record<string, unknown> }; readonly action?: string; readonly filePaths?: string[]; readonly branchName?: string; readonly branch?: string }
-interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
+interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; folders: Record<string, unknown[]>; unpushed: number; head: number; hold: string | null; providers: Array<{ providerId: string; accounts: Array<{ providerInstanceId: string; health?: unknown }> }> }
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents.seen);
 const patch = (page: Page, change: Partial<Scene>) =>
@@ -151,7 +151,7 @@ for (const scheme of ["light", "dark"] as const) {
     expect(steps[2]?.request?.input).toMatchObject({ providerId: "devinCloud", providerInstanceId: "devin-work", prompt: "Speed up the search", repos: [{ branch: steps[0]?.branchName }] });
     await page.getByRole("button", { name: "Switch back to main" }).click();
     await expect(page.locator("[data-cloud-switch-back]")).toHaveCount(0);
-    expect((await seen(page)).filter((frame) => frame.type === "git_checkout_branch")).toMatchObject([{ branch: "main" }]);
+    expect((await seen(page)).filter((frame) => frame.type === "git_checkout_branch").map((frame) => frame.branch)).toEqual([steps[0]?.branchName, "main"]);
     await page.getByRole("button", { name: "Close", exact: true }).last().click();
     // The draft is empty and off the cloud again, and the session is in the list.
     await expect(page.locator("[data-cloud-control]")).toHaveText("Cloud");
@@ -239,11 +239,53 @@ test("a commit made by hand after a refused step is shown and confirmed before a
   await push.click();
   await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("pre-push hook");
   // The two secrets that were left out are committed in a terminal.
-  await patch(page, { files: [], unpushed: 1 });
+  await patch(page, { files: [], unpushed: 1, head: 9 });
   await push.click();
   await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("The folder changed since you looked");
   await expect(dialog.locator('[data-cloud-handoff-confirm="commits"]')).toBeVisible();
   await expect(push).toBeDisabled();
+  expect(await writes(page)).toEqual(["commit_push"]);
+  await done();
+});
+
+const refusal = (message: string) => ({ code: "failed_precondition", reason: "git_failed", message, retryable: false });
+
+test("a file unticked after a step that never began is not pushed", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }, { path: "customer-notes.txt", insertions: 4, deletions: 0 }] });
+  const dialog = await openHandoff(page, "Tidy up");
+  await patch(page, { refusals: { commit_push: refusal("Cannot push because no git remote is configured for this repository.") } });
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("no git remote");
+  await dialog.locator('[data-cloud-handoff-file="customer-notes.txt"]').getByRole("checkbox").click();
+  await expect(dialog.locator("[data-cloud-handoff-count]")).toHaveText("1 of 2 files");
+  await dialog.locator("[data-cloud-handoff-push]").click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  expect((await seen(page)).filter((frame) => frame.action === "commit_push").at(-1)?.filePaths).toEqual(["a.ts"]);
+  await done();
+});
+
+test("switching back and trying again never run together", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await patch(page, { files: [{ path: "a.ts", insertions: 1, deletions: 0 }] });
+  const dialog = await openHandoff(page, "Tidy up");
+  const push = dialog.locator("[data-cloud-handoff-push]");
+  await patch(page, { refusals: { after_branch: refusal("The pre-commit hook refused this commit.") } });
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("pre-commit hook");
+  // A fresh look asks about commits again. With that answered, only the switch keeps the button off.
+  const confirm = dialog.locator('[data-cloud-handoff-confirm="commits"]').getByRole("checkbox");
+  await confirm.click();
+  await expect(push).toBeEnabled();
+  // The host has switched the folder to main, and its answer is still on the way.
+  await patch(page, { hold: "git_checkout_branch" });
+  await dialog.getByRole("button", { name: "Switch back to main" }).click();
+  await expect.poll(async () => (await seen(page)).filter((frame) => frame.type === "git_checkout_branch").length).toBe(1);
+  await expect(push).toBeDisabled();
+  await push.dispatchEvent("click");
+  expect(await writes(page)).toEqual(["commit_push"]);
+  await page.evaluate(() => { (window as unknown as { __goat2FakeHost: { cloudAgents: { release(): void } } }).__goat2FakeHost.cloudAgents.release(); });
+  await expect(dialog).toHaveCount(0);
   expect(await writes(page)).toEqual(["commit_push"]);
   await done();
 });

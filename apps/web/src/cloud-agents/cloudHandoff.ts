@@ -147,11 +147,14 @@ export function handoffBlock(preview: HandoffPreview, selected: ReadonlySet<stri
 
 export interface HandoffPort {
   readonly status: () => Promise<GitStatusResult>;
-  readonly createBranch: (branch: string) => Promise<void>;
-  /** The files named, and no others. newBranch: the folder moves to it first. */
-  readonly commitAndPush: (input: { readonly branch: string; readonly newBranch: boolean; readonly paths: ReadonlyArray<string>; readonly message: string }) => Promise<GitActionResult>;
+  /** Makes the branch where the folder is and moves the folder to it. The id of its commit. */
+  readonly createBranch: (branch: string) => Promise<string>;
+  /** The files named, and no others, on a branch that does not exist yet. The host makes the branch, commits and pushes under one lock, so
+   * the commit never lands on a branch the folder was moved to meanwhile. Throws HandoffStepError. */
+  readonly commitAndPush: (input: { readonly branch: string; readonly paths: ReadonlyArray<string>; readonly message: string }) => Promise<GitActionResult>;
   readonly push: () => Promise<GitActionResult>;
-  readonly checkout: (branch: string) => Promise<void>;
+  /** The id of the commit the branch is at. */
+  readonly checkout: (branch: string) => Promise<string>;
   readonly list: ListFolder;
 }
 
@@ -161,11 +164,21 @@ export function branchIsOnRemote(result: Pick<GitActionResult, "push">, branch: 
   return (status === "pushed" || status === "skipped_up_to_date") && result.push.branch === branch && upstreamBranch === remoteName + "/" + branch;
 }
 
+/** Git or the host refused a step. commit: the handoff's own commit, when it was made and only the push is missing. */
+export class HandoffStepError extends Error {
+  readonly commit: string | null;
+  constructor(message: string, commit: string | null) {
+    super(message);
+    this.commit = commit;
+  }
+}
 /** The branch is not where the agent would look. landed: it is on another remote. */
 export class HandoffRemoteError extends Error {
   readonly landed: boolean;
-  constructor(push: GitActionResult["push"]) {
+  readonly commit: string | null;
+  constructor(push: GitActionResult["push"], commit: string | null) {
     super(push.upstreamBranch ?? push.status);
+    this.commit = commit;
     this.landed = push.status === "pushed" || push.status === "skipped_up_to_date";
   }
 }
@@ -189,21 +202,6 @@ export interface HandoffPlan {
   readonly seen: HandoffPreview;
 }
 
-/** What a person chose, for the folder as they saw it. */
-export type HandoffChoice = Pick<HandoffPlan, "seen" | "paths">;
-
-/** After a step failed: what is left to do, for the folder as that step left it. A later try goes on only while nothing else happens to
- * it. null: the folder holds something the failed step cannot have left, so a person has to look again. */
-export function resumeHandoff(choice: HandoffChoice, now: HandoffPreview, branch: string): HandoffChoice | null {
-  const { seen, paths } = choice;
-  if (now.from !== branch) return now.from === seen.from ? choice : null;
-  const listed = new Set(now.files.map((file) => file.path));
-  if (seen.files.some((file) => !paths.has(file.path) && !listed.has(file.path))) return null;
-  const open = [...paths].filter((path) => listed.has(path));
-  // One commit takes all of them or none.
-  return open.length === 0 || open.length === paths.size ? { seen: now, paths: new Set(open) } : null;
-}
-
 /** Throws when the folder is not as the person saw it: another branch, other commits, or a listed file that is gone or a folder now. A file
  * that was left out and is gone counts too, because it may be in a commit. */
 async function checkUnchanged(port: HandoffPort, plan: HandoffPlan, status: GitStatusResult): Promise<void> {
@@ -215,24 +213,38 @@ async function checkUnchanged(port: HandoffPort, plan: HandoffPlan, status: GitS
   if (!same) throw new HandoffChangedError();
 }
 
-/** Commits the chosen files on the handoff branch and pushes it. A later try passes what resumeHandoff made of the failed one, so it goes
- * on from there and commits nothing twice. */
+const withCommit = (error: unknown, commit: string): Error => new HandoffStepError(error instanceof Error ? error.message : String(error), commit);
+
+/** Commits the chosen files on a new branch and pushes it. plan.branch must not exist yet, so every try has a name of its own. */
 export async function pushHandoff(port: HandoffPort, plan: HandoffPlan): Promise<void> {
-  const status = await port.status();
-  const onBranch = status.refName === plan.branch;
-  await checkUnchanged(port, plan, status);
+  await checkUnchanged(port, plan, await port.status());
   // Where a file or a link took the place of a folder, its name covers the files that were in there. Git refuses names beyond a link.
   const paths = [...plan.paths].filter((path) => !path.split("/").some((_, depth, names) => depth > 0 && plan.paths.has(names.slice(0, depth).join("/"))));
-  let result: GitActionResult;
-  if (paths.length > 0) result = await port.commitAndPush({ branch: plan.branch, newBranch: !onBranch, paths, message: plan.message });
-  else {
-    if (!onBranch) await port.createBranch(plan.branch);
-    result = await port.push();
+  if (paths.length === 0) {
+    const commit = await port.createBranch(plan.branch);
+    const result = await port.push().catch((error: unknown) => { throw withCommit(error, commit); });
+    if (!branchIsOnRemote(result, plan.branch, plan.remoteName)) throw new HandoffRemoteError(result.push, commit);
+    return;
   }
-  if (!branchIsOnRemote(result, plan.branch, plan.remoteName)) throw new HandoffRemoteError(result.push);
-  if (paths.length === 0) return;
+  const result = await port.commitAndPush({ branch: plan.branch, paths, message: plan.message });
+  if (!branchIsOnRemote(result, plan.branch, plan.remoteName)) throw new HandoffRemoteError(result.push, result.commit.commitSha ?? null);
   // Git skips the files of a repository inside the folder without a word, and still lists that folder.
   const left = (await port.status()).workingTree.files.filter((file) => file.path.endsWith("/"));
   const missed = result.commit.status === "created" ? paths.filter((path) => left.some((folder) => path.startsWith(folder.path))) : paths;
   if (missed.length > 0) throw new HandoffMissedError(missed);
+}
+
+/** A handoff whose commit is made and whose push is missing. */
+export interface HandoffResume { readonly branch: string; readonly commit: string }
+
+/** Only a push can be tried again without another look, because then the very commit is known. After any other failure nobody can say what
+ * else is in the folder by now. */
+export const resumeAfter = (error: unknown, branch: string): HandoffResume | null =>
+  (error instanceof HandoffStepError || error instanceof HandoffRemoteError) && error.commit !== null ? { branch, commit: error.commit } : null;
+
+/** Pushes the handoff's own commit. Throws when the branch is at any other: someone committed or amended there. */
+export async function pushAgain(port: HandoffPort, resume: HandoffResume, remoteName: string): Promise<void> {
+  if ((await port.status()).refName !== resume.branch || (await port.checkout(resume.branch)) !== resume.commit) throw new HandoffChangedError();
+  const result = await port.push().catch((error: unknown) => { throw withCommit(error, resume.commit); });
+  if (!branchIsOnRemote(result, resume.branch, remoteName)) throw new HandoffRemoteError(result.push, resume.commit);
 }

@@ -67,7 +67,24 @@ export class FakeCloudAgents {
   upstreamRemote = "origin";
   readonly pushed = new Set<string>(["main"]);
   readonly remoteBranchOf: Record<string, string> = {};
+  /** Counts the commits of the folder: its id is the commit's. */
+  head = 1;
+  /** Answers of this frame type wait for release(). The step itself is done at once, as on a slow connection. */
+  hold: string | null = null;
+  private readonly waiting: Array<() => void> = [];
   private started = 0;
+
+  /** true: the answer waits. */
+  holds(type: string, send: () => void): boolean {
+    if (this.hold !== type) return false;
+    this.waiting.push(send);
+    return true;
+  }
+  release(): void {
+    this.hold = null;
+    for (const send of this.waiting.splice(0)) send();
+  }
+  private sha(): string { return this.head.toString(16).padStart(40, "0"); }
 
   /** null: not a frame of this scene. */
   answer(frame: FakeCommandFrame): Answer | null {
@@ -75,8 +92,8 @@ export class FakeCloudAgents {
       case "cloud_agent": return this.note(frame, frame.request.kind) ?? this.cloud(frame);
       case "git_status": return this.note(frame, frame.type) ?? ok({ gitStatus: this.status(frame.cwd) });
       case "git_run_action": return this.note(frame, frame.action) ?? this.run(frame);
-      case "git_create_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCreateBranch: { branch: frame.branch, checkedOut: true, commitSha: "c0ffee1" } }));
-      case "git_checkout_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCheckoutBranch: { branch: frame.branch, commitSha: "c0ffee1" } }));
+      case "git_create_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCreateBranch: { branch: frame.branch, checkedOut: true, commitSha: this.sha() } }));
+      case "git_checkout_branch": return this.note(frame, frame.type) ?? ((this.branch = frame.branch), ok({ gitCheckoutBranch: { branch: frame.branch, commitSha: this.sha() } }));
       case "workspace_list_entries": {
         const entries = this.entriesOf(frame.directoryPath);
         return entries ? this.note(frame, frame.type) ?? ok({ workspaceListing: { entries, truncated: false } }) : null;
@@ -121,21 +138,29 @@ export class FakeCloudAgents {
     if (frame.featureBranch && frame.branchName) this.branch = frame.branchName;
     const branch = this.branch ?? "";
     const paths = frame.filePaths ?? [];
+    const branchStep = { status: frame.featureBranch ? "created" : "skipped_not_requested", ...(frame.featureBranch ? { name: branch } : {}) };
+    const step = (kind: string, commit: { status: string; commitSha?: string }): Answer | null => {
+      const refused = this.refusals[kind];
+      if (!refused) return null;
+      delete this.refusals[kind];
+      return { type: "command_result", ok: false, error: { ...refused, details: { completed: { branch: branchStep, commit, push: { status: "skipped_not_requested" }, pr: { status: "skipped_not_requested" } } } } };
+    };
+    const hook = step("after_branch", { status: "skipped_not_requested" });
+    if (hook) return hook;
     if (frame.action === "commit_push") {
       // Git lists what is left of a new folder file by file once a part of it is committed.
       this.files = this.files.flatMap((file) => file.path.endsWith("/") && paths.some((path) => path.startsWith(file.path)) ? this.filesIn(file.path.slice(0, -1)).map((path) => git(path, 0, 0)) : [file])
         .filter((file) => !paths.includes(file.path));
+      this.head += 1;
     }
-    const refused = this.refusals.after_commit;
-    if (refused) {
-      delete this.refusals.after_commit;
-      return { type: "command_result", ok: false, error: refused };
-    }
+    const commit = frame.action === "push" ? { status: "skipped_not_requested" } : { status: "created", commitSha: this.sha() };
+    const failed = step("after_commit", commit);
+    if (failed) return failed;
     this.pushed.add(branch);
     this.unpushed = 0;
     return ok({ gitAction: {
-      action: frame.action, branch: { status: frame.featureBranch ? "created" : "skipped_not_requested", ...(frame.featureBranch ? { name: branch } : {}) },
-      commit: { status: frame.action === "push" ? "skipped_not_requested" : "created" }, push: { status: "pushed", branch, upstreamBranch: this.remoteBranchOf[branch] ?? (this.remoteBranchOf["*"] ?? "origin") + "/" + branch, setUpstream: true }, pr: { status: "skipped_not_requested" },
+      action: frame.action, branch: branchStep,
+      commit, push: { status: "pushed", branch, upstreamBranch: this.remoteBranchOf[branch] ?? (this.remoteBranchOf["*"] ?? "origin") + "/" + branch, setUpstream: true }, pr: { status: "skipped_not_requested" },
     } });
   }
 
