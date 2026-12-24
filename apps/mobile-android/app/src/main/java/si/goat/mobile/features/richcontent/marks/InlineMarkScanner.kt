@@ -26,7 +26,7 @@ internal object InlineMarkScanner {
 
     const val BLANK = '\u0000'
 
-    /** Stands for the backslash of an escaped opener, which the parser would take away. As long as it, so offsets stay. */
+    /** Stands for a backslash the parser would take away ([InlineMarkScan.escapes]). As long as it, so offsets stay. */
     const val ESCAPE = '\u0001'
     const val OPENER = ":mark["
 
@@ -43,9 +43,10 @@ internal object InlineMarkScanner {
 
     /**
      * The Markdown without mark syntax, for Copy, Share and one-line previews. Code keeps what it shows. An [excerpt] of a message
-     * may start inside a mark.
+     * may start inside a mark, and end in one before its "…".
      */
     fun strip(source: String, excerpt: Boolean = false): String {
+        if (excerpt && source.endsWith('…')) return strip(live(source.dropLast(1)) + " ", excerpt = true).dropLast(1) + "…"
         if (!mayContain(source) && !(excerpt && ']' in source)) return source
         val scan = InlineMarkScan(source, isSource = true, isExcerpt = excerpt)
         scan.readBlocks()
@@ -55,7 +56,7 @@ internal object InlineMarkScanner {
 
     /** A source that is still being written, without the start of a mark or of its attributes at the end. */
     fun live(source: String): String {
-        if (source.isEmpty() || (!mayContain(source) && source.last() !in OPENER)) return source
+        if ((1 until OPENER.length).none { source.endsWith(OPENER.take(it)) } && !mayContain(source)) return source
         val scan = InlineMarkScan(source, isSource = true, isLive = true)
         scan.readBlocks()
         val (start, shown) = scan.unfinished ?: return source
@@ -78,12 +79,12 @@ internal object InlineMarkScanner {
     /** The marks of a source, for the vectors. */
     fun sourcePieces(source: String): List<Piece>? = InlineMarkScan(source, isSource = true).apply { readBlocks() }.pieces()
 
-    /** "\:mark[" outside code is text. */
-    fun hasEscapedOpener(source: String): Boolean = mayContain(source) && "\\$OPENER" in source
+    /** Whether the parser would take away a backslash that decides what a mark is. */
+    fun hasEscapes(source: String): Boolean = guardingEscapes(source) != source
 
-    /** The source as the parser gets it, with the backslash of every escaped opener kept for the scan of the parsed text. */
+    /** The source as the parser gets it, with the backslashes the scan of the parsed text needs ([InlineMarkScan.escapes]) kept. */
     fun guardingEscapes(source: String): String {
-        if (!hasEscapedOpener(source)) return source
+        if (!mayContain(source) || listOf("\\$OPENER", "\\[", "\\]", "\\{").none { it in source }) return source
         val scan = InlineMarkScan(source, isSource = true)
         scan.readBlocks()
         val guarded = StringBuilder(source)
@@ -92,7 +93,15 @@ internal object InlineMarkScanner {
     }
 
     /** What the parser found to be code or a formula, with its backslash back. The scan takes the character out of all other text. */
-    fun restoringEscapes(text: String): String = if (ESCAPE in text) text.replace("$ESCAPE:mark", "\\:mark") else text
+    fun restoringEscapes(text: String): String {
+        if (ESCAPE !in text) return text
+        val restored = StringBuilder(text)
+        for (index in 0 until text.lastIndex) if (text[index] == ESCAPE && isGuarded(text[index + 1])) restored.setCharAt(index, '\\')
+        return restored.toString()
+    }
+
+    /** What a kept backslash can stand in front of. */
+    fun isGuarded(char: Char): Boolean = char == ':' || char == '[' || char == ']' || char == '{'
 
     private fun isBlankLineAfter(text: CharSequence, newline: Int): Boolean {
         var next = newline + 1
@@ -111,7 +120,8 @@ internal class InlineMarkScan(
     private val isLive: Boolean = false,
     private val isExcerpt: Boolean = false,
 ) {
-    private class Open(val cut: Int, var brackets: Int = 0)
+    /** An open mark: the brackets that are open in its label, and a "\[" there that no "\]" has followed yet. */
+    private class Open(val cut: Int, var brackets: Int = 0, var escapedBracket: Int = -1)
 
     private val cutStarts = ArrayList<Int>()
     private val cutEnds = ArrayList<Int>()
@@ -124,7 +134,10 @@ internal class InlineMarkScan(
     var unfinished: Pair<Int, String>? = null
         private set
 
-    /** The backslashes of escaped openers outside code. */
+    /**
+     * Backslashes outside code without which the parsed text would hold another mark, or end one elsewhere: of an opener, of a
+     * bracket in a label, and of a brace behind one.
+     */
     val escapes = ArrayList<Int>()
 
     fun pieces(): List<InlineMarkScanner.Piece>? {
@@ -143,6 +156,20 @@ internal class InlineMarkScan(
         return pieces
     }
 
+    /** The marks that are open at each of the [positions], which go up. */
+    fun openMarks(positions: List<Int>): List<List<InlineMark>> {
+        val active = ArrayDeque<InlineMark>()
+        var next = 0
+        return positions.map { position ->
+            while (next < cutStarts.size && cutStarts[next] < position) {
+                opened[next]?.let(active::addLast)
+                if (next in closers) active.removeLastOrNull()
+                next++
+            }
+            active.toList()
+        }
+    }
+
     /** Reads the marks of one paragraph, list item, heading or table row. A mark cannot leave it. */
     fun readBlock(start: Int, end: Int, isTableRow: Boolean = false) {
         val isLast = isLive && end == text.length
@@ -155,12 +182,12 @@ internal class InlineMarkScan(
             val char = text[index]
             when {
                 char == '\\' && isSource && index + 1 < end && isPunctuation(text[index + 1]) -> {
-                    if (isOpener(index + 1, end)) escapes += index
+                    readEscape(index, end, open.lastOrNull())
                     index += 2
                 }
                 char == InlineMarkScanner.ESCAPE -> {
                     cut(index, index + 1)
-                    index += if (index + 1 < end && text[index + 1] == ':') 2 else 1
+                    index += if (index + 1 < end && InlineMarkScanner.isGuarded(text[index + 1])) 2 else 1
                 }
                 char == '\u0060' && isSource -> {
                     val length = runLength(index, end)
@@ -222,11 +249,27 @@ internal class InlineMarkScan(
             return index + 1
         }
         open.removeLast()
+        if (mark.escapedBracket >= 0) escapes += mark.escapedBracket
         opened[mark.cut] = attributes.mark
         closers += cutStarts.size
         cut(index, attributes.end)
         if (attributes.isCutOff) unfinished = index to "]{rank=${attributes.mark.rank} tone=${attributes.mark.tone.wireName}}"
         return attributes.end
+    }
+
+    /** "\[" and "\]" may be the two ends of a formula, and "\](" would be a link without its backslash. Those the parser reads. */
+    private fun readEscape(index: Int, end: Int, mark: Open?) {
+        val isInLabel = mark != null && mark.brackets == 0
+        when (text[index + 1]) {
+            ':' -> if (isOpener(index + 1, end)) escapes += index
+            '{' -> if (text.getOrNull(index - 1) == ']' || (text.getOrNull(index - 1) == ' ' && text.getOrNull(index - 2) == ']')) escapes += index
+            '[' -> if (isInLabel && mark!!.escapedBracket < 0) mark.escapedBracket = index
+            ']' -> when {
+                !isInLabel -> Unit
+                mark!!.escapedBracket >= 0 -> mark.escapedBracket = -1
+                index + 2 >= end || text[index + 2] != '(' -> escapes += index
+            }
+        }
     }
 
     /** Holds back the rest of a live source: what it means depends on what comes next. */

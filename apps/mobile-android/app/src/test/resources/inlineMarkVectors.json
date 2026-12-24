@@ -605,6 +605,76 @@
           "tone": "neutral"
         }
       ]
+    },
+    {
+      "name": "escaped closing bracket in a label",
+      "input": ":mark[a \\] b]{rank=1} c",
+      "strip": "a \\] b c",
+      "shown": "a ] b c",
+      "marks": [
+        {
+          "text": "a ] b",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped opening bracket in a label",
+      "input": ":mark[a \\[ b] c",
+      "strip": "a \\[ b c",
+      "shown": "a [ b c",
+      "marks": [
+        {
+          "text": "a [ b",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped braces behind a label",
+      "input": ":mark[S]\\{x\\} y",
+      "strip": "S\\{x\\} y",
+      "shown": "S{x} y",
+      "marks": [
+        {
+          "text": "S",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "escaped braces behind a label and a space",
+      "input": ":mark[S] \\{rank=1\\} y",
+      "strip": "S \\{rank=1\\} y",
+      "shown": "S {rank=1} y",
+      "marks": [
+        {
+          "text": "S",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "a rank is a number",
+      "input": ":mark[x]{rank=01} :mark[y]{rank=+3}",
+      "strip": "x y",
+      "shown": "x y",
+      "marks": [
+        {
+          "text": "x",
+          "rank": 1,
+          "tone": "neutral"
+        },
+        {
+          "text": "y",
+          "rank": 3,
+          "tone": "neutral"
+        }
+      ]
     }
   ],
   "blocks": [

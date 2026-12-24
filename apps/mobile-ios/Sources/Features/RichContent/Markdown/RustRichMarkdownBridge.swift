@@ -237,11 +237,19 @@ public enum RustRichMarkdownBridge {
     }
 
     static func richSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool) -> [RichMarkdownSpan] {
-        InlineMarkSpans.applied(to: parsedSpans(richText.restoringEscapesInCode().releasingMarkEndFromBareLinks(), preserveSoftBreaks: preserveSoftBreaks))
+        markedSpans(richText, preserveSoftBreaks: preserveSoftBreaks, keepsImages: false)
     }
 
+    private static func markedSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool, keepsImages: Bool) -> [RichMarkdownSpan] {
+        let text = richText.restoringEscapesInCode().releasingMarkEndFromBareLinks()
+        return InlineMarkSpans.applied(to: parsedSpans(text, preserveSoftBreaks: preserveSoftBreaks, keepsImages: keepsImages))
+    }
+
+    /// In front of the Markdown of an image that is kept as a span of code, which marks do not read. The parser lets no NUL through.
+    private static let keptImage = "\0"
+
     /// The spans as parsed, with mark syntax still in their text.
-    private static func parsedSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool) -> [RichMarkdownSpan] {
+    private static func parsedSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool, keepsImages: Bool) -> [RichMarkdownSpan] {
         guard !richText.runs.isEmpty else {
             return richText.text.isEmpty ? [] : [.text(richText.text)]
         }
@@ -301,6 +309,10 @@ public enum RustRichMarkdownBridge {
                 guard !slice.isEmpty, !appendLink(run, label: slice) else { continue }
                 appendSpan(.inlineCode(slice), style: run.style & RustRichMarkdownStyle.strikethrough)
             case .image:
+                if keepsImages, let image = imageMarkdown(for: run, in: richText), ThreadMarkdownImage.imagesOnly(in: image) != nil {
+                    appendSpan(.inlineCode(keptImage + image))
+                    continue
+                }
                 let slice = sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)
                 if !slice.isEmpty { appendSpan(.text(slice)) }
             case .text:
@@ -387,21 +399,19 @@ public enum RustRichMarkdownBridge {
         guard richText.runs.contains(where: { $0.kind == .image }), !richText.text.contains("::artifact-template") else { return nil }
         enum Piece { case text([RichMarkdownSpan]), images([String]) }
         var pieces: [Piece] = []
-        var pendingRuns: [RustRichMarkdownInlineRunDTO] = []
+        var pending: [RichMarkdownSpan] = []
         func flushText() {
-            let part = RustRichMarkdownTextDTO(
-                text: richText.text, runs: pendingRuns, links: richText.links, mathRanges: richText.mathRanges
-            )
-            let spans = pendingRuns.isEmpty ? [] : trimmingOuterWhitespace(richSpans(part, preserveSoftBreaks: preserveSoftBreaks))
+            let spans = trimmingOuterWhitespace(pending)
             if !spans.isEmpty { pieces.append(.text(spans)) }
-            pendingRuns = []
+            pending = []
         }
-        for run in richText.runs {
-            guard run.kind == .image, let image = imageMarkdown(for: run, in: richText),
-                  ThreadMarkdownImage.imagesOnly(in: image) != nil else {
-                pendingRuns.append(run)
+        // Marks are read before the cut: one can start before an image and end behind it.
+        for span in markedSpans(richText, preserveSoftBreaks: preserveSoftBreaks, keepsImages: true) {
+            guard case .inlineCode(let code) = span.span, code.hasPrefix(keptImage) else {
+                pending.append(span)
                 continue
             }
+            let image = String(code.dropFirst(keptImage.count))
             flushText()
             if case .images(let earlier)? = pieces.last {
                 pieces[pieces.count - 1] = .images(earlier + [image])
@@ -410,7 +420,9 @@ public enum RustRichMarkdownBridge {
             }
         }
         flushText()
-        guard pieces.count > 1 else { return nil }
+        // A mark around nothing but an image leaves only the image.
+        let isImage = if case .images? = pieces.first { InlineMarkScanner.mayContain(richText.text) } else { false }
+        guard pieces.count > 1 || isImage else { return nil }
         return pieces.enumerated().map { index, piece in
             // The first piece keeps the block's ID. The others get negative IDs made from it, so they stay the same while
             // a reply streams and never equal the ID of another block.

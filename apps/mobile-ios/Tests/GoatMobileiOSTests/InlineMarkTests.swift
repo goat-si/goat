@@ -134,8 +134,8 @@ final class InlineMarkTests: XCTestCase {
         }
     }
 
-    func testRandomInputNeitherCrashesNorKeepsAnOpener() {
-        let parts = [":mark[", "]", "[", "{", "}", "{rank=1}", "{tone=good", "rank=", "\n", "\n\n", "\u{60}", "\u{60}\u{60}\u{60}", "\\", "é", "한", "👩‍👩‍👧", "a", " ", ":", "$", "(", ")", "\0"]
+    func testRandomInputNeverCrashesAndKeepsItsOrder() {
+        let parts = [":mark[", "]", "[", "{", "}", "{rank=1}", "{tone=good", "rank=", "\n", "\n\n", "\u{60}", "\u{60}\u{60}\u{60}", "\\", "é", "한", "👩‍👩‍👧", "a", " ", ":", "$", "(", ")", "\0", "\u{1}", "![a](https://a.si/b.png)"]
         var seed: UInt64 = 7
         for _ in 0..<4000 {
             var input = ""
@@ -148,11 +148,12 @@ final class InlineMarkTests: XCTestCase {
             XCTAssertEqual(kept.map(\.lowerBound), kept.map(\.lowerBound).sorted())
             _ = InlineMarkScanner.strip(input)
             _ = RustRichMarkdownBridge.parseInlineTextCached(input, transient: true)
+            _ = ThreadMarkdownMixedImages.pieces(of: input)
         }
     }
 
     func testLongInputTakesLinearTime() {
-        for unit in [":mark[", "]{rank=1", ":mark[a]{", "\u{60}", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   "] {
+        for unit in [":mark[", "]{rank=1", ":mark[a]{", "\u{60}", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   ", ":mark[a\\]\\[", ":mark[a]\n> "] {
             let text = String(repeating: unit, count: 40_000)
             let start = ContinuousClock.now
             _ = InlineMarkScanner.strip(text)
@@ -222,6 +223,61 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(RustRichMarkdownBridge.richSpans(parsed, preserveSoftBreaks: true), [RichMarkdownSpan(span: .text("docs"), style: InlineMark(rank: 1).styleBits)])
     }
 
+    /// A mark goes on behind an image, which is drawn between its words. Nothing of its syntax stays, from either parser.
+    func testAMarkAroundAnImageIsMarkedOnBothSides() {
+        let source = ":mark[Result ![chart](https://a.si/c.png) is up]{rank=1} ok"
+        func drawn(_ source: String) -> [String] {
+            let document = RustRichMarkdownBridge.parseDocumentCached(source)
+            let whole = ThreadMarkdownProseGroupBuilder.group(blocks: document.blocks, inlineSpansByBlockID: document.inlineSpansByBlockID)
+            return whole.map { segment in
+                switch segment {
+                case .images: return "image"
+                case .proseGroup(_, let entries):
+                    return ThreadMarkdownProseGroupBuilder.buildProseResult(
+                        entries: entries, rustDoc: document, palette: Self.drawing, isMutedProse: false, insideBorderedSurface: false
+                    ).attributedString.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                default: return "other"
+                }
+            }
+        }
+        XCTAssertEqual(drawn(source), ["Result", "image", "is up ok"])
+        XCTAssertEqual(drawn(":mark[![chart](https://a.si/c.png)]{rank=1}"), ["image"])
+        XCTAssertEqual(drawn("a ![chart](https://a.si/c.png) b"), ["a", "image", "b"])
+
+        guard case .text(let first)? = ThreadMarkdownMixedImages.pieces(of: source)?.first,
+              case .text(let last)? = ThreadMarkdownMixedImages.pieces(of: source)?.last else { return XCTFail("no texts") }
+        XCTAssertEqual([first, last].flatMap { marks(RustRichMarkdownBridge.parseInlineTextCached($0)) }.map { $0.text.trimmingCharacters(in: .whitespaces) }, ["Result", "is up"])
+
+        let text = ":mark[Result chart is up]{rank=1} ok"
+        let image = RustRichMarkdownInlineRunDTO(kind: .image, style: 0, linkIndex: nil, imageIndex: 0, mathIndex: nil, byteStart: 13, byteEnd: 18)
+        let parsed = RustRichMarkdownTextDTO(
+            text: text, runs: [run(.text, 0..<13), image, run(.text, 18..<text.utf8.count)],
+            links: [.init(href: "https://a.si/c.png", target: .web(url: "https://a.si/c.png"))], mathRanges: []
+        )
+        var document = RustRichMarkdownParsedDocument.empty
+        let blocks = RustRichMarkdownBridge.splitMixedImageParagraph(parsed, blockID: 3, preserveSoftBreaks: true, document: &document)
+        XCTAssertEqual(blocks?.count, 3)
+        let bits = InlineMark(rank: 1).styleBits
+        XCTAssertEqual(document.inlineSpansByBlockID[3], [.text("Result")])
+        XCTAssertEqual(document.inlineStylesByBlockID[3]?[0], bits)
+        XCTAssertEqual(document.inlineSpansByBlockID[-300_002], [.text("is up"), .text(" ok")])
+
+        let deep = String(repeating: ":mark[", count: 20) + "a ![b](https://a.si/c.png) c" + String(repeating: "]{rank=1}", count: 20)
+        XCTAssertFalse(String(describing: ThreadMarkdownMixedImages.pieces(of: deep)).contains("rank"))
+    }
+
+    /// What the scan of the parsed text shows for the cases of the host: never syntax that the host takes away.
+    func testNoCaseOfTheHostShowsSyntaxOnScreen() throws {
+        for vector in try JSONDecoder().decode(HostVectors.self, from: Data(contentsOf: Self.hostFixtures)).cases {
+            let input = vector.streaming == true ? InlineMarkScanner.live(vector.input) : vector.input
+            let shown = prose(input).string
+            for syntax in [":mark[", "]{rank", "]{tone"] where !vector.text.contains(syntax) {
+                XCTAssertFalse(shown.contains(syntax), "\(vector.name) shows \(shown)")
+            }
+            XCTAssertFalse(shown.contains("\u{1}"), vector.name)
+        }
+    }
+
     func testAMarkKeepsTheStylesOfTheParser() {
         let struck = RichMarkdownSpan(span: .strikethrough("old"), style: RustRichMarkdownStyle.strong)
         let spans = InlineMarkSpans.applied(to: [.text(":mark["), struck, .text("]{rank=3 tone=danger}")])
@@ -286,17 +342,18 @@ final class InlineMarkTests: XCTestCase {
 
     func testALiveReplyHoldsAPartialOpenerAndGivesItBack() {
         let live = ThreadMarkdownLiveProse()
-        func prose(_ source: String, live: ThreadMarkdownLiveProse) -> NSAttributedString {
-            let entries = MarkdownBlockParser.parseCached(source).holdingBackMarks().map(ThreadMarkdownProseEntry.block)
+        func shown(_ source: String) -> String {
+            let entries = MarkdownBlockParser.parseCached(source).holdingBackMarks(in: source).map(ThreadMarkdownProseEntry.block)
+            // The Rust core drops a space at the end, the parser without it keeps it.
             return ThreadMarkdownProseGroupBuilder.buildProseResult(
                 entries: entries, rustDoc: nil, palette: Self.drawing, isMutedProse: false, insideBorderedSurface: false, live: live
-            ).attributedString
+            ).attributedString.string.trimmingCharacters(in: .whitespaces)
         }
-        XCTAssertEqual(prose("first\n\nsee :mar", live: live).string, "first\nsee ")
-        XCTAssertEqual(prose("first\n\nsee :market", live: live).string, "first\nsee :market")
-        XCTAssertEqual(prose("first\n\nsee :mark[x]{ra", live: live).string, "first\nsee x")
-        XCTAssertEqual(prose("first\n\nsee :mark[x]{rank=1}\n\nnext :m", live: live).string, "first\nsee x\nnext ")
-        XCTAssertEqual(prose("first\n\nsee :mark[x]{rank=1}\n\nnext :me", live: live).string, "first\nsee x\nnext :me")
+        XCTAssertEqual(shown("first\n\nsee :mar"), "first\nsee")
+        XCTAssertEqual(shown("first\n\nsee :market"), "first\nsee :market")
+        XCTAssertEqual(shown("first\n\nsee :mark[x]{ra"), "first\nsee x")
+        XCTAssertEqual(shown("first\n\nsee :mark[x]{rank=1}\n\nnext :m"), "first\nsee x\nnext")
+        XCTAssertEqual(shown("first\n\nsee :mark[x]{rank=1}\n\nnext :me"), "first\nsee x\nnext :me")
     }
 
     func testTableCellsAreCleanOnScreenAndOnCopy() {
@@ -316,6 +373,9 @@ final class InlineMarkTests: XCTestCase {
         XCTAssertEqual(ThreadReadAloud.spokenText(source), "careful now")
         XCTAssertEqual(subagentCardDetail(source), "careful now")
         XCTAssertEqual(InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", isExcerpt: true), "ship it now and")
+        XCTAssertEqual(InlineMarkScanner.strip("ship :mark[it]{ra…", isExcerpt: true), "ship it…")
+        XCTAssertEqual(InlineMarkScanner.strip("ship :mark[it…", isExcerpt: true), "ship it…")
+        XCTAssertEqual(InlineMarkScanner.strip("plain…", isExcerpt: true), "plain…")
         XCTAssertEqual(goatBotPlainLine(source), "careful now")
         XCTAssertEqual(BotStatusLine.sanitizedRosterExcerpt(source), "careful now")
         XCTAssertEqual(ConversationFindEngine.plainFindText(source), "careful now")
@@ -333,13 +393,18 @@ final class InlineMarkTests: XCTestCase {
     /// Only the end of the reply is held back. A colon before a table or a code block is there to stay.
     func testOnlyTheLastBlockOfALiveReplyIsHeldBack() {
         func texts(_ source: String) -> [String] {
-            MarkdownBlockParser.parseCached(source).holdingBackMarks().compactMap { if case .paragraph(_, let text) = $0 { text } else { nil } }
+            MarkdownBlockParser.parseCached(source).holdingBackMarks(in: source).compactMap { if case .paragraph(_, let text) = $0 { text } else { nil } }
         }
         XCTAssertEqual(texts("Results:\n\n| a |\n| --- |\n| b |"), ["Results:"])
         XCTAssertEqual(texts("One:\n\nTwo:"), ["One:", "Two"])
-        XCTAssertEqual([MarkdownBlock.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{ra", ""]])].holdingBackMarks(),
-                       [.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{rank=2 tone=neutral}", ""]])])
-        XCTAssertEqual([MarkdownBlock.codeBlock(id: 0, language: nil, code: "key:")].holdingBackMarks(), [.codeBlock(id: 0, language: nil, code: "key:")])
+        for ended in ["Results:\n\n", "Results:\n\n  ", "Results:\r\n\r\n"] { XCTAssertEqual(texts(ended), ["Results:"]) }
+        let row = MarkdownBlock.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{ra", ""]])
+        XCTAssertEqual([row].holdingBackMarks(in: "| b | :mark[c]{ra"), [.table(id: 0, headers: ["a"], rows: [["b", ":mark[c]{rank=2 tone=neutral}", ""]])])
+        XCTAssertEqual([row].holdingBackMarks(in: "| b | :mark[c]{ra |"), [row])
+        let fold = MarkdownBlock.details(id: 0, summary: "s", body: "a :mark[x]{ra", initiallyOpen: true)
+        XCTAssertEqual([fold].holdingBackMarks(in: "<details><summary>s</summary>\n\na :mark[x]{ra"),
+                       [.details(id: 0, summary: "s", body: "a :mark[x]{rank=2 tone=neutral}", initiallyOpen: true)])
+        XCTAssertEqual([MarkdownBlock.codeBlock(id: 0, language: nil, code: "key:")].holdingBackMarks(in: "key:"), [.codeBlock(id: 0, language: nil, code: "key:")])
     }
 
     func testCodeKeepsAnEscapedOpenerAsTyped() {

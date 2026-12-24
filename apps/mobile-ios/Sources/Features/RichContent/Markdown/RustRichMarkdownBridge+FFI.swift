@@ -541,9 +541,9 @@ public final class RustStreamingMarkdownBridge: @unchecked Sendable {
     }
 
     #if canImport(GoatClientCore)
-    /// The session as shown. It has taken the backslash of an escaped `:mark[` away, so a text with one is parsed whole.
+    /// The session as shown. It has taken backslashes away that marks depend on, so a text with one is parsed whole.
     private func projectSnapshot(preserveSoftBreaks: Bool) throws -> RustRichMarkdownParsedDocument {
-        guard !InlineMarkScanner.hasEscapedOpener(buffer) else {
+        guard !InlineMarkScanner.hasEscapes(buffer) else {
             return RustRichMarkdownBridge.parseDocumentCached(buffer, preserveSoftBreaks: preserveSoftBreaks)
         }
         let rich = try session.richSnapshot(options: GoatClientCore.defaultRichMarkdownOptions())

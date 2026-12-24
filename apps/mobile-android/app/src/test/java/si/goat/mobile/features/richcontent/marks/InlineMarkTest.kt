@@ -39,6 +39,7 @@ import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
+import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
 import si.goat.mobile.features.settings.pages.safeThemeColor
 import si.goat.mobile.features.threads.detail.ThreadMessageActionsResolver
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
@@ -161,18 +162,19 @@ class InlineMarkTest {
     }
 
     @Test fun randomInputNeverCrashes() {
-        val parts = listOf(":mark[", "]", "[", "{", "}", "{rank=1}", "{tone=good", "rank=", "\n", "\n\n", "\u0060", "\u0060\u0060\u0060", "\\", "é", "한", "👩‍👩‍👧", "a", " ", ":", "$", "(", ")", "\u0000")
+        val parts = listOf(":mark[", "]", "[", "{", "}", "{rank=1}", "{tone=good", "rank=", "\n", "\n\n", "\u0060", "\u0060\u0060\u0060", "\\", "é", "한", "👩‍👩‍👧", "a", " ", ":", "$", "(", ")", "\u0000", "\u0001", "![a](https://a.si/b.png)")
         val random = Random(7)
         repeat(4000) {
             val input = (0 until 12).joinToString("") { parts[random.nextInt(parts.size)] }
             InlineMarkScanner.strip(input)
             inlineMarkdown(input, colors, mathEnabled = true)
+            paragraphParts(input, null)
             buildInlineMarkdownAnnotatedString(input, GoatTokens.LightColors)
         }
     }
 
     @Test fun longInputTakesLinearTime() {
-        for (unit in listOf(":mark[", "]{rank=1", ":mark[a]{", "\u0060", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   ")) {
+        for (unit in listOf(":mark[", "]{rank=1", ":mark[a]{", "\u0060", ":mark[a [b]{rank=1} ", "\\:mark[a]", ":mark[a]{rank   ", ":mark[a\\]\\[", ":mark[a]\n> ")) {
             val text = unit.repeat(40_000)
             val start = System.nanoTime()
             InlineMarkScanner.strip(text)
@@ -271,6 +273,51 @@ class InlineMarkTest {
         assertNull(drawn.spanStyles.firstNotNullOfOrNull { style -> style.item.background.takeIf { it != Color.Unspecified } })
     }
 
+    /** A mark goes on behind an image, which is drawn between its words. */
+    @Test fun aMarkAroundAnImageIsMarkedOnBothSides() {
+        val source = ":mark[Result ![chart](https://a.si/c.png) is up]{rank=1} ok"
+        val parts = paragraphParts(source, null)
+        assertEquals(listOf(true, false, true), parts.map { it.segment is MarkdownParagraphSegment.Text })
+        val texts = parts.mapNotNull { (it.segment as? MarkdownParagraphSegment.Text)?.text }.map { inlineMarkdown(it, colors) }
+        assertEquals(listOf("Result", "is up ok"), texts.map { it.text })
+        assertEquals(listOf(Marked("Result", 1, "neutral"), Marked("is up", 1, "neutral")), texts.flatMap(::marks))
+        val only = paragraphParts(":mark[![chart](https://a.si/c.png)]{rank=1}", null)
+        assertTrue(only.single().segment is MarkdownParagraphSegment.Image)
+        assertEquals(3, paragraphParts("a ![b](https://a.si/c.png) c", null).size)
+        val deep = ":mark[".repeat(20) + "a ![b](https://a.si/c.png) c" + "]{rank=1}".repeat(20)
+        assertEquals(listOf("a", "c"), paragraphParts(deep, null).mapNotNull { (it.segment as? MarkdownParagraphSegment.Text)?.text?.trim() })
+    }
+
+    @Test fun aParsedMarkAroundAnImageIsMarkedOnBothSides() {
+        val source = ":mark[Result ![chart](https://a.si/c.png) is up]{rank=1} ok"
+        val text = ":mark[Result chart is up]{rank=1} ok"
+        val inline = RustRichMarkdownText(
+            text,
+            listOf(
+                run(RustRichMarkdownRunKind.TEXT, 0, 13),
+                RustRichMarkdownInlineRun(RustRichMarkdownRunKind.IMAGE, imageIndex = 0, displayUtf16Start = 13, displayUtf16End = 18),
+                run(RustRichMarkdownRunKind.TEXT, 18, text.length),
+            ),
+            links = listOf(RustMarkdownLink(RustMarkdownLinkKind.IMAGE, "https://a.si/c.png")),
+        )
+        val texts = paragraphParts(source, inline).mapNotNull { it.inline }
+            .map { RustRichMarkdownBridge.richTextToAnnotatedString(it, colors, false, { false }, { false }, mathEnabled = true) }
+        assertEquals(listOf("Result ", " is up ok"), texts.map { it.text })
+        assertEquals(listOf(Marked("Result ", 1, "neutral"), Marked(" is up", 1, "neutral")), texts.flatMap(::marks))
+    }
+
+    /** What the scan of the parsed text shows for the cases of the host: never syntax that the host takes away. */
+    @Test fun noCaseOfTheHostShowsSyntaxOnScreen() {
+        for (vector in hostVectors.getJSONArray("cases").objects()) {
+            val input = vector.getString("input").let { if (vector.optBoolean("streaming")) InlineMarkScanner.live(it) else it }
+            val shown = parseRichBlocks(input).filterIsInstance<RichBlock.Paragraph>().joinToString("\n") { inlineMarkdown(it.text, colors).text }
+            for (syntax in listOf(":mark[", "]{rank", "]{tone")) {
+                if (syntax !in vector.getString("text")) assertFalse(vector.getString("name") + " shows " + shown, syntax in shown)
+            }
+            assertFalse(vector.getString("name"), '\u0001' in shown)
+        }
+    }
+
     @Test fun aReferenceLinkDoesNotTakeTheBracketsOfAMark() {
         val paragraph = parseRichBlocks(":mark[docs]{rank=1} and [docs]\n\n[docs]: https://goat.si").first() as RichBlock.Paragraph
         assertEquals("docs and docs", inlineMarkdown(paragraph.text, colors).text)
@@ -305,6 +352,9 @@ class InlineMarkTest {
         assertEquals("careful now", ThreadSpokenText.of(source, "code"))
         assertEquals("careful now", ThreadMessageActionsResolver.plainTextForCopy(source))
         assertEquals("ship it now and", InlineMarkScanner.strip("ship it]{rank=1 tone=good} now :mark[and", excerpt = true))
+        assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it]{ra…", excerpt = true))
+        assertEquals("ship it…", InlineMarkScanner.strip("ship :mark[it…", excerpt = true))
+        assertEquals("plain…", InlineMarkScanner.strip("plain…", excerpt = true))
         assertEquals("careful now", botPlainLine(source))
         assertEquals("careful now", plainFindText(source))
         assertEquals("careful now", childThreadPreview(source))

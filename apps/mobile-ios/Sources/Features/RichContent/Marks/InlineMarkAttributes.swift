@@ -59,8 +59,9 @@ struct InlineMarkAttributes {
             let isValid: Bool
             switch name {
             case "rank":
-                let rank = ["1", "2", "3"].firstIndex(of: value)
-                if let rank { all.mark.rank = rank + 1 }
+                // "01" and "+1" are numbers too.
+                let rank = UInt8(value).flatMap { (1...3).contains($0) ? Int($0) : nil }
+                if let rank { all.mark.rank = rank }
                 isValid = rank != nil
             case "tone":
                 let tone = InlineMark.Tone(name: value)

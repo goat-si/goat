@@ -49,7 +49,7 @@ struct InlineMarkScanner {
     }
 
     static let opener = Array(":mark[".utf8)
-    /// Stands for the backslash of an escaped opener, which the parser would take away. As long as it, so offsets stay.
+    /// Stands for a backslash the parser would take away (escapes). As long as it, so offsets stay.
     static let escape: UInt8 = 0x01
     /// Code spans with longer backtick runs are read as text.
     private static let maximumBackticks = 32
@@ -61,13 +61,21 @@ struct InlineMarkScanner {
     /// The text was cut out of a message, so a closer may have lost its opener.
     var isExcerpt = false
 
+    private struct OpenMark {
+        let cut: Int
+        /// The brackets that are open in its label, and a "\[" there that no "\]" has followed yet.
+        var brackets = 0
+        var escapedBracket: Int?
+    }
+
     private var cuts: [Range<Int>] = []
     /// For the cut that opens a closed mark its mark, and the cuts that close one.
     private var opened: [Int: InlineMark] = [:]
     private var closers = Set<Int>()
     /// Where the unfinished end of a live source starts, and what stands there until the rest arrives.
     private(set) var unfinished: (start: Int, shown: String)?
-    /// The backslashes of escaped openers outside code.
+    /// Backslashes outside code without which the parsed text would hold another mark, or end one elsewhere: of an opener, of a
+    /// bracket in a label, and of a brace behind one.
     private(set) var escapes: [Int] = []
 
     init(_ bytes: [UInt8], isSource: Bool = false, isLive: Bool = false, isExcerpt: Bool = false) {
@@ -91,8 +99,9 @@ struct InlineMarkScanner {
     }
 
     /// The Markdown without mark syntax, for Copy, Share and one-line previews. Code keeps what it shows. An excerpt of a
-    /// message may start inside a mark.
+    /// message may start inside a mark, and end in one before its "…".
     static func strip(_ source: String, isExcerpt: Bool = false) -> String {
+        if isExcerpt, source.hasSuffix("…") { return String(strip(live(String(source.dropLast())) + " ", isExcerpt: true).dropLast()) + "…" }
         guard mayContain(source) || (isExcerpt && source.contains("]")) else { return source }
         var scan = InlineMarkScanner(Array(source.utf8), isSource: true, isExcerpt: isExcerpt)
         scan.readBlocks()
@@ -102,7 +111,8 @@ struct InlineMarkScanner {
 
     /// A source that is still being written, without the start of a mark or of its attributes at the end.
     static func live(_ source: String) -> String {
-        guard let last = source.utf8.last, mayContain(source) || opener.contains(last) else { return source }
+        let endsInOpener = (1..<opener.count).contains { source.utf8.suffix($0).elementsEqual(opener.prefix($0)) }
+        guard endsInOpener || mayContain(source) else { return source }
         var scan = InlineMarkScanner(Array(source.utf8), isSource: true, isLive: true)
         scan.readBlocks()
         guard let end = scan.unfinished else { return source }
@@ -128,12 +138,12 @@ struct InlineMarkScanner {
         return scan.pieces
     }
 
-    /// "\:mark[" outside code is text.
-    static func hasEscapedOpener(_ source: String) -> Bool { mayContain(source) && source.contains("\\:mark[") }
+    /// Whether the parser would take away a backslash that decides what a mark is.
+    static func hasEscapes(_ source: String) -> Bool { guardingEscapes(source) != source }
 
-    /// The source as the parser gets it, with the backslash of every escaped opener kept for the scan of the parsed text.
+    /// The source as the parser gets it, with the backslashes the scan of the parsed text needs (escapes) kept.
     static func guardingEscapes(_ source: String) -> String {
-        guard hasEscapedOpener(source) else { return source }
+        guard mayContain(source), ["\\:mark[", "\\[", "\\]", "\\{"].contains(where: source.contains) else { return source }
         var scan = InlineMarkScanner(Array(source.utf8), isSource: true)
         scan.readBlocks()
         var bytes = scan.bytes
@@ -143,7 +153,10 @@ struct InlineMarkScanner {
 
     /// What the parser found to be code or a formula, with its backslash back. The scan takes the character out of all other text.
     static func restoringEscapes(_ text: String) -> String {
-        text.utf8.contains(escape) ? text.replacingOccurrences(of: "\u{1}:mark", with: "\\:mark") : text
+        guard text.utf8.contains(escape) else { return text }
+        var bytes = Array(text.utf8)
+        for index in bytes.indices.dropLast() where bytes[index] == escape && isGuarded(bytes[index + 1]) { bytes[index] = 0x5C }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     // MARK: - One block
@@ -163,12 +176,24 @@ struct InlineMarkScanner {
         return pieces
     }
 
+    /// The marks that are open at each of the positions, which go up.
+    func openMarks(at positions: [Int]) -> [[InlineMark]] {
+        var active: [InlineMark] = []
+        var next = 0
+        return positions.map { position in
+            while next < cuts.count, cuts[next].lowerBound < position {
+                if let mark = opened[next] { active.append(mark) } else if closers.contains(next) { active.removeLast() }
+                next += 1
+            }
+            return active
+        }
+    }
+
     /// Reads the marks of one paragraph, list item, heading or table row. A mark cannot leave it.
     mutating func readBlock(_ block: Range<Int>, isTableRow: Bool = false) {
         let end = block.upperBound
         let isLast = isLive && end == bytes.count
-        /// The cut of every open mark, and how many brackets are open in its label.
-        var open: [(cut: Int, brackets: Int)] = []
+        var open: [OpenMark] = []
         var lastRuns: [Int]?
         // Backticks came that later text may close, so what follows may turn out to be code.
         var maybeCode = false
@@ -176,11 +201,11 @@ struct InlineMarkScanner {
         while index < end {
             switch bytes[index] {
             case 0x5C where isSource && index + 1 < end && Self.isPunctuation(bytes[index + 1]):
-                if isOpener(at: index + 1, before: end) { escapes.append(index) }
+                readEscape(at: index, before: end, open: &open)
                 index += 2
             case Self.escape:
                 cuts.append(index..<index + 1)
-                index += index + 1 < end && bytes[index + 1] == 0x3A ? 2 : 1
+                index += index + 1 < end && Self.isGuarded(bytes[index + 1]) ? 2 : 1
             case 0x60 where isSource:
                 let length = runLength(at: index, before: end)
                 let runs = lastRuns ?? lastBacktickRuns(from: index, to: end)
@@ -197,7 +222,7 @@ struct InlineMarkScanner {
                     hold(index, "")
                     index = end
                 } else if isOpener {
-                    open.append((cuts.count, 0))
+                    open.append(OpenMark(cut: cuts.count))
                     cuts.append(index..<index + Self.opener.count)
                     index += Self.opener.count
                 } else {
@@ -221,7 +246,7 @@ struct InlineMarkScanner {
     }
 
     /// The "]" at an index inside a mark: where to go on.
-    private mutating func closeBracket(at index: Int, before end: Int, isLast: Bool, open: inout [(cut: Int, brackets: Int)]) -> Int {
+    private mutating func closeBracket(at index: Int, before end: Int, isLast: Bool, open: inout [OpenMark]) -> Int {
         let attributes = InlineMarkAttributes(bytes, at: index + 1, before: end, isLive: isLast)
         guard let mark = open.last else {
             if attributes.isRecognized { cuts.append(index..<attributes.end) }
@@ -234,11 +259,29 @@ struct InlineMarkScanner {
             return index + 1
         }
         open.removeLast()
+        if let bracket = mark.escapedBracket { escapes.append(bracket) }
         opened[mark.cut] = attributes.mark
         closers.insert(cuts.count)
         cuts.append(index..<attributes.end)
         if attributes.isCutOff { unfinished = (index, "]{rank=\(attributes.mark.rank) tone=\(attributes.mark.tone.name)}") }
         return attributes.end
+    }
+
+    /// "\[" and "\]" may be the two ends of a formula, and "\](" would be a link without its backslash. Those the parser reads.
+    private mutating func readEscape(at index: Int, before end: Int, open: inout [OpenMark]) {
+        switch bytes[index + 1] {
+        case 0x3A where isOpener(at: index + 1, before: end): escapes.append(index)
+        case 0x7B where index > 0 && (bytes[index - 1] == 0x5D || (index > 1 && bytes[index - 1] == 0x20 && bytes[index - 2] == 0x5D)):
+            escapes.append(index)
+        case 0x5B where open.last?.brackets == 0 && open.last?.escapedBracket == nil: open[open.count - 1].escapedBracket = index
+        case 0x5D where open.last?.brackets == 0:
+            if open.last?.escapedBracket != nil {
+                open[open.count - 1].escapedBracket = nil
+            } else if index + 2 >= end || bytes[index + 2] != 0x28 {
+                escapes.append(index)
+            }
+        default: break
+        }
     }
 
     /// Holds back the rest of a live source: what it means depends on what comes next.
@@ -256,6 +299,9 @@ struct InlineMarkScanner {
         while next < bytes.count, bytes[next] == 0x20 || bytes[next] == 0x09 || bytes[next] == 0x0D { next += 1 }
         return next < bytes.count && bytes[next] == 0x0A
     }
+
+    /// What a kept backslash can stand in front of: ":", "[", "]" and "{".
+    private static func isGuarded(_ byte: UInt8) -> Bool { byte == 0x3A || byte == 0x5B || byte == 0x5D || byte == 0x7B }
 
     private static func isPunctuation(_ byte: UInt8) -> Bool {
         (0x21...0x2F).contains(byte) || (0x3A...0x40).contains(byte) || (0x5B...0x60).contains(byte) || (0x7B...0x7E).contains(byte)

@@ -136,7 +136,7 @@ internal fun RustRichMarkdownText.repairedForMarks(): RustRichMarkdownText {
         val link = run.linkIndex?.let(links::getOrNull)
         val tex = run.mathIndex?.let(mathRanges::getOrNull)?.tex
         when {
-            tex != null && isMarkSyntaxInFormula(tex) -> emit(run.copy(kind = RustRichMarkdownRunKind.TEXT, mathIndex = null), "$$tex$")
+            tex != null && isMarkSyntaxInFormula(tex) -> emit(run.copy(kind = RustRichMarkdownRunKind.TEXT, mathIndex = null), InlineMarkScanner.guardingEscapes("$$tex$"))
             link != null && run.kind == RustRichMarkdownRunKind.TEXT -> {
                 val end = if (link.kind == RustMarkdownLinkKind.AUTOLINK && hasOpener) unmatchedBracket(value) else -1
                 if (end > 0) {

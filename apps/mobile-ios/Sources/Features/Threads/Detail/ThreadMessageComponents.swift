@@ -88,8 +88,7 @@ public struct StreamingMessageTailView: View {
                 ? streamingTail.isInsideOpenFence
                 : ThreadRichFenceRoute.endsInsideOpenFence(sanitized)
             if !sanitized.isEmpty {
-                // A blank line ends the last block, and with it every mark in it.
-                let shown = isStreaming && !sanitized.hasSuffix("\n\n") ? blocks.holdingBackMarks() : blocks
+                let shown = isStreaming ? blocks.holdingBackMarks(in: sanitized) : blocks
                 ThreadMarkdownRendererView(blocks: shown, trailingFenceOpen: isStreaming && open)
                     .environment(\.threadMarkdownIsTransient, isStreaming)
             }

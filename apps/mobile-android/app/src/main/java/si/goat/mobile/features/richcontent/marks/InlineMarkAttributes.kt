@@ -11,7 +11,6 @@ internal data class InlineMarkAttributes(
     val isCutOff: Boolean = false,
 ) {
     companion object {
-        private val RANKS = listOf("1", "2", "3")
         private val NAMES = listOf("rank", "tone")
 
         /**
@@ -60,9 +59,10 @@ internal data class InlineMarkAttributes(
                 index = next
                 val isValid = when (name) {
                     "rank" -> {
-                        val rank = RANKS.indexOf(value) + 1
-                        all = all.copy(mark = if (rank > 0) all.mark.copy(rank = rank) else all.mark, isRecognized = true)
-                        rank > 0
+                        // "01" and "+1" are numbers too.
+                        val rank = value.takeIf { digits -> digits.all { it in '0'..'9' || it == '+' } }?.toIntOrNull()?.takeIf { it in 1..3 }
+                        all = all.copy(mark = if (rank != null) all.mark.copy(rank = rank) else all.mark, isRecognized = true)
+                        rank != null
                     }
                     "tone" -> {
                         val tone = InlineMark.Tone.fromName(value)

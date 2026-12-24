@@ -146,8 +146,8 @@ internal class StreamingRichMarkdownParser(
             return lastDocument
         }
         reprojectCountForTests += 1L
-        // The session takes the backslash of an escaped ":mark[" away, so a text with one is parsed without it.
-        if (!markdown.contains("::artifact-template") && !InlineMarkScanner.hasEscapedOpener(markdown)) {
+        // The session takes backslashes away that marks depend on, so a text with one is parsed without it.
+        if (!markdown.contains("::artifact-template") && !InlineMarkScanner.hasEscapes(markdown)) {
             val session = acquireRustSession()
             if (session != null) {
                 val updated = runCatching {

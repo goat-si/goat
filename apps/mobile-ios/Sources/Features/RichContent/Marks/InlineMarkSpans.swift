@@ -104,7 +104,7 @@ enum InlineMarkSpans {
     private static func cleaningLabel(_ span: RichMarkdownSpan) -> RichMarkdownSpan {
         var span = span
         switch span.span {
-        case .inlineMath(let tex) where isMarkSyntax(tex): span.span = .text("$\(tex)$")
+        case .inlineMath(let tex) where isMarkSyntax(tex): span.span = .text(InlineMarkScanner.guardingEscapes("$\(tex)$"))
         case .link(let label, let url): span.span = .link(label: InlineMarkScanner.strip(label), urlString: url)
         case .boldLink(let label, let url): span.span = .boldLink(label: InlineMarkScanner.strip(label), urlString: url)
         case .threadReference(let label, let url): span.span = .threadReference(label: InlineMarkScanner.strip(label), urlString: url)
@@ -176,10 +176,12 @@ extension RustRichMarkdownTextDTO {
 
 extension [MarkdownBlock] {
     /// The blocks of a reply that is still being written, without the start of a mark at its end (InlineMarkScanner.live). Only
-    /// the last block of the reply can hold one: a colon before a table is there to stay.
-    func holdingBackMarks() -> [MarkdownBlock] {
+    /// the last block of the reply can hold one: a colon before a table is there to stay. So is all of a block that has ended.
+    func holdingBackMarks(in source: String) -> [MarkdownBlock] {
         func live(_ text: String) -> String { InlineMarkScanner.live(text) }
-        guard let last else { return self }
+        let written = source.utf8.reversed().drop { $0 == 0x20 || (0x09...0x0D).contains($0) }
+        let isAfterBlankLine = source.utf8.suffix(source.utf8.count - written.count).count { $0 == 0x0A } > 1
+        guard let last, !isAfterBlankLine else { return self }
         let shown: MarkdownBlock
         switch last {
         case .heading(let id, let level, let text): shown = .heading(id: id, level: level, text: live(text))
@@ -193,11 +195,14 @@ extension [MarkdownBlock] {
         case .nestedOrderedList(let id, let items):
             shown = .nestedOrderedList(id: id, items: items.dropLast() + items.suffix(1).map { .init(indentLevel: $0.indentLevel, number: $0.number, text: live($0.text)) })
         case .table(let id, let headers, let rows):
-            guard let row = rows.last, let cell = row.lastIndex(where: { !$0.isEmpty }) else { return self }
+            guard written.first != 0x7C, let row = rows.last, let cell = row.lastIndex(where: { !$0.isEmpty }) else { return self }
             var cells = row
             cells[cell] = live(cells[cell])
             shown = .table(id: id, headers: headers, rows: rows.dropLast() + [cells])
-        case .codeBlock, .details, .mathBlock, .horizontalRule: return self
+        case .details(let id, let summary, let body, let isOpen):
+            if source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix("</details>") { return self }
+            shown = .details(id: id, summary: summary, body: live(body), initiallyOpen: isOpen)
+        case .codeBlock, .mathBlock, .horizontalRule: return self
         }
         return dropLast() + [shown]
     }
