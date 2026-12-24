@@ -1915,7 +1915,15 @@ async fn a_server_version_stops_running_threads_once() {
     assert_eq!(waits.outcome, FleetAutoUpdateOutcome::Waiting, "{waits:?}");
     assert_eq!(host.replacements.lock().unwrap().len(), 2);
 
+    // Idle when planned, but a run begins before new work is held: it still waits, and says so.
     *host.busy.lock().unwrap() = Some(0);
+    *host.run_slips_in.lock().unwrap() = true;
+    next_round(&host).await;
+    let waits = second.run_round().await;
+    assert_eq!(waits.outcome, FleetAutoUpdateOutcome::Waiting, "{waits:?}");
+    assert_eq!(host.replacements.lock().unwrap().len(), 2);
+    *host.run_slips_in.lock().unwrap() = false;
+
     next_round(&host).await;
     second.run_round().await;
     assert_eq!(*host.stops_work.lock().unwrap().last().unwrap(), None);
@@ -1924,6 +1932,57 @@ async fn a_server_version_stops_running_threads_once() {
         3,
         "idle: it may run"
     );
+}
+
+/// A download that outlasts the window every night says nothing about the version: it is never given up.
+#[tokio::test(start_paused = true)]
+async fn a_window_that_ends_too_early_is_no_failed_attempt() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    *host.busy.lock().unwrap() = Some(2);
+    let runner = runner(&fleet, &host, None);
+    for night in 1..=policy::MAX_ATTEMPTS_PER_TARGET as usize + 1 {
+        *host.window.lock().unwrap() = Some(host.now_ms() + 600_000);
+        next_round(&host).await;
+        runner.run_round().await;
+        assert_eq!(host.replacements.lock().unwrap().len(), night);
+        host.later(SERVER_CONFIRM_MS);
+        next_round(&host).await;
+        let state = runner.run_round().await;
+        assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    }
+}
+
+/// OpenCodex was planned for an idle machine. A run that begins before new work is held keeps it running.
+#[tokio::test(start_paused = true)]
+async fn the_window_never_restarts_opencodex_under_a_run_that_just_began() {
+    let fleet = busy_fleet();
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime("codex", None, "0.172.0", "0.174.0"),
+            runtime(
+                "opencodex",
+                Some(OpenCodexRole::Home),
+                "2.100.12",
+                "2.100.14",
+            ),
+        ],
+    );
+    let host = Arc::new(FakeHost::new(true));
+    *host.run_slips_in.lock().unwrap() = true;
+    *host.window.lock().unwrap() = Some(u64::MAX);
+    runner(&fleet, &host, None).run_round().await;
+    assert_eq!(fleet.applied(), ["local:codex"]);
+    assert_eq!(host.replacements.lock().unwrap().len(), 1);
 }
 
 #[test]

@@ -602,6 +602,15 @@ describe("the quit of an unattended update has an end (#7237)", () => {
     assert.equal(h.quitCalls(), 1);
   });
 
+  it("arms the limit for an install the person left to run when work finishes", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({ waited: true });
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, ["arm 1.2.0"]);
+  });
+
   it("leaves an update the person started alone", async () => {
     const { calls, quitLimit } = recorded();
     const h = await ready(quitLimit);

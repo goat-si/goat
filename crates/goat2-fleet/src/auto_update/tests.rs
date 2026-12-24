@@ -540,3 +540,42 @@ fn a_target_that_stopped_work_once_never_does_it_again() {
     let idle = super::plan_round(ON, &context, &rows[1..], &memory, 0);
     assert_eq!(ids(&idle), ["local:server"]);
 }
+
+/// Restarting OpenCodex cuts off the threads that run through it, so it waits for them inside the window too.
+#[test]
+fn opencodex_waits_for_running_threads_inside_the_window() {
+    let rows = [
+        candidate(
+            "local:opencodex",
+            ItemKind::OpenCodex,
+            "2.100.12",
+            "2.100.14",
+        ),
+        candidate("local:server", ItemKind::Server, "0.4.0", "0.5.0"),
+    ];
+    let home = HomeView {
+        opencodex_version: Some("2.100.14".into()),
+        ..HomeView::default()
+    };
+    let memory = Memory::default();
+    for role in [Role::Home, Role::Child] {
+        let mut context = Context {
+            busy_threads: Some(3),
+            role: Some(role),
+            home: Some(&home),
+            children_busy: Some(0),
+            interrupt: true,
+        };
+        let both = super::plan_round(ON, &context, &rows, &memory, 0);
+        assert_eq!(ids(&both), ["local:server"]);
+        assert_eq!(both.held, [(rows[0].clone(), Held::WaitingForIdle)]);
+
+        let alone = super::plan_round(ON, &context, &rows[..1], &memory, 0);
+        assert_eq!(alone.wait, Some(Wait::Busy { threads: 3 }));
+        assert!(alone.apply.is_empty());
+
+        context.busy_threads = Some(0);
+        let idle = super::plan_round(ON, &context, &rows, &memory, 0);
+        assert_eq!(ids(&idle), ["local:opencodex", "local:server"]);
+    }
+}

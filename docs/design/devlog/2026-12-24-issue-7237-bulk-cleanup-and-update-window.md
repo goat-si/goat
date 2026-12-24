@@ -37,7 +37,8 @@ code review, negative cases.
 - **A3 Kept, always:** running, queued, starting, live subagents or background work, open questions or resends, queued or held
   input, no finished run yet, pinned, bots, and a thread with a kept descendant. Each has a reason code.
 - **A4 Unsaved work.** For each worktree folder: local files, ignored ones included unless they are build output
-  (`local_changes` with `any-local-files`), and commits on no remote and no other branch. A folder that exists and cannot be read
+  (`local_changes` with `any-local-files`), and commits on no remote and no third branch, read for the branch checked out there now and for
+  the thread's own (an agent may have switched). A folder that exists and cannot be read
   counts as unsaved. A folder that is gone has nothing left to lose. Such threads are kept unless `includeUnsaved`
   is set. A folder counts as shared only with a thread outside the group that is not archived.
 - **A4a The folder afterwards.** Storage cleanup removes a folder no thread uses, and its snapshot has no ignored files. A folder with
@@ -49,7 +50,8 @@ code review, negative cases.
   ancestors (`has_kept_child`), siblings go on.
 - **A7 Time.** One request works for at most 8 s and then answers what it has: a preview with a cursor, a delete with
   `not_reached` rows the client sends again. That is below the client's 15 s and the peer limit of 30 s. A thread that is already gone and has a
-  recovery receipt answers `deleted`, so a repeated request gives the same result without a stored one.
+  recovery receipt answers `deleted`, so a repeated request gives the same result without a stored one. An agent's batch works for
+  up to 45 s, because sending the rest again would ask the person again.
 - **A8 Where.** Pure planning in `goat2-host-ports/src/thread_actions/cleanup.rs`, host part in
   `goat2-host-mcp-dispatch/src/mcp/thread_cleanup.rs`. Host-core only routes the frame in the branch `offload_thread` already uses.
 - **A9 MCP `thread.delete_finished`** `{confirm?, threads?, cursor?, clientRequestId}`: the caller's own descendants only, any thread
@@ -70,20 +72,20 @@ code review, negative cases.
 - **B2 Host rounds.** Inside the window `plan_round` no longer waits for running threads: admission closes at once
   (`hold_new_work_now`, the "Force update now" hold) and the server updater gets `--interrupt-running`. The window is read again right
   before the server update starts, and the updater's `--not-after-ms` is at most the window's end. Unknown activity still waits.
-  OpenCodex keeps its order between Home and Children, so it is not covered, and the control says so.
+  OpenCodex still waits for running threads, because its restart cuts off every thread that runs through it. The control says so.
 - **B3 One interruption per version.** Recorded when a server update that may stop work starts. If it did not take, that version waits for
-  idle. Other failures keep today's limit of three attempts. Runtime installs do not stop threads.
+  idle. Other failures keep today's limit of three attempts. Running past the window's end is not one. Runtime installs do not stop threads.
 - **B4 Desktop** reads the window and `automaticServerUpdates` from `<dataDir>/settings.json` each minute (`updates/updateWindow.ts`), so it
   works with every window closed. Switch off, no file or an invalid file means no window. Inside it a ready update installs with
   `{automatic, force}` for `restart-when-idle` and `install-on-quit`, never `paused`. It still waits until the person has been away
   for 5 minutes, and never overrides an explicit "when work finishes". Window and switch are read again right before the hand-off.
   One attempt per version and local start date, which also covers midnight and a repeated hour.
-- **B4a Both updaters at once.** An unattended forced stop is refused by the host while it installs a runtime, so no installer is cut off. The
+- **B4a Both updaters at once.** An unattended forced stop is refused by the host while it installs a runtime, so no installer is cut off. That covers the updater's own installs and those started from the provider list. The
   desktop tries again a minute later.
 - **B5 What stops.** The control says that running threads are stopped and not continued by themselves. Workers already report
   `interrupted_by_restart` to their parent, which wakes it. Automatic continuation is left out: it would send
   prompts in a person's name.
-- **B6 Bounded quit.** An automatic install arms a 60 s limit when it asks the app to quit. Past it the app exits and the helper goes
+- **B6 Bounded quit.** An automatic install, and one a person left to run when work finishes, arms a 60 s limit when it asks the app to quit. Past it the app exits and the helper goes
   on. The helper keeps its 900 s, so an app that is stuck for longer is still reopened. Cancelling the hand-off disarms the limit.
 - **B7 UI.** The time is the machine's own, and the control names that machine. One select under the two automatic-update switches: "Wait until idle" or an hour, for example "04:00 to 05:00".
 
@@ -96,6 +98,15 @@ Independent Opus 5.6 (high), 2026-12-24: 0 P0, 8 P1, 11 P2, all accepted. The P1
 - Finding 10: on macOS and Linux an app attached to a busy background service that it does not own still waits. That service
   updates itself in the window.
 - Finding 19: selecting several rows in the sidebar, as GOAT 1 could. Here the choice is made in the dialog, under one parent.
+
+## Code review
+Independent Opus 5.6 (high) on `14458a4b0c`, 2026-12-25: 0 P0, 2 P1, 3 P2, 2 P3, all fixed. P1: OpenCodex was restarted inside the
+window (B2), and unpushed commits were not named after a branch switch (A4). The regression tests failed before the fixes. While
+fixing B2 a second path was found: a run that begins after an idle plan. OpenCodex waits there too.
+
+## Known failures on macOS, also on unmodified `goat2` (`f7e13ecfc0`)
+Seven `goat2-host-mcp` `stdio_pool` tests (their fake server needs GNU `sed`) and
+`scheduled_cleanup_snapshots_removes_restores_and_expires_managed_bare_repo_worktree`.
 
 ## Tests written first
 - Ports: order, cycles, each keep reason, kept ancestors, shared folders, 500-row cap.

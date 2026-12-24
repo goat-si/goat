@@ -402,7 +402,7 @@ impl AutoUpdateRunner {
             return self.finish(with_needs(held, &needs));
         }
 
-        let (servers, runtimes): (Vec<Candidate>, Vec<Candidate>) = plan
+        let (servers, mut runtimes): (Vec<Candidate>, Vec<Candidate>) = plan
             .apply
             .into_iter()
             .partition(|c| c.kind == ItemKind::Server);
@@ -437,6 +437,13 @@ impl AutoUpdateRunner {
         // Released only once this machine's own updates have ended, also when an installer outlives its wait
         // or this round is cancelled (fleet_updater::SettlingHolds).
         let hold = self.updater.settling_hold(hold);
+        // Planned for an idle machine, and a run began since: these wait for it (#7237).
+        let mut waits = false;
+        if stops_work {
+            let planned = runtimes.len();
+            runtimes.retain(|c| c.kind != ItemKind::OpenCodex);
+            waits = runtimes.len() < planned;
+        }
 
         if !runtimes.is_empty() {
             let ids: Vec<String> = runtimes.iter().map(|c| c.id.clone()).collect();
@@ -525,6 +532,7 @@ impl AutoUpdateRunner {
                 self.lock().interrupted = Some(key);
             } else {
                 server = None;
+                waits = true;
             }
         }
         if let Some(server) = server {
@@ -533,6 +541,7 @@ impl AutoUpdateRunner {
                 from: server.from_version.clone(),
                 to: server.to_version.clone(),
                 started_ms: now,
+                until_ms: stop_work_until,
             };
             self.record(&outcomes, &gave_up, now);
             {
@@ -604,7 +613,13 @@ impl AutoUpdateRunner {
 
         drop(hold);
         let next = self.record(&outcomes, &gave_up, now);
-        let (outcome, detail) = if failed.is_empty() && done.is_empty() {
+        let next = next.or_else(|| waits.then_some(now + policy::ACTIVATION_INTERVAL_MS));
+        let (outcome, detail) = if waits && failed.is_empty() && done.is_empty() {
+            (
+                FleetAutoUpdateOutcome::Waiting,
+                "Waiting for running threads to finish".to_owned(),
+            )
+        } else if failed.is_empty() && done.is_empty() {
             (FleetAutoUpdateOutcome::UpToDate, String::new())
         } else if failed.is_empty() {
             (FleetAutoUpdateOutcome::Updated, done.join(", "))
@@ -787,6 +802,11 @@ impl AutoUpdateRunner {
                 Some(pending.started_ms + SERVER_CONFIRM_MS),
             ));
         }
+        // Still this process on its old version after the window: nothing was stopped, and running out of
+        // time says nothing about the version. The next window tries it again.
+        let out_of_time = !came_back
+            && self.lock().started_here
+            && pending.until_ms.is_some_and(|end| now >= end);
         {
             let mut record = self.lock();
             record.pending_server = None;
@@ -795,6 +815,19 @@ impl AutoUpdateRunner {
             if came_back || record.started_here {
                 record.interrupted = None;
             }
+        }
+        if out_of_time {
+            return Some(self.finish(state(
+                switches,
+                follows_home.clone(),
+                FleetAutoUpdateOutcome::Waiting,
+                Some(format!(
+                    "{}: not installed before the update window ended",
+                    delta(&candidate)
+                )),
+                now,
+                Some(now + policy::ACTIVATION_INTERVAL_MS),
+            )));
         }
         let next = self.record(&[(candidate.clone(), came_back)], &[], now);
         let last = if came_back {

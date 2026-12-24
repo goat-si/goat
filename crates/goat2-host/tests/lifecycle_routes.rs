@@ -203,6 +203,54 @@ async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_
     detached.shutdown().await;
 }
 
+/// #7237: an install a person or an agent started from the provider list is no less an install.
+#[tokio::test]
+async fn an_unattended_stop_waits_for_a_provider_install_and_admits_no_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let installing = |phase: &str| -> goat2_contracts::ProviderInstallState {
+        serde_json::from_value(serde_json::json!({
+            "driver": "codex", "operationId": "op-1", "phase": phase, "downloadedBytes": 0,
+            "totalBytes": null, "version": "0.169.0", "installedVersion": null, "canRemove": false,
+            "message": null
+        }))
+        .unwrap()
+    };
+    fake.set_provider_setup(None, Some(installing("downloading")));
+    let running = goat2_host::server::start_with_engine(cfg(dir.path()), Some(fake.clone()))
+        .await
+        .unwrap();
+    let providers = Arc::clone(running.host.providers_service());
+    let install = |key: &str| {
+        running.host.command(ClientFrame::ProviderInstallStart {
+            req_id: key.into(),
+            client_request_id: key.into(),
+            instance_id: "codex".into(),
+            machine: None,
+        })
+    };
+    install("first").await.unwrap();
+    assert!(!providers.close_installs(|| true));
+
+    fake.install_updates()
+        .unwrap()
+        .send(installing("succeeded"))
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while !providers.close_installs(|| true) {
+        // discipline-allow: test-wall-clock bounds the poll below at 10 s, no timing is asserted
+        assert!(Instant::now() < end, "the install never ended");
+        // discipline-allow: test-fixed-sleep bounded poll of host state (10 s cap), no child output read
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = install("second").await.unwrap_err();
+    assert!(
+        refused.message.contains("stopping for its own update"),
+        "{refused:?}"
+    );
+    running.shutdown().await;
+}
+
 /// Installs something until told otherwise.
 #[derive(Default)]
 struct Installing(std::sync::atomic::AtomicBool);

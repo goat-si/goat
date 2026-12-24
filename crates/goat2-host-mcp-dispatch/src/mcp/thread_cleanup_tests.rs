@@ -339,7 +339,7 @@ async fn work_that_exists_nowhere_else_is_named_and_kept_unless_it_was_chosen() 
     let at = folder("commits");
     assert_eq!(
         (at.changed_files, at.ignored_files, at.unpushed_commits),
-        (0, 0, 2)
+        (0, 0, 1)
     );
     let at = folder("ignored");
     assert_eq!(
@@ -376,6 +376,55 @@ async fn work_that_exists_nowhere_else_is_named_and_kept_unless_it_was_chosen() 
         changed.join("new.txt").exists(),
         "a delete never touches the folder"
     );
+}
+
+/// An agent may switch branches in its folder. The commits it leaves are named wherever they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn unpushed_commits_are_named_after_the_worker_switched_branches() {
+    let world = World::new().await;
+    let commit = |folder: &Path| {
+        std::fs::write(folder.join("done.txt"), "1").unwrap();
+        git(folder, &["add", "-A"]);
+        git(folder, &["commit", "-q", "-m", "only here"]);
+    };
+    let (_, on_new) = world.worker_in_folder("on-new", TOP).await;
+    git(&on_new, &["switch", "-q", "-c", "feature/x"]);
+    // A tag of the same name makes git's short branch name `heads/feature/x`.
+    git(&on_new, &["tag", "feature/x"]);
+    commit(&on_new);
+    let (_, left) = world.worker_in_folder("left", TOP).await;
+    commit(&left);
+    git(&left, &["switch", "-q", "-c", "feature/y", "HEAD~1"]);
+    let (_, detached) = world.worker_in_folder("detached", TOP).await;
+    git(&detached, &["switch", "-q", "--detach"]);
+    commit(&detached);
+    let (_, clean) = world.worker_in_folder("clean", TOP).await;
+    git(&clean, &["switch", "-q", "-c", "feature/z"]);
+
+    let shown = world.preview().await;
+    for (id, branch) in [
+        ("on-new", "feature/x"),
+        ("left", "feature/y"),
+        ("detached", "detached"),
+    ] {
+        assert_eq!(
+            stands(&shown, id),
+            (State::Unsaved, Some(Why::Unsaved)),
+            "{id}"
+        );
+        let folder = row(&shown, id).folder.clone().unwrap();
+        assert_eq!(
+            (folder.unpushed_commits, folder.branch.as_deref()),
+            (1, Some(branch)),
+            "{id}"
+        );
+    }
+    assert_eq!(stands(&shown, "clean"), (State::Deletable, None));
+    let done = world.ask(Some(targets(&shown)), None).await;
+    for id in ["on-new", "left", "detached"] {
+        assert_eq!(stands(&done, id), (State::Kept, Some(Why::Unsaved)), "{id}");
+    }
+    assert_eq!(stands(&done, "clean").0, State::Deleted);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -549,7 +598,7 @@ async fn a_long_list_comes_in_pages() {
     for id in ["a", "b", "c"] {
         world.worker(id, TOP).await;
     }
-    let group = Group::of(&world.host, &ThreadId::new(TOP)).unwrap();
+    let group = Group::of(&world.host, &ThreadId::new(TOP), CLIENT).unwrap();
     let first = group.preview(None, 2).await.unwrap();
     assert_eq!(first.items.len(), 2);
     let next = group.preview(first.next_cursor.as_ref(), 2).await.unwrap();
@@ -669,7 +718,7 @@ async fn an_agent_is_refused_without_an_approval_or_for_threads_that_are_not_its
     assert!(world.exists(&a) && world.exists(&theirs));
 
     // The run ended after the approval: nothing is deleted for an agent that is gone.
-    let group = Group::of(&world.host, &caller.thread_id).unwrap();
+    let group = Group::of(&world.host, &caller.thread_id, CLIENT).unwrap();
     world
         .host
         .runtime_update(&caller.thread_id, |rt| rt.active_run = None);

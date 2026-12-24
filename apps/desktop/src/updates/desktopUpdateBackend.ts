@@ -702,7 +702,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     // Arm quittingForUpdate ONLY after staging & helper handoff succeeded, right before quitApp()!
     quittingForUpdate = true;
     if (!installingOnQuit) {
-      if (automatic) options.quitLimit?.arm(info.version);
+      if (automatic || request.waited) options.quitLimit?.arm(info.version);
       options.quitApp();
     }
     return undefined;

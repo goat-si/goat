@@ -177,7 +177,8 @@ pub struct Context<'a> {
     pub children_busy: Option<u32>,
     /// This machine is inside the update window its owner opted into
     /// (goat2-contracts `AutomaticUpdateWindow`): running
-    /// threads no longer hold an update back (#7237), except one in [Memory::interrupted].
+    /// threads no longer hold an update back (#7237), except OpenCodex, whose restart cuts off every
+    /// thread that runs through it, and one in [Memory::interrupted].
     pub interrupt: bool,
 }
 
@@ -251,9 +252,10 @@ pub fn plan_round(
     }
     if interrupt && busy_threads.is_some_and(|threads| threads > 0) {
         // A version may stop running work once; if it did not take, it waits for idle.
-        let (first, again): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.apply)
-            .into_iter()
-            .partition(|c| !memory.interrupted.contains(&target_key(c)));
+        let (first, again): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut plan.apply).into_iter().partition(|c| {
+                c.kind != ItemKind::OpenCodex && !memory.interrupted.contains(&target_key(c))
+            });
         if !first.is_empty() {
             plan.apply = first;
             plan.held.extend(backing_off);

@@ -238,6 +238,7 @@ impl Providers {
                     "Another provider runs a program from this {name} install (set in its details). GOAT does not remove it."
                 )));
             }
+            let _open = self.admit_install().await?;
             self.removing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)

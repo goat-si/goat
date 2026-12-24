@@ -32,10 +32,24 @@ use crate::api::{
 };
 use crate::core::Host;
 
-/// No further thread is started after this. A client waits 15 s for an answer.
-const WORK_FOR: Duration = Duration::from_secs(8);
-/// A delete still going at this point is answered as not reached. It finishes by itself.
-const ANSWER_BY: Duration = Duration::from_secs(14);
+/// How long one request works.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// No further thread is started after this.
+    work_for: Duration,
+    /// A delete still going at this point is answered as not reached. It finishes by itself.
+    answer_by: Duration,
+}
+/// A client waits 15 s for an answer, and sends what was not reached again.
+const CLIENT: Limits = Limits {
+    work_for: Duration::from_secs(8),
+    answer_by: Duration::from_secs(14),
+};
+/// Sending the rest again would ask the person again, so an agent's whole batch gets the time it needs.
+const AGENT: Limits = Limits {
+    work_for: Duration::from_secs(45),
+    answer_by: Duration::from_secs(55),
+};
 /// Folders read at the same time.
 const READS: usize = 8;
 const PAGE: usize = 500;
@@ -60,7 +74,7 @@ pub(crate) async fn command(host: &Host, frame: ClientFrame) -> CommandReply {
             "that machine is not connected right now",
         ));
     };
-    let group = Group::of(host, &thread_id).map_err(|e| *e)?;
+    let group = Group::of(host, &thread_id, CLIENT).map_err(|e| *e)?;
     let result = match threads {
         None => group.preview(cursor.as_ref(), PAGE).await?,
         Some(targets) => {
@@ -83,10 +97,15 @@ struct Group<'a> {
     /// Folders a thread outside the group still works in: deleting here loses nothing of them.
     used_outside: HashSet<String>,
     started: Instant,
+    limits: Limits,
 }
 
 impl<'a> Group<'a> {
-    fn of(host: &'a Host, root: &ThreadId) -> Result<Self, Box<goat2_contracts::CommandError>> {
+    fn of(
+        host: &'a Host,
+        root: &ThreadId,
+        limits: Limits,
+    ) -> Result<Self, Box<goat2_contracts::CommandError>> {
         let started = Instant::now();
         let cards = host.store().cards();
         if !cards.iter().any(|card| &card.id == root) {
@@ -122,6 +141,7 @@ impl<'a> Group<'a> {
             kept,
             used_outside,
             started,
+            limits,
         })
     }
 
@@ -155,7 +175,7 @@ impl<'a> Group<'a> {
         let page = &self.rows[start..self.rows.len().min(start + limit)];
         let mut items = Vec::with_capacity(page.len());
         for some in page.chunks(READS) {
-            if !items.is_empty() && self.started.elapsed() >= WORK_FOR {
+            if !items.is_empty() && self.started.elapsed() >= self.limits.work_for {
                 break;
             }
             items.extend(
@@ -190,20 +210,21 @@ impl<'a> Group<'a> {
     /// The thread's folder when it holds work that exists nowhere else.
     async fn only_there(&self, card: &ThreadCard) -> Option<ThreadCleanupFolder> {
         let path = folder_of(card).filter(|path| !self.used_outside.contains(*path))?;
-        let branch = card.workspace.as_ref().and_then(|w| w.branch.clone());
-        let work = folder_work::read(&Git::default(), Path::new(path), branch.as_deref()).await;
-        if work.is_some_and(|work| work.is_empty()) {
+        let own = card.workspace.as_ref().and_then(|w| w.branch.clone());
+        let work = folder_work::read(&Git::default(), Path::new(path), own.as_deref()).await;
+        if work.as_ref().is_some_and(|work| work.is_empty()) {
             return None;
         }
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let unreadable = work.is_none();
         let read = work.unwrap_or_default();
         Some(ThreadCleanupFolder {
             path: path.to_owned(),
-            branch,
+            branch: read.branch.or(own),
             changed_files: count(read.files.changed),
             ignored_files: count(read.files.ignored),
             unpushed_commits: read.commits,
-            unreadable: work.is_none(),
+            unreadable,
         })
     }
 
@@ -228,7 +249,7 @@ impl<'a> Group<'a> {
                 continue;
             };
             let mut item = item(&row.card, &row.parent, seq);
-            item = if self.started.elapsed() >= WORK_FOR {
+            item = if self.started.elapsed() >= self.limits.work_for {
                 item.state = State::NotReached;
                 item
             } else if staying.contains(&row.card.id) {
@@ -333,7 +354,7 @@ impl<'a> Group<'a> {
             at_seq: Some(item.seq),
         };
         let deleting = self.host.delete_idle_thread_maybe_receipt(id, at);
-        match tokio::time::timeout_at(self.started + ANSWER_BY, deleting).await {
+        match tokio::time::timeout_at(self.started + self.limits.answer_by, deleting).await {
             Err(_) => item.state = State::NotReached,
             Ok(Ok(_)) => item.state = State::Deleted,
             // Gone, with something left to say about it.
@@ -430,7 +451,7 @@ async fn mcp_answer(
         serde_json::from_value(args).map_err(|e| invalid(&e.to_string()))?;
     args.check().map_err(invalid)?;
     authorize(host, caller).map_err(error)?;
-    let group = Group::of(host, &caller.thread_id).map_err(|e| command(*e))?;
+    let group = Group::of(host, &caller.thread_id, AGENT).map_err(|e| command(*e))?;
     let Some(targets) = args.threads.as_deref() else {
         let page = group.preview(args.cursor.as_ref(), AGENT_PAGE).await;
         return page.map_err(command);
@@ -500,7 +521,7 @@ async fn mcp_answer(
     .await
     .map_err(Box::new)?;
     // The person may have taken a while: look again, with the request's whole time.
-    let group = Group::of(host, &caller.thread_id).map_err(|e| command(*e))?;
+    let group = Group::of(host, &caller.thread_id, AGENT).map_err(|e| command(*e))?;
     Ok(group.delete(targets, false, Some(caller)).await)
 }
 

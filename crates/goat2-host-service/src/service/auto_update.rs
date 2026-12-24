@@ -106,6 +106,9 @@ struct PendingServer {
     from: Option<String>,
     to: String,
     started_ms: u64,
+    /// The end of the update window it may stop running threads in.
+    #[serde(default)]
+    until_ms: Option<u64>,
 }
 
 /// `<dataDir>/auto-update.json`.
