@@ -724,12 +724,16 @@ mod tests {
     #[test]
     fn a_stream_whose_sent_text_would_change_is_left_to_the_outbox() {
         let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
-        item.push(0, ":mark[a]{rank=1 b c");
+        item.push(0, "one :mark[two]{rank=1}");
         item.settle();
+        assert_eq!((item.text.as_str(), item.broken), ("one two", false));
+        // Slack already shows something the answer no longer starts with.
+        item.text = "one 2".to_owned();
         item.sent = item.text.len();
-        item.push(19, "=3}");
+        item.push(22, " three");
         item.settle();
         assert!(item.broken);
+        assert_eq!(item.text, "one 2");
     }
 
     /// After a restart, a closed request's posted card that this host never claimed again comes
