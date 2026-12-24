@@ -10,6 +10,8 @@ use crate::control::{command_error_to_surface, command_key, redact_host_value};
 
 /// Characters of a session's message in a list. One session answers its whole message.
 const LIST_MESSAGE_CHARS: usize = 200;
+/// Characters of one value on an approval card. The 16 repositories of a start fit on it.
+const CARD_TEXT_CHARS: usize = 200;
 const NEW_KEY: &str = "Nothing more was sent. To try again, use a new clientRequestId.";
 const LOOK_FIRST: &str = "The step may have happened. Look with cloud.status before anything else, and do not send it again with a new clientRequestId before that.";
 
@@ -138,6 +140,26 @@ fn money(cents: u32) -> String {
     format!("{}.{:02} US dollars", cents / 100, cents % 100)
 }
 
+/// One line of an agent's text for the card.
+fn card_text(text: &str) -> String {
+    let line: String = text.chars().filter(|c| !c.is_control()).collect();
+    clamp_chars(&line, CARD_TEXT_CHARS)
+}
+
+/// The host and path of a repository, such as `github.com/acme/app`. Nothing else of the address reaches the card.
+fn repo_name(address: Option<&str>) -> String {
+    let Some(address) = address else {
+        return "a folder without a remote".to_owned();
+    };
+    match url::Url::parse(address) {
+        Ok(url) => {
+            let path = url.path().trim_matches('/').trim_end_matches(".git");
+            card_text(&format!("{}/{path}", url.host_str().unwrap_or_default()))
+        }
+        Err(_) => "an address that cannot be read".to_owned(),
+    }
+}
+
 /// What the card says. It is kept in the thread's log, so the prompt is not in it.
 fn policy(path: &str, step: &CloudStep) -> (ExtraWriteAsk, ExtraWritePolicy) {
     let (ask, summary, detail) = match &step.request {
@@ -145,22 +167,21 @@ fn policy(path: &str, step: &CloudStep) -> (ExtraWriteAsk, ExtraWritePolicy) {
             let provider = goat2_contracts::CloudAgentProviderId::from(input.provider_id);
             let account = input.provider_instance_id.as_ref();
             let repos: Vec<_> = (input.repos.iter())
-                .map(|repo| {
-                    repo.remote_url
-                        .as_deref()
-                        .unwrap_or("a folder without a remote")
-                })
+                .map(|repo| repo_name(repo.remote_url.as_deref()))
                 .collect();
+            let size = input.vm_preset.as_deref().map(card_text);
+            // What it costs comes first, so a long list of repositories never cuts it off.
             let detail = format!(
-                "Provider: {}. Account: {}. Repositories: {}. Cost limit: {}. The session can cost money.",
+                "The session can cost money. Cost limit: {}. Machine size: {}. Provider: {}. Account: {}. Repositories: {}.",
+                input.max_cost_cents.map_or("none".to_owned(), money),
+                size.as_deref().unwrap_or("the provider's default"),
                 provider.as_str(),
-                account.map_or("the default one", |id| id.as_str()),
+                account.map_or("the default one".to_owned(), |id| card_text(id.as_str())),
                 if repos.is_empty() {
                     "none".to_owned()
                 } else {
                     repos.join(", ")
                 },
-                input.max_cost_cents.map_or("none".to_owned(), money),
             );
             (
                 ExtraWriteAsk::UnlessPersonFullAccess,

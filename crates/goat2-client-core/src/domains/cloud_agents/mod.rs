@@ -16,7 +16,9 @@ mod tests;
 pub use actions::{
     CloudActionConfirm, CloudActionReason, CloudActionView, CloudSessionAction, CloudSessionNotice,
 };
-pub use answer::{cloud_cost_limit_cents, cloud_refusal_is_definite};
+pub use answer::{
+    CloudStepOutcome, cloud_cost_limit_cents, cloud_refresh_settles, cloud_step_outcome,
+};
 pub use badge::{CloudBadge, CloudBadgeTone};
 pub use preflight::{CloudPreflightState, CloudPreflightView, CloudRepoView};
 pub use request::cloud_agent_request;

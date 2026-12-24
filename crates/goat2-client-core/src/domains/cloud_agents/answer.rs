@@ -1,19 +1,71 @@
-//! What a phone may conclude from a refused step, and what a person typed as a cost limit.
+//! What a phone may conclude about a step without a good answer, and what a person typed as a cost limit.
+//!
+//! The computer keeps the outcome of a step under its request id and answers that id with it from then on, an unknown outcome too. So an id is
+//! sent again only while its answer may have been lost, and it is given up once a refresh showed what became of the session.
 
-/// Whether the computer said that the step did not happen. A step without that is sent again under the same request id, so it never
-/// runs twice. A step that was refused needs a new id, because the computer answers a used one with the old refusal.
-///
-/// A phone gets the `code` of a command error and no `reason`. No code means that no answer came back.
-pub fn cloud_refusal_is_definite(code: Option<&str>) -> bool {
-    !matches!(
-        code.map(str::trim).unwrap_or_default(),
-        "" | "unknown_outcome"
-            | "outcome_unknown"
-            | "rpc_outcome_unknown"
-            | "internal"
-            | "timeout"
-            | "cancelled"
-    )
+use serde::Serialize;
+
+/// What an error says about the step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudStepOutcome {
+    /// It did not happen. A new try needs a new id.
+    Refused,
+    /// The computer keeps "unknown" for the id. The provider knows more.
+    Unknown,
+    /// No answer came back. The same id finds out, and never runs the step twice.
+    Lost,
+}
+
+impl CloudStepOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Unknown => "unknown",
+            Self::Lost => "lost",
+        }
+    }
+
+    /// Anything else than the three codes counts as lost.
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "refused" => Self::Refused,
+            "unknown" => Self::Unknown,
+            _ => Self::Lost,
+        }
+    }
+}
+
+/// How long an unanswered step can still be on its way. The computer gives a provider 20 seconds.
+const STEP_SETTLED_MS: u64 = 30_000;
+
+/// Reads the `code` of a failed step. A phone gets no `reason`, and no code when no answer came. `held` is the outcome of an earlier try with
+/// the same id. A code this version does not know never says that a step did not happen.
+pub fn cloud_step_outcome(code: Option<&str>, held: Option<CloudStepOutcome>) -> CloudStepOutcome {
+    match code.map(str::trim).unwrap_or_default() {
+        // The computer keeps both for the id.
+        "unknown_outcome" | "internal" => CloudStepOutcome::Unknown,
+        // The step's own refusals, kept for the id. They stand for the earlier try too.
+        "failed_precondition" | "resource_exhausted" | "not_found" => CloudStepOutcome::Refused,
+        // Also said before the id is looked up, by the computer or by the phone itself. They say nothing about an earlier try.
+        "invalid_request"
+        | "unauthenticated"
+        | "permission_denied"
+        | "conflict"
+        | "unavailable"
+        | "revoked"
+        | "pending_limit_exceeded" => held.unwrap_or(CloudStepOutcome::Refused),
+        _ => held.unwrap_or(CloudStepOutcome::Lost),
+    }
+}
+
+/// Whether a good refresh of the session settles a step, so its id is given up. `waited_ms` is the time from the last send of the step to the
+/// start of the refresh.
+pub fn cloud_refresh_settles(outcome: CloudStepOutcome, waited_ms: u64) -> bool {
+    match outcome {
+        CloudStepOutcome::Refused | CloudStepOutcome::Unknown => true,
+        CloudStepOutcome::Lost => waited_ms >= STEP_SETTLED_MS,
+    }
 }
 
 /// The highest limit a person can type, in cents.

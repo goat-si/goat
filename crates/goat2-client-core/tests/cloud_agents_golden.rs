@@ -1,8 +1,8 @@
 //! The shared cases of the cloud agents rules, replayed here, through the FFI, in Swift and in Kotlin.
 
 use goat2_client_core::domains::cloud_agents::{
-    cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents, cloud_refusal_is_definite,
-    project_cloud_agents, project_cloud_preflight,
+    CloudStepOutcome, cloud_agent_request, cloud_agents_available, cloud_cost_limit_cents,
+    cloud_refresh_settles, cloud_step_outcome, project_cloud_agents, project_cloud_preflight,
 };
 use serde_json::{Value, json};
 
@@ -55,9 +55,16 @@ fn every_shared_case_holds() {
             "{status}"
         );
     }
-    for case in cases(&fixture, "refusals") {
-        let is_definite = cloud_refusal_is_definite(case["code"].as_str());
-        assert_eq!(json!(is_definite), case["expect"], "{}", case["code"]);
+    for case in cases(&fixture, "outcomes") {
+        let held = case["held"].as_str().map(CloudStepOutcome::from_code);
+        let outcome = cloud_step_outcome(case["code"].as_str(), held);
+        assert_eq!(json!(outcome), case["expect"], "{case}");
+        assert_eq!(json!(outcome.as_str()), case["expect"], "{case}");
+    }
+    for case in cases(&fixture, "settles") {
+        let outcome = CloudStepOutcome::from_code(case["outcome"].as_str().expect("outcome"));
+        let settles = cloud_refresh_settles(outcome, case["waitedMs"].as_u64().expect("ms"));
+        assert_eq!(json!(settles), case["expect"], "{case}");
     }
     for case in cases(&fixture, "limits") {
         let current = case["current"].as_u64().map(|cents| cents as u32);

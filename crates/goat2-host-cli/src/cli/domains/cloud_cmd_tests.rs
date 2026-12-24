@@ -266,3 +266,34 @@ async fn a_repeat_sends_the_given_id_and_a_credential_is_not_printed() {
         assert!(!output.stdout.contains(&planted), "{}", output.stdout);
     }
 }
+#[test]
+fn every_kind_of_answer_has_a_readable_form() {
+    const CASES: &str =
+        include_str!("../../../../goat2-client-core/tests/fixtures/cloud-agents.json");
+    let cases: Value = serde_json::from_str(CASES).unwrap();
+    let shown = human(&cases["overview"]);
+    assert!(
+        shown.contains("devinCloud  available  accounts: "),
+        "{shown}"
+    );
+    let mut page = cases["projections"][0]["result"].clone();
+    page["nextCursor"] = json!("c-2");
+    let shown = human(&page);
+    let rows = page["sessions"].as_array().unwrap().len();
+    assert_eq!(shown.lines().count(), rows + 1, "{shown}");
+    assert!(
+        shown.ends_with("More: goat2 cloud list --cursor c-2"),
+        "{shown}"
+    );
+    assert_eq!(
+        human(&json!({ "kind": "sessions", "sessions": [] })),
+        "No cloud sessions."
+    );
+    let preflight = json!({ "kind": "preflight", "preflight": { "providerId": "devinCloud", "providerInstanceId": "d1",
+        "repoResults": [{ "repository": "github.com/acme/app", "access": "missing", "actionUrl": "https://example.com/fix" }],
+        "suggestedAlternatives": [{ "providerInstanceId": "d2", "coversAll": true }, { "providerInstanceId": "d3", "coversAll": false }] } });
+    assert_eq!(
+        human(&preflight),
+        "devinCloud  account d1\n  github.com/acme/app  missing  https://example.com/fix\n  account d2 reaches every repository"
+    );
+}

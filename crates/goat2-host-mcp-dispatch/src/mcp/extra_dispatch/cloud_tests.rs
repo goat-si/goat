@@ -419,6 +419,43 @@ async fn one_approval_covers_one_call() {
     assert_eq!(lab.calls(), 1);
 }
 
+/// The person agreed to a limit of 12.50 dollars.
+#[tokio::test]
+async fn an_approval_does_not_cover_other_arguments() {
+    let lab = Lab::new(RuntimeMode::ApprovalRequired).await;
+    let id = card(lab.call("cloud.start", start("one")).await);
+    lab.answer(&id, RequestOutcome::Accept).await;
+    let mut dearer = start("one");
+    dearer["maxCostCents"] = json!(99_000);
+    let other = lab.call("cloud.start", dearer).await;
+    assert!(!other.is_ok(), "{other:?}");
+    assert_eq!(lab.calls(), 0);
+}
+
+#[tokio::test]
+async fn the_card_shows_the_cost_first_and_no_credential() {
+    let lab = Lab::new(RuntimeMode::ApprovalRequired).await;
+    let planted = format!("ghp_{}", "a1B2".repeat(9));
+    let mut args = start("one");
+    args["vmPreset"] = json!("large");
+    args["repos"] = (0..16)
+        .map(|n| {
+            json!({ "remoteUrl":
+                format!("https://person:{planted}@github.com/acme/{}{n}?token={planted}", "long-".repeat(300)) })
+        })
+        .collect();
+    card(lab.call("cloud.start", args).await);
+    let stored = lab.cards();
+    for part in [
+        "12.50 US dollars",
+        "Machine size: large",
+        "github.com/acme/",
+    ] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    assert!(!stored.contains(&planted), "{stored}");
+}
+
 #[tokio::test]
 async fn a_declined_start_does_not_run() {
     let lab = Lab::new(RuntimeMode::ApprovalRequired).await;

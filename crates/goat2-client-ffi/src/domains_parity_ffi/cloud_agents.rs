@@ -3,9 +3,9 @@
 use std::panic::catch_unwind;
 
 use goat2_client_core::domains::cloud_agents::{
-    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, cloud_agent_request, cloud_agents_available,
-    cloud_cost_limit_cents, cloud_refusal_is_definite, project_cloud_agents,
-    project_cloud_preflight,
+    CLOUD_AGENTS_SCHEMA_VERSION, CloudAgentsError, CloudStepOutcome, cloud_agent_request,
+    cloud_agents_available, cloud_cost_limit_cents, cloud_refresh_settles, cloud_step_outcome,
+    project_cloud_agents, project_cloud_preflight,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -69,10 +69,22 @@ pub fn cloud_agent_request_json(step_json: String) -> String {
     })
 }
 
-/// Whether the computer said that a step did not happen, from the `code` of its error. Only then does a new try get a new request id.
+/// What a failed step means, from the `code` of its error, as `refused`, `unknown` or `lost`. `held` is the outcome of an earlier try with the
+/// same request id. A refused step gives its id up. The others keep it until [cloud_agents_refresh_settles].
 #[uniffi::export]
-pub fn cloud_agents_refusal_is_definite(code: Option<String>) -> bool {
-    catch_unwind(|| cloud_refusal_is_definite(code.as_deref())).unwrap_or(false)
+pub fn cloud_agents_step_outcome(code: Option<String>, held: Option<String>) -> String {
+    let held = held.as_deref().map(CloudStepOutcome::from_code);
+    catch_unwind(|| cloud_step_outcome(code.as_deref(), held))
+        .unwrap_or(CloudStepOutcome::Lost)
+        .as_str()
+        .to_owned()
+}
+
+/// Whether a good refresh of the session settles a step. `waited_ms` is the time from its last send to the start of the refresh.
+#[uniffi::export]
+pub fn cloud_agents_refresh_settles(outcome: String, waited_ms: u64) -> bool {
+    catch_unwind(|| cloud_refresh_settles(CloudStepOutcome::from_code(&outcome), waited_ms))
+        .unwrap_or(false)
 }
 
 /// The cents of a cost limit a person typed in US dollars. Nothing when it is not an amount above `current_cents`.
@@ -125,12 +137,16 @@ mod tests {
             let runs = cloud_agents_available_json(case["status"].to_string());
             assert_eq!(json!(runs), case["expect"]);
         }
-        for case in fixture["refusals"].as_array().expect("cases") {
-            let code = case["code"].as_str().map(str::to_owned);
-            assert_eq!(
-                json!(cloud_agents_refusal_is_definite(code)),
-                case["expect"]
-            );
+        for case in fixture["outcomes"].as_array().expect("cases") {
+            let text = |key: &str| case[key].as_str().map(str::to_owned);
+            let outcome = cloud_agents_step_outcome(text("code"), text("held"));
+            assert_eq!(json!(outcome), case["expect"], "{case}");
+        }
+        for case in fixture["settles"].as_array().expect("cases") {
+            let outcome = case["outcome"].as_str().expect("outcome").to_owned();
+            let waited = case["waitedMs"].as_u64().expect("ms");
+            let settles = cloud_agents_refresh_settles(outcome, waited);
+            assert_eq!(json!(settles), case["expect"], "{case}");
         }
         for case in fixture["limits"].as_array().expect("cases") {
             let typed = case["typed"].as_str().expect("typed").to_owned();

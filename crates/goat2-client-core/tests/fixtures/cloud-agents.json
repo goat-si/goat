@@ -1572,6 +1572,23 @@
     {
       "expect": {
         "data": {
+          "control": {
+            "kind": "stop"
+          },
+          "id": "s-1",
+          "kind": "control"
+        }
+      },
+      "step": {
+        "action": "stop",
+        "allowWake": true,
+        "id": "s-1",
+        "kind": "act"
+      }
+    },
+    {
+      "expect": {
+        "data": {
           "kind": "overview"
         }
       },
@@ -1771,22 +1788,71 @@
       }
     }
   ],
-  "refusals": [
-    {"code": null, "expect": false},
-    {"code": "", "expect": false},
-    {"code": "unknown_outcome", "expect": false},
-    {"code": "outcome_unknown", "expect": false},
-    {"code": "rpc_outcome_unknown", "expect": false},
-    {"code": "internal", "expect": false},
-    {"code": "timeout", "expect": false},
-    {"code": "cancelled", "expect": false},
-    {"code": "unavailable", "expect": true},
-    {"code": "failed_precondition", "expect": true},
-    {"code": "resource_exhausted", "expect": true},
-    {"code": "not_found", "expect": true},
-    {"code": "permission_denied", "expect": true},
-    {"code": "invalid_request", "expect": true},
-    {"code": "conflict", "expect": true}
+  "outcomes": [
+    {"code": "unknown_outcome", "held": null, "expect": "unknown"},
+    {"code": "unknown_outcome", "held": "lost", "expect": "unknown"},
+    {"code": "unknown_outcome", "held": "unknown", "expect": "unknown"},
+    {"code": "internal", "held": null, "expect": "unknown"},
+    {"code": "internal", "held": "lost", "expect": "unknown"},
+    {"code": "internal", "held": "unknown", "expect": "unknown"},
+    {"code": "failed_precondition", "held": null, "expect": "refused"},
+    {"code": "failed_precondition", "held": "lost", "expect": "refused"},
+    {"code": "failed_precondition", "held": "unknown", "expect": "refused"},
+    {"code": "resource_exhausted", "held": null, "expect": "refused"},
+    {"code": "resource_exhausted", "held": "lost", "expect": "refused"},
+    {"code": "resource_exhausted", "held": "unknown", "expect": "refused"},
+    {"code": "not_found", "held": null, "expect": "refused"},
+    {"code": "not_found", "held": "lost", "expect": "refused"},
+    {"code": "not_found", "held": "unknown", "expect": "refused"},
+    {"code": "invalid_request", "held": null, "expect": "refused"},
+    {"code": "invalid_request", "held": "lost", "expect": "lost"},
+    {"code": "invalid_request", "held": "unknown", "expect": "unknown"},
+    {"code": "unauthenticated", "held": null, "expect": "refused"},
+    {"code": "unauthenticated", "held": "lost", "expect": "lost"},
+    {"code": "unauthenticated", "held": "unknown", "expect": "unknown"},
+    {"code": "permission_denied", "held": null, "expect": "refused"},
+    {"code": "permission_denied", "held": "lost", "expect": "lost"},
+    {"code": "permission_denied", "held": "unknown", "expect": "unknown"},
+    {"code": "conflict", "held": null, "expect": "refused"},
+    {"code": "conflict", "held": "lost", "expect": "lost"},
+    {"code": "conflict", "held": "unknown", "expect": "unknown"},
+    {"code": "unavailable", "held": null, "expect": "refused"},
+    {"code": "unavailable", "held": "lost", "expect": "lost"},
+    {"code": "unavailable", "held": "unknown", "expect": "unknown"},
+    {"code": "revoked", "held": null, "expect": "refused"},
+    {"code": "revoked", "held": "lost", "expect": "lost"},
+    {"code": "revoked", "held": "unknown", "expect": "unknown"},
+    {"code": "pending_limit_exceeded", "held": null, "expect": "refused"},
+    {"code": "pending_limit_exceeded", "held": "lost", "expect": "lost"},
+    {"code": "pending_limit_exceeded", "held": "unknown", "expect": "unknown"},
+    {"code": null, "held": null, "expect": "lost"},
+    {"code": null, "held": "lost", "expect": "lost"},
+    {"code": null, "held": "unknown", "expect": "unknown"},
+    {"code": "", "held": null, "expect": "lost"},
+    {"code": "", "held": "lost", "expect": "lost"},
+    {"code": "", "held": "unknown", "expect": "unknown"},
+    {"code": "outcome_unknown", "held": null, "expect": "lost"},
+    {"code": "outcome_unknown", "held": "lost", "expect": "lost"},
+    {"code": "outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"code": "rpc_outcome_unknown", "held": null, "expect": "lost"},
+    {"code": "rpc_outcome_unknown", "held": "lost", "expect": "lost"},
+    {"code": "rpc_outcome_unknown", "held": "unknown", "expect": "unknown"},
+    {"code": "timeout", "held": null, "expect": "lost"},
+    {"code": "timeout", "held": "lost", "expect": "lost"},
+    {"code": "timeout", "held": "unknown", "expect": "unknown"},
+    {"code": "cancelled", "held": null, "expect": "lost"},
+    {"code": "cancelled", "held": "lost", "expect": "lost"},
+    {"code": "cancelled", "held": "unknown", "expect": "unknown"},
+    {"code": "a_code_of_a_later_version", "held": null, "expect": "lost"},
+    {"code": "a_code_of_a_later_version", "held": "lost", "expect": "lost"},
+    {"code": "a_code_of_a_later_version", "held": "unknown", "expect": "unknown"}
+  ],
+  "settles": [
+    {"outcome": "unknown", "waitedMs": 0, "expect": true},
+    {"outcome": "refused", "waitedMs": 0, "expect": true},
+    {"outcome": "lost", "waitedMs": 0, "expect": false},
+    {"outcome": "lost", "waitedMs": 29999, "expect": false},
+    {"outcome": "lost", "waitedMs": 30000, "expect": true}
   ],
   "limits": [
     {"typed": "5", "current": 500, "expect": null},
