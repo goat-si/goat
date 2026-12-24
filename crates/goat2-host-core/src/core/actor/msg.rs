@@ -67,6 +67,16 @@ pub struct InputAck {
     pub repeated: bool,
 }
 
+impl InputAck {
+    pub(super) fn prior(input_id: InputId) -> Self {
+        Self {
+            input_id,
+            run_id: None,
+            repeated: true,
+        }
+    }
+}
+
 /// Queue edits (`input.changed`).
 #[derive(Debug, Clone)]
 pub enum QueueEdit {

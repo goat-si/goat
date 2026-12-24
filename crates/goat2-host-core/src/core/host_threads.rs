@@ -256,7 +256,8 @@ impl Host {
                 Msg::FreshSessionInput(input, reply) => (input, reply, Msg::FreshSessionInput),
                 _ => unreachable!("checked input or wake"),
             };
-            let Ok(answer) = commands::ask_send(self, id, move |tx| remake(input, tx)) else {
+            let Ok(answer) = commands::ask_send(self, id, move |tx| remake(input, tx), |_| {})
+            else {
                 return false;
             };
             self.track(&tokio::spawn(async move {

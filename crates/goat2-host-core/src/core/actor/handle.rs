@@ -1,6 +1,7 @@
 //! Actor methods: Message dispatch: the main handle loop and its lifecycle, input and control arms.
 
 use super::*;
+use goat2_host_ports::thread_rules::accepted_input;
 
 impl Actor {
     #[inline(never)]
@@ -478,11 +479,7 @@ impl Actor {
                     "Conflicting channel receipt",
                 ));
             }
-            return Ok(InputAck {
-                input_id: old.input_id,
-                run_id: None,
-                repeated: true,
-            });
+            return Ok(InputAck::prior(old.input_id));
         }
         self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None, None)
             .await
@@ -545,19 +542,11 @@ impl Actor {
                         let request = input.client_request_id.clone();
                         tokio::task::spawn_blocking(move || {
                             store.read_after(&thread, 0).map(|lines| {
-                                lines.into_iter().find_map(|line| match line.event {
-                                    LogEvent::InputAccepted(accepted)
-                                        if accepted.client_request_id == request
-                                            && matches!(accepted.from, InputSource::System) =>
-                                    {
-                                        Some(InputAck {
-                                            input_id: accepted.input_id,
-                                            run_id: None,
-                                            repeated: true,
-                                        })
-                                    }
-                                    _ => None,
+                                accepted_input(lines, |i| {
+                                    i.client_request_id == request
+                                        && matches!(i.from, InputSource::System)
                                 })
+                                .map(|i| InputAck::prior(i.input_id))
                             })
                         })
                         .await

@@ -56,7 +56,7 @@ pub async fn ask<T>(
     id: &ThreadId,
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
 ) -> Result<T, Refusal> {
-    ask_send(host, id, make)?.await
+    ask_send(host, id, make, |_| {})?.await
 }
 
 /// [ask] for a caller that acts as soon as the actor answered: [ask] on a bot's thread returns only
@@ -67,7 +67,7 @@ pub async fn ask_answered<T>(
     make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
     answered: impl FnOnce(&T),
 ) -> Result<T, Refusal> {
-    send_then(host, id, make, answered)?.await
+    ask_send(host, id, make, answered)?.await
 }
 
 const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -75,18 +75,7 @@ const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
 /// (under a lock) awaits the answer after letting go of it.
-pub(crate) fn ask_send<T, F>(
-    host: &Host,
-    id: &ThreadId,
-    make: F,
-) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F>, Refusal>
-where
-    F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
-{
-    send_then(host, id, make, |_: &T| {})
-}
-
-fn send_then<T, F, A>(
+pub(crate) fn ask_send<T, F, A>(
     host: &Host,
     id: &ThreadId,
     make: F,
