@@ -26,7 +26,7 @@ extension SettingsMemoryRouteViewModel {
                         }
                         if !responded {
                             if !Task.isCancelled {
-                                self?.errorMessage = "Memory status ended before the host responded."
+                                self?.errorMessage = GoatL10n.sourceText("Memory status ended before the host responded.")
                                 self?.state = .failure
                             }
                             continuation.resume()
@@ -132,30 +132,30 @@ extension SettingsMemoryRouteViewModel {
         // useGoat2MemorySettings.ts:103-114
         let reason: String?
         if !isLiveOnline {
-            reason = "Reconnect this environment to change memory settings."
+            reason = GoatL10n.sourceText("Reconnect this environment to change memory settings.")
         } else if settingsFeedFailed {
-            reason = "Memory settings could not be loaded from \(deviceLabel)."
+            reason = GoatL10n.sourceText("Memory settings could not be loaded from \(deviceLabel).")
         } else if let current = liveSettingsState {
             switch current.state {
             case "outdated":
-                reason = "Update GOAT on \(deviceLabel) to change these settings from your phone."
+                reason = GoatL10n.sourceText("Update GOAT on \(deviceLabel) to change these settings from your phone.")
             case "no_permission":
-                reason = "This phone is not allowed to change settings on \(deviceLabel)."
+                reason = GoatL10n.sourceText("This phone is not allowed to change settings on \(deviceLabel).")
             default:
                 reason = nil
             }
         } else {
-            reason = "Loading memory settings from \(deviceLabel)…"
+            reason = GoatL10n.sourceText("Loading memory settings from \(deviceLabel)…")
         }
         return SettingsMemoryV2SettingsAccess(busy: settingsBusy, unavailableReason: reason)
     }
 
     func saveSettingsPatch(_ patch: GoatCoreMemorySettingsPatch) async throws {
         guard let environmentID, isSettingsWritable else {
-            throw GoatCoreError.rpcFailure(message: "Reconnect this environment to change memory settings.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Reconnect this environment to change memory settings."))
         }
         guard !settingsBusy else {
-            throw GoatCoreError.rpcFailure(message: "Another memory setting is still saving.")
+            throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Another memory setting is still saving."))
         }
         let gen = connectionGeneration
         settingsBusy = true
@@ -165,7 +165,7 @@ extension SettingsMemoryRouteViewModel {
             if gen == connectionGeneration {
                 settingsBusy = false
             } else {
-                throw GoatCoreError.rpcFailure(message: "The connection changed before \(deviceLabel) confirmed the change.")
+                throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("The connection changed before \(deviceLabel) confirmed the change."))
             }
             if let current = liveSettingsState {
                 let old = current.settings
@@ -198,13 +198,13 @@ extension SettingsMemoryRouteViewModel {
                 _ = try await self.client.resetBotMemory(environmentID: environmentID, botID: botID)
             },
             onRemoveFile: { [weak self] path in
-                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                guard let self else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Connection closed.")) }
                 let doc = try await self.client.readMemoryFile(environmentID: environmentID, path: path, includeHistory: false)
                 _ = try await self.client.removeMemoryFile(environmentID: environmentID, path: path, baseRevision: doc.revision)
                 return doc.content
             },
             onUndoRemove: { [weak self] path, content in
-                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                guard let self else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Connection closed.")) }
                 do {
                     _ = try await self.client.writeMemoryFile(environmentID: environmentID, path: path, content: content, baseRevision: "")
                     if let status = self.liveStatus {
@@ -225,13 +225,13 @@ extension SettingsMemoryRouteViewModel {
             },
             onLoadFileHistory: { [weak self] path in
                 guard let self, let file = self.v2.snapshot?.files.first(where: { $0.path == path }) else {
-                    throw GoatCoreError.rpcFailure(message: "Memory file not found: \(path)")
+                    throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Memory file not found: \(path)"))
                 }
                 let doc = try await self.client.readMemoryFile(environmentID: environmentID, path: path, includeHistory: true)
                 return SettingsMemoryV2Builder.withHistory(file, document: doc)
             },
             onSearch: { [weak self] query in
-                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                guard let self else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Connection closed.")) }
                 let result = try await self.client.searchMemory(environmentID: environmentID, query: query)
                 return SettingsMemoryV2SearchResponse(
                     hits: result.hits.map { SettingsMemoryV2SearchHit(path: $0.path, line: $0.line, endLine: $0.endLine, excerpt: $0.excerpt) },
@@ -239,7 +239,7 @@ extension SettingsMemoryRouteViewModel {
                 )
             },
             onRevertRun: { [weak self] runID in
-                guard let self else { throw GoatCoreError.rpcFailure(message: "Connection closed.") }
+                guard let self else { throw GoatCoreError.rpcFailure(message: GoatL10n.sourceText("Connection closed.")) }
                 let gen = self.connectionGeneration
                 let result: GoatCoreMemoryRevertResult
                 if let directReverter = self.client as? any GoatCoreMemoryRunReverting {

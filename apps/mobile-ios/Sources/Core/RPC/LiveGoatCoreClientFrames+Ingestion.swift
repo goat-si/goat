@@ -33,7 +33,10 @@ extension LiveGoatCoreClientFrames {
         var workspaceUrgent = (frameType == "bot_changed" || frameType == "bot_removed") && workspaceChanged
         var changedThreadsToNotify: [(environmentID: String, rawThreadID: String)] = []
         var cardsCaughtUpEnv: String?
-        if frameType == "settings" { threadList.updateSettings(from: root, environmentID: environmentID) }
+        if frameType == "settings" {
+            threadList.updateSettings(from: root, environmentID: environmentID)
+            if catalog.updateAccountSettings(from: root, environmentID: environmentID) { workspaceChanged = true }
+        }
 
         switch frameType {
         case "phone_hello":

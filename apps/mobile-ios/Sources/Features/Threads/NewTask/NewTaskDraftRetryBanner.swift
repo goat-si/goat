@@ -16,7 +16,7 @@ struct NewTaskDraftRetryBanner: View {
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foreground.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry", action: onRetry)
+            Button(GoatL10n.sourceText("Retry"), action: onRetry)
                 .font(GoatTokens.Typography.caption.weight(.semibold))
                 .foregroundStyle(palette.focus.color)
                 .frame(minWidth: 44, minHeight: 44)

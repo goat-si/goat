@@ -30,8 +30,8 @@ struct HostMemoryReaderView: View {
     var body: some View {
         VStack(spacing: 0) {
             LibraryPinnedBackHeader(
-                label: "Memory",
-                accessibilityLabel: "Back to memory list",
+                label: GoatL10n.sourceText("Memory"),
+                accessibilityLabel: GoatL10n.sourceText("Back to memory list"),
                 action: { model.closeReader() }
             ) {
                 if title == nil {
@@ -77,7 +77,7 @@ struct HostMemoryReaderView: View {
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Opening file...")
+                Text(GoatL10n.sourceText("Opening file..."))
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -87,7 +87,7 @@ struct HostMemoryReaderView: View {
                 Text(message)
                     .font(.subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
-                LibraryCapsuleButton("Retry", accessibilityLabel: "Retry opening memory file", isPrimary: true) {
+                LibraryCapsuleButton(GoatL10n.sourceText("Retry"), accessibilityLabel: GoatL10n.sourceText("Retry opening memory file"), isPrimary: true) {
                     Task { await model.openFile(path: path, title: title) }
                 }
             }
@@ -103,7 +103,7 @@ struct HostMemoryReaderView: View {
                     }
                     .textSelection(.enabled)
                 } else {
-                    Text("This memory file is empty.")
+                    Text(GoatL10n.sourceText("This memory file is empty."))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
@@ -137,9 +137,9 @@ struct HostMemoryReaderView: View {
     /// RN `FactBadges` (`HostMemoryBrowser.tsx:66-98`): observed date, "Replaced {date}", source.
     private func factBadges(_ meta: HostMemoryFactMeta) -> some View {
         let badges: [(text: String, label: String)] = [
-            meta.observed.map { ($0, "Observed \($0)") },
-            meta.superseded.map { ("Replaced \($0)", "Replaced \($0)") },
-            meta.source.map { ($0, "Source: \($0)") },
+            meta.observed.map { ($0, GoatL10n.sourceText("Observed \($0)")) },
+            meta.superseded.map { (GoatL10n.sourceText("Replaced \($0)"), GoatL10n.sourceText("Replaced \($0)")) },
+            meta.source.map { ($0, GoatL10n.sourceText("Source: \($0)")) },
         ].compactMap { $0 }
         return HStack(spacing: 6) {
             ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in

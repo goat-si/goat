@@ -25,13 +25,18 @@ public struct TurnArtifactChipView: View {
         resolvedItem ?? item
     }
 
+    /// An artifact without a title of its own is called "Artifact" by the code that reads the turn.
+    private func shownTitle(_ item: GoatTurnArtifactItem) -> String {
+        item.title.isEmpty || item.title == "Artifact" ? GoatL10n.sourceText("Artifact") : item.title
+    }
+
     public var body: some View {
         Group {
             if activeItem.isResolved {
                 Button {
                     onOpen(activeItem)
                 } label: {
-                    Text(activeItem.title.isEmpty ? "Artifact" : activeItem.title)
+                    Text(shownTitle(activeItem))
                         .font(.body)
                         .foregroundStyle(palette.foreground.color)
                         .multilineTextAlignment(.leading)
@@ -46,7 +51,7 @@ public struct TurnArtifactChipView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open \(activeItem.title.isEmpty ? "Artifact" : activeItem.title)")
+                .accessibilityLabel(GoatL10n.sourceText("Open \(shownTitle(activeItem))"))
             }
         }
         .task(id: item.pendingSourceItemId) {

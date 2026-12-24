@@ -10,12 +10,12 @@ public enum ReviewAndDecisionsFormatting {
     /// RN 'relativeTime' (apps/mobile/src/lib/time.ts:13-30): '<1m', 'Nm', 'Nh', 'Nd'.
     public static func relativeTime(fromMs timestampMs: UInt64, nowMs: UInt64) -> String {
         let deltaSeconds = nowMs > timestampMs ? (nowMs - timestampMs) / 1000 : 0
-        if deltaSeconds < 60 { return "<1m" }
+        if deltaSeconds < 60 { return GoatL10n.sourceText("<1m") }
         let minutes = deltaSeconds / 60
-        if minutes < 60 { return "\(minutes)m" }
+        if minutes < 60 { return GoatL10n.sourceText("\(minutes)m") }
         let hours = minutes / 60
-        if hours < 24 { return "\(hours)h" }
-        return "\(hours / 24)d"
+        if hours < 24 { return GoatL10n.sourceText("\(hours)h") }
+        return GoatL10n.sourceText("\(hours / 24)d")
     }
 
     /// RN 'formatSettingsError' (apps/mobile/src/features/settings/components/settingsErrorCopy.ts): keeps a clean

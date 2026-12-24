@@ -108,13 +108,13 @@ func makeTokensPhase(
         return .message(loadError)
     }
     if isLoading && snapshot.environments.isEmpty {
-        return .loading(snapshot.readsThreads ? "Reading threads…" : "Scanning provider transcripts…")
+        return .loading(snapshot.readsThreads ? GoatL10n.sourceText("Reading threads…") : GoatL10n.sourceText("Scanning provider transcripts…"))
     }
     if selected.isEmpty {
         if snapshot.environments.isEmpty {
-            return .message("Connect an environment to see usage.")
+            return .message(GoatL10n.sourceText("Connect an environment to see usage."))
         }
-        return .message("Select an environment to see usage.")
+        return .message(GoatL10n.sourceText("Select an environment to see usage."))
     }
     let blocked = selected.filter { !$0.canReadDiagnostics }
     if blocked.count == selected.count {
@@ -130,9 +130,9 @@ func makeLimitsMessage(selected: [UsageEnvironmentRecord]) -> String? {
     let accounts = selected.flatMap(\.limits)
     guard accounts.isEmpty else { return nil }
     if selected.isEmpty {
-        return "Select an environment to see limits."
+        return GoatL10n.sourceText("Select an environment to see limits.")
     }
-    return "No provider on the selected environments reports subscription limits."
+    return GoatL10n.sourceText("No provider on the selected environments reports subscription limits.")
 }
 
 func providerRows(_ providers: [UsageProviderAmount], metric: UsageChartMetric) -> [UsageProviderAmount] {
