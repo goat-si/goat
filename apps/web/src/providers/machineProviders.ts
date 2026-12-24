@@ -48,3 +48,9 @@ export function useMachineProviders(machine: MachineRef | null | undefined): Mac
   }, [client, nodeId, connected]);
   return held && held.client === client && held.nodeId === nodeId ? held.value : NONE;
 }
+
+/** The provider entry a chat runs on: from its own machine's list, never this machine's entry of the same id. */
+export function useThreadProvider(machine: MachineRef | null | undefined, instanceId: string, local: ServerProviderEntry | null): ServerProviderEntry | null {
+  const remote = useMachineProviders(machine);
+  return machine ? remote.entries?.find((entry) => entry.instanceId === instanceId) ?? null : local;
+}

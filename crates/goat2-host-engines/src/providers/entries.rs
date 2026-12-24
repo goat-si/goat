@@ -417,6 +417,10 @@ impl Providers {
                         None
                     }
                 },
+                auto_compact_window: settings::auto_compact_window_of(
+                    &instance.driver,
+                    &instance.config,
+                ),
             });
         }
         out
