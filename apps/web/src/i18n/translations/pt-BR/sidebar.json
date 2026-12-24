@@ -17,6 +17,7 @@
   "sidebar.copied.other": "Copiado",
   "sidebar.copied.path": "Caminho copiado",
   "sidebar.copied.thread": "Conversa copiada",
+  "sidebar.copied.threadFailed": "Não foi possível copiar a conversa",
   "sidebar.copied.threadId": "ID da conversa copiado",
   "sidebar.deleted.cancel": "Cancelar",
   "sidebar.deleted.cancelDeleteAria": "Cancelar a exclusão permanente de {title}",

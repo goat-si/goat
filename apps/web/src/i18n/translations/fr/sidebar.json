@@ -17,6 +17,7 @@
   "sidebar.copied.other": "Copié",
   "sidebar.copied.path": "Chemin copié",
   "sidebar.copied.thread": "Fil copié",
+  "sidebar.copied.threadFailed": "Impossible de copier le fil",
   "sidebar.copied.threadId": "ID du fil copié",
   "sidebar.deleted.cancel": "Annuler",
   "sidebar.deleted.cancelDeleteAria": "Annuler la suppression définitive de {title}",

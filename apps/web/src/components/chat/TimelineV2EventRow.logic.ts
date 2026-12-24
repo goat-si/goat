@@ -11,10 +11,13 @@ import {
   ZapIcon,
 } from "~/components/solar";
 import * as DateTime from "effect/DateTime";
+import "../../i18n/groups/threadView.ts";
+import { webT, type WebLocale } from "../../i18n/index.ts";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
 
 type V2EventTone = "muted" | "warning" | "danger" | "success";
 
-export function v2EventPresentation(item: OrchestrationV2TurnItem): {
+export function v2EventPresentation(item: OrchestrationV2TurnItem, locale?: WebLocale): {
   readonly label: string;
   readonly detail: string | null;
   readonly tone: V2EventTone;
@@ -24,7 +27,8 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
     case "error": {
       const presentation = providerErrorPresentation(item);
       return {
-        ...presentation,
+        detail: presentation.detail,
+        label: localizeWorkLabel(presentation.label, locale),
         tone:
           item.status === "completed"
             ? "success"
@@ -36,21 +40,21 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
     }
     case "run_interrupt_request":
       return {
-        label: "Interrupt requested",
+        label: webT("chat.interruptRequested", undefined, locale),
         detail: item.message,
         tone: "muted",
         icon: SquareIcon,
       };
     case "run_interrupt_result":
       return {
-        label: "Run interrupted",
+        label: webT("chat.runInterrupted", undefined, locale),
         detail: item.message,
         tone: "muted",
         icon: SquareIcon,
       };
     case "handoff":
       return {
-        label: "Context handoff",
+        label: webT("chat.handoff", undefined, locale),
         detail:
           item.summary ??
           `${item.fromProviderInstanceIds.join(", ")} → ${item.toProviderInstanceId}`,
@@ -59,8 +63,8 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
       };
     case "fork":
       return {
-        label: "Conversation fork",
-        detail: `Continues in ${item.targetThreadId}`,
+        label: webT("chat.conversationFork", undefined, locale),
+        detail: webT("threadView.continuesIn", { thread: item.targetThreadId }, locale),
         tone: "muted",
         icon: GitForkIcon,
       };
@@ -68,9 +72,9 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
       const tokenSummary =
         item.beforeTokenCount === undefined && item.afterTokenCount === undefined
           ? null
-          : `${item.beforeTokenCount ?? "?"} → ${item.afterTokenCount ?? "?"} tokens`;
+          : webT("threadView.tokensChanged", { before: item.beforeTokenCount ?? "?", after: item.afterTokenCount ?? "?" }, locale);
       return {
-        label: "Context compacted",
+        label: webT("chat.contextCompacted", undefined, locale),
         detail: item.summary ?? tokenSummary,
         tone: item.status === "failed" ? "danger" : "muted",
         icon: MinusIcon,
@@ -79,7 +83,7 @@ export function v2EventPresentation(item: OrchestrationV2TurnItem): {
     case "todo_list": {
       const steps = item.steps.map((step) => `${step.status}: ${step.text}`).join("\n");
       return {
-        label: "Plan updated",
+        label: webT("threadView.planUpdated", undefined, locale),
         detail: [item.explanation, steps].filter(Boolean).join("\n\n") || null,
         tone: item.status === "failed" ? "danger" : "success",
         icon: CheckIcon,

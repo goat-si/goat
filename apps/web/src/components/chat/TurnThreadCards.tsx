@@ -23,6 +23,7 @@ import { MESSAGE_HEADING_LEVEL } from "./TimelineRowParts";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { type TurnThreadTarget, turnThreadItemInput } from "./turnThreadTargets";
+import "../../i18n/groups/threadView.ts";
 
 const SentTextPreview = lazy(() => import("./SentTextPreview.tsx"));
 
@@ -71,6 +72,7 @@ export function TurnThreadCardsRow({
   row: Extract<MessagesTimelineRow, { kind: "thread-cards" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const t = useWebT();
   const [showAll, setShowAll] = useState(false);
   const shown = showAll ? row.targets : row.targets.slice(0, VISIBLE_CARDS);
   const hidden = row.targets.length - shown.length;
@@ -88,7 +90,7 @@ export function TurnThreadCardsRow({
       {hidden > 0 ? (
         <div>
           <Button size="xs" variant="ghost" onClick={() => setShowAll(true)}>
-            +{hidden} more
+            {t("threadView.moreCount", { count: hidden })}
           </Button>
         </div>
       ) : null}
@@ -128,7 +130,7 @@ function TurnThreadCard(props: {
   const placedByKept = useTurnThreadCardPlace(keptPlace, props.environmentId);
   const place = keptPlace === null ? named : placedByKept;
   const shell = useQuietThreadShell(place.ref);
-  const title = shell?.title.trim() || target.title || "Another thread";
+  const title = shell?.title.trim() || target.title || t("chat.crossThread.another");
   const openable = shell !== null && shell.deletedAt === null && place.key !== null;
   const status = shell === null ? null : cardStatus(shell);
   const elsewhere = target.host ?? target.nodeId;
@@ -174,20 +176,20 @@ function TurnThreadCard(props: {
       </CrossThreadRow>
     );
   }
-  const started = target.via === "launch" ? "Started in this turn" : "Messaged in this turn";
+  const started = target.via === "launch" ? t("threadView.startedInTurn") : t("chat.crossThread.messagedInTurn");
   const detail =
     shell === null
       ? place.ambiguous
-        ? `On ${elsewhere} · more than one machine has that name`
+        ? t("threadView.onAmbiguous", { machine: elsewhere })
         : machineName !== null
-          ? `On ${machineName} · can't reach it from here right now`
+          ? t("threadView.onUnreachable", { machine: machineName })
           : elsewhere !== null
-            ? `On ${elsewhere} · that machine isn't connected to this app`
+            ? t("threadView.onNotConnected", { machine: elsewhere })
             : result !== null && kept.isPending
-              ? "Finding where it runs…"
-              : "Not available in this app"
+              ? t("threadView.findingPlace")
+              : t("threadView.notAvailableHere")
       : shell.deletedAt !== null
-        ? "Deleted"
+        ? t("threadView.deletedThread")
         : shell.source.latestAnswerExcerpt !== undefined
           ? stripInlineMarks(shell.source.latestAnswerExcerpt)
           : machineName !== null
@@ -214,7 +216,7 @@ function TurnThreadCard(props: {
   return openable ? (
     <button
       type="button"
-      aria-label={`Open ${title}${status === null ? "" : `, ${t(STATUS[status])}`}`}
+      aria-label={status === null ? t("chat.openNamed", { name: title }) : t("threadView.openWithStatus", { title, status: t(STATUS[status]) })}
       aria-describedby={detailId}
       onClick={() => props.onOpen(place.key as ThreadId)}
       className={cn(

@@ -107,7 +107,7 @@ import {
   usePreferredEditor,
 } from "../editorPreferences";
 import { openInEditorMenuLabel } from "../editorLabels";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
@@ -249,6 +249,7 @@ import {
   openMarkdownLinkInSystemBrowser,
   reportMarkdownExternalOpenFailure,
 } from "./chat/markdownSystemBrowserLink";
+import "../i18n/groups/threadView.ts";
 const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
 interface ChatMarkdownProps {
   renderInsights?: boolean;
@@ -695,7 +696,7 @@ function useChatMarkdownState({
         AsyncResult.failure<void, BrowserPreviewUnavailableError>(
           Cause.fail(
             new BrowserPreviewUnavailableError({
-              message: "Preview access is unavailable for this client.",
+              message: t("threadView.previewUnavailable"),
             }),
           ),
         ),
@@ -709,7 +710,7 @@ function useChatMarkdownState({
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: "Unable to open link in browser",
+              title: t("threadView.browserLinkFailed"),
               description: error.message,
             }),
           );
@@ -725,7 +726,7 @@ function useChatMarkdownState({
         AsyncResult.failure<void, BrowserPreviewUnavailableError>(
           Cause.fail(
             new BrowserPreviewUnavailableError({
-              message: "Environment is not connected.",
+              message: t("threadView.environmentOffline"),
             }),
           ),
         ),
@@ -867,7 +868,7 @@ function useChatMarkdownState({
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
             : undefined
         }
-        openInEditorMenuLabel={canOpenApp ? "Open app" : preferredEditorMenuLabel}
+        openInEditorMenuLabel={canOpenApp ? t("threadView.openApp") : preferredEditorMenuLabel}
         onReveal={
           canUseShellActions && revealInFileManagerLabel !== undefined
             ? async () => revealFileInFileManager((await resolveHostPath()).absolutePath)
@@ -1060,6 +1061,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   input: function MarkdownInput({ node: _node, type, checked, disabled: _disabled, ...props }) {
+    const t = useWebT();
     const taskState = (props as Record<string, unknown>)["data-task-state"];
     if (type === "checkbox" && taskState === "in-progress") {
       return (
@@ -1067,7 +1069,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           role="checkbox"
           aria-checked="mixed"
           aria-disabled="true"
-          aria-label="In progress"
+          aria-label={t("threadView.taskInProgress")}
           data-markdown-task-in-progress=""
           className="chat-markdown-task-in-progress"
         >
@@ -1106,7 +1108,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         {...props}
         type="checkbox"
         name="markdown-task"
-        aria-label="Toggle task"
+        aria-label={t("threadView.toggleTask")}
         checked={checked === true}
         onChange={(event) => {
           const listItemStart = Number(event.currentTarget.closest("li")?.dataset.listItemOffset);
@@ -1341,9 +1343,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                       type: "error",
                       title:
                         operation === "link-pull-request-to-thread"
-                          ? "Unable to link pull request"
-                          : "Unable to unlink pull request",
-                      description: cause instanceof Error ? cause.message : "The request failed.",
+                          ? webT("threadView.linkPrFailed")
+                          : webT("threadView.unlinkPrFailed"),
+                      description: cause instanceof Error ? cause.message : webT("threadView.requestFailed"),
                     }),
                   );
                 }
@@ -1456,6 +1458,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   img: function MarkdownImage({ node, title, src, alt, ...props }) {
+    const t = useWebT();
     const {
       expandMedia,
       canOperatePreview,
@@ -1506,7 +1509,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const name =
         (filePath ?? classifiedSrc.split(/[?#]/, 1)[0] ?? "").split(/[\\/]/).at(-1) ||
         altText ||
-        "Audio";
+        t("threadView.audio");
       if (imageSource._tag !== "Direct" && !(filePath && threadRef)) {
         return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
       }

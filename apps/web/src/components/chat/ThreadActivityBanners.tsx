@@ -9,8 +9,6 @@ import type {
 } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import {
-  HELD_TURN_STOP_NOTE,
-  presentPendingBackgroundWork,
   presentProviderGoal,
   type RunStartHoldPresentation,
   type RunStopPresentation,
@@ -41,6 +39,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import "../../i18n/groups/threadView.ts";
+import { goalText, pendingWorkText } from "./threadStateText.ts";
 
 export function withPiExtensionStatus(
   items: ComposerBannerStackItem[],
@@ -117,15 +116,13 @@ export function goalBannerItem(input: {
 }): ComposerBannerStackItem {
   const { isWorking, onSendCommand } = input;
   const presentation = presentProviderGoal(input.goal, isWorking);
+  const { title, usage } = goalText(input.goal, isWorking);
   return {
     id: `goal:${input.threadId}`,
     variant: "default",
     priority: "activity",
     icon: <TargetIcon />,
-    title:
-      presentation.usage === null
-        ? presentation.title
-        : `${presentation.title} · ${presentation.usage}`,
+    title: usage === null ? title : `${title} · ${usage}`,
     description: presentation.objective,
     // Clear stops goal work; Resume would stop unrelated work, so it waits.
     actions: (
@@ -256,16 +253,14 @@ export function backgroundWorkBannerItem(input: {
   readonly onOpenThread: (threadId: ThreadId) => void;
 }): ComposerBannerStackItem | null {
   const { onOpenThread } = input;
-  const presentation = presentPendingBackgroundWork(input.tasks);
+  const presentation = pendingWorkText(input.tasks);
   if (presentation === null) return null;
   return {
     id: `background-work:${input.threadId}`,
     variant: "default",
     priority: "activity",
     icon: <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />,
-    title: presentation.title.startsWith("Waiting · ")
-      ? webT("ux.runtime.waitingTitle", { title: presentation.title.slice("Waiting · ".length) })
-      : presentation.title,
+    title: presentation.title,
     description:
       presentation.items.length === 1 && presentation.items[0]?.childThreadId === undefined
         ? undefined

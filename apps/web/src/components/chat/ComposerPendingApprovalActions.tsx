@@ -10,6 +10,8 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface ComposerPendingApprovalActionsProps {
   requestId: RuntimeRequestId;
@@ -38,6 +40,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   options = DEFAULT_APPROVAL_OPTIONS,
   onRespondToApproval,
 }: ComposerPendingApprovalActionsProps) {
+  const t = useWebT();
   const primaryOptions = options.filter(
     (option) => option.decision === "decline" || option.decision === "accept",
   );
@@ -84,7 +87,7 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                 size="icon-xs"
                 variant="secondary"
                 className={QUIET_CARD_BUTTON}
-                aria-label="More approval options"
+                aria-label={t("threadView.approvalMore")}
               />
             }
           >

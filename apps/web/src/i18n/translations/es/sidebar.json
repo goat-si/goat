@@ -17,6 +17,7 @@
   "sidebar.copied.other": "Copiado",
   "sidebar.copied.path": "Ruta copiada",
   "sidebar.copied.thread": "Hilo copiado",
+  "sidebar.copied.threadFailed": "No se pudo copiar el hilo",
   "sidebar.copied.threadId": "ID del hilo copiado",
   "sidebar.deleted.cancel": "Cancelar",
   "sidebar.deleted.cancelDeleteAria": "Cancelar la eliminación definitiva de {title}",

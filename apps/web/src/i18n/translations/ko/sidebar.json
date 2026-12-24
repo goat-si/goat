@@ -17,6 +17,7 @@
   "sidebar.copied.other": "복사했어요",
   "sidebar.copied.path": "경로를 복사했어요",
   "sidebar.copied.thread": "스레드를 복사했어요",
+  "sidebar.copied.threadFailed": "스레드를 복사하지 못했어요",
   "sidebar.copied.threadId": "스레드 ID를 복사했어요",
   "sidebar.deleted.cancel": "취소",
   "sidebar.deleted.cancelDeleteAria": "{title} 영구 삭제 취소",

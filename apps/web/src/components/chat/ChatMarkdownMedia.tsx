@@ -25,7 +25,7 @@ import {
   isAbsoluteMediaPath,
   markdownImageSourceFragment,
 } from "@goat2/client";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 export { classifyMarkdownImageSource, isAbsoluteMediaPath, markdownImageSourceFragment };
 import { RotateCwIcon, TriangleAlertIcon } from "../solar";
@@ -41,6 +41,7 @@ import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import { trimEndChars } from "@goat2/client/linear-text";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
+import "../../i18n/groups/threadView.ts";
 
 type ChatMarkdownAssetResource = AssetResource;
 
@@ -84,7 +85,7 @@ function resourceDisplayName(resource: ChatMarkdownAssetResource, alt: string): 
   if ("fileName" in resource && typeof resource.fileName === "string" && resource.fileName) {
     return resource.fileName;
   }
-  return alt || "Image";
+  return alt || webT("threadView.image");
 }
 
 function resourceMediaIdentity(

@@ -17,6 +17,7 @@
   "sidebar.copied.other": "Скопировано",
   "sidebar.copied.path": "Путь скопирован",
   "sidebar.copied.thread": "Тред скопирован",
+  "sidebar.copied.threadFailed": "Не удалось скопировать тред",
   "sidebar.copied.threadId": "ID треда скопирован",
   "sidebar.deleted.cancel": "Отмена",
   "sidebar.deleted.cancelDeleteAria": "Отменить окончательное удаление: {title}",

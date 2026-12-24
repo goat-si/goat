@@ -17,6 +17,7 @@
   "sidebar.copied.other": "コピーしました",
   "sidebar.copied.path": "パスをコピーしました",
   "sidebar.copied.thread": "スレッドをコピーしました",
+  "sidebar.copied.threadFailed": "スレッドをコピーできませんでした",
   "sidebar.copied.threadId": "スレッド ID をコピーしました",
   "sidebar.deleted.cancel": "キャンセル",
   "sidebar.deleted.cancelDeleteAria": "{title} の完全な削除をキャンセル",

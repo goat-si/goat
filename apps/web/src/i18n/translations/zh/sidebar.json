@@ -17,6 +17,7 @@
   "sidebar.copied.other": "已复制",
   "sidebar.copied.path": "已复制路径",
   "sidebar.copied.thread": "已复制线程",
+  "sidebar.copied.threadFailed": "无法复制线程",
   "sidebar.copied.threadId": "已复制线程 ID",
   "sidebar.deleted.cancel": "取消",
   "sidebar.deleted.cancelDeleteAria": "取消永久删除 {title}",

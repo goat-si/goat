@@ -9,6 +9,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ShellCommandBlock } from "./ShellCommandBlock";
 import { isSelectionClick } from "./selectionClick";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 export function ToolCallCard(props: {
   readonly title: string;
@@ -42,6 +43,7 @@ export function CopyRegion(props: {
   readonly label: string;
   readonly children: ReactNode;
 }) {
+  const t = useWebT();
   const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500, target: "text" });
   const text = props.text;
   return (
@@ -64,7 +66,7 @@ export function CopyRegion(props: {
             >
               {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
             </TooltipTrigger>
-            <TooltipPopup side="top">{isCopied ? "Copied" : props.label}</TooltipPopup>
+            <TooltipPopup side="top">{isCopied ? t("chat.tableCopied") : props.label}</TooltipPopup>
           </Tooltip>
         </span>
       ) : null}

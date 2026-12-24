@@ -4,6 +4,9 @@ import { memo, type ComponentProps } from "react";
 import { formatDuration } from "../../session-logic";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "./ComposerBanner";
+import "../../i18n/groups/threadView.ts";
+import { localizeDurationText } from "../../durationText.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 
 export interface ComposerTasksProgress {
   readonly step: string;
@@ -20,11 +23,11 @@ export interface ComposerTaskStep {
 
 const MAX_TASK_SEGMENTS = 10;
 
-const taskStatusLabels = {
-  pending: "Pending",
-  inProgress: "Running",
-  completed: "Completed",
-} satisfies Record<ComposerTaskStep["status"], string>;
+const TASK_STATUS_KEYS = {
+  pending: "composerTasks.status.pending",
+  inProgress: "backgroundWork.running",
+  completed: "composerTasks.status.completed",
+} as const satisfies Record<ComposerTaskStep["status"], WebTranslationKey>;
 
 function keyedTaskSteps(steps: readonly ComposerTaskStep[]) {
   const occurrences = new Map<string, number>();
@@ -82,13 +85,14 @@ function TaskSummary({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
   return (
     <>
       <ComposerBanner.Icon>
         <ListTodoIcon />
       </ComposerBanner.Icon>
       <ComposerBanner.Content>
-        <span className="shrink-0 text-muted-foreground">Tasks</span>
+        <span className="shrink-0 text-muted-foreground">{t("threadView.tasks")}</span>
         <span
           className="min-w-0 flex-1 truncate text-left font-medium text-foreground/80"
           data-composer-task-current="true"
@@ -122,13 +126,18 @@ export const ComposerTasksBadge = memo(function ComposerTasksBadge({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
   if (progress.totalSteps <= 0) return null;
 
   const row = (
     <ComposerBanner.Row
       render={<button type="button" />}
       aria-expanded={expanded}
-      aria-label={`${expanded ? "Collapse tasks" : "Tasks"}: ${progress.completedSteps} of ${progress.totalSteps} complete. Current task: ${progress.step}`}
+      aria-label={t(expanded ? "threadView.tasksCollapseAria" : "threadView.tasksAria", {
+        done: progress.completedSteps,
+        total: progress.totalSteps,
+        step: progress.step,
+      })}
       data-composer-tasks-badge="true"
       onClick={onToggle}
       onPointerDown={(event) => event.preventDefault()}
@@ -156,6 +165,8 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
   readonly progress: ComposerTasksProgress;
   readonly steps: readonly ComposerTaskStep[];
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   return (
     <div
       data-chat-composer-collapsed-controls="true"
@@ -172,7 +183,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
         <ComposerBanner.Scroll data-composer-tasks-scroll="true">
           <ComposerBanner.Children
             render={<ul role="list" />}
-            aria-label={`Task list. ${progress.completedSteps} of ${progress.totalSteps} complete.`}
+            aria-label={t("threadView.taskListAria", { done: progress.completedSteps, total: progress.totalSteps })}
             data-composer-tasks-list="true"
           >
             {keyedTaskSteps(steps).map(({ key, step }) => (
@@ -205,7 +216,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                         : "text-muted-foreground/70",
                   )}
                 >
-                  <span className="sr-only">{taskStatusLabels[step.status]}: </span>
+                  <span className="sr-only">{t(TASK_STATUS_KEYS[step.status])}: </span>
                   {step.step}
                 </ComposerBanner.Content>
                 <ComposerBanner.Actions>
@@ -214,9 +225,9 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                     data-composer-task-duration="true"
                   >
                     {step.durationMs !== undefined
-                      ? formatDuration(step.durationMs)
+                      ? localizeDurationText(formatDuration(step.durationMs), locale)
                       : step.status === "inProgress" && progress.live
-                        ? "now"
+                        ? t("threadView.now")
                         : null}
                   </span>
                 </ComposerBanner.Actions>

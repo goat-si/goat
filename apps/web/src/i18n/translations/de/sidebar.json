@@ -17,6 +17,7 @@
   "sidebar.copied.other": "Kopiert",
   "sidebar.copied.path": "Pfad kopiert",
   "sidebar.copied.thread": "Thread kopiert",
+  "sidebar.copied.threadFailed": "Thread konnte nicht kopiert werden",
   "sidebar.copied.threadId": "Thread-ID kopiert",
   "sidebar.deleted.cancel": "Abbrechen",
   "sidebar.deleted.cancelDeleteAria": "Endgültiges Löschen von {title} abbrechen",

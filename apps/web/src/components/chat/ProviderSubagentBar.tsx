@@ -1,5 +1,4 @@
 import {
-  formatProviderSubagentStatus,
   type ProviderSubagentStatus,
 } from "@goat2/client/runtime/state/threadExecution";
 import { isOrchestrationV2WorkActive } from "@goat2/contracts";
@@ -10,6 +9,9 @@ import { tickTextContent } from "~/lib/tickTextContent";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Button } from "../ui/button";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import "../../i18n/groups/threadView.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { subagentStatusText } from "./threadStateText.ts";
 
 export function ProviderSubagentBar(props: {
   readonly provider: ProviderInstanceEntry | null;
@@ -20,13 +22,16 @@ export function ProviderSubagentBar(props: {
   readonly onOpenParent: (() => void) | null;
   readonly actions?: ReactNode;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
   const { status } = props;
   const live = status !== null && isOrchestrationV2WorkActive(status.status);
   const modelDescription =
     props.effortLabel === null ? props.modelLabel : `${props.modelLabel}, ${props.effortLabel}`;
-  const announcement = formatProviderSubagentStatus(
+  const announcement = subagentStatusText(
     status === null ? null : { ...status, startedAt: null },
     0,
+    locale,
   );
 
   // Sized by the composer, not the viewport: a docked side panel narrows the
@@ -55,22 +60,22 @@ export function ProviderSubagentBar(props: {
           )}
         </span>
         <span
-          ref={tickTextContent((nowMs) => formatProviderSubagentStatus(status, nowMs), live)}
+          ref={tickTextContent((nowMs) => subagentStatusText(status, nowMs, locale), live)}
           aria-hidden
           className="min-w-0 max-w-full truncate text-muted-foreground tabular-nums @max-[560px]/composer-surface:text-xs"
         />
       </div>
       <span role="status" className="sr-only">
-        {`${modelDescription} subagent: ${announcement}`}
+        {t("threadView.subagentAnnounce", { model: modelDescription, status: announcement })}
       </span>
       <span className="shrink-0 text-muted-foreground @max-[640px]/composer-surface:sr-only">
-        Runs on its own
+        {t("threadView.runsOnItsOwn")}
       </span>
       {props.actions}
       {props.onOpenParent ? (
         <Button size="sm" variant="ghost" onClick={props.onOpenParent}>
           <ArrowUpLeftIcon />
-          <span className="@max-[320px]/composer-surface:sr-only">Open parent</span>
+          <span className="@max-[320px]/composer-surface:sr-only">{t("threadView.openParent")}</span>
         </Button>
       ) : null}
     </div>
