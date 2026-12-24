@@ -57,7 +57,8 @@ internal class ComposerLineFit(private val measurer: TextMeasurer) {
 
     /**
      * The field reports each layout here. The small capsule says how wide its line is. The tall one only says how much wider or narrower
-     * the composer became, as when the list beside a thread hides, and which font size there is now.
+     * the composer became, as when the list beside a thread hides, and which font size there is now. A button that comes or goes beside
+     * the tall one counts from the next small layout.
      */
     fun onTextLayout(layout: TextLayoutResult, expanded: Boolean) {
         val input = layout.layoutInput

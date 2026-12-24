@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -227,7 +228,7 @@ class Beta32ComposerModelNameTest {
     }
 
     @Test
-    fun aLongNameGivesWayToItsEffortAndToTheMicrophone() {
+    fun aLongNameGivesWayToItsEffortAndToTheMicrophoneAndALargeFontShowsTheNameAlone() {
         val long = selection.copy(modelLabel = "GPT-6.3 Astra with a very long name", effort = "Extra High")
         for (fontScale in listOf(1f, 2f)) {
             val screen = screen {
@@ -249,13 +250,19 @@ class Beta32ComposerModelNameTest {
             }
             try {
                 val name = screen.boundsOf(long.modelLabel)
-                val effort = screen.boundsOf("Extra High")
                 val microphone = screen.boundsOf("microphone")
-                assertTrue("font $fontScale: $name, $effort", name.width >= 24f && effort.width >= 24f && name.right <= effort.left)
+                assertTrue(screen.isDrawn(long.modelLabel))
+                if (fontScale == 1f) {
+                    val effort = screen.boundsOf("Extra High")
+                    assertTrue("$name, $effort", name.width >= 40f && effort.width >= 50f && name.right <= effort.left && effort.right <= microphone.left)
+                } else {
+                    assertFalse("half an effort says nothing", screen.isDrawn("Extra High"))
+                    assertTrue("$name", name.width >= 80f)
+                }
                 assertTrue("font $fontScale: one line", name.height <= 28f * fontScale)
                 assertEquals("font $fontScale: the capsule ends at 320dp", 320f, screen.boundsOf("send").right, 0.6f)
                 assertEquals("font $fontScale", 48f, microphone.width, 0.6f)
-                assertTrue("font $fontScale: $effort, $microphone", effort.right <= microphone.left && microphone.right <= screen.boundsOf("send").left + 0.6f)
+                assertTrue("font $fontScale: $name, $microphone", name.right <= microphone.left && microphone.right <= screen.boundsOf("send").left + 0.6f)
                 screen.save("long-name-font-$fontScale")
             } finally {
                 screen.close()

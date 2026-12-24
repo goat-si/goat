@@ -569,7 +569,7 @@ internal fun ComposerCompactModelTrigger(
     }
 }
 
-/** The model and its effort on one line. When they do not fit, both shorten, the effort only once it has half of the room. */
+/** The model and its effort on one line. When they do not fit the model shortens. An effort that would leave it too little is left out. */
 @Composable
 private fun ComposerModelPhrase(name: String, effort: String?, color: Color, modifier: Modifier = Modifier) {
     Layout(
@@ -581,13 +581,13 @@ private fun ComposerModelPhrase(name: String, effort: String?, color: Color, mod
         },
         modifier = modifier,
     ) { measurables, constraints ->
-        val gap = if (measurables.size > 1) 4.dp.roundToPx() else 0
-        val room = (minOf(constraints.maxWidth, ModelPhraseMaxWidth.roundToPx()) - gap).coerceAtLeast(0)
+        val room = minOf(constraints.maxWidth, ModelPhraseMaxWidth.roundToPx())
         val effortP = measurables.getOrNull(1)?.let {
-            val left = room - measurables[0].maxIntrinsicWidth(Constraints.Infinity)
-            it.measure(Constraints(maxWidth = maxOf(left, room / 2)))
+            val left = room - measurables[0].maxIntrinsicWidth(Constraints.Infinity) - 4.dp.roundToPx()
+            if (it.maxIntrinsicWidth(Constraints.Infinity) <= maxOf(left, room * 3 / 5)) it.measure(Constraints(maxWidth = room)) else null
         }
-        val nameP = measurables[0].measure(Constraints(maxWidth = room - (effortP?.width ?: 0)))
+        val gap = if (effortP != null) 4.dp.roundToPx() else 0
+        val nameP = measurables[0].measure(Constraints(maxWidth = (room - gap - (effortP?.width ?: 0)).coerceAtLeast(0)))
         val baseline = maxOf(nameP[FirstBaseline], effortP?.get(FirstBaseline) ?: 0)
         val nameY = baseline - nameP[FirstBaseline]
         val effortY = baseline - (effortP?.get(FirstBaseline) ?: 0)

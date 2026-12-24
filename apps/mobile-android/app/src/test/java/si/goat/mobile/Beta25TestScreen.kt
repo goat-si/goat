@@ -107,6 +107,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
     }
 
+    /** False for a text that its layout left out. */
+    fun isDrawn(label: String) = nodes().any { it.shows(label) && it.layoutInfo.isPlaced }
+
     /** Moves the first list that scrolls by [pixels]. */
     fun scrollBy(pixels: Float) {
         nodes().first { it.config.getOrNull(SemanticsActions.ScrollBy) != null }.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
