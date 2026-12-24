@@ -9,6 +9,8 @@
   "pulls.density.compact": "Compacta",
   "pulls.density.detailed": "Detallada",
   "pulls.detailPaneAria": "Solicitud de incorporación {repository}#{number}",
+  "pulls.display": "Vista",
+  "pulls.displayAria": "Opciones de visualización",
   "pulls.emptyDescription": "Aquí aparecen las solicitudes de incorporación de todos los proyectos de este espacio de trabajo.",
   "pulls.emptyFilteredDescription": "Amplía el filtro de estado, participación o proyecto para ver más.",
   "pulls.emptyFilteredTitle": "Nada con estos filtros",

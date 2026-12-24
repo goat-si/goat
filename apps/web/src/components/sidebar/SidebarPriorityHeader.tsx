@@ -24,7 +24,7 @@ export function SidebarPriorityHeader(props: {
       data-testid="sidebar-priority-header"
       className="mx-0.5 flex h-8 items-center justify-between px-2"
     >
-      <span className="text-xs font-medium text-sidebar-foreground">{t("ux.sidebar.priority", { count: props.count })}</span>
+      <span className="text-xs font-medium text-sidebar-muted-foreground">{t("ux.sidebar.priority", { count: props.count })}</span>
       <div className="flex items-center gap-0.5" data-priority-header-actions="">
         <SidebarOrganizeFromContext compact canMarkAllRead={props.canMarkAllRead} onMarkAllRead={props.onMarkAllRead} />
         {props.canClearRead ? (

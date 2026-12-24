@@ -41,6 +41,16 @@ final class Build30ThreadScreen {
         try await settle(1.2)
     }
 
+    /// A thread the test loaded itself, from a machine that can keep pages waiting.
+    init(showing vm: ThreadDetailViewModel, of host: SlowNetHost) async throws {
+        self.host = host
+        self.vm = vm
+        log = PagedLog()
+        seq = 0
+        screen = Build23Screen(NavigationStack { ThreadDetailView(viewModel: vm) })
+        try await settle(1.2)
+    }
+
     func close() {
         link?.invalidate()
         link = nil

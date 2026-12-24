@@ -27,14 +27,18 @@ internal object ThreadTurnControl {
         return maxOf(local, remote)
     }
 
-    /** The host refuses a steer into a stopping run, a run on another model and a run that compacts its context. */
+    /**
+     * The host refuses a steer into a stopping run, a run on another model and a run that compacts its context. [hostCanPromote]
+     * is its own word: false for an engine that cannot be steered and while a turn starts, null from a computer that does not say.
+     */
     fun canSteer(
         isOffline: Boolean,
         stopPhase: ThreadRunStopPhase,
         activeRunId: String?,
         itemsNewestFirst: List<ThreadFeedItem>,
         modelOverrideRunIds: Set<String>,
-    ): Boolean = !isOffline && stopPhase == ThreadRunStopPhase.NONE &&
+        hostCanPromote: Boolean? = null,
+    ): Boolean = hostCanPromote != false && !isOffline && stopPhase == ThreadRunStopPhase.NONE &&
         (activeRunId == null || activeRunId !in modelOverrideRunIds) && !isCompacting(itemsNewestFirst, activeRunId)
 
     fun isCompacting(itemsNewestFirst: List<ThreadFeedItem>, activeRunId: String?): Boolean {

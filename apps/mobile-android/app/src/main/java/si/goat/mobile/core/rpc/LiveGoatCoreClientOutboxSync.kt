@@ -300,7 +300,7 @@ internal class LiveGoatCoreClientOutboxSync(
                         } else {
                             card
                         }
-                        frames.threadModels.card(scoped.compositeId, cardToApply)
+                        frames.threadModels.card(scoped.compositeId, cardToApply, isSaved = true)
                     }
                 }
             } else {

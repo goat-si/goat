@@ -2,7 +2,10 @@
 //! (apps/web/src/vscodeThemeImport.ts and themeFileImport.ts). One difference: a surface on which the theme's text
 //! would not be readable is replaced by a derived one, so every result passes the contrast check agents must pass.
 
-use goat2_contracts::{AppearanceThemeColors, EnvironmentThemeRecord, EnvironmentThemeVariants};
+use goat2_contracts::{
+    AppearanceThemeColors, EnvironmentThemeRecord, EnvironmentThemeVariant,
+    EnvironmentThemeVariants,
+};
 use serde_json::{Map, Value};
 
 use super::theme_color::{Palette, Rgb, readable_color_on};
@@ -96,6 +99,7 @@ impl ConvertedTheme {
             colors: self.colors,
             variants: None,
             css: None,
+            marks: None,
             background_image: None,
             updated_at: now.into(),
         }
@@ -112,7 +116,10 @@ impl ConvertedTheme {
         EnvironmentThemeRecord {
             variants: Some(EnvironmentThemeVariants {
                 light: None,
-                dark: Some(dark.colors),
+                dark: Some(EnvironmentThemeVariant {
+                    marks: None,
+                    colors: dark.colors,
+                }),
             }),
             ..Self { label, ..light }.into_record(id, now)
         }

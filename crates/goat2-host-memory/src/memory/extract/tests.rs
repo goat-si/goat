@@ -37,6 +37,27 @@ fn sample_digest() -> TurnDigest {
 }
 
 #[test]
+fn an_answer_with_marks_is_remembered_without_their_syntax() {
+    let dir = tempdir().unwrap();
+    let mut digest = sample_digest();
+    digest.user_messages = vec!["We decided to always use Rust for host services.".into()];
+    digest.final_assistant_answer = Some(
+        "We decided to :mark[always deploy from the release branch]{rank=1 tone=good} for host services."
+            .into(),
+    );
+    let out = extract_digest_now(dir.path(), "test", true, &digest).unwrap();
+    let written = out.appended_markdown.unwrap();
+    assert!(
+        written.contains("always deploy from the release branch"),
+        "{written}"
+    );
+    assert!(
+        !written.contains(":mark") && !written.contains("rank="),
+        "{written}"
+    );
+}
+
+#[test]
 fn nonhuman_and_boilerplate_digest_produce_no_entries() {
     let dir = tempdir().unwrap();
     let mut digest = sample_digest();

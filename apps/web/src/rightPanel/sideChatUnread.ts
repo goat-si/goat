@@ -1,5 +1,5 @@
 // The unread dot on a Side tab (P3-W; PRD part3/side-chat.md section 3, "안 읽음"): a Side tab the person is not looking
-// at gets a blue #0169CC dot on its icon when an answer lands in its side chat. GOAT 2 code: v1 has one side chat and no
+// at gets a --signal-unread dot on its icon when an answer lands in its side chat. GOAT 2 code: v1 has one side chat and no
 // tab dot. This device remembers, per side chat thread, the answer (threads/readState.ts excerptKey of the card's
 // latestAnswerExcerpt) its tab showed when it was last on screen; a side chat first seen here starts from the answer it
 // has then (history is not news, as readState.ts). The memory lives outside the panel, so it holds while the panel is

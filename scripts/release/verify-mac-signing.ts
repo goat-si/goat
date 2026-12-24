@@ -1,6 +1,6 @@
 // Code signing and Info.plist checks for the macOS release verification (verify-release-artifacts.ts).
 import { lstat, readdir } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, ReleaseChannel } from "./release-types.ts";
 import { checkNestedEntitlementsProblems, isPlainObject } from "./verify-binary-format.ts";
@@ -42,7 +42,7 @@ export async function runSignedCheck(ctx: SignedCtx, program: string, args: read
   return false;
 }
 
-/** Reads the entitlements of every Mach-O file inside the app but its main executable: none may claim the camera. */
+/** Reads the entitlements of every Mach-O file inside the app but its main executable: none may claim a main-only key. */
 export async function verifyNestedEntitlements(ctx: SignedCtx, appPath: string, info: Record<string, unknown> | null, label: string): Promise<void> {
   const { listNestedMachOFiles } = await import("../verify-electron-fuses.ts");
   const mainExecutable = info?.["CFBundleExecutable"];
@@ -59,12 +59,12 @@ export async function verifyNestedEntitlements(ctx: SignedCtx, appPath: string, 
     try {
       const parsed = rt.parseXmlPlist(res.stdout);
       if (!isPlainObject(parsed)) throw new Error("plist root is not a dict");
-      for (const issue of checkNestedEntitlementsProblems(parsed)) ctx.problems.push(`${name}: ${issue}`);
+      for (const issue of checkNestedEntitlementsProblems(parsed, relative(appPath, file).replaceAll(sep, "/"))) ctx.problems.push(`${name}: ${issue}`);
     } catch (error) {
       ctx.problems.push(`${name} error: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (ctx.problems.length === before) ctx.checks.push(`${label}: no camera entitlement outside the main executable (${files.length} files)`);
+  if (ctx.problems.length === before) ctx.checks.push(`${label}: no camera or Apple Events entitlement where it does not belong (${files.length} files)`);
 }
 
 export async function verifyTeamCodeSign(ctx: SignedCtx, targetPath: string, deep: boolean, label: string): Promise<void> {

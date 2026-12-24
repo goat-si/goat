@@ -253,6 +253,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let unreadCount: Int
     public let updatedAtMs: Int64
     public let botSession: Bool?
+    public let botID: String?
     public let botWorkKind: String?
     public let launchedBy: String?
     public let launchedByVia: String?
@@ -276,6 +277,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         unreadCount: Int,
         updatedAtMs: Int64,
         botSession: Bool? = nil,
+        botID: String? = nil,
         botWorkKind: String? = nil,
         launchedBy: String? = nil,
         launchedByVia: String? = nil,
@@ -298,6 +300,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
         self.unreadCount = unreadCount
         self.updatedAtMs = updatedAtMs
         self.botSession = botSession
+        self.botID = botID
         self.botWorkKind = botWorkKind
         self.launchedBy = launchedBy
         self.launchedByVia = launchedByVia

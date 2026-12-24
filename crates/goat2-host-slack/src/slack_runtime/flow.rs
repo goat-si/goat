@@ -3,12 +3,14 @@
 use super::{SlackBridgeEvent as Sbe, agent as ag, *};
 use crate::bot::untrusted::frame_channel_inbound;
 use crate::channels::attachments::{HostAttachmentStageSink, staging_dir_for_host};
-use crate::core::commands::{AgentSendError as SendErr, send_with_agent_attachments};
+use crate::core::actor::InputAck;
+use crate::core::commands::{AgentSendError as SendErr, ask_answered, send_with_agent_attachments};
 use goat2_contracts::{AppEventProvider, ChatAttachment, limits::BLOB_THRESHOLD_BYTES as CAP};
 use goat2_host_channels::app_event_sink::AppEventEnvelope;
 use goat2_host_channels::slack_agent::live::SlackMessage;
 pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
 use goat2_host_channels::slack_bridge::inbound_event;
+use goat2_host_channels::unified_runtime::AcceptedInbound;
 use goat2_host_channels::{slack_attachments_extract as ext, slack_oauth as oauth};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::spawn_blocking as bg;
@@ -268,7 +270,27 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
         target_boundary: None,
         model_override: None,
     };
-    let send = |inp: NewInput| ask(h, tid, |tx| Msg::InputWithCeiling(inp, ceil.clone(), tx));
+    // Before the Hub receipt, which on a bot's thread waits for the whole turn.
+    let answered = |ack: &InputAck| {
+        let accepted = AcceptedInbound {
+            thread: tid,
+            repeated: ack.repeated,
+            running: h.runtime_of(tid).is_some_and(|r| r.busy),
+        };
+        let message = SlackMessage {
+            thread: tid,
+            target: target.clone(),
+            text: &ev.text,
+            linked: acc.linked,
+            since_ms,
+            created,
+        };
+        super::live(h, rt).follow_accepted(accepted, message);
+    };
+    let send = |inp: NewInput| {
+        let make = |tx| Msg::InputWithCeiling(inp, ceil.clone(), tx);
+        ask_answered(h, tid, make, answered)
+    };
     let res = if atts.is_empty() {
         let f = send(mk_in(text, Vec::new()));
         f.await.map_err(SendErr::Refused)
@@ -283,17 +305,7 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
         r
     };
     match res {
-        Ok(_) => {
-            super::live(h, rt).follow(SlackMessage {
-                thread: tid,
-                target,
-                text: &ev.text,
-                linked: acc.linked,
-                since_ms,
-                created,
-            });
-            Ok(true)
-        }
+        Ok(_) => Ok(true),
         Err(SendErr::Refused(r)) if r.code == Reason::NotAllowed => {
             notice(rt, cid, ev.lease_seq, mk, addr, DENY)
                 .await

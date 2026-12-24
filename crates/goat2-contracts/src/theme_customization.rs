@@ -626,6 +626,7 @@ pub struct AppearanceRestylingGuide {
     pub css_max_bytes: u32,
     /// Selector to what it styles.
     pub css_hooks: BTreeMap<String, String>,
+    pub marks: String,
     pub background_image: String,
     pub sidebar_row_slots: String,
 }
@@ -642,6 +643,7 @@ impl AppearanceRestylingGuide {
                 .iter()
                 .map(|h| (h.selector.to_owned(), h.styles.to_owned()))
                 .collect(),
+            marks: "marks paints key phrases, which answers write as :mark[text]{rank=1 tone=good}. shape is highlighter, plate, band, underline, pill or none, and applies to rank 1; ranks 2 and 3 are underlined. intensity is off, low (rank 1), medium (ranks 1 and 2) or high (all). ranks (1, 2, 3) and tones (neutral, good, warn, danger) take hex colors. variants.light.marks and variants.dark.marks override single fields. Without marks a mark is plain text.".into(),
             background_image: "A picture of up to 16 MB (JPEG, PNG or WebP) belongs to one theme and is added by the person in Settings > Appearance. You cannot upload one: ask the person. It shows as environmentTheme.backgroundImage and stays when you set the same themeId again. For a small pattern use background-image with a data: url in css. Keep the message and sidebar surfaces opaque enough to read.".into(),
             sidebar_row_slots: "layout.sidebarRowSlots arranges thread rows: top, middle, bottom and hidden list items left to right. Items: projectIcon, projectName, title (title:truncate, title:wrap), environment and branch (add :wide or :compact), terminals, subagents, pullRequest, issues, agents, time, spacer. Use each once, spacer up to 6 times. Items on no line are not drawn, except title: it cannot be hidden and goes on the middle line. keep may name middle and bottom, lines that stay even when empty. {} is the default row. A person can set this too, and theme_set layout replaces the whole layout, so send back the slots you want to keep.".into(),
         }

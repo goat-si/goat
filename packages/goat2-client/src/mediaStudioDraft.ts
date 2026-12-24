@@ -1,6 +1,6 @@
-// Media Studio prompt draft shared by Web and Mobile: what the prompt bar holds (mode, prompt, model, ratio, count,
-// references), how a library item fills it (Edit, Reuse, Use as reference) and how it becomes a validated request for
-// the thread-less studio routes.
+// Media Studio prompt draft shared by Web and Mobile: what the prompt bar holds (mode, prompt, model, shape, tier,
+// quality, format, count, references), how a library item fills it (Edit, Reuse, Use as reference) and how it becomes
+// a validated request for the thread-less studio routes. Option rules live in mediaStudioDraftOptions.ts.
 import type {
   MediaCapabilitiesResponse,
   MediaLibraryItem,
@@ -16,6 +16,42 @@ import {
   type MediaValidationIssue,
 } from "./mediaGen.ts";
 import type { MediaStudioGenerateRequest } from "./mediaStudioStore.ts";
+import { isMediaPixelSize, mediaModelOutputFormats, mediaStudioEffectiveOptions, mediaStudioShapes, withRememberedMediaStudioOptions, type MediaStudioOptionsMemory } from "./mediaStudioDraftOptions.ts";
+
+// The option rules' public surface, named so a removed rule fails here: the web studio and mobile read these.
+export {
+  defaultMediaStudioFormat,
+  defaultMediaStudioQuality,
+  defaultMediaStudioTier,
+  isLargeMediaTier,
+  isMediaPixelSize,
+  MEDIA_STUDIO_OPTIONS_STORAGE_KEY,
+  mediaModelOutputFormats,
+  mediaModelOutputSizes,
+  mediaModelQualities,
+  mediaStudioEffectiveOptions,
+  mediaStudioExpectedOutput,
+  mediaStudioFormats,
+  mediaStudioRememberedOptions,
+  mediaStudioShapes,
+  mediaStudioSupportsTransparent,
+  mediaStudioTiers,
+  mediaTierMagnitude,
+  parseMediaStudioOptionsMemory,
+  rememberMediaStudioOptions,
+  serializeMediaStudioOptionsMemory,
+  withMediaStudioModel,
+  withMediaStudioShape,
+  withMediaStudioTransparent,
+  withRememberedMediaStudioOptions,
+  type MediaStudioEffectiveOptions,
+  type MediaStudioExpectedOutput,
+  type MediaStudioModelSwitch,
+  type MediaStudioOptionChange,
+  type MediaStudioOptionField,
+  type MediaStudioOptionsMemory,
+  type MediaStudioRememberedOptions,
+} from "./mediaStudioDraftOptions.ts";
 
 export type MediaStudioMode = "image" | "edit" | "video";
 
@@ -38,7 +74,14 @@ export interface MediaStudioDraft {
   /** Chosen model id; null uses the default for the mode (first configured). */
   readonly modelId: string | null;
   readonly aspectRatio: string | null;
+  /** Output tier (1K, 2K, 720p); null starts on the cheaper tier the model offers. Mobile may still hold a pixel size or "auto". */
   readonly resolution: string | null;
+  /** Rendering effort (low, medium, high) when the model offers it; null uses the model's default. */
+  readonly quality: string | null;
+  /** png, jpeg or webp when the model offers a choice; null uses PNG, else the model's first. */
+  readonly outputFormat: string | null;
+  /** Ask for a transparent background (images on models that support it; never with JPEG). */
+  readonly transparentBackground: boolean;
   /** Parallel image requests (1-4); videos always run one. */
   readonly count: number;
   readonly durationSeconds: number | null;
@@ -54,6 +97,9 @@ export const EMPTY_MEDIA_STUDIO_DRAFT: MediaStudioDraft = {
   modelId: null,
   aspectRatio: "1:1",
   resolution: null,
+  quality: null,
+  outputFormat: null,
+  transparentBackground: false,
   count: 1,
   durationSeconds: null,
   references: [],
@@ -90,28 +136,39 @@ export function resolveMediaStudioModel(
   return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
-/** Ratios the model accepts, in the studio's order first; an empty list means the model picks. */
+/** Shapes the model offers (mediaStudioShapes), in the studio's order first; an empty list means the model picks. */
 export function mediaStudioRatios(model: MediaModelCapability | null, preferred: ReadonlyArray<string>): string[] {
   if (!model) return [...preferred];
-  const accepted = new Set(model.aspectRatios);
+  const shapes = mediaStudioShapes(model);
+  const accepted = new Set(shapes);
   const ordered = preferred.filter((r) => accepted.has(r));
-  for (const r of model.aspectRatios) if (!ordered.includes(r)) ordered.push(r);
+  for (const r of shapes) if (!ordered.includes(r)) ordered.push(r);
   return ordered;
 }
 
-/** Switching mode keeps the prompt and references, drops options the new mode's model does not take. */
-export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMode): MediaStudioDraft {
+/**
+ * Switching mode keeps the prompt and references. With `memory` the new mode gets back the options it last used;
+ * without it (or with nothing remembered) it drops the options the new mode's model may not take.
+ */
+export function withMediaStudioMode(draft: MediaStudioDraft, mode: MediaStudioMode, memory?: MediaStudioOptionsMemory): MediaStudioDraft {
   if (draft.mode === mode) return draft;
-  return { ...draft, mode, provider: null, modelId: null, resolution: null, durationSeconds: null, maskPath: mode === "edit" ? draft.maskPath : null };
+  const base: MediaStudioDraft = { ...draft, mode, provider: null, modelId: null, resolution: null, durationSeconds: null, maskPath: mode === "edit" ? draft.maskPath : null };
+  return memory ? withRememberedMediaStudioOptions(base, memory, mode) : base;
 }
 
 export type MediaStudioItemIntent = "edit" | "reuse" | "reference";
 
-/** How a library item fills the draft: Edit starts an edit from it, Reuse copies its settings, Reference adds it. */
+/**
+ * How a library item fills the draft: Edit starts an edit from it, Reuse copies its settings, Reference adds it.
+ * `itemModel` (the item's model, when the platform knows it) keeps Reuse from restoring a recorded file format that
+ * model does not offer: the host records the real file format, so a PNG from a model without a format choice is not
+ * the person's pick.
+ */
 export function mediaStudioDraftFromItem(
   draft: MediaStudioDraft,
   item: MediaLibraryItem,
   intent: MediaStudioItemIntent,
+  itemModel?: MediaModelCapability | null,
 ): MediaStudioDraft {
   const reference: MediaStudioReference = { path: item.inputPath, previewUrl: item.thumbUrl ?? item.url ?? null, itemId: item.id };
   if (intent === "edit") {
@@ -122,6 +179,10 @@ export function mediaStudioDraftFromItem(
     return { ...draft, references: [...draft.references, reference] };
   }
   const mode: MediaStudioMode = item.kind === "video" ? "video" : item.operation === "edit_image" ? "edit" : "image";
+  // Every option the item recorded comes back; one it lacks (an older item) keeps the draft's value, as before.
+  // A recorded pixel size or "auto" is left to the restored shape, which decides the size on those models.
+  const resolution = item.resolution ? (isMediaPixelSize(item.resolution) || item.resolution.trim().toLowerCase() === "auto" ? null : item.resolution) : draft.resolution;
+  const seconds = item.kind === "video" && typeof item.durationMs === "number" && item.durationMs > 0 ? Math.round(item.durationMs / 1000) : null;
   return {
     ...draft,
     mode,
@@ -129,6 +190,15 @@ export function mediaStudioDraftFromItem(
     provider: item.provider || null,
     modelId: item.model,
     aspectRatio: item.aspectRatio ?? draft.aspectRatio,
+    resolution,
+    quality: item.quality ?? draft.quality,
+    outputFormat:
+      item.outputFormat && (!itemModel || mediaModelOutputFormats(itemModel).some((f) => f.toLowerCase() === item.outputFormat?.toLowerCase()))
+        ? item.outputFormat
+        : draft.outputFormat,
+    transparentBackground: item.transparentBackground ?? draft.transparentBackground,
+    durationSeconds: seconds ?? draft.durationSeconds,
+    audio: item.kind === "video" && typeof item.hasAudio === "boolean" ? item.hasAudio : draft.audio,
     references: mode === "edit" ? draft.references : [],
   };
 }
@@ -156,14 +226,12 @@ export function buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaMod
   if (!model) return { ok: false, issue: { code: "no_model", field: "model", message: "No model is available." } };
   const prompt = draft.prompt.trim();
   const provider = providerChoice(model.provider);
-  const ratio = draft.aspectRatio && model.aspectRatios.includes(draft.aspectRatio) ? draft.aspectRatio : undefined;
-  const resolution = draft.resolution && model.resolutions.includes(draft.resolution) ? draft.resolution : undefined;
+  const options = mediaStudioEffectiveOptions(draft, model);
+  const ratio = options.aspectRatio ?? undefined;
+  const resolution = options.resolution ?? undefined;
   const refs = draft.references.map((r) => r.path);
   if (draft.mode === "video") {
-    const duration =
-      draft.durationSeconds !== null && model.durationsSeconds.includes(draft.durationSeconds)
-        ? draft.durationSeconds
-        : model.durationsSeconds[0];
+    const duration = options.durationSeconds ?? undefined;
     const [first, ...rest] = refs;
     const useFirstFrame = model.supportsFirstFrame && first !== undefined;
     const references = useFirstFrame ? rest : refs;
@@ -193,6 +261,9 @@ export function buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaMod
     ...(ratio ? { aspectRatio: ratio } : {}),
     ...(resolution ? { resolution } : {}),
     ...(draft.mode === "edit" && draft.maskPath && model.supportsMask ? { maskPath: draft.maskPath } : {}),
+    ...(options.quality ? { quality: options.quality } : {}),
+    ...(options.transparentBackground ? { transparentBackground: true } : {}),
+    ...(options.outputFormat ? { outputFormat: options.outputFormat } : {}),
   };
   const issue = validateMediaImageRequest(args, model)[0];
   if (issue) return { ok: false, issue };

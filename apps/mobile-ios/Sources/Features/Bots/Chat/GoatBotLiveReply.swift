@@ -40,6 +40,9 @@ struct GoatBotLiveReply {
     private var finishedTexts: [String: String] = [:]
     /// The finished messages that were there when the reply began. The same words in one of them are an earlier answer.
     private var rowsBefore: Set<String> = []
+    /// The newest line of the log then. An older page can bring an earlier message with the reply's id.
+    private var newestBefore: UInt64 = 0
+    private var newestOnPage: UInt64 = 0
     private var ended: [Ended] = []
 
     /// Whether the text can stand in a page that was just read.
@@ -102,6 +105,12 @@ struct GoatBotLiveReply {
             currentActiveRowID: itemID == nil ? nil : rowID, currentActiveRowUTF16: length, snapshot: snapshot
         ).knownRowIDs
         finishedTexts = Dictionary(snapshot.rows.filter { $0.kind == .bot && !$0.isStreaming }.map { ($0.id, $0.text) }) { $1 }
+        newestOnPage = snapshot.rows.compactMap(\.origin.seq).max() ?? newestOnPage
+        let isEarlier = { [newestBefore] (row: GoatBotChatRow) in (row.origin.seq ?? .max) <= newestBefore }
+        if let itemID, snapshot.rows.contains(where: { $0.id == itemID && $0.kind == .bot && isEarlier($0) }) {
+            finishedTexts[itemID] = nil
+            if rowID == itemID { rowID += "#live" }
+        }
         var page = snapshot
         var place = page.rows.lastIndex { $0.kind == .bot && $0.isStreaming }
         let last = place == nil ? page.rows.last { $0.kind == .bot } : nil
@@ -153,6 +162,7 @@ struct GoatBotLiveReply {
         itemID = id
         rowID = id
         rowsBefore = Set(finishedTexts.keys)
+        newestBefore = newestOnPage
         let taken = rowsBefore.union(ended.map(\.row.id))
         while taken.contains(rowID) { rowID += "#live" }
         startedAt = now

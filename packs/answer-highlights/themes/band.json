@@ -1,0 +1,36 @@
+{
+  "id": "answer-highlights-band",
+  "label": "Answer Highlights Band",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#16171a",
+    "surface": "#24262c",
+    "surfaceRaised": "#2b2e35",
+    "accent": "#83c1ff",
+    "text": "#f1f2f5"
+  },
+  "variants": {
+    "light": {
+      "canvas": "#fbfcfd",
+      "surface": "#eff1f5",
+      "surfaceRaised": "#fdfdfe",
+      "accent": "#115ea6",
+      "text": "#15171b"
+    }
+  },
+  "marks": {
+    "shape": "band",
+    "intensity": "low",
+    "ranks": {
+      "1": "#f5b83d",
+      "2": "#b7791f",
+      "3": "#b7791f"
+    },
+    "tones": {
+      "good": "#2f9e63",
+      "warn": "#d9663f",
+      "danger": "#d8434e"
+    }
+  },
+  "updatedAt": "2026-12-24T00:00:00Z"
+}

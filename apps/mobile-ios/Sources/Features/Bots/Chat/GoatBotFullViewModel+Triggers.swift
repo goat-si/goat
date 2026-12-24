@@ -75,6 +75,7 @@ extension GoatBotFullViewModel {
         state.addressedTarget = nil
         state.addressedGeneration = generation
         state.unknownHandle = nil
+        saveDraft()
     }
 
     /// RN `canOpenModel`: `/model` appears only when a bot model state exists and can be changed.
@@ -169,6 +170,7 @@ extension GoatBotFullViewModel {
             )
             state.addressedTarget = target
             state.addressedGeneration = generation
+            saveDraft()
             return
         }
         let result = goatBotReplaceTriggerToken(
@@ -277,6 +279,7 @@ extension GoatBotFullViewModel {
         composerText = ""
         attachments = []
         clearAddressedBotTarget()
+        draftStore?.flush()
     }
 
     /// Retry sends to the bot the message was addressed to; the outbox remembers it.

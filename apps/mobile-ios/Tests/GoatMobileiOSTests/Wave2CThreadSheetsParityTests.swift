@@ -8,9 +8,10 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
     // MARK: - 1 & 2. ThreadModelPicker & ThreadSettingsSheet
 
     func testModelFilterMenuCopyLegacyHiddenInertAndFavoritesFirst() {
-        XCTAssertEqual(ComposerModelStageView.filterMenuTitle, "Model filters")
-        XCTAssertEqual(ComposerModelStageView.showLegacyTitle, "Show legacy models")
-        XCTAssertEqual(ComposerModelStageView.manageHiddenTitle, "Manage hidden models")
+        let en = Locale(identifier: "en")
+        XCTAssertEqual(ComposerPickerL10n.modelFilters(en), "Model filters")
+        XCTAssertEqual(ComposerPickerL10n.showLegacy(en), "Show legacy models")
+        XCTAssertEqual(ComposerPickerL10n.manageHidden(en), "Manage hidden models")
 
         let models = [
             ComposerModelOption(id: "gpt-6-luna", displayName: "GPT-6 Luna", providerLabel: "Codex", isDefault: true),

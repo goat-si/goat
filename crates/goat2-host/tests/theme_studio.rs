@@ -305,6 +305,19 @@ async fn a_person_customizes_a_theme_through_the_running_host() {
     // The refusals left the picture alone.
     assert_eq!(api.img(url).send().await.unwrap().status(), StatusCode::OK);
 
+    // The Theme Studio saves marks beside colors, also inside one mode. They stay, and so does the picture it left out.
+    let mut marked = theme.clone();
+    marked["marks"] = json!({"shape": "band", "intensity": "high", "ranks": {"1": "#f5b83d"}});
+    marked["variants"] = json!({"dark": {"canvas": "#101418", "text": "#f1f2f5",
+        "marks": {"tones": {"warn": "#d9663f"}}}});
+    let saved = update(&mut ws, "u7", json!({"customThemes": [marked]})).await;
+    assert_eq!(saved["ok"], true, "{}", saved["error"]);
+    let kept = &saved["value"]["appearance"]["customThemes"][0];
+    for part in ["marks", "variants"] {
+        assert_eq!(kept[part], marked[part]);
+    }
+    assert_eq!(&kept["backgroundImage"], picture);
+
     assert_eq!(
         answer(api.ui(Method::DELETE, path)).await,
         (StatusCode::OK, json!({"removed": true}))

@@ -98,6 +98,14 @@ async function settle() {
   }
 }
 
+/** The sidebar shows the chosen model; its grouped list opens in a popover. */
+async function openSidebarModels(container: HTMLElement) {
+  const trigger = container.querySelector<HTMLElement>("[data-media-sidebar] [data-media-model-open]");
+  if (trigger && trigger.getAttribute("aria-expanded") !== "true") {
+    await act(async () => trigger.click());
+  }
+}
+
 async function loadStudio() {
   const { MediaStudioMode } = await import("../slot-features/media-studio/MediaStudioMode.tsx");
   return MediaStudioMode;
@@ -111,6 +119,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete window.goat2Host;
+  // The studio remembers each mode's options across restarts; every test starts without that memory.
+  localStorage.clear();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -194,7 +204,7 @@ describe("Media Studio page", () => {
     const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: () => undefined }));
     await settle();
     const empty = view.container.querySelector("[data-media-empty]");
-    expect(empty?.querySelector(".ms-empty-title")?.textContent).toBe("Your creations show up here");
+    expect(empty?.querySelector('[data-slot="empty-title"]')?.textContent).toBe("Your creations show up here");
     const starters = empty?.querySelectorAll("[data-media-starter]") ?? [];
     expect(starters).toHaveLength(3);
     await act(async () => {
@@ -213,7 +223,7 @@ describe("Media Studio page", () => {
     const pill = view.container.querySelector("[data-media-connect-key]") as HTMLElement | null;
     expect(pill?.textContent).toContain("Connect API key");
     expect(view.container.querySelector('[data-media-chip="model"]')).toBeNull();
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
+    expect(view.container.querySelector("[data-media-generate]")?.getAttribute("aria-disabled")).toBe("true");
     await act(async () => pill?.click());
     expect(openSettings.mock.calls).toEqual([["/settings/secrets"]]);
     await view.unmount();
@@ -286,6 +296,7 @@ describe("Media Studio page", () => {
     await settle();
 
     // Unconfigured models (antigravity_cli, openai) are hidden from picker; configured BYOS CLIs are visible.
+    await openSidebarModels(view.container);
     expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-model="grok-cli-image"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-model="antigravity-cli-image"]')).toBeNull();
@@ -302,12 +313,13 @@ describe("Media Studio page", () => {
       promptInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Codex CLI Image");
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
+    expect(view.container.querySelector("[data-media-generate]")?.getAttribute("aria-disabled")).toBeNull();
 
     await act(async () => {
       (view.container.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
     });
-    expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull();
+    // The panel loads on demand (its own chunk).
+    await vi.waitFor(() => expect(view.container.querySelector("[data-media-providers-panel]")).not.toBeNull());
     // Env-provided BYOK key (detected=true, hasStoredKey=false) shows "From environment" and no Remove button.
     const googleRow = view.container.querySelector('[data-media-provider-row="google"]');
     expect(googleRow?.textContent).toContain("From environment");
@@ -341,19 +353,20 @@ describe("Media Studio page", () => {
     await settle();
     expect(view.container.querySelector('[data-media-model="codex-cli-image"]')).toBeNull();
     expect(view.container.querySelector("[data-media-choose-model]")).not.toBeNull();
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(true);
+    expect(view.container.querySelector("[data-media-generate]")?.getAttribute("aria-disabled")).toBe("true");
 
     // Explicitly selecting a remaining model restores Generate.
     await act(async () => {
       (view.container.querySelector('[data-media-model="grok-cli-image"]') as HTMLElement).click();
     });
     expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
-    expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
+    expect(view.container.querySelector("[data-media-generate]")?.getAttribute("aria-disabled")).toBeNull();
 
     // Switching to Video mode exposes Grok CLI Video under Subscription CLI and selects it cleanly.
     await act(async () => {
       (view.container.querySelector('[data-media-mode="video"]') as HTMLElement).click();
     });
+    await openSidebarModels(view.container);
     expect(view.container.querySelector('[data-media-model="grok-cli-video"]')).not.toBeNull();
     expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Grok CLI Video");
     expect(openSettings).not.toHaveBeenCalled();

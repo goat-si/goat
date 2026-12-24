@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import si.goat.mobile.features.threads.ThreadFeedActivity
@@ -62,11 +63,12 @@ internal fun ThreadWorkGroupHeader(
     onToggle: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val copy = threadCopy()
     val spoken = buildString {
         if (!thought.isNullOrBlank()) append(thought).append(' ')
         append(summary)
-        if (lineCounts != null) append(", ${lineCounts.additions} lines added, ${lineCounts.deletions} removed")
-        if (hasFailure) append(", tool call failed")
+        if (lineCounts != null) append(", ").append(copy("${lineCounts.additions} lines added, ${lineCounts.deletions} removed"))
+        if (hasFailure) append(", ").append(copy("tool call failed"))
     }
     Column(Modifier.fillMaxWidth()) {
         if (!thought.isNullOrBlank()) {
@@ -94,7 +96,7 @@ internal fun ThreadWorkGroupHeader(
                 .workLogPressable(onTap = onToggle, onLongPress = null)
                 .semantics {
                     contentDescription = spoken
-                    stateDescription = if (expanded) "Showing $hiddenCount tool calls" else "Collapsed"
+                    stateDescription = copy(if (expanded) "Showing $hiddenCount tool calls" else "Collapsed")
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -148,7 +150,12 @@ internal fun ThreadWorkActivityRow(
     val factsRevision by FeedRowFactsStore.revisionFlow.collectAsStateWithLifecycle()
     val facts = remember(activity.id, factsRevision) { FeedRowFactsStore.of(activity.resolvedTurnItemId) }
     val hostLabel = facts?.toolLabel ?: if (live && !expanded) activity.liveLabel ?: activity.label else activity.label
-    val label = if (screenRun != null) screenStepLabel(screenRun, hostLabel) else hostLabel
+    val copy = threadCopy()
+    val label = when {
+        screenRun != null -> screenStepLabel(screenRun, hostLabel)
+        activity.kind == ThreadFeedItemKind.REASONING -> copy.phrase(hostLabel)
+        else -> hostLabel
+    }
     val innerCalls = facts?.innerCalls
     val planSteps = facts?.planSteps.orEmpty()
     val canExpand = (activity.canExpand || innerCalls != null) && openLiveView == null
@@ -165,8 +172,8 @@ internal fun ThreadWorkActivityRow(
                     tapLabel = if (openLiveView == null) null else stringResource(R.string.b22_tools_open_live_view),
                 )
                 .semantics {
-                    contentDescription = if (failed) "$label, tool call failed" else label
-                    if (openLiveView != null) stateDescription = runningState else if (canExpand) stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    contentDescription = if (failed) "$label, ${copy("tool call failed")}" else label
+                    if (openLiveView != null) stateDescription = runningState else if (canExpand) stateDescription = copy(if (expanded) "Expanded" else "Collapsed")
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(1.dp),

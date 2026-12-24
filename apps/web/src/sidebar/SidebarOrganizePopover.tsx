@@ -89,7 +89,7 @@ export function SidebarOrganizeProvider({ children, ...value }: SidebarOrganizeA
 export function SidebarOrganizeRow({ label }: { readonly label: string }) {
   return (
     <div data-sidebar-organize-row="" className="mx-1.5 flex h-8 shrink-0 items-center justify-between px-2">
-      <span className="min-w-0 truncate text-xs font-medium text-sidebar-foreground">{label}</span>
+      <span className="min-w-0 truncate text-xs font-medium text-sidebar-muted-foreground">{label}</span>
       <SidebarOrganizeFromContext compact />
     </div>
   );
@@ -508,7 +508,8 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                 <div
                   role="radiogroup"
                   aria-label={t("sidebar.organize.projectGrouping")}
-                  className="grid grid-cols-3 gap-0.5 rounded-[8px] bg-[var(--surface-code-well)] p-0.5"
+                  className="goat2-segmented"
+                  data-fill=""
                 >
                   {PROJECT_GROUPING_OPTIONS.map((option) => {
                     const selected = projectGroupingMode === option.value;
@@ -522,14 +523,9 @@ export function SidebarOrganizePopover(props: SidebarOrganizePopoverProps) {
                         onClick={() => {
                           void updateClientSettings({ sidebarProjectGroupingMode: option.value });
                         }}
-                        className={cn(
-                          "h-6 cursor-pointer truncate rounded-[6px] px-1 text-xs transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
-                          selected
-                            ? "bg-[var(--surface-bevel-inner)] font-medium text-popover-foreground border border-[var(--border-bevel-inner)]"
-                            : "border border-transparent text-muted-foreground hover:text-popover-foreground",
-                        )}
+                        className="goat2-segment"
                       >
-                        {t(option.labelKey)}
+                        <span className="truncate">{t(option.labelKey)}</span>
                       </button>
                     );
                   })}

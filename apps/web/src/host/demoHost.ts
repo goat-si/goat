@@ -11,6 +11,8 @@ import { demoFleetUsageMachines, demoFleetUsageSnapshot } from "./demoFleetUsage
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
+import { artifactLinksWorld } from "./demoArtifactLinks.ts";
+import { linkParityWorld } from "./demoLinkParity.ts";
 import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
@@ -20,7 +22,7 @@ import type { HostContextValue } from "./HostProvider.tsx";
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
 export function createDemoHost(params: URLSearchParams, fakeScene: string | null): HostContextValue {
   const scene = fakeScene ?? "demo";
-  const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-handoff" ? withWorktreeHandoff(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld()) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
+  const world = scene === "worktree-restore" ? withWorktreeRestore(demoWorld()) : scene === "worktree-handoff" ? withWorktreeHandoff(demoWorld()) : scene === "worktree-cleanup" || scene === "worktree-cleanup-confirm" ? withWorktreeCleanup(demoWorld(), scene === "worktree-cleanup-confirm") : scene === "many-threads" ? withManyThreads(demoWorld(), Number(params.get("threads")) || 500) : scene === "1OXX-1" ? withQueue(demoWorld()) : scene === "v1-rows" ? withPlanAndCompaction(demoWorld()) : scene === "v1-interrupted" ? withInterruptedRun(demoWorld())
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : scene === "v1-3use-chips" ? withSurfaceUseChips(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
     : scene === "artifacts" || scene === "artifacts-gallery" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
@@ -30,6 +32,8 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
     : scene === "bot-file-links-remote" ? withBotFileLinks(demoWorld(), REMOTE_SCRIPTS_MACHINE)
     : scene === "side-chat-opens" ? sideChatOpensWorld()
+    : scene === "artifact-links" ? artifactLinksWorld()
+    : scene === "link-parity" ? linkParityWorld()
     : scene === "bot-no-reply" ? withBotNoReply(demoWorld())
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
@@ -87,7 +91,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     seedDemoArtifactFleet(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
     fake.showFleetSnapshot(demoArtifactFleetSnapshot());
   }
-  if (scene === "side-chat-opens") seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
+  if (scene === "side-chat-opens" || scene === "link-parity" || scene === "artifact-links") seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));
   if (scene === "artifacts") {
     // GOAT Artifacts P1-D (e2e/artifacts.spec.ts): the store on, a few artifacts here and one on Mac Studio.
     seedDemoArtifacts(fake.enableArtifacts(), Date.parse(DEMO_NOW.toISOString()));

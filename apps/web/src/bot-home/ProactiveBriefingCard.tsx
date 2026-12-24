@@ -1,6 +1,6 @@
 // Quiet monochrome Proactive Briefing & Contextual Nudge card mounted above the composer in BotChat.
-// Renders only when the active main bot has an unread briefing. Pure neutral controls with chromatic
-// --signal-needs strictly reserved for the live unread dot and external links (DESIGN.md FE-COLOR-RESTRAINT-01).
+// Renders only when the active main bot has an unread briefing. Neutral controls. Colour is only the
+// unread dot (--signal-unread) and external links (--fg-link) (DESIGN.md FE-COLOR-RESTRAINT-01).
 import { SummaryPreview } from "../CardPreview.tsx";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type {
@@ -284,7 +284,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                   aria-hidden="true"
                   data-proactive-unread-dot=""
                   style={{
-                    backgroundColor: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                    backgroundColor: "var(--signal-unread)",
                     borderRadius: 999,
                     flexShrink: 0,
                     height: 7,
@@ -478,7 +478,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                       data-proactive-open-pr=""
                       onClick={() => void markRead()}
                       style={{
-                        color: "var(--blue, var(--goat2-accent-blue, #0169CC))",
+                        color: "var(--fg-link)",
                         textDecoration: "none",
                       }}
                     >

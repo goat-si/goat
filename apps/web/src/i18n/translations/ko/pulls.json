@@ -9,6 +9,8 @@
   "pulls.density.compact": "간략히",
   "pulls.density.detailed": "자세히",
   "pulls.detailPaneAria": "풀 리퀘스트 {repository}#{number}",
+  "pulls.display": "보기",
+  "pulls.displayAria": "보기 옵션",
   "pulls.emptyDescription": "워크스페이스의 모든 프로젝트에 있는 풀 리퀘스트가 여기에 표시돼요.",
   "pulls.emptyFilteredDescription": "상태, 관련도 또는 프로젝트 필터를 넓혀 보세요.",
   "pulls.emptyFilteredTitle": "이 필터 조건에 맞는 항목이 없어요",

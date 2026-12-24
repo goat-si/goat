@@ -91,11 +91,11 @@ describe("ComputerUseStatusPill", () => {
     expect(container.textContent).toContain("Permission needed");
     expect(container.textContent).toContain("Stopped");
 
-    // Waiting for you dot uses #0169CC accent blue token.
+    // Waiting for you dot uses the needs-you signal token.
     const waitingPill = container.querySelector('[data-cua-status-pill="waiting_for_you"]');
     const dot = waitingPill?.querySelector<HTMLElement>('[data-cua-status-dot=""]');
     expect(dot).not.toBeNull();
-    expect(dot?.style.backgroundColor).toContain("--goat2-accent-blue");
+    expect(dot?.style.backgroundColor).toContain("--signal-needs");
 
     // Stopped pill uses crisp SVG icon, never a raw Unicode stop glyph.
     const stoppedPill = container.querySelector('[data-cua-status-pill="stopped"]');

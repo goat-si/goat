@@ -84,7 +84,7 @@ struct WorkspaceTabStrip: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        WorkspaceTabRowLayout {
             ForEach(slots, id: \.self) { slot in
                 slotView(slot, isSelected: selected == slot)
             }
@@ -128,6 +128,11 @@ struct WorkspaceTabStrip: View {
                 .font(.system(size: 12, weight: isSelected ? .medium : .regular))
                 .foregroundStyle(isSelected ? palette.foreground.color : palette.foregroundMuted.color)
                 .lineLimit(1)
+                // Five German or French tabs in the narrowest list.
+                .minimumScaleFactor(0.6)
+                // A smaller label is less high, and its icon must not leave the line of the others.
+                .frame(height: 15)
+                .padding(.horizontal, 1)
         }
     }
 

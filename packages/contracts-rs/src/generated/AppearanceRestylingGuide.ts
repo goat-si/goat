@@ -7,4 +7,4 @@ export type AppearanceRestylingGuide = { review: string, colorRoles: Array<strin
 /**
  * Selector to what it styles.
  */
-cssHooks: { [key in string]: string }, backgroundImage: string, sidebarRowSlots: string, };
+cssHooks: { [key in string]: string }, marks: string, backgroundImage: string, sidebarRowSlots: string, };

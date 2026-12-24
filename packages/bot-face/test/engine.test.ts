@@ -2,8 +2,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Face } from "../src/engine/engine.ts";
+import { RIM } from "../src/engine/eyes.ts";
 import { createFaceEngine, FACE_RIG, FACE_STATES, faceSizeRule } from "../src/engine/index.ts";
 import { hashSeed, Random } from "../src/engine/math.ts";
+import { MemberHead } from "../src/engine/member.ts";
+import { newPose } from "../src/engine/motion.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
 import { SHAPES } from "../src/shapes.ts";
 import { contours, distanceInside } from "./raster.ts";
@@ -20,6 +23,30 @@ const run = (face: Face, seconds: number, each: (time: number) => void = () => {
     each(i / 60);
   }
 };
+/** The moves and gestures a face starts while something happens, with their times in seconds. */
+function moves(face: Face, during: () => void): (readonly [string, number])[] {
+  const motion = face["motion"];
+  const played: (readonly [string, number])[] = [];
+  const names = new Map<unknown, string>(Object.entries(FACE_RIG.moves).map(([name, data]) => [data, name]));
+  // An own property hides the method of the class until it is deleted.
+  const spied = motion as unknown as { start?: (move: FaceMove, asked: boolean) => number; draw?: () => string | null };
+  const start = spied.start!.bind(motion);
+  const draw = spied.draw!.bind(motion);
+  spied.start = (move, asked) => {
+    const steps = start(move, asked);
+    if (steps > 0) played.push([names.get(motion["moveData"](move))!, motion["tick"] / 120]);
+    return steps;
+  };
+  spied.draw = () => {
+    const name = draw();
+    if (name !== null && FACE_RIG.gestures[name] !== undefined) played.push([name, motion["tick"] / 120]);
+    return name;
+  };
+  during();
+  delete spied.start;
+  delete spied.draw;
+  return played;
+}
 const numbers = (face: Face) => Object.values(face.pose()).filter((value) => typeof value === "number");
 const heights = (face: Face) =>
   contours({ ...face.frame(), transform: [1, 0, 0, 1, 0, 0] }, ["eyes"]).map(
@@ -45,23 +72,88 @@ describe("eyes", () => {
     }
   });
 
-  it.each(RIGS)("never lie outside the head during a spin or a flip: %s", (rig) => {
-    let folded = 0;
-    for (const move of ["spin", "flip"] as const) {
-      const face = make("idle", rig);
-      face.play(move);
-      run(face, 1.4, () => {
-        const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
-        const body = contours(frame, ["body"])[0]!;
-        for (const point of contours(frame, ["eyes"]).flat()) {
-          const inside = distanceInside(body, point);
-          if (Math.abs(inside) < 0.001) folded++;
-          expect(inside, move).toBeGreaterThan(-0.05);
-        }
-      });
+  it.each(RIGS)("keep the head's colour around them in every move and every full turn: %s", (rig) => {
+    let atRim = 0;
+    let least = Infinity;
+    let mostTurns = 0;
+    for (const move of MOVES) {
+      // Tall eyes, then wide eyes with a mouth.
+      for (const state of ["idle", "finished"] as const) {
+        const face = make(state, rig);
+        face.play(move);
+        run(face, 1.4, () => {
+          const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
+          const body = contours(frame, ["body"])[0]!;
+          for (const eye of contours(frame, ["eyes"])) {
+            const rim = eye.map((point) => distanceInside(body, point) < RIM + 0.001);
+            let turns = 0;
+            eye.forEach((a, i) => {
+              const [p, q] = [eye[i - 2], eye[i - 1]];
+              if (p && q && rim[i] && rim[i - 1] && rim[i - 2]) {
+                if ((q[0] - p[0]) * (a[0] - q[0]) + (q[1] - p[1]) * (a[1] - q[1]) < -1e-6) turns++;
+              }
+              // The line between two points must keep its distance too.
+              const b = eye[(i + 1) % eye.length]!;
+              for (const point of [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as const]) {
+                const inside = distanceInside(body, point);
+                least = Math.min(least, inside);
+                if (inside < RIM + 0.001) atRim++;
+              }
+            });
+            mostTurns = Math.max(mostTurns, turns);
+          }
+        });
+      }
     }
-    // The check is worth something only when eyes do reach the edge.
-    expect(folded).toBeGreaterThan(50);
+    expect(least).toBeGreaterThan(0.25);
+    // An outline that goes back and forth along the rim shows as a dotted line. One may start or end with a short stub.
+    expect(mostTurns).toBeLessThan(3);
+    // The check is worth something only when eyes do reach the rim.
+    expect(atRim).toBeGreaterThan(50);
+  });
+
+  it("lie further inside the head than the rim is wide in every rest picture", () => {
+    for (const rig of RIGS) {
+      for (const state of STATES) {
+        const frame = { ...make(state, rig).rest(), transform: [1, 0, 0, 1, 0, 0] as const };
+        const body = contours(frame, ["body"])[0]!;
+        for (const point of contours(frame, ["eyes"]).flat()) expect(distanceInside(body, point), rig + " " + state).toBeGreaterThan(RIM);
+      }
+    }
+  });
+
+  it("keep clear of the outline in every direction and in dragged poses", () => {
+    for (const shape of Object.keys(SHAPES) as (keyof typeof SHAPES)[]) {
+      const member = FACE_RIG.member.shapes[shape];
+      const head = new MemberHead(FACE_RIG, member);
+      const out = head.picture();
+      for (let yaw = 0; yaw < 360; yaw += 24) {
+        for (let pitch = -64; pitch <= 64; pitch += 32) {
+          const pose = { ...newPose(), headYaw: yaw, gazeYaw: yaw, headPitch: pitch, gazePitch: pitch };
+          out.clear();
+          head.draw(out, FACE_RIG.art.finished, pose);
+          out.finish();
+          const frame = { transform: [1, 0, 0, 1, 0, 0] as const, layers: out.layers, lift: 0 };
+          const body = contours(frame, ["body"])[0]!;
+          for (let i = 0; i < 90; i++) {
+            const [dx, dy] = [Math.cos((i * Math.PI) / 45), Math.sin((i * Math.PI) / 45)];
+            [head.x, head.y] = [member.centre[0] + 30 * dx, member.centre[1] + 30 * dy];
+            head.hold();
+            // What a search over all points of the outline gives, so none that matters is left out.
+            let edge = Infinity;
+            for (const [x, y] of body) {
+              const [px, py] = [x - member.centre[0], y - member.centre[1]];
+              const along = px * dx + py * dy;
+              const room = RIM * RIM - (px * dy - py * dx) ** 2;
+              if (room > 0 && along > 0) edge = Math.min(edge, along - Math.sqrt(room));
+            }
+            expect(Math.hypot(head.x - member.centre[0], head.y - member.centre[1]), shape + " " + yaw + " " + pitch).toBeCloseTo(edge, 4);
+          }
+          // Steep sides and notches make the rim narrower than RIM. docs/MOTION.md names the least, 0.17.
+          for (const point of contours(frame, ["eyes"]).flat()) expect(distanceInside(body, point), shape + " " + yaw + " " + pitch).toBeGreaterThan(0.17);
+        }
+      }
+    }
   });
 
   it("are gone while the head shows its back", () => {
@@ -337,18 +429,107 @@ describe("states", () => {
     drawn.slice(1).forEach((name, i) => expect(name).not.toBe(drawn[i]));
   });
 
-  it("skip the finished spin when a full turn happened in the last 15 seconds", () => {
-    const spins = (wait: number) => {
-      const face = make("idle");
-      face.play("spin");
-      run(face, wait);
-      face.setState("finished");
-      let most = 0;
-      run(face, 3, () => (most = Math.max(most, Math.abs(face.pose().gazeYaw))));
-      return most > 180;
-    };
-    expect(spins(3)).toBe(false);
-    expect(spins(16)).toBe(true);
+  it("celebrate another way each time, without a full turn in the 15 seconds after one", () => {
+    const seen = new Set<string>();
+    for (const sizePx of [24, 96]) {
+      for (let bot = 0; bot < 12; bot++) {
+        const face = make("idle", "goat", sizePx, "bot-" + bot);
+        let last = "";
+        let turnedAt = -Infinity;
+        for (let i = 0; i < 12; i++) {
+          // Two short waits, then one that lets the face turn again.
+          run(face, i % 3 === 2 ? 16 : 1);
+          const played = moves(face, () => {
+            face.setState("finished");
+            run(face, 4);
+          });
+          const names = played.map(([name]) => name).join(" ");
+          expect(played).toHaveLength(2);
+          expect(names).not.toBe(last);
+          for (const [name, at] of played) {
+            if (name !== "spin" && name !== "flip") continue;
+            expect(at - turnedAt).toBeGreaterThanOrEqual(15);
+            turnedAt = at;
+          }
+          last = names;
+          if (sizePx === 96) seen.add(names);
+          face.setState("idle");
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(["flip nod", "hop headbutt", "hop hop", "hop spin", "nod hop"]);
+  });
+
+  it("put a headbutt into work about as often as a spin or a flip, and never two big moves in a row", () => {
+    const BIG = ["spin", "flip", "headbutt", "bump", "hop"];
+    for (const [rig, butt] of [["goat", "headbutt"], ["cat", "bump"]] as const) {
+      for (const state of ["idle", "working", "waiting"] as const) {
+        const count: Record<string, number> = {};
+        for (let bot = 0; bot < 20; bot++) {
+          const face = make(state, rig, 96, "bot-" + bot);
+          const played = moves(face, () => run(face, 300));
+          played.forEach(([name], i) => {
+            count[name] = (count[name] ?? 0) + 1;
+            if (i > 0 && BIG.includes(name)) expect(BIG, rig + " " + state + " " + bot).not.toContain(played[i - 1]![0]);
+          });
+          // The face stays lively enough to see it, also when nobody touches it.
+          expect(played.find(([name]) => name === butt)![1], rig + " " + state + " " + bot).toBeLessThan(60);
+        }
+        const small = Object.entries(count).filter(([name]) => !BIG.includes(name)).reduce((sum, [, n]) => sum + n, 0);
+        const all = Object.values(count).reduce((sum, n) => sum + n, 0);
+        expect(small / all, rig + " " + state).toBeGreaterThan(0.7);
+        if (state !== "working") continue;
+        const turn = (count.spin! + count.flip!) / 2;
+        expect(count[butt]! / turn).toBeGreaterThan(0.7);
+        expect(count[butt]! / turn).toBeLessThan(1.8);
+      }
+    }
+  }, 60_000);
+
+  it("never put the call of a waiting bot right after a big move", () => {
+    const opened = { hop: 0, nod: 0 };
+    for (let bot = 0; bot < 200; bot++) {
+      const face = make("working", "goat", 96, "thr-" + bot);
+      const work = moves(face, () => run(face, 20 + (bot % 40)));
+      const call = moves(face, () => {
+        face.setState("waiting");
+        run(face, 0.5);
+      })[0]![0];
+      const last = work.at(-1)![0];
+      const wasBig = FACE_RIG.moves[last as "hop"]?.big === true;
+      expect(call, "after " + last).toBe(wasBig ? "nod" : "hop");
+      opened[call as "hop" | "nod"]++;
+    }
+    expect(opened.nod).toBeGreaterThan(10);
+    expect(opened.hop).toBeGreaterThan(100);
+  });
+
+  it("never repeat the move that a state opened with or a person asked for", () => {
+    const repeats = (played: readonly (readonly [string, number])[]) => played.filter(([name], i) => i > 0 && name === played[i - 1]![0]);
+    for (let bot = 0; bot < 200; bot++) {
+      const called = make("working", "goat", 96, "thr-" + bot);
+      run(called, 20 + (bot % 40));
+      expect(repeats(moves(called, () => {
+        called.setState("waiting");
+        run(called, 8);
+      })), "waiting, thr-" + bot).toEqual([]);
+
+      const done = make("working", "cat", 96, "thr-" + bot);
+      run(done, 5);
+      done.setState("finished");
+      const celebration = moves(done, () => run(done, 4));
+      const rest = moves(done, () => {
+        done.setState("idle");
+        run(done, 20);
+      });
+      expect(repeats([celebration.at(-1)!, ...rest]), "idle, thr-" + bot).toEqual([]);
+
+      const asked = make("idle", "goat", 96, "thr-" + bot);
+      expect(repeats(moves(asked, () => {
+        asked.play("nod");
+        run(asked, 20);
+      })), "asked, thr-" + bot).toEqual([]);
+    }
   });
 
   it("give two bots a different order and the same bot the same one", () => {
@@ -490,7 +671,9 @@ describe("interruptions", () => {
   });
 
   it("keep the finished spin when the person taps between the hop and the spin", () => {
-    const face = make("finished");
+    const hopAndSpin = { ...FACE_RIG.states.finished, enter: [FACE_RIG.states.finished.enter[0]!] };
+    const rig = { ...FACE_RIG, states: { ...FACE_RIG.states, finished: hopAndSpin }, touch: { ...FACE_RIG.touch, taps: ["nod" as const] } };
+    const face = new Face({ rig: "goat", seed: "bot", sizePx: 96, state: "finished" }, rig);
     run(face, 1.05);
     face.tap();
     let most = 0;
@@ -602,13 +785,28 @@ describe("sizes", () => {
 });
 
 describe("touch", () => {
-  it("answers taps in turn and gets dizzy after four quick ones", () => {
+  it("answers every tap with another move", () => {
+    const seen = new Set<string>();
+    const orders = new Set<string>();
+    for (let bot = 0; bot < 6; bot++) {
+      const face = make("connecting", "goat", 96, "bot-" + bot);
+      const played = moves(face, () => {
+        for (let i = 0; i < 30; i++) {
+          face.tap();
+          run(face, 3);
+        }
+      }).map(([name]) => name);
+      expect(played).toHaveLength(30);
+      played.slice(1).forEach((name, i) => expect(name).not.toBe(played[i]));
+      played.forEach((name) => seen.add(name));
+      orders.add(played.join());
+    }
+    expect([...seen].sort()).toEqual([...FACE_RIG.touch.taps].sort());
+    expect(orders.size).toBe(6);
+  });
+
+  it("gets dizzy after four quick taps", () => {
     const face = make("idle");
-    face.tap();
-    let low = 0;
-    run(face, 0.3, () => (low = Math.min(low, face.pose().gazePitch)));
-    expect(low).toBeLessThan(-15);
-    run(face, 2);
     for (let i = 0; i < 4; i++) {
       face.tap();
       // A fifth tap in the same frame does not end the dizzy spin.
@@ -685,6 +883,22 @@ describe("frames", () => {
     expect(face.rest()).not.toBe(first);
   });
 
+  it("member shapes bump forward where GOAT gives a headbutt, and that is no nod", () => {
+    const peaks = (rig: FaceRigId, move: FaceMove) => {
+      const face = make("connecting", rig, 24);
+      face.play(move);
+      const zoom: number[] = [];
+      run(face, 1.4, () => zoom.push(face.pose().zoom));
+      return [Math.min(...zoom), Math.max(...zoom)] as const;
+    };
+    for (const rig of RIGS) {
+      const [back, forth] = peaks(rig, "headbutt");
+      expect(back, rig).toBeLessThan(0.9);
+      expect(forth, rig).toBeGreaterThan(1.15);
+      expect(peaks(rig, "nod"), rig).toEqual([1, 1]);
+    }
+  });
+
   it("member shapes have no ears, no parts and their own moves", () => {
     const face = make("idle", "cat");
     face.play("flick");
@@ -703,6 +917,12 @@ describe("random numbers", () => {
     expect(hashSeed("")).toBe(2166136261);
     expect(hashSeed("a")).toBe(0xe40c292c);
     expect(hashSeed("고트")).toBe(2358571397);
+  });
+  it("keep going for a bot id that hashes to a multiple of the modulus", () => {
+    expect(hashSeed("9ooytm") % 2147483647).toBe(0);
+    const face = make("working", "goat", 96, "9ooytm");
+    const names = new Set(moves(face, () => run(face, 600)).map(([name]) => name));
+    expect([...names].sort()).toEqual([...new Set(FACE_RIG.states.working.bag)].sort());
   });
   it("follow the generator of the reference build", () => {
     const random = new Random(1);

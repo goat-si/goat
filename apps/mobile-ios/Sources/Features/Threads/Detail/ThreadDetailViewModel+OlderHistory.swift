@@ -40,7 +40,9 @@ extension ThreadDetailViewModel {
             let overtakesRefresh = opening.isRequesting
             silentRefreshGeneration &+= 1
             applyLoadedDetail(page.detail, requestedAt: requested)
-            if overtakesRefresh { requestLiveRefresh(debounceMs: 150) }
+            if page.loadedLineCount > 0 { olderPages.hasLoaded = true }
+            // A page without anything new can come from a log that was written anew. The newest page tells.
+            if overtakesRefresh || page.loadedLineCount == 0 { requestLiveRefresh(debounceMs: 150) }
             return page.loadedLineCount > 0
         } catch {
             guard explicitGen == explicitLoadGeneration else { return false }
@@ -67,6 +69,27 @@ extension ThreadDetailViewModel {
         return seen
     }
 
+    // MARK: What the screen keeps
+
+    /// The oldest line on screen, once the reader loaded older messages or is away from the end. A refresh does not take those away.
+    var historyToKeep: UInt64? {
+        guard opening.isFromHost, olderPages.hasLoaded || !scrollState.isPinnedToBottom else { return nil }
+        return oldestHistorySeq
+    }
+
+    func startsLater(_ detail: ThreadDetailSnapshot, than current: ThreadDetailSnapshot) -> Bool {
+        guard historyToKeep != nil, let start = detail.oldestHistorySeq, let shown = current.oldestHistorySeq else { return false }
+        return start > shown
+    }
+
+    /// Other threads never push the lines of this one out while its screen lives.
+    func holdHistory() {
+        guard let live = Self.readyLiveClient(client),
+              let target = try? live.resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return }
+        if historyHold == nil { historyHold = ThreadHistoryHold(live.historyPages) }
+        historyHold?.hold(target.cacheScopedID, readerIsAway: !scrollState.isPinnedToBottom)
+    }
+
     /// A page that failed on a connection that is gone is tried again on the new one, without a tap.
     func clearOlderHistoryErrorOnNewSocket() {
         guard olderHistoryError != nil, let socketID = currentSocketID, socketID != olderPages.failedSocketID else { return }
@@ -87,8 +110,24 @@ enum ThreadOlderPageLook: Equatable {
     case readerLeft
 }
 
+/// A screen's claim on the lines of its thread. It ends with the screen.
+final class ThreadHistoryHold: Sendable {
+    private let store: ThreadHistoryPageStore
+    private let token = UUID()
+
+    init(_ store: ThreadHistoryPageStore) { self.store = store }
+    deinit { store.release(token: token) }
+
+    /// The ID under which the lines are held can change once the machine of a thread is known.
+    func hold(_ scopedThreadID: String, readerIsAway: Bool) {
+        store.hold(scopedThreadID, token: token, readerIsAway: readerIsAway)
+    }
+}
+
 /// What the last older page says about the next one.
 struct ThreadOlderPagesState {
+    /// The reader loaded older messages.
+    var hasLoaded = false
     /// A smaller size after a page that did not arrive in time.
     var limitAfterTimeout: Int?
     /// The connection the last page failed on; nil when there was none.

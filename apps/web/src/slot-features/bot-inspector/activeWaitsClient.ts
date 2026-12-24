@@ -185,7 +185,8 @@ export function createHostBotWaitsStore(client: BotWaitsHostPort | HostClient | 
       const result = await client.command({ type: "list_bot_waits", ...(scope ? { botId: scope } : {}) });
       if (!result.ok) return classifyFailure(result);
       const snapshot = readSnapshot(result.value);
-      if (!snapshot) return { ok: false, kind: "unavailable" };
+      // The host knows the command but its answer has no list: a failure to show, never "not supported".
+      if (!snapshot) return { ok: false, kind: "error" };
       return { ok: true, waits: snapshot.waits, pendingWakes: snapshot.pendingWakes };
     },
 

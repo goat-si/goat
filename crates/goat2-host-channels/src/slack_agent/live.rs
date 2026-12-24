@@ -16,7 +16,7 @@ use crate::slack::SlackChannelManager;
 use crate::slack::conversations::SlackConversationStore;
 use crate::slack_transport::SlackTransportError;
 use crate::unified_manager::now_ms;
-use crate::unified_runtime::UnifiedChannelInboundSink;
+use crate::unified_runtime::{AcceptedInbound, UnifiedChannelInboundSink};
 
 pub use crate::live_progress::slack::hop::SlackHop;
 pub use crate::live_progress::slack::stop::{ACTION_STOP, SlackClick, slack_ts_ms};
@@ -132,6 +132,13 @@ impl LiveSource for Source {
 }
 
 impl SlackLive {
+    /// [Self::follow], unless a redelivered message already has its progress or its answer.
+    pub fn follow_accepted(&self, accepted: AcceptedInbound<'_>, message: SlackMessage<'_>) {
+        if self.state.live.wanted(accepted) {
+            self.follow(message);
+        }
+    }
+
     /// Shows the work on an accepted message: status, progress message with Stop, and the streamed answer.
     pub fn follow(&self, message: SlackMessage<'_>) {
         let reader = Reader {

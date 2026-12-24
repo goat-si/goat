@@ -89,6 +89,26 @@ export function botPreviewLine(card: ThreadCard | null): string {
   return goatBotPreviewText(card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "");
 }
 
+/**
+ * The newest activity in a bot's session (`card`) and its open chat tabs, else when the bot was made. An empty tab does
+ * not count. updatedAt also moves with a rename or a new model, so it only stands in on cards from before both other
+ * times: a card with a creation time and no activity was never used.
+ */
+export function botActivityAt(cards: Readonly<Record<string, ThreadCard | undefined>>, card: ThreadCard | null, profile: BotProfile | undefined, machine?: ThreadCard["machine"]): string | null {
+  let newest: string | null = null;
+  let newestMs = -Infinity;
+  const see = (at: string | null | undefined) => {
+    const ms = Date.parse(at ?? "");
+    if (at && ms > newestMs) [newest, newestMs] = [at, ms];
+  };
+  if (card) see(card.lastActivityAt ?? card.createdAt ?? card.updatedAt);
+  for (const tab of profile?.chatTabs ?? []) {
+    const chat = tab.closedAt ? undefined : cards[threadKey(tab.threadId, machine)];
+    if (chat && !chat.archivedAt) see(chat.lastActivityAt ?? (chat.createdAt ? null : chat.updatedAt));
+  }
+  return newest;
+}
+
 export interface BotRowData {
   botId: string;
   threadId: string | null;
@@ -98,6 +118,7 @@ export interface BotRowData {
   role: "main" | "member";
   state: BotState;
   line: string;
+  /** When the bot last had a message or a run (botActivityAt): the time its row shows and is listed by. */
   updatedAt: string | null;
   card: ThreadCard | null;
   /** Set when the bot view shows one of the bot's chat tabs (#4246): `threadId` and `card` are that tab's. */
@@ -298,7 +319,7 @@ export function botRows(state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp
       role: bot?.role ?? (botId === "main" ? "main" : "member"),
       state: st,
       line: botPreviewLine(card),
-      updatedAt: card?.updatedAt ?? null,
+      updatedAt: botActivityAt(state.cards, card, bot),
       card,
     });
   }

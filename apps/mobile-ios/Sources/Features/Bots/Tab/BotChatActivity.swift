@@ -7,6 +7,7 @@ struct BotChatActivity: Decodable {
     private let activity: String
     let unreadCount: Int
     private let startedAtMs: Int64?
+    private let lastActivityAtMs: Int64?
 
     var state: BotActivityState {
         switch activity {
@@ -17,6 +18,7 @@ struct BotChatActivity: Decodable {
         }
     }
     var startedAt: Date? { startedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) } }
+    var lastActivityAt: Date? { lastActivityAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) } }
 
     /// By bot id. A bot none of whose chats is known is left out.
     static func byBot(
@@ -58,6 +60,9 @@ struct BotChatActivity: Decodable {
         }
         var card: [String: Any] = ["threadId": id, "status": status, "openAsks": max(0, thread.unreadCount), "isArchived": thread.isArchived]
         card["activeRunStartedAtMs"] = startedAt.map { Int64($0.timeIntervalSince1970 * 1_000) }
+        // A thread with a creation time and no activity was never used (roster.rs parse_thread_card_summary).
+        card["lastActivityAtMs"] = (thread.lastActivityAt ?? (thread.createdAt == nil ? thread.updatedAt : nil)).map(BotRosterLayout.milliseconds)
+        card["createdAtMs"] = thread.createdAt.map(BotRosterLayout.milliseconds)
         // A queued chat whose workspace could not be made is a failed one in the facts of its card.
         if thread.status == .waiting, face?.hasFailed == true { card["workspace"] = ["preparation": "failed"] }
         return card

@@ -76,12 +76,11 @@ export function Catalog({
         <input aria-label={tr("providers.catalog.search")} placeholder={tr("providers.catalog.search")} value={query} onChange={(e) => setQuery(e.target.value)}
           style={{ all: "unset", flex: 1, ...text(13) }} />
       </label>
-      <div role="group" aria-label={tr("providers.catalog.filterGroup")} style={{ display: "flex", gap: 8, marginTop: 12 }}>
+      <div role="group" aria-label={tr("providers.catalog.filterGroup")} className="goat2-segmented" data-size="lg" style={{ alignSelf: "flex-start", marginTop: 12 }}>
         {FILTERS.map(([id, labelKey]) => (
           <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
-            style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 99, display: "flex", height: 28, paddingInline: 12, cursor: "pointer",
-              ...(filter === id ? { backgroundColor: INK } : { boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
-            <span style={text(12, filter === id ? "var(--goat2-primary-ink, #FFFFFF)" : INK, 500)}>{tr(labelKey)}</span>
+            className="goat2-segment">
+            {tr(labelKey)}
           </button>
         ))}
       </div>

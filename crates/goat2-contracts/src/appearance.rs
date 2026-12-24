@@ -13,7 +13,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::InlineMarksThemeConfig;
 pub use crate::theme_customization::*;
+
+mod theme;
+
+pub use theme::{
+    AppearanceThemeColors, EnvironmentThemeRecord, EnvironmentThemeVariant,
+    EnvironmentThemeVariants,
+};
 
 /// File schema version written to `<dataDir>/settings/client.json`.
 pub const APPEARANCE_CLIENT_SETTINGS_VERSION: u32 = 1;
@@ -504,47 +512,6 @@ impl fmt::Display for CssSanitizerRejection {
 
 impl std::error::Error for CssSanitizerRejection {}
 
-/// Semantic color role map (`canvas`, `surface`, `text`, `accent`, etc.).
-pub type AppearanceThemeColors = BTreeMap<String, String>;
-
-/// Optional light/dark color role variants for an environment theme.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct EnvironmentThemeVariants {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub light: Option<AppearanceThemeColors>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub dark: Option<AppearanceThemeColors>,
-}
-
-/// Stored environment theme definition.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct EnvironmentThemeRecord {
-    pub id: String,
-    pub label: String,
-    pub appearance: String,
-    #[serde(default)]
-    pub colors: AppearanceThemeColors,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub variants: Option<EnvironmentThemeVariants>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub css: Option<String>,
-    /// The theme's picture on this host. The host owns it; clients may set only its opacity.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient_opt"
-    )]
-    #[ts(optional)]
-    pub background_image: Option<ThemeBackgroundImage>,
-    pub updated_at: String,
-}
-
 /// Persisted accent color identity for this host machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -828,12 +795,20 @@ pub struct AppearanceThemeSetInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub colors: Option<AppearanceThemeColors>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "theme::checked_variants"
+    )]
     #[ts(optional)]
     pub variants: Option<EnvironmentThemeVariants>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub css: Option<String>,
+    /// How the theme paints inline marks (`:mark[text]{rank=1 tone=good}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub marks: Option<InlineMarksThemeConfig>,
     /// Layout slots; replaces the current layout (`{}` = defaults). Absent leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

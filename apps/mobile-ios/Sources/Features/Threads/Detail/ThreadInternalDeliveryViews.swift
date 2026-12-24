@@ -479,7 +479,8 @@ struct ThreadInternalDeliveryCardView: View {
         if let bot = presentation.senderBot {
             CrossThreadBotRowView(
                 bot: bot, machineName: presentation.senderMachine, preview: collapsedLine, note: timestampLabel, isExpanded: isExpanded,
-                onToggle: toggleExpanded, onOpen: workspace.map { workspace in { workspace.openBotChat(bot) } },
+                onToggle: toggleExpanded,
+                onOpen: workspace.map { workspace in { workspace.openBotChat(bot, threadID: presentation.senderThreadID) } },
                 loadAvatar: workspace?.botAvatarLoader
             ) { report }
         } else {
