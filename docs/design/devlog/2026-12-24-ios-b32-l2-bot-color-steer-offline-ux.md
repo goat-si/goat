@@ -46,9 +46,9 @@ send, Queued message, Queued attachment, and Retry, Edit, Remove, Move up and Mo
 ## Checks
 
 - **Red run:** 14 of 14 tests in `Build32FunctionalUXTests` failed against the old behaviour, with only new names and signatures added. One of them,
-  about steering after a send, first failed on a send timeout. It was rewritten with a host that answers, and it has no red run of its own.
-- **Added after the plan audit, without a red run:** a card that arrives after a send, threads that gather follow-ups, the iPad root page, and a
-  request whose optional questions are all blank.
+  about steering after a send, failed only on a send timeout, so it was rewritten with a host that answers.
+- **Later tests:** that one and four added after the plan audit (a card that arrives after a send, threads that gather follow-ups, the page that
+  fills the iPad column, a request with only blank optional questions) were run with their fixes taken out. All five failed.
 - **Full `swift test`:** 6,780 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests, 0 failures. Left out are the three link tests of
   `Build26NewTaskListInboxTests`, which wait for a mouse-up on macOS: `testALinkInADecisionOpensItsThread`, `testALinkInAQuestionOpensItsThread` and
   `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`.
