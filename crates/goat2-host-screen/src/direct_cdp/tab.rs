@@ -245,6 +245,8 @@ pub(crate) struct Frames {
     pub(crate) parent: HashMap<String, String>,
     /// The session that last reported a navigation of the frame, and the document (CDP loader id).
     pub(crate) loader: HashMap<String, (String, String)>,
+    /// Addresses the frame's document had before it moved within itself, oldest first.
+    moved: HashMap<String, Vec<String>>,
 }
 
 impl Frames {
@@ -255,11 +257,42 @@ impl Frames {
             self.url.clear();
             self.parent.clear();
             self.loader.clear();
+            self.moved.clear();
         }
         self.url.insert(frame_id.to_owned(), url.to_owned());
         if let Some(parent) = parent {
             self.parent.insert(frame_id.to_owned(), parent.to_owned());
         }
+    }
+
+    /// The frame's document changed its own address (pushState, a fragment).
+    pub(crate) fn moved_within(&mut self, frame_id: &str, url: &str) {
+        const MAX_MOVES: usize = 64;
+        if let Some(before) = self.url.get(frame_id).filter(|before| *before != url) {
+            let moves = self.moved.entry(frame_id.to_owned()).or_default();
+            if moves.len() < MAX_MOVES {
+                moves.push(before.clone());
+            } else if let Some(last) = moves.last_mut() {
+                // Past the cap the addresses are not known, which counts as closed to agents.
+                last.clear();
+            }
+        }
+        self.navigated(frame_id, url, None);
+    }
+
+    /// The frame shows a new document.
+    pub(crate) fn new_document(&mut self, frame_id: &str) {
+        self.moved.remove(frame_id);
+    }
+
+    /// Every address the frame's document had.
+    pub(crate) fn addresses(&self, frame_id: &str) -> impl Iterator<Item = &str> {
+        self.moved
+            .get(frame_id)
+            .into_iter()
+            .flatten()
+            .chain(self.url.get(frame_id))
+            .map(String::as_str)
     }
 
     pub(crate) fn attached(&mut self, frame_id: &str, parent: &str) {
@@ -272,6 +305,7 @@ impl Frames {
         self.url.remove(frame_id);
         self.parent.remove(frame_id);
         self.loader.remove(frame_id);
+        self.moved.remove(frame_id);
     }
 
     pub(crate) fn parent_url(&self, frame_id: &str) -> Option<&str> {

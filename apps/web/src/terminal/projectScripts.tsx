@@ -7,7 +7,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { MachineProjectsFeed, ProjectsFeed } from "../host/client.ts";
-import { useClient, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import {
   effectiveWritableThreadCwd,
@@ -18,6 +18,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../components/ChatView.logic";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay } from "../keybindingsStore";
@@ -47,7 +48,7 @@ const PENDING_MACHINE_PROJECTS: MachineProjectsFeed = { state: "pending", projec
  * (its card's projectId and folder name the owner's project), with the relay's state. */
 export function useThreadProjectScripts(threadId: string | null, cwd?: string | null): ThreadProjectScripts & { readonly remote: MachineProjectsFeed | null } {
   const machine = useRemoteThreadMachine(threadId);
-  const card = useHostSelector((snapshot) => (threadId === null ? undefined : findThreadCard(snapshot.state.cards, threadId)));
+  const card = useCardsSelector((snapshot) => (threadId === null ? undefined : findThreadCard(snapshot.state.cards, threadId)));
   const projects = useHostProjects();
   const remote = useMachineProjects(machine);
   return { ...threadProjectScriptsOf(card?.projectId, remote ?? projects, card?.engine.cwd ?? cwd), remote };
@@ -65,7 +66,7 @@ export function useProjectScriptRunError(threadId: string | null) {
 export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
   const client = useOptionalHostClient();
   const machine = useRemoteThreadMachine(threadId);
-  const state = useSyncExternalStore(client?.subscribe ?? noSubscribe, () => {
+  const state = useSyncExternalStore(client ? cardsSubscribeOf(client) : noSubscribe, () => {
     if (client === null || threadId === null) return "none";
     const card = findThreadCard(client.getSnapshot().state.cards, threadId);
     if (isLegacyWorktreeCard(card) || isWorktreeCardNotReady(card)) return "blocked";
@@ -123,7 +124,7 @@ function subscribeProjectFeed(
  * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
-  const writeDisabledReason = useHostSelector((snapshot) =>
+  const writeDisabledReason = useCardsSelector((snapshot) =>
     threadId === null ? null : effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).disabledReason);
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
     LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,

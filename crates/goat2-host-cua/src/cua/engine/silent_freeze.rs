@@ -385,9 +385,11 @@ impl CuaAppEngine {
             .filter(|lease| of_run(lease))
             .cloned()
             .collect();
+        inner.quiet_raise = true;
         let raised = self
             .input(inner, ctx, "bring_to_front", &json!({}), None)
             .await;
+        inner.quiet_raise = false;
         inner
             .foreground_window_leases
             .retain(|lease| !of_run(lease));

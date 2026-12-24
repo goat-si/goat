@@ -1,3 +1,4 @@
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
@@ -123,7 +124,7 @@ export function V1ThreadPrChip({
   const client = useOptionalHostClient();
   const { port, enabled, listVersion } = useForgePort(client);
   const card = useSyncExternalStore(
-    client?.subscribe ?? subscribeNoHost,
+    client ? cardsSubscribeOf(client) : subscribeNoHost,
     () => client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined,
     () => undefined,
   );
@@ -575,11 +576,11 @@ export function V1ThreadPrChip({
                     <span className="sr-only">{webT("threadPr.loadingChecks")}</span>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 flex-1 rounded bg-muted" />
+                      <span aria-hidden="true" className="h-3 flex-1 rounded-sm bg-muted" />
                     </div>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 w-3/4 rounded bg-muted" />
+                      <span aria-hidden="true" className="h-3 w-3/4 rounded-sm bg-muted" />
                     </div>
                   </div>
                 ) : detailError ? (

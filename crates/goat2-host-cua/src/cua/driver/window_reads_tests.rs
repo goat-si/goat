@@ -2,56 +2,24 @@ use super::*;
 use crate::cua::live_frames::shm_ring::write_test_ring;
 
 fn advertised() -> Vec<String> {
-    [TWO_LANE, SHM_RING, DSL_DIFF].map(str::to_owned).to_vec()
-}
-
-fn tree_request() -> Value {
-    json!({"pid": 1, "window_id": 2, "include_accessibility_tree": true, "include_screenshot": false})
-}
-
-fn reply(state: Value) -> EnvelopeReply {
-    EnvelopeReply {
-        envelope: json!({"result": {"isError": false, "structuredContent": state}}),
-        images: Vec::new(),
-    }
-}
-
-fn base() -> Value {
-    json!({"pid": 1, "window_id": 2, "snapshot_id": "s1", "tree_markdown": "a\nb\nc",
-        "elements": [{"element_index": 0}, {"element_index": 1}]})
-}
-
-/// The reply a driver sends after line b became x and element 1 went away.
-fn diff(change: impl FnOnce(&mut Value)) -> EnvelopeReply {
-    let mut hash = Sha256::new();
-    hash.update(b"a\nx\nc\0");
-    hash.update(br#"[{"element_index":0}]"#);
-    let sha: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let mut state = json!({"pid": 1, "window_id": 2, "snapshot_id": "s2", "ax_dsl_diff": {
-        "since": "s1", "sha256": sha,
-        "lines": [{"at": 1, "remove": 1, "insert": ["x"]}],
-        "elements": [{"at": 1, "remove": 1, "insert": []}],
-    }});
-    change(&mut state);
-    reply(state)
-}
-
-fn remembering() -> (tempfile::TempDir, WindowReads) {
-    let dir = tempfile::tempdir().unwrap();
-    let reads = WindowReads::new(&advertised(), dir.path());
-    reads.remember(&tree_request(), &reply(base()));
-    (dir, reads)
+    [TWO_LANE, SHM_RING].map(str::to_owned).to_vec()
 }
 
 #[test]
 fn a_driver_that_advertises_nothing_is_asked_nothing_new() {
     let dir = tempfile::tempdir().unwrap();
     write_test_ring(dir.path(), 4, b"picture");
-    let reads = WindowReads::new(&[], dir.path());
-    assert!(!reads.two_lane && !reads.shm() && !reads.dsl_diff);
-    reads.remember(&tree_request(), &reply(base()));
-    assert_eq!(reads.ask(&tree_request(), false), None);
-    assert_eq!(reads.ask(&json!({"include_screenshot": true}), false), None);
+    // The same names without a version, or with another one, are not this contract.
+    for names in [
+        &[][..],
+        &["two_lane", "shm_ring_8mib"],
+        &["two_lane/2", "shm_ring_8mib/2"],
+    ] {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let reads = WindowReads::new(&names, dir.path());
+        assert!(!reads.two_lane && !reads.shm());
+        assert_eq!(reads.ask(&json!({"include_screenshot": true})), None);
+    }
 }
 
 #[test]
@@ -61,49 +29,17 @@ fn an_advertised_ring_without_its_file_stays_off() {
 }
 
 #[test]
-fn a_difference_becomes_the_whole_tree() {
-    let (_dir, reads) = remembering();
-    let asked = reads.ask(&tree_request(), true).unwrap();
-    assert_eq!(asked["since_snapshot_id"], "s1");
-    let whole = reads.expand(&tree_request(), diff(|_| {})).unwrap();
-    let state = &whole.envelope["result"]["structuredContent"];
-    assert_eq!(state["tree_markdown"], "a\nx\nc");
-    assert_eq!(state["elements"], json!([{"element_index": 0}]));
-    assert_eq!(state["snapshot_id"], "s2");
-    assert!(state.get("ax_dsl_diff").is_none());
-}
-
-#[test]
-fn a_difference_that_does_not_fit_is_read_again() {
-    let bad: [fn(&mut Value); 6] = [
-        |s| s["ax_dsl_diff"]["since"] = json!("s0"),
-        |s| s["ax_dsl_diff"]["sha256"] = json!("00"),
-        |s| s["window_id"] = json!(3),
-        |s| s["ax_dsl_diff"]["lines"][0]["at"] = json!(9),
-        |s| s["ax_dsl_diff"]["lines"][0]["remove"] = json!(u64::MAX),
-        |s| s["ax_dsl_diff"]["elements"] = json!("all"),
-    ];
-    for change in bad {
-        let (_dir, reads) = remembering();
-        assert!(reads.expand(&tree_request(), diff(change)).is_none());
-        assert_eq!(
-            reads.ask(&tree_request(), true),
-            None,
-            "the base is dropped"
-        );
-    }
-}
-
-#[test]
-fn only_whole_trees_are_compared_with() {
-    let (_dir, reads) = remembering();
-    let mut searched = tree_request();
-    searched["query"] = json!("Save");
-    assert_eq!(reads.ask(&searched, true), None);
-    let mut cut = base();
-    cut["truncated"] = json!(true);
-    reads.remember(&tree_request(), &reply(cut));
-    assert_eq!(reads.ask(&tree_request(), true), None);
+fn only_a_picture_is_asked_for_through_the_frame_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write_test_ring(dir.path(), 4, b"picture");
+    let reads = WindowReads::new(&advertised(), dir.path());
+    let asked = reads.ask(&json!({"window_id": 2, "include_screenshot": true}));
+    assert_eq!(
+        asked,
+        Some(json!({"window_id": 2, "include_screenshot": true, "frame_transport": "shm"}))
+    );
+    assert_eq!(reads.ask(&json!({"include_screenshot": false})), None);
+    assert_eq!(reads.ask(&json!({"window_id": 2})), None);
 }
 
 #[cfg(unix)]

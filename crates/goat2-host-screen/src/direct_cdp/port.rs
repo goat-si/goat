@@ -167,6 +167,11 @@ impl DirectCdpTabPort {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn running_browser(&self) -> Option<Arc<Browser>> {
+        self.inner.browser.lock().await.clone()
+    }
+
     /// The running browser's process id, for the Linux zero-orphan tests.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn browser_pid(&self) -> Option<u32> {

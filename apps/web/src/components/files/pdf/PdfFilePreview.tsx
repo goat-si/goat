@@ -24,6 +24,8 @@ import { PdfIconButton, PdfToolbar } from "./PdfToolbar";
 import { isPdfFindShortcut } from "./pdfShortcuts";
 import { usePdfViewState, type PdfViewState, type PdfReadingPosition } from "./usePdfViewState";
 import "./pdfViewer.css";
+import "../../../i18n/groups/fileView.ts";
+import { useWebT, webT } from "../../../i18n/index.ts";
 
 interface PdfFilePreviewProps {
   trailingAction?: ReactNode;
@@ -63,11 +65,11 @@ function PdfResource(props: PdfFilePreviewProps & PdfViewProps) {
     setError(null);
     void (async () => {
       const url = props.onRetry ? await props.onRetry() : resource.url;
-      if (!url) throw new Error("Reconnect to the environment and try again.");
+      if (!url) throw new Error(webT("files.preview.reconnect"));
       setResource((previous) => ({ url, revision: previous.revision + 1 }));
     })()
       .catch((cause: unknown) => {
-        setError(cause instanceof Error ? cause.message : "Could not reload this PDF.");
+        setError(cause instanceof Error ? cause.message : webT("fileView.pdf.reloadFailed"));
       })
       .finally(() => setRetrying(false));
   };
@@ -96,10 +98,11 @@ function PdfSession(props: {
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
 }) {
+  const t = useWebT();
   const pdf = usePdfDocument(props.url);
   if (pdf.status === "error")
     return (
-      <FileSurfaceFailure action={props.trailingAction} message={pdf.error ?? "Could not open this PDF."} onRetry={props.retry} />
+      <FileSurfaceFailure action={props.trailingAction} message={pdf.error ?? t("fileView.pdf.openFailed")} onRetry={props.retry} />
     );
   if (!pdf.document) return <FileSurfaceLoading action={props.trailingAction} />;
   return (
@@ -124,6 +127,7 @@ function PdfDocument(props: {
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
 }) {
+  const t = useWebT();
   const scroll = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -154,7 +158,7 @@ function PdfDocument(props: {
       if (!cancelled) setSizes(dimensions);
     })().catch((cause: unknown) => {
       if (!cancelled)
-        setError(cause instanceof Error ? cause.message : "Could not read PDF pages.");
+        setError(cause instanceof Error ? cause.message : webT("fileView.pdf.readPagesFailed"));
     });
     return () => {
       cancelled = true;
@@ -242,7 +246,7 @@ function PdfDocument(props: {
       ref={root}
       data-pdf-viewer=""
       role="region"
-      aria-label={`${props.title} PDF viewer`}
+      aria-label={t("fileView.pdf.viewer", { name: props.title })}
       tabIndex={0}
       className="flex min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       onKeyDownCapture={(event) => {
@@ -325,7 +329,7 @@ function PdfDocument(props: {
       >
         {!pages.length ? (
           <p role="status" className="p-4 text-xs text-muted-foreground">
-            Loading PDF pages…
+            {t("fileView.pdf.loadingPages")}
           </p>
         ) : null}
         <div className="relative" style={{ width, height }}>

@@ -36,8 +36,7 @@ where
 {
     let len = out.len();
     let written = write_frame(sink, transport, out).await;
-    tx.queued.fetch_sub(len, Ordering::SeqCst);
-    tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+    tx.release(len);
     written
 }
 

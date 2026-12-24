@@ -142,6 +142,8 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     let threw = json!({"kind": "unknown", "reason": "evaluation_failed"});
     let syntax = json!({"className": "SyntaxError"});
     let frames = json!({"callFrames": [{"functionName": "parse"}]});
+    // The frames as the description of an error shows them while the console is off.
+    let shown = json!({"className": "SyntaxError", "description": "SyntaxError: bad\n    at <anonymous>:1:7"});
     for (details, expected) in [
         (
             json!({"text": "Uncaught", "exception": syntax}),
@@ -156,20 +158,36 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
             threw.clone(),
         ),
         (
+            json!({"text": "Uncaught", "exception": shown}),
+            threw.clone(),
+        ),
+        (
             json!({"text": "Uncaught", "exception": {"className": "TypeError"}}),
             threw.clone(),
         ),
         (json!({"text": "Uncaught"}), threw.clone()),
     ] {
-        let answer = details.clone();
-        let fixture = Fixture::new(&[], move |method, _| {
-            (method == "Runtime.evaluate")
-                .then(|| Ok(json!({"result": {}, "exceptionDetails": answer})))
-        })
-        .await;
-        let outcome = fixture.op("evaluate", json!({"expression": "go()"})).await;
-        assert_eq!(outcome, expected, "{details}");
-        assert!(!is_unknown(&outcome), "{details} latched the tab");
+        for page_hides_frames in [false, true] {
+            let (answer, shown) = (details.clone(), shown.clone());
+            let fixture = Fixture::new(&[], move |method, params| {
+                (method == "Runtime.evaluate").then(|| {
+                    // Every other expression is the host's own question whether errors here show frames.
+                    let answer = match (params["expression"] == "go()", page_hides_frames) {
+                        (true, _) => answer.clone(),
+                        (false, false) => json!({"text": "Uncaught", "exception": shown}),
+                        (false, true) => {
+                            json!({"text": "Uncaught", "exception": {"className": "SyntaxError"}})
+                        }
+                    };
+                    Ok(json!({"result": {}, "exceptionDetails": answer}))
+                })
+            })
+            .await;
+            let outcome = fixture.op("evaluate", json!({"expression": "go()"})).await;
+            let expected = if page_hides_frames { &threw } else { &expected };
+            assert_eq!(&outcome, expected, "{details}");
+            assert!(!is_unknown(&outcome), "{details} latched the tab");
+        }
     }
     // The extension transport reports no stack, so nothing there proves the expression never ran.
     let mut extension = Fixture::new(&[], |method, _| match method {

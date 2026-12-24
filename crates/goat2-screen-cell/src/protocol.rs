@@ -377,10 +377,19 @@ pub fn run() -> io::Result<()> {
     }
 }
 
-/// Runs built-in sandbox hardening checks (256 KiB stack overflow rejection, 60ms synchronous CPU
-/// slice interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
+/// Isolates this process like a real cell, which includes the probes of [isolation::apply], then runs the
+/// built-in hardening checks inside (256 KiB stack overflow rejection, 60ms synchronous CPU slice
+/// interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
+///
+/// On Windows only the host can build the sandbox, so the report says "host_only" there.
 pub fn selftest() -> io::Result<()> {
     let mut engine = Engine::new(0).map_err(io::Error::other)?;
+    let isolated = if cfg!(windows) {
+        "host_only"
+    } else {
+        isolation::apply()?;
+        "pass"
+    };
     let mut input = Input::empty();
     let limits = Limits::parse(&json!({}), CellMode::Screen).map_err(io::Error::other)?;
     if limits.stack != STACK_BYTES {
@@ -497,6 +506,7 @@ pub fn selftest() -> io::Result<()> {
         "stackBytes": STACK_BYTES,
         "syncCpuSliceMs": SYNC_CPU_SLICE.as_millis() as u64,
         "checks": {
+            "isolation": isolated,
             "stackOverflow": "pass",
             "cpuSliceInterrupt": "pass",
             "dangerousGlobalsRemoved": "pass",

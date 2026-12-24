@@ -4,10 +4,15 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { TimestampFormat } from "@goat2/contracts/settings";
 import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { LogLine } from "../../host/wire.ts";
-import { useWebT, webT, type WebTranslationKey } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
+import "../../i18n/groups/workerSteps.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 import { ChevronDownIcon, ClockIcon, HistoryIcon } from "../solar";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { Badge } from "../ui/badge";
@@ -45,9 +50,19 @@ export function isComputerUseHistoryItem(item: TurnItem): boolean {
 const NO_SUBSCRIBE = () => () => {};
 const EMPTY_LINES: ReadonlyArray<LogLine> = [];
 
-function normalizeActionLabel(raw: string): string {
+const CELL_ACTION_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  open: "workerSteps.cell.open",
+  observe: "workerSteps.cell.observe",
+  input: "workerSteps.cell.input",
+  launch: "workerSteps.cell.launch",
+  mixed: "workerSteps.cell.mixed",
+};
+
+function normalizeActionLabel(raw: string, locale: WebLocale | undefined): string {
+  const key = Object.hasOwn(CELL_ACTION_KEYS, raw) ? CELL_ACTION_KEYS[raw] : undefined;
+  if (key !== undefined) return webT(key, undefined, locale);
   const cleaned = raw.trim().replaceAll("_", " ");
-  if (!cleaned) return webT("computerUse.history.defaultAction");
+  if (!cleaned) return webT("computerUse.history.defaultAction", undefined, locale);
   return `${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1)}`;
 }
 
@@ -58,15 +73,11 @@ function normalizeCellStatus(status: string): ComputerUseHistoryItem["status"] {
   return "running";
 }
 
-function formatTimestamp(iso: string | null): string | null {
+function formatTimestamp(iso: string | null, locale: WebLocale, timestampFormat: TimestampFormat): string | null {
   if (!iso) return null;
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return iso;
-  const date = new Date(parsed);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  const ss = String(date.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+  return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit" }, locale, timestampFormat).format(parsed);
 }
 
 function formatDuration(ms: number | null | undefined): string | null {
@@ -79,6 +90,7 @@ function formatDuration(ms: number | null | undefined): string | null {
 /** Extracts computer-use screen_cell and CUA tool actions from a thread's log lines. */
 export function extractComputerUseHistory(
   lines: ReadonlyArray<LogLine>,
+  locale?: WebLocale,
 ): ReadonlyArray<ComputerUseHistoryItem> {
   const items: ComputerUseHistoryItem[] = [];
   const associated = screenCellAssociations(lines);
@@ -89,7 +101,7 @@ export function extractComputerUseHistory(
       items.push({
         id: item.id,
         timestamp: item.completedAt ?? item.startedAt ?? line.at ?? null,
-        action: normalizeActionLabel(String(item.action)),
+        action: normalizeActionLabel(String(item.action), locale),
         status: normalizeCellStatus(String(item.cellStatus)),
         target: item.engine ? String(item.engine) : null,
         durationMs: item.durationMs,
@@ -107,7 +119,7 @@ export function extractComputerUseHistory(
       items.push({
         id: item.id,
         timestamp: item.completedAt ?? item.startedAt ?? line.at ?? null,
-        action: normalizeActionLabel(item.toolName),
+        action: normalizeActionLabel(item.toolName, locale),
         status: normalizeCellStatus(String(item.status)),
         target: item.toolSummary ?? item.title ?? null,
         durationMs,
@@ -143,6 +155,8 @@ function ComputerUseHistoryContent({
 }: ComputerUseHistorySectionProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
+  const locale = useWebLocale();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const generatedHeadingId = useId();
   const resolvedHeadingId = headingId ?? `computer-use-history-heading-${generatedHeadingId}`;
   const [capability, setCapability] = useState<boolean | null>(null);
@@ -167,7 +181,7 @@ function ComputerUseHistoryContent({
     () => (canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
   );
 
-  const entries = explicitEntries ?? extractComputerUseHistory(lines);
+  const entries = explicitEntries ?? extractComputerUseHistory(lines, locale);
   const hasPermission = capability === true || explicitEntries !== undefined;
 
   if (hideWithoutPermission && !hasPermission && entries.length === 0) {
@@ -218,7 +232,7 @@ function ComputerUseHistoryContent({
             <ol className="space-y-1">
               {entries.map((entry) => {
                 const badge = STATUS_BADGE[entry.status];
-                const ts = formatTimestamp(entry.timestamp);
+                const ts = formatTimestamp(entry.timestamp, locale, timestampFormat);
                 const dur = formatDuration(entry.durationMs);
                 return (
                   <li
@@ -236,11 +250,13 @@ function ComputerUseHistoryContent({
                         </Badge>
                       </div>
                       {entry.target ? (
-                        <p className="truncate text-2xs text-muted-foreground">{entry.target}</p>
+                        <p className="truncate text-2xs text-muted-foreground">
+                          {entry.target === "Screen tool" ? t("workerSteps.screen.tool") : entry.target}
+                        </p>
                       ) : null}
                     </div>
                     <div className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-                      {dur ? <span>{dur}</span> : null}
+                      {dur ? <span>{localizeDurationText(dur, locale)}</span> : null}
                       {ts ? (
                         <span className="inline-flex items-center gap-1">
                           <ClockIcon aria-hidden="true" className="size-3" />

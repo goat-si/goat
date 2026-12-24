@@ -17,3 +17,6 @@ layer = 1
 [dependencies]
 tempfile.workspace = true
 tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+goat2-engine-api.workspace = true

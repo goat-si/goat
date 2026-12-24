@@ -1,7 +1,8 @@
 // P5-N: the dock / taskbar badge. v1 setNotificationBadge (apps/web/src/threadNotifications.ts:42-82 @ 916b5ccc1b2),
 // ported for GOAT 2's desktop bridge (window.goat2Desktop, apps/desktop/src/preload.cts): Windows gets a drawn PNG overlay,
 // macOS and Linux the count; in a browser the favicon carries it. GOAT 2 shows the inbox count (PRD part6/health.md 알림:
-// "배지 숫자 = 인박스 숫자"), v1 showed its unseen notifications.
+// "배지 숫자 = 인박스 숫자"), v1 showed its unseen notifications. With "Only my agents" it is the
+// person's own part of that number (needsYouBadge.ts).
 let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;
 let shown: number | null = null;

@@ -390,11 +390,11 @@ fn applies_working_dir_and_check_only_mode() {
 }
 
 #[test]
-fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
-    // 1. Allowlist must fail closed on all OS enforcers (no silent widening to any host).
+fn network_policy_refuses_unreachable_hosts_and_enforces_loopback_boundary() {
+    // 1. A host list that names an address nobody may reach is refused (tests/egress_broker.rs has the rest).
     let mut allowlist_policy = base_shell_policy();
     allowlist_policy.network = NetworkPolicy::Allowlist {
-        hosts: vec!["api.example.com".to_string()],
+        hosts: vec!["169.254.169.254".to_string()],
         ports: vec![443],
     };
     let payload = serde_json::to_vec(&allowlist_policy).unwrap();
@@ -407,7 +407,7 @@ fn network_policy_rejects_allowlist_and_enforces_loopback_boundary() {
     );
     assert!(
         !out.status.success(),
-        "allowlist mode must fail closed without an enforcing egress proxy"
+        "a listed metadata address must not start anything"
     );
 
     // 2. On macOS, prove live Seatbelt enforcement of `loopback_only` vs `deny`.

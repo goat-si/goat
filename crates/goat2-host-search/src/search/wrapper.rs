@@ -86,6 +86,8 @@ pub struct SearchingStore {
     jobs: Option<mpsc::SyncSender<IndexJob>>,
     shared: Arc<Shared>,
     worker: Option<std::thread::JoinHandle<()>>,
+    /// Reads the documents messages carry; none when this process has no document worker.
+    documents: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SearchingStore {
@@ -110,12 +112,14 @@ impl SearchingStore {
                 None
             }
         };
+        let documents = index.start_documents(inner.clone());
         Self {
             inner,
             index,
             jobs: worker.as_ref().map(|_| jobs),
             shared,
             worker,
+            documents,
         }
     }
 
@@ -255,11 +259,17 @@ impl Drop for SearchingStore {
     /// retries are left to the next start's catch-up, so the store is released with the host.
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        self.index.stop_documents();
         drop(self.jobs.take());
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
             tracing::error!("search indexer panicked");
+        }
+        if let Some(documents) = self.documents.take()
+            && documents.join().is_err()
+        {
+            tracing::error!("document search panicked");
         }
     }
 }
@@ -414,6 +424,19 @@ fn settle(
 }
 
 impl ThreadStore for SearchingStore {
+    fn recover_thread(&self, id: &ThreadId) -> StoreResult<crate::store::RecoveredThread> {
+        let recovered = self.inner.recover_thread(id)?;
+        if let Some(settled) = &recovered.settled {
+            self.queue_written(
+                id,
+                settled.card.clone(),
+                settled.lines.clone(),
+                &Delivered::new(),
+            );
+        }
+        Ok(recovered)
+    }
+
     fn recovery_boundary(&self, id: &ThreadId) -> StoreResult<goat2_contracts::ThreadCursor> {
         self.inner.recovery_boundary(id)
     }
@@ -551,6 +574,10 @@ impl ThreadStore for SearchingStore {
 
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::Fold>> {
         self.inner.fold_checked(id)
+    }
+
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.inner.resend_blocked(id)
     }
 
     fn cards(&self) -> Vec<ThreadCard> {

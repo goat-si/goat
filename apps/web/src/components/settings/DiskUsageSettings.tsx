@@ -11,7 +11,7 @@ import { formatBytes } from "../../lib/formatBytes";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-import { Badge } from "../ui/badge";
+import { StatusPill } from "../../settings/projects/styles.tsx";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -39,9 +39,10 @@ import {
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 
 const failureText = (failure: unknown) =>
-  failure instanceof Error && failure.message.length > 0 ? failure.message : String(failure);
+  localizeHostError(failure instanceof Error && failure.message.length > 0 ? failure.message : String(failure));
 
 /**
  * Free disk space and what GOAT's own folders hold on each selected machine, with the cleanup a
@@ -72,7 +73,7 @@ export function DiskUsageSection() {
   );
 }
 
-const LEVEL_BADGE = { ok: null, elevated: "warning", critical: "error" } as const;
+const LEVEL_BADGE = { ok: null, elevated: "warn", critical: "danger" } as const;
 
 function EnvironmentDiskUsage(props: {
   readonly environmentId: EnvironmentId;
@@ -124,9 +125,7 @@ function EnvironmentDiskUsage(props: {
                 })
               : gt("Free space not reported")}
             {badge !== null && (
-              <Badge variant={badge} size="sm">
-                {disk?.level === "critical" ? gt("Almost full") : gt("Running low")}
-              </Badge>
+              <StatusPill dot tone={badge} label={disk?.level === "critical" ? gt("Almost full") : gt("Running low")} />
             )}
           </span>
         }

@@ -88,8 +88,25 @@ fn no_purge() -> StoreError {
     ))
 }
 
+/// What [ThreadStore::recover_thread] did ([goat2_thread_store::RecoveredThread]).
+#[derive(Debug, Clone)]
+pub struct RecoveredThread {
+    /// The lines that settled what was cut off, to publish. None when nothing was open.
+    pub settled: Option<Appended>,
+    /// Set when the log is now under another epoch: its readers must read it again.
+    pub new_epoch: Option<Epoch>,
+}
+
 /// The store operations the host uses.
 pub trait ThreadStore: Send + Sync + 'static {
+    /// Put a thread whose write failed back in use without reopening the store (#7241). Its engine
+    /// is stopped. An error leaves it out of use, to be tried again.
+    fn recover_thread(&self, _id: &ThreadId) -> StoreResult<RecoveredThread> {
+        Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this store cannot recover a thread",
+        )))
+    }
     /// These checks do not prove the previous admission owner has terminated.
     fn recovery_boundary(&self, _id: &ThreadId) -> StoreResult<ThreadCursor> {
         Err(StoreError::InvalidCursor(
@@ -184,6 +201,13 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// callers that must tell a deleted thread from an unreadable one (the inbox).
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
         Ok(self.fold(id))
+    }
+    /// Whether the thread's queue waits for a person's answer to an ambiguous delivery
+    /// ([goat2_host_kit::stranded_queue::resend_blocked_in]). A running thread asks after every
+    /// streamed event, so [LaneAStore] answers without copying the fold.
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.fold(id)
+            .is_some_and(|fold| goat2_host_kit::stranded_queue::resend_blocked_in(&fold))
     }
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;

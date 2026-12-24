@@ -51,7 +51,11 @@ async fn opt_in_params_cached_zoom_and_stale_generation_coordinate_guard() {
             handled = True
 "#
     );
-    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra)
+        .replace(
+            r#""since": {"type": "string"},"#,
+            r#""since": {"type": "string"}, "diff_from_snapshot_id": {"type": "string"},"#,
+        );
     let exe = write_fake_mcp_executable(dir.path(), "optin-driver", &script);
     let launch = DriverLaunch {
         executable: exe,

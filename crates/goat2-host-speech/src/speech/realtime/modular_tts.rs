@@ -6,9 +6,17 @@
 //!
 //! All requests pin official HTTPS origins (`https_only`, `redirect::Policy::none`), use
 //! `HeaderValue::set_sensitive(true)`, cap synthesized output size, and never echo upstream errors.
+//!
+//! A reply is synthesized sentence by sentence, a few ahead of the one being delivered. The work belongs
+//! to one generation (the turn it answers): when the turn moves on, every request still open is dropped.
 
+use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
+
+use futures_util::{StreamExt, stream};
+use tokio::sync::{mpsc, watch};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use goat2_contracts::{LiveVoiceByokProvider, LiveVoiceVoiceOption};
@@ -29,6 +37,7 @@ pub const DEFAULT_ELEVENLABS_TTS_MODEL: &str = "eleven_flash_v2_5";
 pub const DEFAULT_OPENAI_TTS_MODEL: &str = "gpt-4o-mini-tts";
 pub const DEFAULT_GEMINI_TTS_MODEL: &str = "gemini-2.5-flash-preview-tts";
 
+const GEMINI_TTS_RATE_HZ: u32 = 24_000;
 pub const MAX_TTS_TEXT_CHARS: usize = 4096;
 pub const MAX_TTS_AUDIO_BYTES: usize = 8 * 1024 * 1024;
 const TTS_TIMEOUT: Duration = Duration::from_secs(30);
@@ -199,19 +208,169 @@ struct GeminiInlineData {
     data: String,
 }
 
-/// Synthesizes text to speech audio using the requested BYOK provider.
-pub async fn synthesize_tts(
-    provider: LiveVoiceByokProvider,
-    data_dir: &Path,
-    text: &str,
-    voice_override: Option<&str>,
-    model_override: Option<&str>,
-) -> Result<SynthesizedAudio, ModularTtsError> {
-    let key = resolve_byok_api_key(data_dir, provider)?;
-    synthesize_tts_with_key(&key, text, voice_override, model_override).await
+/// Sentences requested at once: the one being delivered and the two after it.
+const SENTENCES_AHEAD: usize = 3;
+/// Shorter pieces join the next one. A request per "Yes." costs more time than it saves.
+const MIN_SENTENCE_CHARS: usize = 24;
+
+/// The audio of one sentence, tagged with the turn it was made for.
+pub(crate) struct SpokenSentence {
+    pub generation: u64,
+    pub audio: Result<SynthesizedAudio, ModularTtsError>,
 }
 
-pub(crate) async fn synthesize_tts_with_key(
+impl SpokenSentence {
+    /// The next sentence of this turn. None when the work was stopped, or when it was for another turn.
+    pub(crate) async fn next(
+        spoken: &mut mpsc::Receiver<Self>,
+        generation: u64,
+    ) -> Option<Result<SynthesizedAudio, ModularTtsError>> {
+        let sentence = spoken.recv().await?;
+        (sentence.generation == generation).then_some(sentence.audio)
+    }
+}
+
+/// Where the sentences of a reply are. Every character belongs to exactly one, apart from outer space.
+pub(crate) fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let (mut start, mut ended, mut chars) = (0, false, 0);
+    let mut close = |range: Range<usize>, long: bool| {
+        let piece = &text[range.clone()];
+        let from = range.start + (piece.len() - piece.trim_start().len());
+        let to = from + piece.trim().len();
+        if to == from {
+            return;
+        }
+        if long {
+            ranges.push(from..to);
+        } else if let Some(last) = ranges.last_mut() {
+            // Only the last piece can still be short.
+            last.end = to;
+        } else {
+            ranges.push(from..to);
+        }
+    };
+    for (at, c) in text.char_indices() {
+        // A full stop ends a sentence only before space ("3.5" goes on). CJK marks need none.
+        let splits = c == '\n' || (ended && c.is_whitespace());
+        if splits && chars >= MIN_SENTENCE_CHARS {
+            close(start..at, true);
+            (start, ended, chars) = (at, false, 0);
+            continue;
+        }
+        chars += 1;
+        ended = match c {
+            '.' | '!' | '?' | '\u{2026}' => true,
+            // Closing marks stay with the sentence they end.
+            '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}' => ended,
+            _ => false,
+        };
+        if matches!(c, '\u{3002}' | '\u{ff01}' | '\u{ff1f}') && chars >= MIN_SENTENCE_CHARS {
+            let end = at + c.len_utf8();
+            close(start..end, true);
+            (start, ended, chars) = (end, false, 0);
+        }
+    }
+    close(start..text.len(), chars >= MIN_SENTENCE_CHARS);
+    ranges
+}
+
+/// Synthesizes the sentences in order, a few ahead. The channel closes early when the turn moves on, the
+/// call ends, the receiver is dropped or a sentence fails. Dropping the stream drops its open requests.
+pub(crate) fn prefetch_sentences<F, Fut>(
+    generation: u64,
+    turns: Option<watch::Receiver<u64>>,
+    sentences: Vec<String>,
+    synthesize: F,
+) -> mpsc::Receiver<SpokenSentence>
+where
+    F: Fn(String) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<SynthesizedAudio, ModularTtsError>> + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let superseded = async {
+            match turns {
+                // The call's end closes the watch, which stops the work like a new turn.
+                Some(mut turns) => {
+                    let _ = turns.wait_for(|turn| *turn != generation).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let speak = async {
+            let mut audio = stream::iter(sentences)
+                .map(synthesize)
+                .buffered(SENTENCES_AHEAD);
+            while let Some(audio) = audio.next().await {
+                let failed = audio.is_err();
+                let sentence = SpokenSentence { generation, audio };
+                if tx.send(sentence).await.is_err() || failed {
+                    break;
+                }
+            }
+        };
+        // Both ways to stop also interrupt a send that waits for a slow listener.
+        tokio::select! {
+            biased;
+            () = superseded => {}
+            () = tx.closed() => {}
+            () = speak => {}
+        }
+    });
+    rx
+}
+
+/// Joins WAV pieces of this module into one file.
+pub(crate) fn join_wav(pieces: &[Vec<u8>]) -> Result<Vec<u8>, ModularTtsError> {
+    let mut pcm = Vec::new();
+    for piece in pieces {
+        pcm.extend_from_slice(piece.get(44..).ok_or(ModularTtsError::InvalidResponse)?);
+    }
+    encode_pcm16_wav(&pcm, GEMINI_TTS_RATE_HZ).map_err(|_| ModularTtsError::InvalidResponse)
+}
+
+/// One provider with the person's key, voice and model, ready for a series of sentences.
+pub(crate) struct Synthesizer {
+    key: ValidatedByokApiKey,
+    client: reqwest::Client,
+    voice: Option<String>,
+    model: Option<String>,
+}
+
+impl Synthesizer {
+    /// Refuses a request that no sentence of the text could satisfy, before anything is sent.
+    pub(crate) fn new(
+        provider: LiveVoiceByokProvider,
+        data_dir: &Path,
+        text: &str,
+        voice: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Arc<Self>, ModularTtsError> {
+        let key = resolve_byok_api_key(data_dir, provider)?;
+        build_tts_request_spec(provider, text, voice, model)?;
+        Ok(Arc::new(Self {
+            key,
+            client: build_http_client(TTS_TIMEOUT)?,
+            voice: voice.map(str::to_owned),
+            model: model.map(str::to_owned),
+        }))
+    }
+
+    pub(crate) async fn speak(&self, text: &str) -> Result<SynthesizedAudio, ModularTtsError> {
+        synthesize_tts_with_key(
+            &self.client,
+            &self.key,
+            text,
+            self.voice.as_deref(),
+            self.model.as_deref(),
+        )
+        .await
+    }
+}
+
+async fn synthesize_tts_with_key(
+    client: &reqwest::Client,
     key: &ValidatedByokApiKey,
     text: &str,
     voice_override: Option<&str>,
@@ -220,7 +379,6 @@ pub(crate) async fn synthesize_tts_with_key(
     let provider = key.provider();
     let spec = build_tts_request_spec(provider, text, voice_override, model_override)?;
     let (auth_name, auth_value) = auth_header_for_key(key)?;
-    let client = build_http_client(TTS_TIMEOUT)?;
     let label = match provider {
         LiveVoiceByokProvider::Elevenlabs => "ElevenLabs",
         LiveVoiceByokProvider::Openai => "OpenAI",
@@ -266,7 +424,8 @@ pub(crate) async fn synthesize_tts_with_key(
             }
             pcm.extend_from_slice(&decoded);
         }
-        let wav = encode_pcm16_wav(&pcm, 24_000).map_err(|_| ModularTtsError::InvalidResponse)?;
+        let wav = encode_pcm16_wav(&pcm, GEMINI_TTS_RATE_HZ)
+            .map_err(|_| ModularTtsError::InvalidResponse)?;
         return Ok(SynthesizedAudio {
             content_type: "audio/wav",
             bytes: wav,
@@ -426,5 +585,184 @@ mod tests {
             build_tts_request_spec(LiveVoiceByokProvider::Openai, &too_long, None, None),
             Err(ModularTtsError::InvalidText)
         ));
+    }
+
+    fn sentences(text: &str) -> Vec<&str> {
+        sentence_ranges(text)
+            .into_iter()
+            .map(|range| &text[range])
+            .collect()
+    }
+
+    #[test]
+    fn splits_at_sentences_and_never_inside_a_number_or_a_short_answer() {
+        assert_eq!(
+            sentences(
+                "  The build passed in 3.5 minutes on Linux. Yes. The macOS job is still running (\"slow\"). Done.  "
+            ),
+            [
+                "The build passed in 3.5 minutes on Linux.",
+                "Yes. The macOS job is still running (\"slow\"). Done."
+            ]
+        );
+        let korean = "오늘 배포는 테스트가 모두 끝난 다음에 시작할게요. 지금은 두 개의 스레드가 아직 실행 중이라서 조금 기다려야 해요!";
+        assert_eq!(sentences(korean).len(), 2);
+        let japanese = "今日のデプロイはテストがすべて終わってから開始します。今はまだ二つのスレッドが実行中なので少し待ちます。";
+        assert_eq!(sentences(japanese).concat(), japanese);
+        assert_eq!(sentences(japanese).len(), 2);
+        assert_eq!(
+            sentences("one line without any end at all\nand a second line").len(),
+            1
+        );
+        assert_eq!(
+            sentences("one line without any end at all\nand a second line that is long").len(),
+            2
+        );
+        assert_eq!(sentences("Yes."), ["Yes."]);
+        assert!(sentences(" \n ").is_empty());
+        // Nothing is lost or said twice.
+        let long = "Sentence number one is here. ".repeat(100);
+        assert_eq!(sentences(&long).join(" "), long.trim());
+    }
+
+    fn audio(text: &str) -> Result<SynthesizedAudio, ModularTtsError> {
+        Ok(SynthesizedAudio {
+            content_type: "audio/mpeg",
+            bytes: text.as_bytes().to_vec(),
+        })
+    }
+
+    /// Counts the requests that are open, which a dropped future gives back.
+    #[derive(Clone, Default)]
+    struct Open(Arc<std::sync::atomic::AtomicUsize>);
+    impl Open {
+        fn enter(&self) -> Self {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.clone()
+        }
+        fn leave(self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        async fn reaches(&self, count: usize) {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while self.0.load(std::sync::atomic::Ordering::SeqCst) != count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("open requests");
+        }
+    }
+    struct Request(Option<Open>);
+    impl Drop for Request {
+        fn drop(&mut self) {
+            if let Some(open) = self.0.take() {
+                open.leave();
+            }
+        }
+    }
+
+    fn many(count: usize) -> Vec<String> {
+        (0..count).map(|n| n.to_string()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sentences_arrive_in_order_and_are_requested_ahead() {
+        let (_turn, turns) = watch::channel(7);
+        let started = tokio::time::Instant::now();
+        let mut spoken = prefetch_sentences(7, Some(turns), many(6), |text| async move {
+            // The first is the slowest: later ones must still wait their turn.
+            let wait = if text == "0" { 900 } else { 300 };
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            audio(&text)
+        });
+        for expected in 0..6 {
+            let sentence = spoken.recv().await.unwrap();
+            assert_eq!(sentence.generation, 7);
+            assert_eq!(
+                sentence.audio.unwrap().bytes,
+                expected.to_string().as_bytes()
+            );
+        }
+        assert!(spoken.recv().await.is_none());
+        // One after another would take 2.4 s.
+        assert!(started.elapsed() < Duration::from_millis(1_600));
+    }
+
+    #[tokio::test]
+    async fn a_barge_in_drops_every_open_request_at_once_even_with_a_stalled_listener() {
+        for stalled in [false, true] {
+            let open = Open::default();
+            let (turn, turns) = watch::channel(3);
+            let requests = open.clone();
+            let mut spoken = prefetch_sentences(3, Some(turns), many(9), move |text| {
+                let request = Request(Some(requests.enter()));
+                async move {
+                    let _request = request;
+                    if !stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    if text.parse::<usize>().unwrap() > 1 {
+                        std::future::pending::<()>().await;
+                    }
+                    audio(&text)
+                }
+            });
+            // Stalled: two finished sentences wait for a listener who does not read, two more are open.
+            open.reaches(if stalled { 2 } else { 3 }).await;
+            turn.send_replace(4);
+            open.reaches(0).await;
+            let mut late = 0;
+            while spoken.recv().await.is_some() {
+                late += 1;
+            }
+            assert!(late <= 1, "only what was already handed over");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gone_listener_an_ended_call_and_a_failure_stop_the_rest() {
+        let open = Open::default();
+        let waiting = |open: &Open| {
+            let requests = open.clone();
+            move |_: String| {
+                let request = Request(Some(requests.enter()));
+                async move {
+                    let _request = request;
+                    std::future::pending().await
+                }
+            }
+        };
+        let spoken = prefetch_sentences(0, None, many(5), waiting(&open));
+        open.reaches(3).await;
+        drop(spoken);
+        open.reaches(0).await;
+        let (turn, turns) = watch::channel(1);
+        let mut spoken = prefetch_sentences(1, Some(turns), many(5), waiting(&open));
+        open.reaches(3).await;
+        drop(turn);
+        assert!(spoken.recv().await.is_none());
+        open.reaches(0).await;
+        let mut spoken = prefetch_sentences(0, None, many(5), |text| async move {
+            if text == "1" {
+                Err(ModularTtsError::InvalidResponse)
+            } else {
+                audio(&text)
+            }
+        });
+        assert!(spoken.recv().await.unwrap().audio.is_ok());
+        assert!(spoken.recv().await.unwrap().audio.is_err());
+        assert!(spoken.recv().await.is_none());
+    }
+
+    #[test]
+    fn wav_pieces_become_one_file() {
+        let piece = |value: u8| encode_pcm16_wav(&[value; 4], GEMINI_TTS_RATE_HZ).unwrap();
+        let joined = join_wav(&[piece(1), piece(2)]).unwrap();
+        assert_eq!(
+            joined,
+            encode_pcm16_wav(&[1, 1, 1, 1, 2, 2, 2, 2], GEMINI_TTS_RATE_HZ).unwrap()
+        );
+        assert!(join_wav(&[vec![0; 10]]).is_err());
     }
 }

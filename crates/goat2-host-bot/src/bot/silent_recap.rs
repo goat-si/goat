@@ -332,6 +332,7 @@ mod tests {
                     item: cmd_item,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(
@@ -341,6 +342,7 @@ mod tests {
                     item: msg_item,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(
@@ -394,6 +396,7 @@ mod tests {
                     item: placeholder,
                     engine_locator: None,
                     blob: None,
+                    full_item: None,
                 })),
             ),
             make_line(

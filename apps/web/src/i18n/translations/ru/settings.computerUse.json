@@ -22,6 +22,8 @@
   "settings.computerUse.allowedApps.revokeError": "Не удалось отозвать доступ приложения.",
   "settings.computerUse.allowedApps.revoking": "Отзыв…",
   "settings.computerUse.allowedApps.title": "Разрешённые приложения",
+  "settings.computerUse.autoStage.description": "Когда агент выводит приложение на передний план, GOAT занимает 38% экрана, а приложение — остальное. Когда агент закончит, оба окна вернутся на место. По умолчанию выключено. Нужен экран шириной не менее 1280 пунктов.",
+  "settings.computerUse.autoStage.title": "GOAT рядом с приложением",
   "settings.computerUse.browser.access": "Разрешить агентам использовать браузер",
   "settings.computerUse.browser.accessOff": "Агенты не могут использовать браузер: их открытые вкладки закрываются, а каждый браузерный запрос агента отклоняется.",
   "settings.computerUse.browser.accessOn": "Агенты могут открывать свои вкладки и управлять ими. Ваши вкладки это не затрагивает.",

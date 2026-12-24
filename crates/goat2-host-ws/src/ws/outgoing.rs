@@ -122,7 +122,11 @@ impl Outgoing {
 #[derive(Clone)]
 pub(super) struct Tx {
     pub(super) inner: mpsc::UnboundedSender<Outgoing>,
+    /// Bytes on the queue. They come off through [Tx::release] or [Tx::unreserve] only, which wake
+    /// the subscriptions waiting for room.
     pub(super) queued: Arc<AtomicUsize>,
+    /// Wakes [Tx::wait_drained] once the queue has room for a burst again.
+    drained: Arc<tokio::sync::Notify>,
     /// Bytes ever queued and ever written to the socket on this connection.
     pub(super) enqueued: Arc<AtomicU64>,
     pub(super) sent: Arc<AtomicU64>,
@@ -143,6 +147,7 @@ impl Tx {
         Self {
             inner,
             queued: Arc::new(AtomicUsize::new(0)),
+            drained: Arc::default(),
             enqueued: Arc::new(AtomicU64::new(0)),
             sent: Arc::new(AtomicU64::new(0)),
             cap,
@@ -211,13 +216,36 @@ impl Tx {
             .as_ref()
             .is_some_and(|d| d.load(Ordering::SeqCst))
     }
-    /// Waits until the client has read the queue down to half the cap, then sends again.
+    /// Takes `len` bytes off the queue: a frame was written, or dropped for good.
+    pub(super) fn release(&self, len: usize) {
+        // The queue first: a frame measured in between must not find its burst read and still queued.
+        self.queued.fetch_sub(len, Ordering::SeqCst);
+        self.sent.fetch_add(len as u64, Ordering::SeqCst);
+        self.wake_drained();
+    }
+    /// Takes `len` bytes off the queue's count that were never queued ([Tx::release] for those that were).
+    pub(super) fn unreserve(&self, len: usize) {
+        self.queued.fetch_sub(len, Ordering::SeqCst);
+        self.wake_drained();
+    }
+    fn wake_drained(&self) {
+        if self.has_burst_room() {
+            self.drained.notify_waiters();
+        }
+    }
+    /// Waits until the client has read the queue down to half the cap, then sends again. Nothing runs
+    /// meanwhile: a client that stops reading can keep every subscription of its connection here.
     pub(super) async fn wait_drained(&self) {
-        while self.queued.load(Ordering::SeqCst) > self.cap / 2 {
-            if self.inner.is_closed() {
+        loop {
+            // Before the look at the queue, so room made right after it still wakes this.
+            let drained = self.drained.notified();
+            if self.has_burst_room() || self.inner.is_closed() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::select! {
+                () = drained => {}
+                () = self.inner.closed() => break,
+            }
         }
         if let Some(dropped) = &self.dropped {
             dropped.store(false, Ordering::SeqCst);
@@ -259,13 +287,12 @@ pub(in crate::ws) fn try_send_bounded_git_progress_text(
     let mut out = Outgoing::text(text);
     out.live = tx.live.clone();
     if out.retired() {
-        tx.queued.fetch_sub(len, Ordering::SeqCst);
+        tx.unreserve(len);
         return false;
     }
     tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
     if tx.inner.send(out).is_err() {
-        tx.queued.fetch_sub(len, Ordering::SeqCst);
-        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
+        tx.release(len);
         return false;
     }
     true

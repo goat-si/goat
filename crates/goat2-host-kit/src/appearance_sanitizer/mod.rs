@@ -21,6 +21,7 @@ mod selectors;
 mod stylesheet;
 #[cfg(test)]
 mod tests;
+mod visible;
 
 use color::*;
 pub use color::{Rgba, contrast_ratio, parse_css_color, relative_luminance};

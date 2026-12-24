@@ -4,6 +4,7 @@
 // (deriveTurnDiffSummaries + onOpenTurnDiff -> DiffPanel), Turn Fork (onForkFromRun + TurnForkMenu),
 // Checkpoint Rollback (onRevertToTurnCount + onRollbackCheckpoint + CheckpointRollbackDialog + Undo safety),
 // scroll-to-bottom pill (ScrollToEndButton), and optional calm bot presentation (`variant="bot"` for BotChat).
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { linkedCloudCard } from "../cloud-agents/cloudRunCard.ts";
 import { useCloudThreadLink } from "../cloud-agents/cloudThreadLinks.ts";
 import { memo, use, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -291,7 +292,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   }, [client, threadId, cwd]);
 
   const card = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );

@@ -11,6 +11,7 @@
 //!   independent of card count).
 
 mod query;
+mod trim;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +28,7 @@ use query::decode_card_row;
 pub(crate) use query::{
     explain_query_plan, get_shell_cards, query_cards, shell_summary, verify_shell_counts,
 };
+pub(crate) use trim::trim_shell_cards;
 
 const SHELL_V4_INDEXES: &str = "
 CREATE INDEX IF NOT EXISTS idx_shell_cards_root_order

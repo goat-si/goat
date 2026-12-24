@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use goat2_host_kit::coalesce::BlockingCoalescer;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -181,7 +182,6 @@ pub(super) fn run_read_within(
         return Err(ReadFailure::TimedOut);
     }
     let failed = || ReadFailure::Failed;
-    use std::io::{Read, Write};
     use std::process::Stdio;
     command
         .stdin(if stdin.is_some() {
@@ -195,60 +195,11 @@ pub(super) fn run_read_within(
     super::git_probe::starting(command);
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); the stdin
     // writer and the reads run outside it.
-    let mut child =
-        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()).map_err(|_| failed())?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
-            let _ = pipe.write_all(&input);
-        })),
-        _ => None,
-    };
-    let mut stdout = child.stdout.take().ok_or_else(failed)?;
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match stdout.read(&mut buf) {
-                Ok(0) | Err(_) => break Some(out),
-                Ok(n) if out.len() + n > GIT_OUTPUT_MAX => break None,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-            }
-        }
-    });
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < limit && !reader.is_finished() => {
-                std::thread::sleep(Duration::from_millis(2))
-            }
-            Ok(None) if reader.is_finished() => {
-                // Output closed (or over the cap): give the process a moment to exit, then stop it.
-                std::thread::sleep(Duration::from_millis(2));
-                if started.elapsed() >= limit {
-                    timed_out = true;
-                    let _ = child.kill();
-                    break None;
-                }
-            }
-            other => {
-                timed_out = other.is_ok();
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    if let Some(writer) = writer {
-        let _ = writer.join();
-    }
-    let out = reader.join().ok().flatten();
-    if timed_out {
-        return Err(ReadFailure::TimedOut);
-    }
-    let code = status.and_then(|status| status.code());
-    code.zip(out).ok_or_else(failed)
+    let (child, tree) = ProcessTree::spawn_std(command, |command| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+    })
+    .map_err(|_| failed())?;
+    super::git_read::finish_read(child, &tree, stdin, limit)
 }
 
 /// The repository settings this module needs, asked of git itself so includes, `GIT_CONFIG_GLOBAL`,

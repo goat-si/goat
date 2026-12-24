@@ -23,6 +23,7 @@ pub mod http;
 pub mod modular_stt;
 pub mod modular_tts;
 mod playout;
+mod sdp;
 pub mod turn_gate;
 pub mod v2;
 pub mod ws;
@@ -396,6 +397,7 @@ pub struct LiveVoiceManager {
     data_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<LiveVoiceSession>>>>,
     attach_timeout: Mutex<Duration>,
+    detach: Mutex<v2::DetachPolicy>,
     slots: Arc<tokio::sync::Semaphore>,
     v2: v2::Registry,
     codex_starter: RwLock<Arc<dyn CodexRealtimeStarter>>,
@@ -414,6 +416,7 @@ impl LiveVoiceManager {
             )),
             v2: v2::Registry::default(),
             attach_timeout: Mutex::new(LIVE_VOICE_ATTACH_TIMEOUT),
+            detach: Mutex::new(v2::DetachPolicy::default()),
             codex_starter: RwLock::new(Arc::new(DefaultCodexRealtimeStarter)),
             byok_broker: RwLock::new(Arc::new(broker)),
         }
@@ -433,6 +436,11 @@ impl LiveVoiceManager {
             .attach_timeout
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = timeout;
+    }
+
+    /// Shortens the time a Live v2 call waits for its socket to return (tests only need milliseconds).
+    pub fn set_detach_policy(&self, policy: v2::DetachPolicy) {
+        *self.detach.lock().unwrap_or_else(|p| p.into_inner()) = policy;
     }
 
     /// Replaces the BYOK broker (used by tests to inject deterministic mock handshakes).
@@ -629,6 +637,8 @@ impl LiveVoiceManager {
                             "codex_webrtc_v3_byos requires a non-empty sdpOffer".into(),
                         )
                     })?;
+                sdp::verify_dtls_fingerprint(&sdp_offer)
+                    .map_err(|err| LiveVoiceError::InvalidRequest(err.to_string()))?;
                 let starter = self
                     .codex_starter
                     .read()
@@ -672,6 +682,8 @@ impl LiveVoiceManager {
                         CodexRealtimeError::Spawn(msg) => LiveVoiceError::Unavailable(msg),
                         other => LiveVoiceError::Upstream(other.to_string()),
                     })?;
+                sdp::verify_dtls_fingerprint(&started.sdp_answer)
+                    .map_err(|err| LiveVoiceError::Upstream(err.to_string()))?;
                 sdp_answer = Some(started.sdp_answer);
                 realtime_session_id = started.realtime_session_id;
                 if !started.voices.is_empty() {
@@ -683,6 +695,10 @@ impl LiveVoiceManager {
             }
             LiveVoiceTransportKind::ByokRealtime => {
                 let provider = req.byok_provider.unwrap_or(LiveVoiceByokProvider::Openai);
+                if let Some(offer) = &req.sdp_offer {
+                    sdp::verify_dtls_fingerprint(offer)
+                        .map_err(|err| LiveVoiceError::InvalidRequest(err.to_string()))?;
+                }
                 let broker = self
                     .byok_broker
                     .read()
@@ -714,6 +730,8 @@ impl LiveVoiceManager {
                 let LiveVoiceByokHandshake::WebrtcSdp {
                     sdp_answer: ref answer,
                 } = handshake;
+                sdp::verify_dtls_fingerprint(answer)
+                    .map_err(|err| LiveVoiceError::Upstream(err.to_string()))?;
                 sdp_answer = Some(answer.clone());
                 byok_handshake = Some(handshake);
                 LiveVoiceAuthPolicy::ExplicitApiKeyOnly

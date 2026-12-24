@@ -94,7 +94,9 @@ extension LiveGoatCoreClientFrames {
             launchedByEnvironmentID: foldMeta.launchOrigin?.environmentID ?? Self.cleanStr(launchedObj?["environmentId"]),
             lineageParentThreadID: lineageParent, lineageRelationship: lineageRel, sideChatOfThreadID: sideChatOf,
             parentThreadID: foldMeta.parentThreadID, launchOrigin: foldMeta.launchOrigin,
-            organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts
+            organizedParent: foldMeta.organizedParent, childCounts: foldMeta.childCounts,
+            externalJob: Self.cleanStr(obj["externalJobId"]).map { ExternalJobRef(environmentID: environmentID, jobID: $0) },
+            cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
         )
         summary.lastActivityAt = Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
         summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
@@ -112,7 +114,7 @@ extension LiveGoatCoreClientFrames {
         return (
             scopedID,
             CardEntry(
-                summary: summary, updatedMs: parsedUpdatedMs ?? 0, appliedSeq: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0,
+                summary: summary, updatedMs: parsedUpdatedMs ?? 0, appliedSeq: summary.cardSequence,
                 activeRunID: Self.cleanStr(obj["activeRunId"]), metadata: meta, isDirect: isDirect,
                 transportEnvironmentID: environmentID, pinOrderKey: pinKey
             ),

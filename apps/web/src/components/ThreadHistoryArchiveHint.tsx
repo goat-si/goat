@@ -2,15 +2,17 @@ import type { OrchestrationV2ThreadHistoryArchive } from "@goat2/contracts";
 
 import { ArchiveIcon } from "~/components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import "../i18n/groups/threadView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 const LABELS = {
   archived: {
-    text: "archived",
-    detail: "Tool history archived, restores on open",
+    text: "threadView.historyArchived",
+    detail: "threadView.historyArchivedDetail",
   },
   deleted: {
-    text: "history deleted",
-    detail: "Archived tool history was deleted by the storage policy",
+    text: "threadView.historyDeleted",
+    detail: "threadView.historyDeletedDetail",
   },
 } as const;
 
@@ -23,6 +25,7 @@ export function ThreadHistoryArchiveHint(props: {
   readonly variant: "icon" | "text";
   readonly className?: string;
 }) {
+  const t = useWebT();
   if (props.state === undefined) return null;
   const label = LABELS[props.state];
   return (
@@ -30,11 +33,11 @@ export function ThreadHistoryArchiveHint(props: {
       <TooltipTrigger
         render={
           props.variant === "icon" ? (
-            <span role="img" aria-label={label.detail} className={props.className}>
+            <span role="img" aria-label={t(label.detail)} className={props.className}>
               <ArchiveIcon aria-hidden className="size-3" />
             </span>
           ) : (
-            <span className={props.className}>{label.text}</span>
+            <span className={props.className}>{t(label.text)}</span>
           )
         }
       />

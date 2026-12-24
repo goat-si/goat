@@ -446,6 +446,7 @@ pub(super) async fn restore_folder(
                 &loaded.branch,
                 target.as_ref(),
                 had_existing_pending,
+                !loaded.is_snapshot(),
             )
             .await?;
             let applied = RestorePendingState {

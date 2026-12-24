@@ -33,7 +33,7 @@ const GROUP_TITLE_KEYS: Readonly<Record<CodexHookSourceGroupKey, WebTranslationK
 };
 
 const GROUP_SURFACE_STYLE: CSSProperties = {
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
   backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
   overflow: "hidden",
@@ -47,7 +47,7 @@ const QUIET_ACTION_BTN: CSSProperties = {
   gap: 4,
   height: 24,
   paddingInline: 8,
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   flexShrink: 0,
   ...text(12, MUTED, 500),
@@ -246,7 +246,7 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                     flexShrink: 0,
                     paddingInline: needsReview ? 6 : 0,
                     paddingBlock: needsReview ? 1 : 0,
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     backgroundColor: needsReview
                       ? "var(--surface-row-selected, var(--goat2-surface-subtle, #E0E4EB))"
                       : "transparent",
@@ -349,12 +349,12 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                   color: INK,
                 }}
               >
-                {isCopied ? tr("settings.machines.detailsCopied") : tr("settings.machines.detailsCopy")}
+                {isCopied ? tr("common.machinesDetailsCopied") : tr("common.machinesDetailsCopy")}
               </button>
             </div>
             {copyErrorHookId === hook.hookId ? (
               <span role="alert" style={text(12, "var(--goat2-danger, #B51D2B)")}>
-                {tr("settings.channels.oauth.copyFailed")}
+                {tr("common.channelsOauthCopyFailed")}
               </span>
             ) : null}
             <div>

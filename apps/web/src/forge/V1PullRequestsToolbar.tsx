@@ -234,7 +234,7 @@ export function V1PullRequestsToolbar({
                   onUpdateFilters({ query: "" });
                   onSubmitQuery("");
                 }}
-                className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <XIcon aria-hidden className="size-3" />
               </button>

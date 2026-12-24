@@ -217,32 +217,6 @@ final class Build22ThermalInvariantTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - actedAt, .milliseconds(600))
     }
 
-    /// Retry on a failed launch group shows its spinner at once; a group that fails on its own is live data.
-    @MainActor
-    func testRetryingALaunchGroupProjectsAtOnce() async {
-        let vm = ThreadsViewModel(
-            preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: "b22r.\(UUID().uuidString)")!)
-        )
-        let threads = (0..<400).map { thread("env-mac::t\($0)", updatedAt: Date(timeIntervalSince1970: Double($0))) }
-        func render() {
-            _ = vm.resolveRenderSnapshot(active: true, workspaceThreads: threads, machines: [], bots: [], selectedThreadID: nil)
-        }
-        render()
-        await vm.waitForBackgroundProjectionIdle()
-        vm.projectionPacer.forgetInteractionForTesting()
-        vm.failedLaunchGroupParentIDs = ["env-mac::t1"]
-        render()
-        XCTAssertFalse(vm.projectionPacer.followsRecentInteraction, "A failure is not a touch")
-
-        vm.failedLaunchGroupParentIDs = []
-        vm.loadingLaunchGroupParentIDs = ["env-mac::t1"]
-        let tappedAt = ContinuousClock.now
-        render()
-        await vm.waitForBackgroundProjectionIdle()
-        XCTAssertTrue(vm.projectionPacer.followsRecentInteraction)
-        XCTAssertLessThan(ContinuousClock.now - tappedAt, .milliseconds(600))
-    }
-
     /// Two live changes before the page check runs: the first needs the host page again, the second alone would not.
     @MainActor
     func testAReplacedPageCheckStillReloadsForTheEarlierChange() async {

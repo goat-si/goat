@@ -290,6 +290,7 @@ pub(crate) async fn ui_start_remote(
         request.project_id.as_ref(),
         request.cwd.as_deref(),
         client.supports_remote_repo_bootstrap,
+        client.supports_workspace_snapshot,
         &client.peer_name,
     )
     .map_err(|(r, msg)| Refused::passing(r, msg))?;
@@ -410,12 +411,11 @@ pub fn emit_thread_created_item(
     };
     if let Err(e) = host.append(
         &caller.thread_id,
-        vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
-            run_id: caller.run_id.clone(),
+        vec![LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
+            caller.run_id.clone(),
             item,
-            engine_locator: None,
-            blob: None,
-        }))],
+            None,
+        )))],
     ) {
         tracing::warn!(target: "goat2_host_core::mcp::remote_dispatch",
             thread = %caller.thread_id,

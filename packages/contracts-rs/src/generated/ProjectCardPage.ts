@@ -2,7 +2,8 @@
 
 /**
  * Coverage for ordinary project roots on one machine, or for the quiet threads one thread
- * launched (`parentThreadId`). A null cursor marks the end.
+ * launched (`parentThreadId`), or for archived threads (`archived`). A null cursor marks the end,
+ * except on the archived count of a first answer, whose pages start without one.
  */
 export type ProjectCardPage = { projectId: string | null, nodeId?: string, before: string | null, totalCount: number, remaining: number,
 /**
@@ -16,6 +17,10 @@ parentThreadId?: string,
  * owning machine). Omitted when zero.
  */
 omittedCount?: number,
+/**
+ * This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.
+ */
+archived?: boolean,
 /**
  * This page counts the finished subagents of `parentThreadId`, not its launched threads
  * ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.

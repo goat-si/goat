@@ -15,7 +15,7 @@ function Shell({
       className={cn(
         "@container/composer-surface group/composer-surface relative isolate mx-auto w-full max-w-(--chat-content-max-width)",
         // GOAT 1's inset for banners attached above the card (ComposerBanner.Attachment width; the dock sets it to 0).
-        "[--chat-composer-drawer-inset:1.375rem]",
+        "[--chat-composer-drawer-inset:var(--composer-attached-inset,1.375rem)]",
         className,
       )}
       {...props}

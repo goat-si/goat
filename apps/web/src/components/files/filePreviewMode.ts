@@ -2,6 +2,7 @@ import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@goat
 import { formatWorkspaceFileReadError } from "../../files/fileReadError";
 import { mediaFileReference } from "@goat2/client/runtime/mediaReference";
 import { isAbsolutePath, isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
+import type { useWebT } from "../../i18n/index.ts";
 
 export function resolveFilePreviewPath(path: string | null, cwd: string): string | null {
   if (path === null) return null;
@@ -111,11 +112,12 @@ export function workspaceMediaPreviewUrl(
 }
 
 export function renderedToggleLabel(
+  t: ReturnType<typeof useWebT>,
   mode: "markdown" | "mermaid" | "html" | "table",
   rendered: boolean,
 ): string {
-  if (mode === "mermaid") return rendered ? "Show Mermaid source" : "Show rendered diagram";
-  if (mode === "markdown") return rendered ? "Show markdown source" : "Show rendered markdown";
-  if (mode === "table") return rendered ? "Show source" : "Show table";
-  return rendered ? "Show HTML source" : "Show rendered page";
+  if (mode === "mermaid") return t(rendered ? "files.preview.mermaidSource" : "files.preview.mermaidRendered");
+  if (mode === "markdown") return t(rendered ? "files.preview.markdownSource" : "files.preview.markdownRendered");
+  if (mode === "table") return t(rendered ? "files.preview.tableSource" : "files.preview.table");
+  return t(rendered ? "files.preview.htmlSource" : "files.preview.htmlRendered");
 }

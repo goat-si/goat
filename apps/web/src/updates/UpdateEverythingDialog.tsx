@@ -705,7 +705,7 @@ export function UpdateEverythingDialog({
           {unsupported ? (
             <div
               data-fleet-unsupported=""
-              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center text-xs text-muted-foreground"
+              className="rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center text-xs text-muted-foreground"
             >
               {t("fleetUpdates.dialog.unsupported")}
             </div>
@@ -750,7 +750,7 @@ export function UpdateEverythingDialog({
               {shownAppAndServers.length === 0 ? developmentApp ? null : (
                 <div
                   data-fleet-empty="app_and_servers"
-                  className="flex flex-col items-center gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
+                  className="flex flex-col items-center gap-2 rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
                 >
                   <p className="text-xs text-muted-foreground">
                     {t("fleetUpdates.dialog.emptyAppAndServers")}
@@ -771,7 +771,7 @@ export function UpdateEverythingDialog({
                       onToggle={() => handleToggleMany(allAppServerIds, allAppServersState !== "checked")}
                     />
                   ) : null}
-                  <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
+                  <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
                     {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
                       <DesktopAppRow
                         key={item.id}
@@ -809,7 +809,7 @@ export function UpdateEverythingDialog({
               {runtimeMachines.listed.length === 0 ? (
                 <div
                   data-fleet-empty="runtimes"
-                  className="flex flex-col items-center gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
+                  className="flex flex-col items-center gap-2 rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
                 >
                   <p className="text-xs text-muted-foreground">
                     {runtimeMachines.outOfReach.length > 0
@@ -904,7 +904,7 @@ export function UpdateEverythingDialog({
             <div
               role="alert"
               data-fleet-check-warning=""
-              className="flex items-center justify-between gap-3 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3 py-2 text-xs text-muted-foreground"
+              className="flex items-center justify-between gap-3 rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3 py-2 text-xs text-muted-foreground"
             >
               <span>{checkError}</span>
               <Button

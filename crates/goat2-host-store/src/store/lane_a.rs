@@ -1,6 +1,19 @@
 use super::*;
 
 impl ThreadStore for LaneAStore {
+    fn recover_thread(&self, id: &ThreadId) -> StoreResult<RecoveredThread> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let recovered = self.store.recover_thread(id)?;
+        Ok(RecoveredThread {
+            settled: recovered.settled.map(|out| Appended {
+                lines: out.lines,
+                card: out.card,
+                fold: out.fold,
+            }),
+            new_epoch: recovered.new_epoch,
+        })
+    }
     fn append_recovery_decided(
         &self,
         id: &ThreadId,
@@ -143,6 +156,12 @@ impl ThreadStore for LaneAStore {
 
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
         self.store.fold(id)
+    }
+
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.store
+            .with_fold(id, goat2_host_kit::stranded_queue::resend_blocked_in)
+            .is_ok_and(|blocked| blocked == Some(true))
     }
 
     fn cards(&self) -> Vec<ThreadCard> {

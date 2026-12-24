@@ -7,6 +7,9 @@ import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 
 const KEYBOARD_STEP_PX = 16;
+/** The band to grab (DESIGN.md §8.2) and the line that shows on its sidebar edge. */
+const HANDLE_WIDTH = 10;
+const HAIRLINE_WIDTH = 1.5;
 
 export interface SidebarResizeHandleProps {
   readonly width: number;
@@ -186,10 +189,11 @@ export function SidebarResizeHandle({
           boxSizing: "border-box",
           cursor: "col-resize",
           position: "absolute",
-          right: -5,
+          // Beside the sidebar, never over it: the thread list's scroll bar runs along this edge.
+          right: -HANDLE_WIDTH,
           top: "var(--sidebar-resize-top, 14px)",
           touchAction: "none",
-          width: 10,
+          width: HANDLE_WIDTH,
           zIndex: 25,
         }}
       >
@@ -198,11 +202,11 @@ export function SidebarResizeHandle({
           data-sidebar-resize-hairline=""
           style={{
             bottom: 0,
-            left: 4.25,
+            left: -HAIRLINE_WIDTH / 2,
             pointerEvents: "none",
             position: "absolute",
             top: 0,
-            width: 1.5,
+            width: HAIRLINE_WIDTH,
           }}
         />
       </div>

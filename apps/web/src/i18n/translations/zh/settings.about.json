@@ -23,7 +23,6 @@
   "settings.about.licenses.sourceTitle": "项目源码",
   "settings.about.licenses.title": "第三方许可声明",
   "settings.about.licenses.unavailableTitle": "无法查看开源声明",
-  "settings.about.manualDownload": "从 GitHub 下载 v{version}",
   "settings.about.noBuildStamp": "在桌面应用之外无法查看构建详情。",
   "settings.about.openSourceDescription": "查看 GOAT 所用依赖、资源和可选工具的许可声明。",
   "settings.about.openSourceTitle": "开源许可证",

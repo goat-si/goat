@@ -194,7 +194,7 @@ export function RemoteBrowserToolbar({
                   ev.currentTarget.blur();
                 }
               }}
-              className="h-7 w-full min-w-0 rounded-md border border-border/70 bg-muted/40 pl-7 pr-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:bg-background focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="h-7 w-full min-w-0 rounded-md border border-border/70 bg-muted/40 pl-7 pr-2 text-xs text-foreground placeholder:text-placeholder focus:border-ring focus:bg-background focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
         </form>

@@ -149,12 +149,9 @@ pub async fn task_create(
             Err(error) => return *error,
         };
         let wants_worktree = args.isolation == Some(ThreadStartMcpIsolation::Worktree)
-            || matches!(
-                args.workspace_strategy,
-                Some(
-                    WorkspaceStrategy::Worktree { .. } | WorkspaceStrategy::ExistingWorktree { .. }
-                )
-            );
+            || (args.workspace_strategy.as_ref()).is_some_and(|s| {
+                s.makes_worktree() || matches!(s, WorkspaceStrategy::ExistingWorktree { .. })
+            });
         if caller_is_plan && wants_worktree {
             return crate::core::plan_mode_read_only_error("task.create (worktree)");
         }
@@ -344,7 +341,7 @@ pub async fn task_create(
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "invalid_params",
-            "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree or set target.host / host.",
+            "workspaceStrategy on task.create is for remote hosts; pass isolation: \"worktree\" for a local worktree, use thread.launch for a local snapshot, or set target.host / host.",
             false,
         );
     }

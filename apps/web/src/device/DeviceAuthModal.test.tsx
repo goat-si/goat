@@ -723,6 +723,8 @@ describe("DeviceRuntimeAuthCard", () => {
     const heading = dialog.querySelector("h3")!;
     expect(document.activeElement).toBe(heading);
     expect(dialog.getAttribute("aria-describedby")).toBeTruthy();
+    // A card in the device panel covers nothing, so a screen reader must still reach the rest of the page.
+    expect(dialog.hasAttribute("aria-modal")).toBe(false);
     expect(dialog.textContent).toContain("Test phone");
     expect(dialog.textContent).toContain("USB");
     expect(dialog.textContent).not.toContain("thr_123");

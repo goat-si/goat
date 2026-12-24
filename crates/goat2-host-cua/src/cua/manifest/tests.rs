@@ -502,3 +502,69 @@ fn goat_linux_desktop_executables_are_never_admitted() {
     }
     assert!(!is_excluded_application("/usr/bin/gnome-text-editor"));
 }
+
+/// The quoted strings of the Swift array literal that starts after the first marker.
+fn swift_strings(source: &str, marker: &str) -> Vec<String> {
+    let start = source
+        .find(marker)
+        .unwrap_or_else(|| panic!("{marker} not found"))
+        + marker.len();
+    let body = &source[start..];
+    let end = body.find(']').expect("the Swift array closes");
+    body[..end]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_swift_helper_blocks_the_same_bundles() {
+    let helper = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/desktop/native/computer-use-helper");
+    let read = |name: &str| std::fs::read_to_string(helper.join(name)).expect(name);
+    let source = read("HelperSafety.swift");
+    let mut swift = swift_strings(&source, "alwaysBlockedBundleIds: Set<String> = [");
+    swift.extend(swift_strings(&source, "alwaysBlockedBundleIds.union(["));
+    swift.sort();
+    assert_eq!(swift, EXCLUDED_BUNDLE_IDS);
+    assert_eq!(
+        swift_strings(&source, "protectedBundlePrefixes: [String] = ["),
+        PROTECTED_BUNDLE_PREFIXES
+    );
+    // The Swift test's own list runs on macOS only, so its drift is caught here.
+    let test = read("tests/HelperSafetyTests.swift");
+    assert_eq!(
+        swift_strings(&test, "expectedSyncedExcluded: [String] = ["),
+        EXCLUDED_BUNDLE_IDS
+    );
+}
+
+#[test]
+fn password_manager_aliases_are_excluded() {
+    for id in [
+        "com.dashlane.Dashlane",
+        "com.dashlane.dashlanephonefinal.helper",
+        "com.lastpass.LastPass",
+        "com.lastpass.lastpassmacdesktop",
+        "com.lastpass.lastpassmacdesktop.safariext",
+        "com.nordsec.nordpass.safari.extension",
+        "com.SiberSystems.RoboForm",
+        "com.sibersystems.RoboFormMac",
+        "com.hicknhacksoftware.MacPass",
+        "me.proton.pass.electron.xpcservice",
+        "org.keepassx.keepassxc",
+    ] {
+        assert!(is_protected_bundle(id), "{id}");
+        assert!(is_excluded_application(id), "{id}");
+    }
+    assert!(is_excluded_application("RoboForm") && is_excluded_application("MacPass"));
+    for id in [
+        "com.nordsec.nordvpn",
+        "me.proton.mail",
+        "com.example.dashlane2",
+    ] {
+        assert!(!is_protected_bundle(id), "{id}");
+    }
+}

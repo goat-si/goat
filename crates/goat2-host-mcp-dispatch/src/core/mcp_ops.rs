@@ -941,11 +941,16 @@ impl McpHost for McpSurface {
         self.mcp_report_result(caller, args).await
     }
 
-    async fn offload_thread(
+    async fn person_thread_command(
         &self,
         frame: goat2_contracts::ClientFrame,
     ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        crate::mcp::offload::offload_thread(self, frame).await
+        match frame {
+            goat2_contracts::ClientFrame::DeleteFinishedThreads { .. } => {
+                crate::mcp::thread_cleanup::command(self, frame).await
+            }
+            frame => crate::mcp::offload::offload_thread(self, frame).await,
+        }
     }
 
     fn resume_thread_moves(&self) {
@@ -2355,9 +2360,9 @@ impl McpHost for McpSurface {
     async fn appearance_theme_read(
         &self,
         _caller: &Caller,
-        _args: crate::api::AppearanceThemeReadArgs,
+        args: crate::api::AppearanceThemeReadArgs,
     ) -> SurfaceResult {
-        crate::appearance::mcp::theme_read(self).await
+        crate::appearance::mcp::theme_read(self, args.css_offset).await
     }
 
     async fn appearance_theme_set(

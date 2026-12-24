@@ -72,20 +72,32 @@ impl AutoUpdateHost for HostAdapter {
     fn start_server_replacement(
         &self,
         version: &str,
+        stop_work_until: Option<u64>,
     ) -> Result<crate::service::auto_update::UpdaterWatch, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
         let log = self.data_dir.join("auto-update.log");
         let deadline = crate::service::auto_update::UPDATER_DEADLINE;
         let not_after_ms = self
             .now_ms()
-            .saturating_add(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX));
+            .saturating_add(u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX))
+            .min(stop_work_until.unwrap_or(u64::MAX));
         crate::service::auto_update::start_detached_server_update(
             &exe,
             &self.data_dir,
             version,
             &log,
             not_after_ms,
+            stop_work_until.is_some(),
         )
+    }
+
+    fn update_window_end(&self) -> Option<u64> {
+        let window = self.host()?.inner.settings.get().automatic_update_window;
+        crate::service::auto_update::window_end(window, self.now_ms())
+    }
+
+    fn hold_new_work_now(&self) -> Option<Box<dyn Send + Sync>> {
+        Some(hold_new_work_now(&self.host()?))
     }
 
     fn hold_new_work(&self) -> Option<Box<dyn Send + Sync>> {
@@ -216,59 +228,14 @@ pub fn start(host: &Host, service: bool) {
     }
 }
 
-/// Each checked machine's automatic-update state: this machine's from its runner, the others'
-/// from the host status they last published over Pen.
+/// [crate::service::auto_update::fleet_states] with what this host knows.
 pub fn fleet_states(
     host: &Host,
     check: &goat2_contracts::FleetUpdateCheckResult,
 ) -> Vec<goat2_contracts::FleetMachineAutoUpdate> {
-    let mut out = Vec::new();
-    if let Some(state) = host
-        .inner
-        .auto_update
-        .get()
-        .and_then(|runner| runner.state())
-    {
-        out.push(goat2_contracts::FleetMachineAutoUpdate {
-            host: "local".to_owned(),
-            state,
-        });
-    }
+    let own = host.inner.auto_update.get().and_then(|r| r.state());
     let links = host.inner.mesh.pen_links();
-    let Some(links) = links else {
-        return out;
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    let rows = check
-        .runtimes
-        .iter()
-        .map(|r| {
-            (
-                r.host.as_str(),
-                r.id.strip_suffix(&format!(":{}", r.runtime)),
-            )
-        })
-        .chain(check.app_and_servers.iter().map(|s| {
-            (
-                s.host.as_str(),
-                s.id.strip_suffix(":server")
-                    .or_else(|| s.id.strip_suffix(":desktop")),
-            )
-        }));
-    for (row_host, target_id) in rows {
-        let Some(target_id) = target_id else { continue };
-        if row_host == "local" || !seen.insert(row_host.to_owned()) {
-            continue;
-        }
-        if let Some(state) = links
-            .cached_host_status(target_id)
-            .and_then(|status| status.auto_update)
-        {
-            out.push(goat2_contracts::FleetMachineAutoUpdate {
-                host: row_host.to_owned(),
-                state,
-            });
-        }
-    }
-    out
+    crate::service::auto_update::fleet_states(check, own, |id| {
+        links.as_ref()?.cached_host_status(id)?.auto_update
+    })
 }

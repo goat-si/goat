@@ -275,7 +275,7 @@ P("Rail", B, RAIL, "width: '44px'", "main: ReactNode; extra: ReactNode; home: Re
   drop=["5", "6", "7", "8", "9", "10", "13"])
 P("RailMainBot", B, RAIL + ".0", "#0D0D0D", "face: ReactNode; badge: ReactNode; button: object",
   slots={"0.0": "{face}", "1": "{badge}"}, attrs={"": "{...button}"})
-P("RailBadge", B, RAIL + ".0.1", "8.5px", "count: ReactNode", texts={"2": "{count}"})
+# RailBadge: retired; the rail draws its 12px count itself (apps/web/src/shell/RailBadge.tsx).
 P("RailHome", B, RAIL + ".1", "M15 21v-8", "button: object", attrs={"": "{...button}"})
 P("RailMore", B, RAIL + ".2", 'cx="19"', "button: object", attrs={"": "{...button}"})
 P("RailInbox", B, RAIL + ".5", "22 12 16 12", "button: object", drop=["1"], attrs={"": "{...button}"})

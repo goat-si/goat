@@ -181,13 +181,14 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
   // The OS dock/taskbar badge (PRD part6/health.md 알림) tracks everything waiting on the person across all cards while
   // desktop notifications are enabled (v1 ties its dock badge to them, :725-733). Turning off desktop notifications
   // clears only the OS dock badge; the system tray menu (desktop/trayMenuFeed.ts) reads host card needs-you counts
-  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted.
+  // independently so "Needs you N" in the tray is never zeroed when OS banners are muted. "Only my agents" narrows the
+  // badge as it does banners and phone pushes; the bell, the tray and the Inbox keep listing everything.
   useEffect(() => {
     if (!v1Notifications.hasDesktopNotifications(mode)) {
       setNotificationBadge(0);
       return;
     }
-    return watchNeedsYouCount(client, setNotificationBadge);
+    return watchNeedsYouCount(client, setNotificationBadge, { get: notificationPrefs.agentAlertScope, subscribe: notificationPrefs.subscribe });
   }, [client, mode]);
 
   // No role="status": Orca maps it to a status bar in Chromium and drops its updates (v1 BackgroundThreadAnnouncer.tsx:90).

@@ -219,6 +219,10 @@ pub(crate) fn apply(
             shell_store::clear_shell_machine(conn, machine_id)?
         }
         CacheWrite::ClearAllShellCards => shell_store::clear_all_shell_cards(conn)?,
+        CacheWrite::TrimShellCards {
+            keep,
+            clear_kv_prefix,
+        } => shell_store::trim_shell_cards(conn, *keep, clear_kv_prefix, between_ops)?,
         CacheWrite::Batch(items) => {
             for item in items {
                 apply(conn, item, generation, between_ops)?;

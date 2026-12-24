@@ -5,11 +5,11 @@
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
 const STILL_ACTIVE: u32 = 259;
@@ -41,6 +41,37 @@ fn open(pid: u32, access: u32) -> Option<Handle> {
     // SAFETY: plain call; a null result means no access or no such process.
     let raw = unsafe { OpenProcess(access, 0, pid) };
     (!raw.is_null()).then_some(Handle(raw))
+}
+
+/// Watches one process until it is gone. Its exit code and its job's process count change as soon as
+/// it is told to end; this answers only once Windows has torn it down, its files closed.
+pub struct Watch(Handle);
+
+// SAFETY: a process handle is not bound to the thread that opened it.
+unsafe impl Send for Watch {}
+// SAFETY: waiting on a handle does not change it.
+unsafe impl Sync for Watch {}
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Watch")
+    }
+}
+
+impl Watch {
+    /// None when there is no such process or it may not be watched.
+    pub fn open(pid: u32) -> Option<Self> {
+        open(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION).map(Self)
+    }
+
+    pub fn gone(&self) -> bool {
+        // SAFETY: the handle is open with wait access; a zero timeout only polls.
+        unsafe { WaitForSingleObject(self.0.0, 0) != WAIT_TIMEOUT }
+    }
+
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.0.0
+    }
 }
 
 fn running(handle: &Handle) -> bool {

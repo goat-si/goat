@@ -7,13 +7,15 @@ import type { AppearanceThemeSnapshot } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { SettingsRow } from "../components/settings/settingsLayout";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { composerDraftKeyForThread, setComposerDraftText } from "../composer/composerDraftStore.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { sendAppearanceThemeAction, useAppearancePaletteState } from "../appearanceHostSync.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
 import { STARTER_MOODS, MAX_APPEARANCE_REQUEST_CHARS, buildAppearancePrompt, type StarterMoodId } from "./appearancePrompt.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { getClientSettings } from "../hooks/useSettings";
+import { formatFullTimestamp } from "../timestampFormat.ts";
 
 const MOOD_LABEL_KEYS = {
   warmPaper: "settings.appearance.prompt.chip.warmPaper",
@@ -133,6 +135,7 @@ function snapshotName(
 
 export function AppearanceHistoryRows(props: { readonly labelFor: (paletteId: string) => string | undefined }) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const { themeHistory, reviewSupported } = useAppearancePaletteState();
   const [busy, setBusy] = useState(false);
   const run = (work: () => Promise<unknown>) => {
@@ -155,7 +158,7 @@ export function AppearanceHistoryRows(props: { readonly labelFor: (paletteId: st
                 <span className="min-w-0 truncate">{snapshotName(snapshot, props.labelFor, webT)}</span>
                 <span className="flex shrink-0 items-center gap-2">
                   <time className="text-xs text-muted-foreground" dateTime={snapshot.savedAt}>
-                    {new Date(snapshot.savedAt).toLocaleString()}
+                    {formatFullTimestamp(snapshot.savedAt, getClientSettings().timestampFormat, locale)}
                   </time>
                   <Button
                     type="button"

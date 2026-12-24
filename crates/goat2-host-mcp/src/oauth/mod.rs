@@ -118,6 +118,19 @@ pub struct McpOAuthBroker {
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
     /// timed retries run even without a settings change (#5822).
     revoke_wake: Arc<tokio::sync::Notify>,
+    /// Pending revocations whose newest state could not be written, by id: what the file still says
+    /// about them (due now, tokens not revoked) must not start another request at once.
+    unsaved_revocations: Mutex<HashMap<String, UnsavedRevocation>>,
+}
+
+/// See [McpOAuthBroker::unsaved_revocations].
+#[derive(Debug, Clone, Copy)]
+struct UnsavedRevocation {
+    /// Not before this (Unix ms).
+    until_ms: i64,
+    attempts: u32,
+    /// Nothing is left to revoke; only its file could not be removed.
+    done: bool,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -146,6 +159,7 @@ impl McpOAuthBroker {
             changes: tokio::sync::watch::channel(0).0,
             pending_challenges: Mutex::new(challenge::PendingChallengeStore::default()),
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
+            unsaved_revocations: Mutex::new(HashMap::new()),
         }
     }
 

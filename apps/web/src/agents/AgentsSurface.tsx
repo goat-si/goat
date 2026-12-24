@@ -107,10 +107,10 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
           <div key={index} className="flex items-center gap-2 rounded-lg px-2 py-1.5">
             <span aria-hidden="true" className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
             <div className="min-w-0 flex-1 space-y-1">
-              <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded bg-muted" />
-              <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+              <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded-sm bg-muted" />
+              <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded-sm bg-muted" />
             </div>
-            <span aria-hidden="true" className="h-3 w-12 shrink-0 animate-pulse rounded bg-muted" />
+            <span aria-hidden="true" className="h-3 w-12 shrink-0 animate-pulse rounded-sm bg-muted" />
           </div>
         ))}
       </div>
