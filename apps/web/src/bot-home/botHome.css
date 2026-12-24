@@ -375,7 +375,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
