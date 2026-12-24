@@ -79,7 +79,7 @@ function place(cards: Cards, jobs: JobsState, view: JobCardsView): Cards {
     const jobId = jobIdOf(card);
     if (jobId !== null && active.has(jobId)) rows[key] = hasOwnPlace(card, cards) ? card : linked(card, jobId);
     // The host has named every active job, so this one has finished: "Past external jobs" holds its quiet threads.
-    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || card.organizedParentThreadId !== undefined || placed.has(key) || isLive(card)) rows[key] = card;
+    else if (jobId === null || !jobs.complete || view.searching || key === view.openThreadId || card.pinnedAt != null || card.snoozedUntil != null || card.organizedParentThreadId !== undefined || placed.has(key) || isLive(card)) rows[key] = card;
   }
   return rows;
 }

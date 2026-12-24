@@ -80,7 +80,7 @@ test("unchanged cards and jobs keep their identity, so the list derives only wha
 });
 
 test("a finished job's thread stays where a person put it", () => {
-  const cards = map(card("mine", { externalJobId: "old" }), card("moved", { externalJobId: "old", organizedParentThreadId: null }), card("quiet", { externalJobId: "old" }));
+  const cards = map(card("mine", { externalJobId: "old" }), card("moved", { externalJobId: "old", organizedParentThreadId: null }), card("later", { externalJobId: "old", snoozedUntil: "2026-12-25T09:00:00.000Z" }), card("quiet", { externalJobId: "old" }));
   const sections = [{ id: "s", title: "Mine", collapsed: false, members: ["mine"] }];
-  expect(Object.keys(createJobCards()(cards, state([]), { ...plain, sections })).sort()).toEqual(["mine", "moved"]);
+  expect(Object.keys(createJobCards()(cards, state([]), { ...plain, sections })).sort()).toEqual(["later", "mine", "moved"]);
 });
