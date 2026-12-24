@@ -81,6 +81,8 @@ struct GoatBotChatFeedItem: View {
         switch row.kind {
         case .sessionCleared:
             SessionClearedDividerView(entryID: row.id)
+        case .historyGap:
+            GoatBotHistoryGapView()
         case .workResult:
             GoatBotWorkResultsView(rows: [row], viewModel: viewModel, onWillToggleDisclosure: onDisclosureToggle)
         case .peer(let update):

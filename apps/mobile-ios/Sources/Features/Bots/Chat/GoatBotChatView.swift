@@ -460,12 +460,7 @@ public struct GoatBotChatView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewModel.newBelowCount > 0 {
-                    GoatBotNewBelowPillView(count: viewModel.newBelowCount) {
-                        viewModel.jumpToNewest()
-                        goToEnd()
-                    }
-                }
+                GoatBotLatestControl(newBelow: viewModel.newBelowCount, latest: scrollTracker.latest) { jumpToEnd() }
             }
             .refreshable {
                 if viewModel.hasOlderHistory {
@@ -497,6 +492,7 @@ public struct GoatBotChatView: View {
                 }
                 scrollTracker.older.isNearTop = new.nearTop
                 let shouldAnchor = scrollTracker.noteGeometry(old: old, new: new)
+                scrollTracker.latest.isNearEnd = new.nearBottom
                 let followingChanged = isFollowingBottom != scrollTracker.anchor.isFollowingBottom
                 syncFollowing()
                 if (viewportChanged || followingChanged), viewModel.unreadDividerRowID != nil {

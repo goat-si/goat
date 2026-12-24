@@ -435,6 +435,9 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             .deletingLastPathComponent()
         let chatViewURL = root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift")
         let source = try String(contentsOf: chatViewURL, encoding: .utf8)
+        let scrolling = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+        )
 
         XCTAssertTrue(
             source.contains("scrollTracker.anchor.beginLanding(key: key)") && source.contains("goToEnd()"),
@@ -447,9 +450,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         XCTAssertTrue(
             source.contains("GoatBotFeedRowStack("),
             "GoatBotChatView lays out the rows near the screen with their real heights, and never in a lazy stack"
-        )
-        let scrolling = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
         )
         XCTAssertTrue(
             source.contains(".modifier(GoatBotFeedInteractionModifier(") && scrolling.contains("anchor.handleScrollPhase(") && source.contains(".id(chatID)"),

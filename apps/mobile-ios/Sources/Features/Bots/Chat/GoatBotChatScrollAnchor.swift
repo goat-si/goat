@@ -229,7 +229,11 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 /// never trigger SwiftUI body invalidations mid-layout (`ThreadFeedScrollTracker` parity).
 @MainActor
 final class GoatBotFeedScrollTracker {
-    var anchor = GoatBotFeedAnchorState()
+    var anchor = GoatBotFeedAnchorState() {
+        didSet { if anchor.isFollowingBottom != oldValue.isFollowingBottom { latest.isFollowing = anchor.isFollowingBottom } }
+    }
+    /// Whether the button to the newest message shows.
+    let latest = GoatBotLatestState()
     var disclosureSettleTask: Task<Void, Never>?
     var viewportHeight: CGFloat = 0
     var contentFits: Bool = true
