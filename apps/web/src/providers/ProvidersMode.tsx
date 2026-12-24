@@ -16,15 +16,16 @@ import { isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCata
 import { ProviderDetail } from "./ProviderDetail.tsx";
 import { Catalog } from "./Catalog.tsx";
 import { FirstRun } from "./FirstRun.tsx";
-import { addedProviders, ago, catalog, iconOf, matches, moveProvider, providerState, rowLine, title } from "./view.ts";
+import { addedProviders, ago, catalog, iconOf, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
-import { heldStatus } from "./accountHealth.tsx";
-import type { AccountView } from "./accounts.ts";
+import { accountGroupKey, type AccountView } from "./accounts.ts";
+import { groupMatches, groupStatus, moveGroup, openAccount, primaryAccount, providerGroups, type OpenAccount, type ProviderGroup } from "./providerGroups.ts";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ProviderOrderList } from "./ProviderOrderList.tsx";
 import { focusOpenedProvider } from "./providerFocus.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
@@ -89,22 +90,21 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   // goat-si/goat#4257: the person's order (host setting providerOrder for the machine in scope).
   const providerOrder = useProviderOrder({ scoped: true });
   const added = entries ? addedProviders(entries, keptOff, hidden, providerOrder.order) : [];
+  const groups = entries ? providerGroups(entries, added, providerOrder) : [];
   const [orderStatus, setOrderStatus] = useState("");
   const [orderError, setOrderError] = useState<string | null>(null);
   // Only the newest move reports a refusal; an older move's late refusal says nothing about the order shown now.
   const lastMove = useRef(0);
   const saveOrder = providerOrder.save;
-  // The saved order lists the providers shown now, so one the host no longer reports drops out of it.
+  // The saved order lists the accounts of the providers shown now, so one the host no longer reports drops out of it.
   const moveTo = saveOrder
-    ? (instanceId: string, toIndex: number) => {
-        const ids = added.map((e) => e.instanceId);
-        const next = moveProvider(ids, instanceId, toIndex);
-        if (next.every((id, i) => id === ids[i])) return;
-        const moved = added.find((e) => e.instanceId === instanceId);
+    ? (key: string, toIndex: number) => {
+        const next = moveGroup(groups, entries ?? [], providerOrder.order, key, toIndex);
+        if (next === null) return;
         const move = ++lastMove.current;
         setOrderError(null);
-        setOrderStatus(tr("providers.order.moved", { name: moved ? title(moved) : instanceId, position: next.indexOf(instanceId) + 1, count: next.length }));
-        void saveOrder(next).then((error) => {
+        setOrderStatus(tr("providers.order.moved", { name: groups.find((g) => g.key === key)?.name ?? key, position: next.position, count: groups.length }));
+        void saveOrder(next.order).then((error) => {
           if (error !== null && move === lastMove.current) setOrderError(error);
         });
       }
@@ -112,7 +112,13 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const view = ui.settingsSearch?.view === "add" ? "add" : "detail";
   const wanted = ui.settingsSearch?.instanceId;
   const scopeMachine = ui.settingsSearch?.scopeMachine ?? null;
-  const selected = added.find((e) => e.instanceId === wanted) ?? added[0] ?? null;
+  // The account on the page, kept while the address stays the same (providerGroups.ts openAccount).
+  const [shown, setShown] = useState<OpenAccount | null>(null);
+  const settled = providerOrder.settled === true;
+  const opened = openAccount({ entries: entries ?? [], groups, hidden, view: providerOrder, wanted, before: shown, settled, fallback: added[0] });
+  const open = opened?.open;
+  if (open && (settled || !open.landed) && (shown?.wanted !== open.wanted || shown?.id !== open.id || shown.key !== open.key || shown.landed !== open.landed)) setShown(open);
+  const selected = opened?.entry ?? null;
   const withScopeSearch = (s: UiState, next: Record<string, string>): Record<string, string> =>
     s.settingsSearch?.scopeMachine ? { scopeMachine: s.settingsSearch.scopeMachine, ...next } : next;
   const select = (instanceId: string) => setUi((s) => ({ settingsSearch: withScopeSearch(s, { instanceId }) }));
@@ -124,16 +130,25 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
     return { settingsSearch: withScopeSearch(s, { ...(open ? { instanceId: open } : {}), list: "1" }) };
   });
   const listShown = ui.settingsSearch?.list === "1";
-  const detailOpen = added.length === 0 || (!listShown && (view === "add" || (wanted !== undefined && added.some((e) => e.instanceId === wanted))));
+  const detailOpen = added.length === 0 || (!listShown && (view === "add" || (wanted !== undefined && open?.landed === false)));
   // Switched off here: stays listed. Switched on or added again: no longer hidden.
   const setKeptOff = (instanceId: string, kept: boolean) => setUi((s) => {
     const list = (s.providersKeptOff ?? []).filter((id) => id !== instanceId);
     return { providersKeptOff: kept ? [...list, instanceId] : list, providersHidden: (s.providersHidden ?? []).filter((id) => id !== instanceId) };
   });
-  const hide = (instanceId: string) => setUi((s) => ({
-    providersKeptOff: (s.providersKeptOff ?? []).filter((id) => id !== instanceId),
-    providersHidden: [...(s.providersHidden ?? []).filter((id) => id !== instanceId), instanceId],
-  }));
+  // The page moves on to another account of the same provider, if it has one by the time the host answers. Only the
+  // name changes, so a list the person went back to meanwhile stays.
+  const latest = useLatestRef({ groups, view: providerOrder });
+  const hide = (instanceId: string) => {
+    const now = latest.current;
+    const group = now.groups.find((g) => g.members.some((e) => e.instanceId === instanceId));
+    const next = group && primaryAccount({ ...group, accounts: group.accounts.filter((e) => e.instanceId !== instanceId) }, now.view);
+    setUi((s) => ({
+      providersKeptOff: (s.providersKeptOff ?? []).filter((id) => id !== instanceId),
+      providersHidden: [...(s.providersHidden ?? []).filter((id) => id !== instanceId), instanceId],
+      ...(next && s.settingsSearch?.instanceId === instanceId ? { settingsSearch: { ...s.settingsSearch, instanceId: next.instanceId } } : {}),
+    }));
+  };
   // Deleted on the host: clear any local UI-state markers without hiding the id if re-added later.
   const forget = (instanceId: string) => setUi((s) => ({
     providersKeptOff: (s.providersKeptOff ?? []).filter((id) => id !== instanceId),
@@ -156,13 +171,13 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
 
   const list = (
     <ProvidersSidebar
-      entries={added}
+      groups={groups}
       allEntries={entries}
       keptOff={keptOff}
       hidden={hidden}
       checkedAt={entries ? latestCheck(entries.map((e) => e.probe.checkedAt)) : null}
       now={now}
-      selected={view === "add" ? null : selected?.instanceId ?? null}
+      selected={view === "add" ? null : selected}
       catalogOpen={view === "add"}
       onSelect={select}
       onAdd={openCatalog}
@@ -192,7 +207,7 @@ function Centered({ children }: { children: ReactNode }) {
 const latestCheck = (all: string[]) => all.reduce<string | null>((a, b) => (a === null || Date.parse(b) > Date.parse(a) ? b : a), null);
 
 function ProvidersSidebar({
-  entries,
+  groups,
   allEntries,
   keptOff,
   hidden,
@@ -209,19 +224,20 @@ function ProvidersSidebar({
   orderError,
   view,
 }: {
-  entries: ReturnType<typeof addedProviders>;
+  groups: ReadonlyArray<ProviderGroup>;
   allEntries: ReadonlyArray<ServerProviderEntry> | null;
   keptOff: ReadonlyArray<string>;
   hidden: ReadonlyArray<string>;
   checkedAt: string | null;
   now: number;
-  selected: string | null;
+  /** The account on the page; its provider's row is the current one. */
+  selected: ServerProviderEntry | null;
   catalogOpen: boolean;
   onSelect: (instanceId: string) => void;
   onAdd: () => void;
   onAdded: (instanceId: string) => void;
   onAddCustom: (name: string) => void;
-  onMove: ((instanceId: string, toIndex: number) => void) | null;
+  onMove: ((key: string, toIndex: number) => void) | null;
   orderStatus: string;
   orderError: string | null;
   view: AccountView;
@@ -234,14 +250,14 @@ function ProvidersSidebar({
   const entriesLoaded = allEntries !== null;
   const { registry } = useAcpRegistrySearch(trimmedQuery, entriesLoaded && trimmedQuery.length > 0);
   const { running: catalogBusy, error: catalogError } = useCatalogAction();
-  const shown = entries.filter((e) => matches(e, query));
+  const shown = groups.filter((g) => groupMatches(g, query));
   const addable = entriesLoaded && trimmedQuery.length > 0
     ? catalog(allEntries, keptOff, registry, "all", trimmedQuery, hidden)
       .filter((item) => !item.added && isAddableCatalogItem(item))
     : [];
   const normalizedQuery = trimmedQuery.toLowerCase();
   const hasExactMatch = trimmedQuery.length > 0 && (
-    shown.some((e) => title(e).toLowerCase() === normalizedQuery)
+    shown.some((g) => [g.name, ...g.accounts.map(title)].some((name) => name.toLowerCase() === normalizedQuery))
     || addable.some((item) => item.name.toLowerCase() === normalizedQuery)
   );
   return (
@@ -278,23 +294,29 @@ function ProvidersSidebar({
         ) : null}
       </label>
       <div data-providers-list="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, overflow: "auto", minHeight: 0 }}>
-        <ProviderOrderList status={orderStatus} onMove={trimmedQuery ? null : onMove} rows={shown.map((e) => {
-          const held = heldStatus(tr, e, view, now);
-          const on = e.instanceId === selected;
+        <ProviderOrderList status={orderStatus} onMove={trimmedQuery ? null : onMove} rows={shown.flatMap((g) => {
+          const primary = primaryAccount(g, view);
+          if (!primary) return [];
+          const status = groupStatus(tr, g, view, now);
+          const on = selected !== null && accountGroupKey(selected) === g.key;
           const reorderable = onMove !== null && !trimmedQuery && shown.length > 1;
-          return { id: e.instanceId, name: title(e), row: (
-            <button type="button" data-provider-row={e.instanceId} aria-current={on ? "page" : undefined} onClick={() => onSelect(e.instanceId)}
+          return [{ id: g.key, name: g.name, row: (
+            <button type="button" data-provider-row={g.key} aria-current={on ? "page" : undefined} onClick={() => onSelect((on ? selected : primary).instanceId)}
               style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", width: "100%", ...(reorderable ? { paddingInlineEnd: 28 } : {}), ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
-              <Logo icon={iconOf(e)} />
+              <Logo icon={iconOf(primary)} />
               <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-                <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title(e)}</span>
+                <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.name}</span>
                 <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
-                  <DotMark dot={(held ?? providerState(e)).dot} />
-                  <span style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{held?.word ?? rowLine(e)}</span>
+                  <DotMark dot={status.dot} />
+                  {/* A long state gives way first; the number of accounts always shows. */}
+                  <span style={{ display: "flex", minWidth: 0 }}>
+                    <span style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{status.word}</span>
+                    {status.count === null ? null : <span data-provider-account-count="" style={{ ...text(12, MUTED), flexShrink: 0, whiteSpace: "pre" }}>{" \u00b7 " + tr("providers.sidebar.accountCount", { count: status.count })}</span>}
+                  </span>
                 </span>
               </span>
             </button>
-          ) };
+          ) }];
         })} />
         {orderError ? (
           <div data-providers-order-error="" style={{ flexShrink: 0, paddingInline: 10, paddingTop: 4 }}>

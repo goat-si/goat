@@ -244,7 +244,7 @@ describe("ProvidersMode UX requirements", () => {
   describe("Requirement 1: + Add a provider directly in-flow underneath the last provider row", () => {
     it("renders [data-add-provider-row] inside [data-providers-list] immediately after the last provider row with no flex spacer", () => {
       const entries = demoProviderEntries(AT);
-      const expectedAdded = addedProviders(entries, []);
+      const expectedAdded = addedProviders(entries, []).filter((entry) => entry.instanceId !== "codex-2"); // Codex has two accounts and one row.
       const { container } = mountProvidersMode({ entries });
 
       const sidebar = container.querySelector<HTMLElement>("[data-providers-sidebar]");
@@ -575,7 +575,8 @@ describe("ProvidersMode UX requirements", () => {
         }),
       );
       expect(getUi().providersHidden).toContain("codex");
-      expect(container.querySelector('[data-provider-row="codex"]')).toBeNull();
+      // Its other account keeps the row.
+      expect(container.querySelector('[data-provider-row="codex"]')!.textContent).toBe("Codex \u00b7 WorkReady \u00b7 ChatGPT Team");
     });
 
     it('invokes onRemoved("codex") directly when clicking Remove on ProviderDetail', async () => {
