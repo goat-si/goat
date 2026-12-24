@@ -24,11 +24,11 @@ public enum SettingsMemoryV2HistoryFilter: String, CaseIterable, Identifiable, E
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .all: return "All"
-        case .dreaming: return "Dreaming"
-        case .extraction: return "Extraction"
-        case .edit: return "Edits"
-        case .revert: return "Reverts"
+        case .all: return GoatL10n.sourceText("All")
+        case .dreaming: return GoatL10n.sourceText("Dreaming")
+        case .extraction: return GoatL10n.sourceText("Extraction")
+        case .edit: return GoatL10n.sourceText("Edits")
+        case .revert: return GoatL10n.sourceText("Reverts")
         }
     }
 }
@@ -38,10 +38,10 @@ public enum SettingsMemoryV2DreamStage: String, CaseIterable, Equatable, Hashabl
     case collect, consolidate, gate, commit
     public var label: String {
         switch self {
-        case .collect: return "Collect"
-        case .consolidate: return "Consolidate"
-        case .gate: return "Gate"
-        case .commit: return "Commit"
+        case .collect: return GoatL10n.sourceText("Collect")
+        case .consolidate: return GoatL10n.sourceText("Consolidate")
+        case .gate: return GoatL10n.sourceText("Gate")
+        case .commit: return GoatL10n.sourceText("Commit")
         }
     }
 }

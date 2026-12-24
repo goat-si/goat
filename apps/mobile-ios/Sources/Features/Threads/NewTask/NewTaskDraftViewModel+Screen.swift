@@ -32,15 +32,15 @@ extension NewTaskDraftViewModel {
 
     /// Display label for the target machine (`NewTaskDraftScreen.tsx:725-728`).
     public var resolvedMachineLabel: String {
-        environment?.label ?? fleetTarget?.machineLabel ?? "Environment"
+        environment?.label ?? fleetTarget?.machineLabel ?? GoatL10n.sourceText("Environment")
     }
 
     /// Display label for the selected project or "No project" when scratch.
     public var resolvedProjectLabel: String {
         if isScratchDraft {
-            return "No project"
+            return GoatL10n.sourceText("No project")
         }
-        return project?.title ?? "No project"
+        return project?.title ?? GoatL10n.sourceText("No project")
     }
 
     /// True when the draft text contains a newline (expands the floating capsule into 2-row mode).
@@ -133,7 +133,7 @@ extension NewTaskDraftViewModel {
             }
             if let errorMessage = outcome.lastError {
                 self.alert = NewTaskDraftAlert(
-                    title: "Could not attach file",
+                    title: GoatL10n.sourceText("Could not attach file"),
                     message: errorMessage
                 )
             }
@@ -174,7 +174,7 @@ extension NewTaskDraftViewModel {
                 self.addAttachment(item)
             case .failure(let error):
                 self.alert = NewTaskDraftAlert(
-                    title: "Could not attach file",
+                    title: GoatL10n.sourceText("Could not attach file"),
                     message: error.localizedDescription
                 )
             }
@@ -210,17 +210,17 @@ extension NewTaskDraftViewModel {
         for input in inputs {
             let url = input.url
             guard url.isFileURL else {
-                lastError = "Only local files can be attached."
+                lastError = GoatL10n.sourceText("Only local files can be attached.")
                 continue
             }
             guard fm.fileExists(atPath: url.path), fm.isReadableFile(atPath: url.path) else {
-                lastError = "Selected file '\(url.lastPathComponent)' could not be read."
+                lastError = GoatL10n.sourceText("Selected file '\(url.lastPathComponent)' could not be read.")
                 continue
             }
             do {
                 let values = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey, .fileSizeKey])
                 guard values.isRegularFile == true else {
-                    lastError = "Folders cannot be attached directly."
+                    lastError = GoatL10n.sourceText("Folders cannot be attached directly.")
                     continue
                 }
                 var sanitized = url.lastPathComponent.replacingOccurrences(of: "/", with: "_")

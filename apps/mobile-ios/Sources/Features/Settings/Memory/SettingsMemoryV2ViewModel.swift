@@ -220,7 +220,7 @@ public final class SettingsMemoryV2ViewModel {
         let insertAt = sections.firstIndex { section in
             (SettingsMemoryV2Helpers.fileGroupOrder.firstIndex(of: section.group) ?? 0) > externalOrder
         } ?? sections.count
-        sections.insert(SettingsMemoryV2FileSection(group: .external, label: "External Sources", files: []), at: insertAt)
+        sections.insert(SettingsMemoryV2FileSection(group: .external, label: GoatL10n.sourceText("External Sources"), files: []), at: insertAt)
         return sections
     }
 
@@ -345,7 +345,7 @@ public final class SettingsMemoryV2ViewModel {
         } catch {
             guard gen == historyGeneration else { return }
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            historyError = msg.isEmpty ? "The host could not complete this request." : msg
+            historyError = msg.isEmpty ? GoatL10n.sourceText("The host could not complete this request.") : msg
         }
     }
 
@@ -398,7 +398,7 @@ public final class SettingsMemoryV2ViewModel {
             confirmRemovePath = nil
             undo = UndoState(path: path, content: content, failed: false, queued: false)
         } catch {
-            notice = "Could not remove this file. Please try again."
+            notice = GoatL10n.sourceText("Could not remove this file. Please try again.")
         }
     }
 
@@ -406,7 +406,7 @@ public final class SettingsMemoryV2ViewModel {
         guard let currentUndo = undo, !undoBusy, !removing else { return }
         if !online {
             guard let deviceID = snapshot?.deviceID, !deviceID.isEmpty else {
-                notice = "Could not queue the restore without a device ID."
+                notice = GoatL10n.sourceText("Could not queue the restore without a device ID.")
                 return
             }
             undoBusy = true
@@ -419,7 +419,7 @@ public final class SettingsMemoryV2ViewModel {
                 undo = UndoState(path: currentUndo.path, content: currentUndo.content, failed: false, queued: true)
             } catch {
                 undo = UndoState(path: currentUndo.path, content: currentUndo.content, failed: true, queued: currentUndo.queued)
-                notice = "Could not queue the restore. Please try again."
+                notice = GoatL10n.sourceText("Could not queue the restore. Please try again.")
             }
             return
         }
@@ -433,14 +433,14 @@ public final class SettingsMemoryV2ViewModel {
             if currentUndo.queued {
                 do { try undoQueue.clear() } catch {
                     undoQueue.forget(); undo = nil
-                    notice = "The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice."
+                    notice = GoatL10n.sourceText("The restore finished, but its saved notice could not be cleared. Restarting GOAT may show an outdated notice.")
                     return
                 }
             }
             removedPaths.removeAll { $0 == currentUndo.path }
             notice = result == .conflict
-                ? "A file with that name exists again; nothing was overwritten."
-                : "Restored \(undoName)"
+                ? GoatL10n.sourceText("A file with that name exists again; nothing was overwritten.")
+                : GoatL10n.sourceText("Restored \(undoName)")
             undo = nil
         } catch {
             if currentUndo.queued { undoQueue.fail() }
@@ -452,7 +452,7 @@ public final class SettingsMemoryV2ViewModel {
         guard undoQueue.claim() else { return }
         undoBusy = true
         defer { undoBusy = false; undoQueue.release() }
-        do { try undoQueue.clear(); undo = nil } catch { notice = "Could not cancel the restore. Please try again." }
+        do { try undoQueue.clear(); undo = nil } catch { notice = GoatL10n.sourceText("Could not cancel the restore. Please try again.") }
     }
 
     public func reconcileQueuedUndoIfNeeded() async {
@@ -460,7 +460,7 @@ public final class SettingsMemoryV2ViewModel {
            let deviceID = snapshot?.deviceID, queued.deviceID != deviceID {
             if undoQueue.claim() {
                 defer { undoQueue.release() }
-                do { try undoQueue.clear() } catch { notice = "Could not cancel the restore. Please try again." }
+                do { try undoQueue.clear() } catch { notice = GoatL10n.sourceText("Could not cancel the restore. Please try again.") }
             }
             if undo?.queued == true { undo = nil }
             return
@@ -473,13 +473,13 @@ public final class SettingsMemoryV2ViewModel {
     public func confirmPermanentForget() async {
         guard let target = forgetTarget else { return }
         guard let handler = actions.onPermanentForgetFile else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(target.path) }) {
             if !self.removedPaths.contains(target.path) { self.removedPaths.append(target.path) }
             self.forgetTarget = nil
-            self.notice = "Permanently forgot \(target.path)."
+            self.notice = GoatL10n.sourceText("Permanently forgot \(target.path).")
         }
     }
 
@@ -487,17 +487,17 @@ public final class SettingsMemoryV2ViewModel {
     public func confirmResetBotMemory(_ botID: String) async {
         resetBotTarget = nil
         guard let handler = actions.onResetBotMemory else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(botID) }) {}
     }
 
     func runAction(_ handler: (@MainActor () async throws -> Void)?, onSuccess: @MainActor () -> Void) async {
-        guard let handler else { notice = "This action is not available for this connection."; return }
+        guard let handler else { notice = GoatL10n.sourceText("This action is not available for this connection."); return }
         do { try await handler(); onSuccess() } catch {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            notice = msg.isEmpty ? "The host could not complete this request." : msg
+            notice = msg.isEmpty ? GoatL10n.sourceText("The host could not complete this request.") : msg
         }
     }
 
@@ -505,7 +505,7 @@ public final class SettingsMemoryV2ViewModel {
         notice = nil
         do { try await handler(); onSuccess() } catch {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            notice = msg.isEmpty ? "The host could not complete this request." : msg
+            notice = msg.isEmpty ? GoatL10n.sourceText("The host could not complete this request.") : msg
         }
     }
 }

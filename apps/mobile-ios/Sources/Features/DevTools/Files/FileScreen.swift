@@ -116,12 +116,12 @@ struct FileScreen: View {
             // RN draws Preview / Source as an inline section with the active mode checked (`ThreadFilesHeaders.tsx:125-136`).
             let modes = FileActionsMenu.modeItems(viewModel.presentation)
             if !modes.isEmpty {
-                Picker("File mode", selection: $viewModel.mode) {
+                Picker(GoatL10n.sourceText("File mode"), selection: $viewModel.mode) {
                     ForEach(modes, id: \.mode) { item in Label(item.title, systemImage: item.symbol).tag(item.mode) }
                 }.pickerStyle(.inline)
             }
             // Screenshot 7 (`ThreadFile--file-actions-menu.png`): titled "File actions" menu section.
-            Section("File actions") {
+            Section(GoatL10n.sourceText("File actions")) {
                 if viewModel.actions.contains(.edit) {
                     Button(FilesL10n.text("Edit", ko: "편집", locale), systemImage: FileActionsMenu.symbol(for: .edit)) { viewModel.beginEditing() }
                 }
@@ -137,9 +137,9 @@ struct FileScreen: View {
                     }
                 }
                 if viewModel.actions.contains(.wordWrap) {
-                    Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap", systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
+                    Button(viewModel.wordWrap ? GoatL10n.sourceText("Disable word wrap") : GoatL10n.sourceText("Enable word wrap"), systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
                     if viewModel.actions.contains(.selectText) {
-                        Button(viewModel.selectingText ? "Done selecting" : "Select text", systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
+                        Button(viewModel.selectingText ? GoatL10n.sourceText("Done selecting") : GoatL10n.sourceText("Select text"), systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
                     }
                 }
                 if let media = viewModel.mediaActions {
@@ -148,16 +148,16 @@ struct FileScreen: View {
                             .disabled(action.isDisabled)
                     }
                 } else {
-                    Button("Copy path", systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
+                    Button(GoatL10n.sourceText("Copy path"), systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
                 }
                 if case .content(let file) = viewModel.state {
-                    Button(file.truncated ? "Copy preview" : "Copy contents", systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
+                    Button(file.truncated ? GoatL10n.sourceText("Copy preview") : GoatL10n.sourceText("Copy contents"), systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
                 }
                 if viewModel.actions.contains(.openPDF) {
-                    Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
+                    Button(GoatL10n.sourceText("Open PDF"), systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
                 }
                 if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
-                    Button("Open in Safari", systemImage: "safari") { openURL(url) }
+                    Button(GoatL10n.sourceText("Open in Safari"), systemImage: "safari") { openURL(url) }
                 }
                 if viewModel.actions.contains(.quickLook) {
                     Button(FilesL10n.text("Quick Look", ko: "훑어보기", locale), systemImage: FileActionsMenu.symbol(for: .quickLook)) {
@@ -172,10 +172,10 @@ struct FileScreen: View {
                     .disabled(viewModel.document.isPreparing)
                 }
                 if viewModel.actions.contains(.refresh) {
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
+                    Button(GoatL10n.sourceText("Refresh"), systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
                 }
             }
-        } label: { Image(systemName: "ellipsis").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
+        } label: { Image(systemName: "ellipsis").foregroundStyle(palette.foreground.color) }.accessibilityLabel(GoatL10n.sourceText("File actions"))
     }
 
     @ToolbarContentBuilder
@@ -223,7 +223,7 @@ struct FileScreen: View {
 
     @ViewBuilder private var content: some View {
         switch viewModel.state {
-        case .loading: ProgressView(viewModel.presentation.isBrowser || viewModel.presentation.isSVG ? "Preparing preview…" : "Loading file...")
+        case .loading: ProgressView(viewModel.presentation.isBrowser || viewModel.presentation.isSVG ? GoatL10n.sourceText("Preparing preview…") : GoatL10n.sourceText("Loading file..."))
         case .directory: EmptyView()
         case .failed(let message):
             if let failure = viewModel.assetFailure {
@@ -231,7 +231,7 @@ struct FileScreen: View {
                     Task { if failure == .disconnected { await viewModel.retryConnection() } else { await viewModel.retryPreview() } }
                 }
             } else {
-                GoatErrorStateView(title: "File unavailable", message: message, onRetry: { Task { await viewModel.load() } })
+                GoatErrorStateView(title: GoatL10n.sourceText("File unavailable"), message: message, onRetry: { Task { await viewModel.load() } })
             }
         case .image(let data):
             imageContent(data)
@@ -247,8 +247,8 @@ struct FileScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 if file.truncated {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Partial file").font(.caption.weight(.semibold)).foregroundStyle(palette.foreground.color)
-                        Text("Preview limited to the first 1 MB of a truncated file.")
+                        Text(GoatL10n.sourceText("Partial file")).font(.caption.weight(.semibold)).foregroundStyle(palette.foreground.color)
+                        Text(GoatL10n.sourceText("Preview limited to the first 1 MB of a truncated file."))
                             .font(.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -278,8 +278,8 @@ struct FileScreen: View {
     /// RN `FileModeSwitch.tsx` (Screenshot 5): full-width capsule pill segmented control (`Preview` | `Source`).
     private var fileModeSwitch: some View {
         HStack(spacing: 0) {
-            modeSegment(title: "Preview", mode: .preview)
-            modeSegment(title: "Source", mode: .source)
+            modeSegment(title: GoatL10n.sourceText("Preview"), mode: .preview)
+            modeSegment(title: GoatL10n.sourceText("Source"), mode: .source)
         }
         .padding(3)
         .background(palette.recessedTray.color, in: Capsule())
@@ -324,7 +324,7 @@ struct FileScreen: View {
         } else if let contents {
             source(contents)
         } else {
-            ProgressView("Loading file...")
+            ProgressView(GoatL10n.sourceText("Loading file..."))
         }
     }
 
@@ -335,8 +335,8 @@ struct FileScreen: View {
                               fixture: isPreviewFixture, close: { viewModel.pdfPresented = false })
         } else {
             NavigationStack {
-                ContentUnavailableView("Could not load PDF", systemImage: "exclamationmark.triangle")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { viewModel.pdfPresented = false } } }
+                ContentUnavailableView(GoatL10n.sourceText("Could not load PDF"), systemImage: "exclamationmark.triangle")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Done")) { viewModel.pdfPresented = false } } }
             }
         }
         #else
@@ -344,7 +344,7 @@ struct FileScreen: View {
             Group {
                 if let url = viewModel.assetURL { FilePdfPreview(url: url, fixture: isPreviewFixture) }
             }
-            .toolbar { ToolbarItem(placement: .primaryAction) { Button("Done") { viewModel.pdfPresented = false } } }
+            .toolbar { ToolbarItem(placement: .primaryAction) { Button(GoatL10n.sourceText("Done")) { viewModel.pdfPresented = false } } }
         }
         #endif
     }
@@ -371,8 +371,8 @@ struct FileScreen: View {
 
     private var imageFailure: some View {
         VStack {
-            ContentUnavailableView("Image unavailable", systemImage: "exclamationmark.triangle", description: Text("Try refreshing the file."))
-            Button("Retry") { Task { await viewModel.load() } }
+            ContentUnavailableView(GoatL10n.sourceText("Image unavailable"), systemImage: "exclamationmark.triangle", description: Text(GoatL10n.sourceText("Try refreshing the file.")))
+            Button(GoatL10n.sourceText("Retry")) { Task { await viewModel.load() } }
         }
     }
 
@@ -414,7 +414,7 @@ private struct FileCachedImageView<Failure: View>: View {
                         .scaledToFit()
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open full-screen preview of \(fileName)")
+                .accessibilityLabel(GoatL10n.sourceText("Open full-screen preview of \(fileName)"))
                 .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: mediaActions) ?? "")
                 .fileMediaActionsMenu(mediaActions)
             } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {

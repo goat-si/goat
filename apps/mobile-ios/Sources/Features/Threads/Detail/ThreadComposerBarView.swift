@@ -143,7 +143,7 @@ public struct ThreadComposerBarView: View {
                 set: { if !$0 { viewModel.dismissResumeFailure() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(viewModel.sendErrorMessage ?? "")
         }
@@ -154,7 +154,7 @@ public struct ThreadComposerBarView: View {
                 set: { if !$0 { viewModel.dismissSideChatAlert() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(viewModel.sideChatAlert?.message ?? "")
         }
@@ -318,12 +318,12 @@ public struct ThreadComposerBarView: View {
                     Image(systemName: "pencil")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("Editing queued message")
+                    Text(GoatL10n.sourceText("Editing queued message"))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button("Cancel") {
+                    Button(GoatL10n.sourceText("Cancel")) {
                         viewModel.cancelEditingQueuedMessage()
                         draftOriginTracker.resetPending()
                         externalMutationRevision &+= 1
@@ -331,7 +331,7 @@ public struct ThreadComposerBarView: View {
                     .font(GoatTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(palette.foreground.color)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel editing queued message")
+                    .accessibilityLabel(GoatL10n.sourceText("Cancel editing queued message"))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -344,7 +344,7 @@ public struct ThreadComposerBarView: View {
                     .id(viewModel.editingQueuedEntry?.id)
             }
             if viewModel.awaitingQuestionAnswer && !viewModel.isComposerSlotHidden && !viewModel.draftText.isEmpty {
-                Text("Answer the question above before sending feedback.")
+                Text(GoatL10n.sourceText("Answer the question above before sending feedback."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
@@ -611,7 +611,7 @@ public struct ThreadComposerBarView: View {
         // The recording belongs to this draft from now on; another thread shown here starts with a fresh one.
         if recording === nextVoice { nextVoice = ComposerDictationEngine.makeVoiceInput() }
         Task {
-            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? "Draft", hostID: voiceRootHostID)
+            await dictationStore.start(recording, ownerKey: viewModel.draftKey, label: title ?? GoatL10n.sourceText("Draft"), hostID: voiceRootHostID)
         }
     }
 
@@ -639,7 +639,7 @@ public struct ThreadComposerBarView: View {
         .disabled(!isThreadLoaded)
         .opacity(isThreadLoaded ? 1 : 0.5)
         .accessibilityLabel(railPhrase.accessibilityLabel)
-        .accessibilityHint("Opens model, effort and runtime settings")
+        .accessibilityHint(GoatL10n.sourceText("Opens model, effort and runtime settings"))
     }
 
     @ViewBuilder
