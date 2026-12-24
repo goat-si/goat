@@ -259,7 +259,10 @@ fn large_log(name: &str, log: u64) -> Problem {
 }
 
 fn damaged(name: &str, said: &str) -> Problem {
-    let line = said.lines().next().unwrap_or_default();
+    // SQLite starts with a heading: "*** in database main ***".
+    let line = (said.lines().map(str::trim))
+        .find(|line| !line.is_empty() && !line.starts_with("***"))
+        .unwrap_or(said);
     // The thread index is made from the thread folders. The others hold what only they know.
     let fix = if name == "cards.sqlite" {
         "Quit GOAT and run goat2 doctor --reindex-threads, which builds it again from your threads."
@@ -322,7 +325,9 @@ mod tests {
         write(dir.path(), "scheduled-tasks.sqlite", b"plain text, not one");
         let bad = |path: &Path| {
             assert!(path.ends_with("cards.sqlite"), "{path:?}");
-            Ok(Some("row 3 missing from index\nmore".to_owned()))
+            Ok(Some(
+                "*** in database main ***\nrow 3 missing from index\nmore".to_owned(),
+            ))
         };
         let checks = database_checks(dir.path(), true, &bad);
         let by = |id: &str| checks.iter().find(|c| c.id == id).unwrap();

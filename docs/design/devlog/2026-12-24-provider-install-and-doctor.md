@@ -136,6 +136,7 @@ Linux, macOS (27.0, arm64) and Windows 11 (PowerShell 5.1, npm 11.17.0) runs. np
 | Cancel half way through an update | Linux | exit 143, old version starts |
 | Library tests of eight crates, `electron_run_as_node`, Clippy, fmt | macOS, `25dd66f5a8` | 3023 passed, 0 failed, 2 ignored; 1 passed; clean |
 | `goat2 doctor` on real data folders | Linux, macOS, Windows | 0.5 to 5 s on a quiet machine, no file made in the data folder |
+| Database check with GOAT stopped, on copies of 12 real databases | Linux | all read through, no file made or changed; one damaged on purpose was found, exit 1 |
 
 What real doctor runs corrected: Grok's `agent` as a broken Cursor, a CLI GOAT uses reported as missing, Node.js looked for on PATH only, 'PowerShell does not
 start' caused by PowerShell 7's module path, and a version warning for a CLI that had updated itself since GOAT's last check.
