@@ -385,9 +385,10 @@ mod tests {
 
     #[test]
     fn a_long_line_of_names_is_read_quickly() {
-        let line = "x.pdf)".repeat(200_000);
+        // Each end is looked at and none is a file, so the limit on names does not end the scan.
+        let line = format!("http://{}", "x.pdf)".repeat(50_000));
         let started = std::time::Instant::now();
-        assert!(named(&line).len() <= MAX_NAMED);
+        assert!(named(&line).is_empty());
         // discipline-allow: test-wall-clock a bound far above linear time and far below quadratic
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }

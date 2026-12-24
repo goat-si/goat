@@ -55,7 +55,7 @@ fn every_format_gives_its_text() {
     assert!(slides.starts_with("slide 1\n\nslide 2\n"), "{slides}");
     assert!(slides.ends_with("slide 10\n\nslide 11"), "{slides}");
     let pdf = text(
-        include_bytes!("testdata/chrome-report.pdf"),
+        include_bytes!("testdata/printed-report.pdf"),
         DocumentFormat::Pdf,
     );
     assert!(

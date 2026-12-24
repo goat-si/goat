@@ -181,11 +181,13 @@ pub(super) fn apply_snapshot_chunk(
     if !left.is_empty() || new_forget {
         // Owed until the files are known to have changed nothing, or the rebuild is done.
         saved.rebuild_owed = true;
+        // One, in case the store stops halfway: what it changed by then is not known later.
+        saved.changed_files = loaded.changed_files.saturating_add(1);
         saved.save(&root)?;
         outcome = store.apply_snapshot_chunk(&left, forgotten_lines, vector, false, now_ms)?;
         let changed = outcome.written_paths.len() + outcome.removed_paths.len();
         saved.rebuild_owed = loaded.rebuild_owed || new_forget || changed > 0;
-        saved.changed_files = saved
+        saved.changed_files = loaded
             .changed_files
             .saturating_add(u32::try_from(changed).unwrap_or(u32::MAX));
         let mut files = Vec::with_capacity(left.len());
@@ -202,6 +204,12 @@ pub(super) fn apply_snapshot_chunk(
         let vector_covered =
             !store.snapshot_needed()? && !store.version_vector()?.is_behind(vector);
         if saved.rebuild_owed || !vector_covered {
+            // The vector is committed first, so the next snapshot could not tell from it that the
+            // rebuild did not end.
+            if !saved.rebuild_owed {
+                saved.rebuild_owed = true;
+                saved.save(&root)?;
+            }
             store.apply_snapshot_chunk(&[], &[], vector, true, now_ms)?;
         }
         changed_files = std::mem::take(&mut saved.changed_files);

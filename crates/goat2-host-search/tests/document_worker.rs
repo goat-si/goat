@@ -203,7 +203,7 @@ fn settle(f: &Fixture) {
 fn attached_files_of_every_format_are_found() {
     let f = open(worker());
     let id = thread(&f, "attached", f.dir.path());
-    let pdf = include_bytes!("../src/search/documents/testdata/chrome-report.pdf");
+    let pdf = include_bytes!("../src/search/documents/testdata/printed-report.pdf");
     let files = [
         (
             "report.docx",

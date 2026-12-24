@@ -303,6 +303,35 @@ async fn an_interrupted_snapshot_is_finished_by_the_next_one() {
     }
 }
 
+/// The store commits the version vector before it rebuilds the index, so a rebuild that only the
+/// vector asked for has to stay owed when it does not end.
+#[tokio::test]
+async fn a_rebuild_that_failed_after_the_vector_moved_is_still_owed() {
+    let a = full_device().await;
+    let b = Device::open("dev-b");
+    let mut chunk = snapshot(&a).await.remove(0);
+    b.receive_chunk(&chunk, true).await;
+    chunk.vector.entries.insert("dev-c".to_owned(), 7);
+    let index = b.root().join(".index/fts.sqlite");
+    fs::remove_file(&index).unwrap();
+    fs::create_dir(&index).unwrap();
+    let failed = b
+        .service
+        .apply_snapshot(
+            chunk.files.clone(),
+            chunk.forgotten_lines.clone(),
+            chunk.vector.clone(),
+            true,
+        )
+        .await;
+    assert!(failed.is_err(), "a folder is in the way of the index");
+    assert!(b.read(REL_PATH).contains("\"rebuildOwed\":true"));
+    fs::remove_dir(&index).unwrap();
+    b.receive_chunk(&chunk, true).await;
+    assert!(index.is_file(), "the same snapshot rebuilt the index");
+    assert!(b.read(REL_PATH).contains("\"rebuildOwed\":false"));
+}
+
 /// The versions outlive the sync database's last writes in a power loss.
 #[tokio::test]
 async fn a_page_whose_record_was_lost_is_applied_again() {
