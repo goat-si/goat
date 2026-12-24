@@ -36,7 +36,7 @@ import {
   type ReadyAttachmentUpload,
 } from "./attachmentUploadState";
 import "../i18n/groups/composerView.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebTranslationKey } from "../i18n/index.ts";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 const UPLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -207,6 +207,20 @@ export function uploadBytes(input: {
   });
 
   return { done, abort: () => xhr.abort() };
+}
+
+/** The fixed messages of the host's upload transport (state/attachments.ts); anything else is the host's own text. */
+const TRANSFER_ERROR_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Upload failed": "composer.uploadFailed",
+  "Upload timed out": "composerView.uploadTimedOut",
+  "Upload cancelled": "composerView.uploadCancelled",
+};
+
+export function transferErrorText(message: string): string {
+  const key = Object.hasOwn(TRANSFER_ERROR_KEYS, message) ? TRANSFER_ERROR_KEYS[message] : undefined;
+  if (key !== undefined) return webT(key);
+  const status = /^Upload rejected \((\d+)\)$/u.exec(message)?.[1];
+  return status === undefined ? message : webT("composerView.uploadRejected", { status });
 }
 
 async function runUpload(job: UploadJob): Promise<void> {
@@ -398,7 +412,7 @@ async function runUpload(job: UploadJob): Promise<void> {
             ? webT("fleet.graph.connUnreachable")
             : webT("composerView.uploadScopeMissing")
           : result.error instanceof Error
-            ? result.error.message
+            ? transferErrorText(result.error.message)
             : webT("composer.uploadFailed"),
     ...(result.attachmentId ? { attachmentId: result.attachmentId } : {}),
     ...(job.previous ? { previous: job.previous } : {}),

@@ -10,6 +10,7 @@ import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSett
 import { loadWebLocale, setWebLocaleForTest, webT } from "../i18n/index.ts";
 import ko from "../i18n/translations/ko.ts";
 import { attachmentUploadForEnvironment } from "../lib/attachmentUploadState";
+import { transferErrorText } from "../lib/attachmentUploadQueue";
 import { changeRequestNoun } from "../components/BranchToolbar.logic";
 import { BranchPicker } from "../components/BranchPicker";
 import { BranchToolbarEnvironmentSelector } from "../components/BranchToolbarEnvironmentSelector";
@@ -201,6 +202,7 @@ it("texts made outside a component", async () => {
   expect(stashEntrySnippet(entry)).toBe("(2 pasted text blocks)");
   expect(stashEntrySnippet({ ...entry, largePastes: [] })).toBe("(empty)");
   expect(cancelled()).toMatchObject({ reason: "Upload cancelled" });
+  expect(["Upload failed", "Upload timed out", "Upload rejected (413)"].map(transferErrorText)).toEqual(["Upload failed", "Upload timed out", "Upload rejected (413)"]);
   await expect(saveLiveVoiceProviderKey("openai" as never, "k", async () => new Response("{}", { status: 500 }))).rejects.toThrow(/^(Host is offline|Failed to save API key \(500\))$/);
 
   setWebLocaleForTest("ko");
@@ -208,6 +210,7 @@ it("texts made outside a component", async () => {
   expect(stashEntrySnippet(entry)).toBe("(붙여넣은 텍스트 2개)");
   expect(stashEntrySnippet({ ...entry, largePastes: [] })).toBe("(비어 있음)");
   expect(cancelled()).toMatchObject({ reason: "업로드를 취소했어요" });
+  expect(["Upload failed", "Upload timed out", "Upload rejected (413)", "disk full"].map(transferErrorText)).toEqual([ko["composer.uploadFailed"], "업로드 시간이 초과됐어요", "업로드가 거부됐어요 (413)", "disk full"]);
   await expect(saveLiveVoiceProviderKey("openai" as never, "k", async () => new Response("{}", { status: 500 }))).rejects.toThrow(/^(호스트가 오프라인이에요|API 키를 저장하지 못했어요 \(500\))$/);
   expect(deriveComposerUsageThreshold(usage, "ko")?.detail).toContain(resets("ko"));
   expect(presentProviderWait(wait, undefined, undefined, "ko")?.detail).toContain("오후");
