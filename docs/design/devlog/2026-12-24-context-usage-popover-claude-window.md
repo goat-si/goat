@@ -43,20 +43,54 @@ Baseline `2634dfb3092` (goat2, 2026-12-24). Observed by reading the code:
 6. Wiring on the existing lines of `ThreadColumn.tsx` and `BotChat.tsx`: `key`, `provider`, `machine`. An opening
    thread passes no provider, so a remote thread can never write to this machine.
 7. Settings row: the same presets next to the number field, and the saved value next to "Configured".
-8. Note after a change in a chat that has already run: "Saved for this Claude account. This chat uses it the next time
-   Claude starts."
+8. Note after a change in a chat that has already run (wording under Decisions).
 9. Nine locales, unit tests, a Chromium test for hover / click / keyboard, Rust tests for the new field.
+
+## Audit and review
+
+Plan audit (independent, Opus 5.6 high): GO-WITH-FIXES, three P1, all fixed.
+
+- Every settings write replaced the provider row with "Checking status…", so picking a window hid "Compact context" and
+  the models. `set_instance` now keeps the row when only `autoCompactWindow` differs.
+- A bot chat on another machine looked its account up in this machine's list. `BotChat` now reads the other machine's
+  list once and shares it between the model picker and the ring.
+- With "Compact context" disabled the presets could not be reached by keyboard. Focus goes to the first usable control,
+  and Tab past either end returns to the ring.
+
+Code review of `4e25854a86` (independent, Opus 5.6 high): GO-WITH-FIXES, no P0 or P1. Its two P2 and four P3 are fixed
+in the next commit. There was no second round, because no finding was blocking.
 
 ## Decisions
 
 - The status line shows the real compaction point (367k for a 400k window), because that is where the pin sits.
-- Presets above the model's context stay available. The host then reports no threshold and the line says the context
-  compacts automatically.
+- The note says "Each chat uses it from the next time Claude starts". The client cannot see a restart: a changed
+  threshold is not proof of one, so the note does not try to detect it.
+- Presets above the model's context stay available. Claude then reports no threshold, the pin disappears and the line
+  says the context compacts automatically.
+- Amber close to compaction, and presets next to the number field in Settings, are owner requests of 2026-12-24.
+  `DESIGN.md` names the first one.
 
 ## Proofs
 
-Pending.
+Observed on the branch, macOS, 2026-12-24:
+
+- `cargo test -p goat2-contracts` and `cargo test -p goat2-host-engines --lib settings::`: pass.
+- `cargo test -p goat2-host-core --lib providers::`: 32 pass. `saving_only_the_auto_compact_window_keeps_the_checked_row`
+  failed before the fix.
+- `cargo clippy -p goat2-contracts -p goat2-host-engines --all-targets -- -D warnings`: clean.
+- Web typecheck, `check:i18n` (0 problems), `check:ratchets`, `check:frontend`, `check:parity`, discipline, entry bundle:
+  pass.
+- Web unit suite: 10,963 pass, 2 fail on a loaded machine (`keybindingsHost`, `ThreadSidebarVirtualList`, both over 5 s
+  and untouched here); both pass when run alone.
+- Chromium: 34 pass in the 8 files that render the ring or its popup, including AA contrast of every text in both
+  themes and three locales at 320 px.
+- The stay-open test and the other-machine bot test fail when the code they guard is removed.
+
+NOT RUN: `cargo test -p goat2-host` and a workspace check, Clippy for `goat2-host-core`, a live Claude session, two real
+machines, an actual older host, Safari.
 
 ## Open
 
-Pending.
+- `set_provider_instance` replaces the account's name and on/off state. The popover sends the ones in the current list,
+  so a change made elsewhere in the same moment can be overwritten, as with every Settings write today.
+- The native apps do not offer the window yet.
