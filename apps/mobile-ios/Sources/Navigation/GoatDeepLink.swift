@@ -561,6 +561,10 @@ extension GoatNavigator {
         case .detail(let route): return selectDetail(route)
         case .threadPrompt(let ref, let prompt):
             guard selectDetail(.thread(.existing(ref))) else { return false }
+            if case .goatBot? = path.first {
+                BotChatTabSelectionStore.shared.attach(prompt: prompt, for: ref)
+                return true
+            }
             (draftStore ?? .live).applyLinkedPrompt(
                 prompt, for: ComposerDraftStore.key(environmentID: ref.environmentId, threadID: ref.threadId)
             )

@@ -11,6 +11,15 @@ extension LiveGoatCoreClientFeedProjection {
         var isPreparingWorkspace = false
     }
 
+    /// The run of the newest line that names one.
+    static func lastRunID(in lines: [[String: Any]]) -> String? {
+        LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(lines).lazy.reversed().compactMap { ($0["runId"] as? String)?.feedTrimmedNonEmpty }.first
+    }
+
+    static func firstDate(ofRun runID: String, in lines: [[String: Any]]) -> Date? {
+        lines.lazy.filter { ($0["runId"] as? String) == runID }.compactMap { LiveGoatCoreClientProjections.parseDates($0).createdAt }.first
+    }
+
     /// `ownLines` leaves out the history of a fork's parent: its workspace is not this thread's.
     static func runFacts(lines: [[String: Any]], ownLines: [[String: Any]]) -> RunFacts {
         var facts = RunFacts()
