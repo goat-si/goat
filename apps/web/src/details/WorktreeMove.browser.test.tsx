@@ -9,7 +9,7 @@ import { demoWorld, withProjectScripts } from "../host/demoWorld";
 import { FakeHost } from "../host/fakeHost";
 import { ThreadMode } from "../threads/ThreadMode";
 import { DEFAULT_UI } from "../ui-state/uiState";
-import { ToastProvider } from "../components/ui/toast";
+import { AppToastProvider } from "../popup/AppToasts.tsx";
 import { installForgePort } from "../forge/forgePort";
 import { createTestForgePort } from "../forge/forgeUi.fixtures";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
@@ -33,7 +33,7 @@ for (const active of [false, true]) it(active ? "warns when a running thread tri
   const node = document.createElement("div"); document.body.append(node); const root = createRoot(node);
   try {
     useRightPanelStore.getState().setThreadPanelOpen(rightPanelThreadRef("t-billing"), "inline", false);
-    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ToastProvider /><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={undefined} toggleSidebar={() => {}} /></HostProvider>);
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><AppToastProvider /><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={undefined} toggleSidebar={() => {}} /></HostProvider>);
     await vi.waitFor(() => expect(node.querySelector('[data-header-slot]')?.textContent).toContain("Refactor billing webhooks"));
     const toggle = await vi.waitFor(() => { const button = node.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]'); expect(button).not.toBeNull(); return button!; });
     await userEvent.click(toggle);

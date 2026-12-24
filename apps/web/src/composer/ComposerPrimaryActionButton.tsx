@@ -3,6 +3,8 @@ import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { composerStopButtonProps } from "../threads/usePersistentComposerStop.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import "../i18n/groups/composerView.ts";
+import { useWebT } from "../i18n/index.ts";
 import "../providers/composerControls.css";
 
 export interface ComposerPrimaryActionStopState {
@@ -90,17 +92,18 @@ export function ComposerPrimaryActionButton({
   mode,
   canSend = false,
   nativeDisabled = false,
-  sendAriaLabel = "Send",
+  sendAriaLabel,
   sendTitle,
   onSend,
   stop,
   stopDataAttrs,
   liveMode = "thread_live",
-  liveAriaLabel = "Start Live Voice",
+  liveAriaLabel,
   liveTitle,
   onLivePrepare,
   onLiveAction,
 }: ComposerPrimaryActionButtonProps) {
+  const t = useWebT();
   const isStop = mode === "stop";
   const isLive = mode === "live" || mode === "live-active";
   const isLiveActive = mode === "live-active";
@@ -185,7 +188,7 @@ export function ComposerPrimaryActionButton({
       : ({ "data-send": "" } as const);
 
   const tooltipLabel = isStop ? undefined : isLive ? liveTitle : sendTitle;
-  const ariaLabel = isStop ? stopProps?.["aria-label"] : isLive ? liveAriaLabel : sendAriaLabel;
+  const ariaLabel = isStop ? stopProps?.["aria-label"] : isLive ? (liveAriaLabel ?? t("composerView.startLiveVoice")) : (sendAriaLabel ?? t("composer.send.label"));
 
   return (
     <HintTooltip label={tooltipLabel} describe>

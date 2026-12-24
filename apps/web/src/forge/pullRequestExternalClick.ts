@@ -4,6 +4,7 @@
 // characters before the desktop shell bridge (main process re-checks it) or window.open on the web.
 import type { MouseEvent } from "react";
 import { webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { isMacPlatform } from "../ui-state/shortcuts.ts";
 import { toastManager } from "../components/ui/toast";
 import { openExternalUrl } from "../surfaces.shell.ts";
@@ -50,7 +51,7 @@ export function openPullRequestInSystemBrowser(url: string): void {
     toastManager.add({
       type: "error",
       title: webT("pullRequestPanel.openLinkFailedTitle"),
-      description: error instanceof Error ? error.message : webT("pullRequestPanel.genericError"),
+      description: error instanceof Error ? localizeHostError(error.message) : webT("pullRequestPanel.genericError"),
     });
   });
 }

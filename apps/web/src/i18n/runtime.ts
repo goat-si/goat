@@ -18,6 +18,10 @@ export interface I18nSnapshot {
 
 const loadedTranslations: LocaleTranslations = { [DEFAULT_LOCALE]: {} };
 const pendingLoads = new Map<string, Promise<void>>();
+// GOAT 2: a failed load retries on its own after these delays, as GOAT 2's catalog does (index.ts), so a page that opened
+// in English turns into the person's language as a whole. After the last one the next request tries again.
+const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
+const failedLoads = new Map<string, number>();
 const listeners = new Set<() => void>();
 let snapshot: I18nSnapshot = { locale: DEFAULT_LOCALE, translations: { ...loadedTranslations } };
 let requestedLocale = DEFAULT_LOCALE;
@@ -33,11 +37,22 @@ function loadLocale(locale: string): Promise<void> {
       const translations = loaded[locale];
       if (translations && Object.keys(translations).length > 0) {
         loadedTranslations[locale] = translations;
-      }
+        failedLoads.delete(locale);
+      } else retryLater(locale);
     });
     pendingLoads.set(locale, load);
   }
   return load;
+}
+
+function retryLater(locale: string): void {
+  const failures = failedLoads.get(locale) ?? 0;
+  failedLoads.set(locale, failures + 1);
+  const delay = RETRY_DELAYS_MS[failures];
+  if (delay === undefined) return;
+  setTimeout(() => {
+    if (requestedLocale === locale) void whenLocaleReady();
+  }, delay);
 }
 
 function activateLocale(locale: string): void {

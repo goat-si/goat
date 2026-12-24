@@ -321,8 +321,8 @@ export function V1PullRequestsSurface({
                 <div key={index} className="flex items-center gap-2 rounded-md py-1.5">
                   <span aria-hidden="true" className="size-4 shrink-0 rounded-full bg-muted" />
                   <div className="min-w-0 flex-1 space-y-1">
-                    <span aria-hidden="true" className="block h-3.5 w-3/4 rounded bg-muted" />
-                    <span aria-hidden="true" className="block h-2.5 w-1/2 rounded bg-muted" />
+                    <span aria-hidden="true" className="block h-3.5 w-3/4 rounded-sm bg-muted" />
+                    <span aria-hidden="true" className="block h-2.5 w-1/2 rounded-sm bg-muted" />
                   </div>
                 </div>
               ))}

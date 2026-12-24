@@ -1,4 +1,5 @@
 // @effect-diagnostics globalTimers:off - Native display handoff has a bounded acknowledgement window.
+import { prefersReducedMotion } from "../../../lib/reducedMotion.ts";
 import {
   AmbientLight,
   Box3,
@@ -192,8 +193,7 @@ export function createDuoViewer(options: {
   let presentationAngle = 180;
   let targetPresentation = new Quaternion();
   let lastTime = 0;
-  const reduced =
-    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduced = prefersReducedMotion();
   const applyPose = () => {
     if (!model) return;
     const before = hingeLeaf && appliedAngle !== angle ? model.leafRotation(hingeLeaf) : null;

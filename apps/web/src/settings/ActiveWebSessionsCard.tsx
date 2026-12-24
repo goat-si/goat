@@ -7,7 +7,7 @@ import {
   webSessionsStore,
 } from "../auth/webSessionsStore.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import {
   formatSignPubFingerprint,
   phoneSignKeyBindsStore,
@@ -22,6 +22,9 @@ import {
   StatusPill,
   disabledStyle,
 } from "./projects/styles.tsx";
+import { localizeFixedMessage } from "./fixedMessages.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
+import { localizeDurationText } from "../durationText.ts";
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const DANGER_TEXT = "var(--signal-danger-text, var(--goat2-danger, #B42318))";
@@ -44,22 +47,22 @@ const DANGER_BTN: CSSProperties = {
   color: DANGER_TEXT,
 };
 
-function formatTimeRemaining(expiresAtIso: string, nowMs: number): string {
+function formatTimeRemaining(expiresAtIso: string, nowMs: number, locale: WebLocale): string {
   const target = Date.parse(expiresAtIso);
   if (!Number.isFinite(target)) return "0:00";
   const remainingSec = Math.max(0, Math.ceil((target - nowMs) / 1000));
   const hours = Math.floor(remainingSec / 3600);
   const mins = Math.floor((remainingSec % 3600) / 60);
   const secs = remainingSec % 60;
-  if (hours > 0) return `${hours}h ${String(mins).padStart(2, "0")}m`;
+  if (hours > 0) return localizeDurationText(`${hours}h ${String(mins).padStart(2, "0")}m`, locale);
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function formatStartedLabel(createdAtIso: string): string {
+function formatStartedLabel(createdAtIso: string, locale: WebLocale): string {
   const ts = Date.parse(createdAtIso);
   if (!Number.isFinite(ts)) return createdAtIso;
   try {
-    return new Date(ts).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    return uiDateTimeFormat({ hour: "2-digit", minute: "2-digit" }, locale).format(ts);
   } catch {
     return createdAtIso;
   }
@@ -75,6 +78,7 @@ function displayHost(origin: string): string {
 
 export function ActiveWebSessionsCard() {
   const webT = useWebT();
+  const locale = useWebLocale();
   const client = useOptionalHostClient();
   const snap = useWebSessionsStore(client);
   const pendingBinds = useSyncExternalStore(
@@ -95,7 +99,7 @@ export function ActiveWebSessionsCard() {
       return next;
     });
     if (!result.ok) {
-      setBindError(result.message);
+      setBindError(localizeFixedMessage(result.message));
     }
   };
 
@@ -148,7 +152,7 @@ export function ActiveWebSessionsCard() {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${DANGER_BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",
@@ -202,7 +206,7 @@ export function ActiveWebSessionsCard() {
           data-web-sessions-pending-revoke-notice=""
           style={{
             backgroundColor: CODE_WELL,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             ...text(12, MUTED),
           }}
@@ -218,7 +222,7 @@ export function ActiveWebSessionsCard() {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${DANGER_BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",
@@ -290,7 +294,7 @@ export function ActiveWebSessionsCard() {
                       session.browserLabel ?? webT("settings.account.webSessionsUnknownBrowser"),
                       session.ipRegion,
                       webT("settings.account.webSessionsStartedAt", {
-                        time: formatStartedLabel(session.createdAt),
+                        time: formatStartedLabel(session.createdAt, locale),
                       }),
                     ]
                       .filter(Boolean)
@@ -306,7 +310,7 @@ export function ActiveWebSessionsCard() {
                     }}
                   >
                     {webT("hosted.tempSessionTimeLeft", {
-                      time: formatTimeRemaining(session.expiresAt, snap.nowMs),
+                      time: formatTimeRemaining(session.expiresAt, snap.nowMs, locale),
                     })}
                   </div>
                 </div>

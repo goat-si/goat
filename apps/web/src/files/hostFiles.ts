@@ -103,7 +103,7 @@ const FILE_ERROR_REASONS = new Set([
 function connected(): HostClient {
   // A Files tab installs its client; without one (a timeline plan's "Save to workspace") the timeline's client serves.
   const client = filesClient ?? appAtomRegistry.get(timelineHostAtom);
-  if (client === null) throw new Error(webT("settings.machines.notConnected"));
+  if (client === null) throw new Error(webT("common.machinesNotConnected"));
   return client;
 }
 

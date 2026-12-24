@@ -134,7 +134,7 @@ const STOPPED_RESUME_BUTTON_STYLE: CSSProperties = {
   justifyContent: "center",
   height: 22,
   padding: "0 10px",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   border: "1px solid var(--goat2-ink, #0D0D0D)",
   backgroundColor: "var(--goat2-ink, #0D0D0D)",
   color: "var(--goat2-primary-ink, #FFFFFF)",

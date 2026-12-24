@@ -207,5 +207,14 @@
   "providers.usage.stale": "Устарело",
   "providers.usage.staleWith": "Устарело · {reset}",
   "providers.usage.title": "Использование",
-  "providers.usage.unavailable": "Лимиты использования недоступны"
+  "providers.usage.unavailable": "Лимиты использования недоступны",
+  "providers.usageWindow.cursorModels": "Модели Cursor",
+  "providers.usageWindow.fiveHour": "5 часов",
+  "providers.usageWindow.monthly": "За месяц",
+  "providers.usageWindow.monthlyCredits": "Месячный лимит кредитов",
+  "providers.usageWindow.monthlySpend": "Расходы за месяц",
+  "providers.usageWindow.otherModels": "Другие модели",
+  "providers.usageWindow.overall": "Всего",
+  "providers.usageWindow.session": "Сессия",
+  "providers.usageWindow.weekly": "За неделю"
 }

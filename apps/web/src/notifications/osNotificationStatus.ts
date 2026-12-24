@@ -1,6 +1,7 @@
 // N-3: the desktop's answer about OS notifications (apps/desktop/src/notifications/desktopNotificationStatus.ts), read
 // through window.goat2Desktop. The renderer's Notification.permission is Electron's own session answer in the desktop
 // app, never the OS's, so Settings shows this answer instead.
+import "../i18n/groups/settings.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 
 export type OsNotificationState = "granted" | "denied" | "muted" | "unavailable" | "unknown";

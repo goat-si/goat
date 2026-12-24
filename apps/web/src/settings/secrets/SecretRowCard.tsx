@@ -1,6 +1,7 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useWebT, type WebLocale } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
@@ -32,7 +33,7 @@ const TABULAR_META: CSSProperties = {
 const QUIET_ROW_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "4px 8px",
   flexShrink: 0,
@@ -391,7 +392,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           </div>
           {rotateError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-              {rotateError}
+              <HostErrorText message={rotateError} />
             </div>
           ) : null}
         </form>
@@ -413,7 +414,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           </div>
           {revokeError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-              {revokeError}
+              <HostErrorText message={revokeError} />
             </div>
           ) : null}
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

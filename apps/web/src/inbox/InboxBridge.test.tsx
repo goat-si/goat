@@ -147,6 +147,46 @@ describe("InboxBridge on the host's subscribe_inbox stream", () => {
   });
 });
 
+describe("before the host has said what waits on the person", () => {
+  beforeAll(loadDeferredSurfaces);
+  const open = () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const view = createElement("div", null, createElement(InboxBridge), createElement(InboxScreen, { onOpenThread: vi.fn(), onOpenComputerUseSettings: vi.fn() }));
+    act(() => root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: view })));
+    const subId = (type: ClientFrame["type"]) => (transport.sent.findLast((f) => f.type === type) as { subId: string }).subId;
+    return { transport, host, subId, close: () => { act(() => root.unmount()); client.close(); } };
+  };
+  const expectLoading = (host: HTMLElement) => {
+    expect(host.querySelector("[data-inbox-loading]")).not.toBeNull();
+    expect(host.querySelector("[data-inbox-detail-loading]")).not.toBeNull();
+    expect(host.querySelector("[data-inbox-empty]")).toBeNull();
+  };
+
+  it("shows the list loading, and says all caught up only once the stream answered", () => {
+    const { transport, host, subId, close } = open();
+    expectLoading(host);
+    act(() => transport.emit({ type: "inbox", subId: subId("subscribe_inbox"), items: [] }));
+    expect(host.querySelector("[data-inbox-loading]")).toBeNull();
+    expect(host.querySelector("[data-inbox-empty]")).not.toBeNull();
+    close();
+  });
+
+  it("on a host without the stream, waits for the cards", async () => {
+    const { transport, host, subId, close } = open();
+    refuseInbox(transport);
+    expectLoading(host);
+    act(() => transport.emit({ type: "cards_caught_up", subId: subId("subscribe_cards"), cursor: { epoch: "e", cardSeq: 0 } }));
+    await act(async () => { await vi.waitFor(() => expect(published.last).toMatchObject({ loading: false })); });
+    expect(host.querySelector("[data-inbox-empty]")).not.toBeNull();
+    close();
+  });
+});
+
 describe("another machine's asks, answered from the Inbox", () => {
   beforeAll(loadDeferredSurfaces);
   const machine = { nodeId: "peer-a", name: "Peer A" };

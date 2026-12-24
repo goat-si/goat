@@ -1,4 +1,6 @@
+import "../../i18n/groups/settings.ts";
 import { t, type WebLocale } from "../../i18n/index.ts";
+import { uiDateTimeFormat } from "../../uiDateTime.ts";
 
 export type SecretScope = "global" | "project" | "provider" | "mcp" | "webhook";
 export type SecretScopeFilter = "all" | SecretScope;
@@ -147,13 +149,13 @@ export function formatSecretTimestamp(iso: string | null | undefined, locale: We
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
   try {
-    return new Intl.DateTimeFormat(locale, {
+    return uiDateTimeFormat({
       year: "numeric",
       month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(parsed);
+    }, locale).format(parsed);
   } catch {
     return iso;
   }

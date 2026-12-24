@@ -1,5 +1,7 @@
 import { Suspense, lazy, use } from "react";
-import { useWebT } from "../../i18n/index.ts";
+import { localizeDurationText } from "../../durationText.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { screenOutcomeLabel } from "../../timeline/screenCellRow.ts";
 import { Badge } from "../ui/badge";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations.ts";
 import { useTimelineThreadId } from "../../timeline/threadContext.ts";
@@ -22,6 +24,7 @@ export function ScreenRunMetaStrip({
   readonly expanded?: boolean;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const threadId = useTimelineThreadId();
   const rowCtx = use(TimelineRowCtx);
   const screenRun = use(ToolRowDecorationsContext).get(itemId ?? "")?.screenRun;
@@ -98,7 +101,8 @@ export function ScreenRunMetaStrip({
         >
           {screenRun.calls.map((call, index) => (
             <div key={index}>
-              {call.method} · {call.outcome} · {formatScreenRunDuration(call.durationMs)}
+              {call.method} · {screenOutcomeLabel(call.outcome, locale)} ·{" "}
+              {localizeDurationText(formatScreenRunDuration(call.durationMs), locale)}
               {call.errorCode
                 ? ` · ${call.errorCode} · ${t(
                     call.errorCode === "screen_paused"

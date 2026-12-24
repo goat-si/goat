@@ -102,7 +102,7 @@ function ComputersSkeleton({ label }: { readonly label: string }) {
       {[0, 1].map((i) => (
         <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined} style={{ minHeight: 40 }}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, height: 8, width: 8 }} />
-          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, height: 12, width: i === 0 ? "46%" : "38%" }} />
+          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", height: 12, width: i === 0 ? "46%" : "38%" }} />
         </div>
       ))}
     </div>

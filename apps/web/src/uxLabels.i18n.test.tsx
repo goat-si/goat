@@ -25,7 +25,7 @@ afterEach(() => { if (root) act(() => root.unmount()); element?.remove(); setWeb
 it("shows Korean snooze previews", () => {
   const format = formatSnoozePresetLabel("ko");
   function Preview() { return <div>{format({kind:"at", day:"today", time:"19:00"}, 0, "This evening")} / {format({kind:"at", day:"tomorrow", time:"09:00"}, 1, "Tomorrow")} / {format({kind:"at", day:"monday", time:"09:00"}, 7, "Next week")}</div>; }
-  expect(mount(<Preview />).textContent).toBe(`${ko["ux.snooze.evening"]} / ${ko["settings.general.snooze.when.tomorrow"]} / ${ko["ux.snooze.nextWeek"]}`);
+  expect(mount(<Preview />).textContent).toBe(`${ko["ux.snooze.evening"]} / ${ko["common.generalSnoozeWhenTomorrow"]} / ${ko["ux.snooze.nextWeek"]}`);
 });
 
 it("shows Korean new chat and priority with accessible names", () => {

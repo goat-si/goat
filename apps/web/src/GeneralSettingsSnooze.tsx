@@ -3,7 +3,7 @@ import { type TimestampFormat } from "@goat2/contracts/settings";
 import { resolveSnoozePreset, resolveSnoozePresets } from "@goat2/client/snooze-presets";
 import { useState } from "react";
 import { useLatestRef } from "./lib/useLatest.ts";
-import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
 import {
   SettingResetButton,
@@ -53,6 +53,8 @@ import {
   type DurationUnit,
   type GeneralSnoozeSettings,
 } from "./generalSnoozePrefs";
+import { localizeFixedMessage } from "./settings/fixedMessages.ts";
+import { uiDateTimeFormat } from "./uiDateTime.ts";
 
 const UNIT_KEYS: Readonly<Record<DurationUnit, WebTranslationKey>> = {
   minutes: "settings.general.snooze.unit.minutes",
@@ -68,15 +70,15 @@ const SINGULAR_UNIT_KEYS: Readonly<Record<DurationUnit, WebTranslationKey>> = {
 
 const WHEN_LABEL_KEYS: Readonly<Record<(typeof WHEN_VALUES)[number], WebTranslationKey>> = {
   after: "settings.general.snooze.when.after",
-  today: "settings.general.snooze.when.today",
-  tomorrow: "settings.general.snooze.when.tomorrow",
-  monday: "settings.general.snooze.when.monday",
-  tuesday: "settings.general.snooze.when.tuesday",
-  wednesday: "settings.general.snooze.when.wednesday",
-  thursday: "settings.general.snooze.when.thursday",
-  friday: "settings.general.snooze.when.friday",
-  saturday: "settings.general.snooze.when.saturday",
-  sunday: "settings.general.snooze.when.sunday",
+  today: "common.generalSnoozeWhenToday",
+  tomorrow: "common.generalSnoozeWhenTomorrow",
+  monday: "common.generalSnoozeWhenMonday",
+  tuesday: "common.generalSnoozeWhenTuesday",
+  wednesday: "common.generalSnoozeWhenWednesday",
+  thursday: "common.generalSnoozeWhenThursday",
+  friday: "common.generalSnoozeWhenFriday",
+  saturday: "common.generalSnoozeWhenSaturday",
+  sunday: "common.generalSnoozeWhenSunday",
 };
 
 export function LocalOnlyNotice({ children }: { readonly children: string }) {
@@ -125,8 +127,8 @@ export function SnoozeSettingsSections({ host }: { readonly host: HostGeneralSet
     const refused = (message: string) =>
       toastManager.add({
         type: "error",
-        title: webT("settings.general.toast.notSaved"),
-        description: message,
+        title: webT("common.generalToastNotSaved"),
+        description: localizeFixedMessage(message),
       });
     if (useScopedFeed) {
       if (host.status !== "live") {
@@ -519,17 +521,17 @@ function SnoozePresetFields(props: {
           <span className="text-xs text-muted-foreground">
             {webT("settings.general.snooze.atConnector")}
           </span>
-          <SnoozeTimeFields time={preset.time} locale={locale} onChange={(time) => onChange({ ...preset, time })} />
+          <SnoozeTimeFields time={preset.time} onChange={(time) => onChange({ ...preset, time })} />
         </>
       )}
     </div>
   );
 }
 
-function SnoozeTimeFields({ time, locale, onChange }: { readonly time: string; readonly locale: string; readonly onChange: (time: string) => void }) {
+function SnoozeTimeFields({ time, onChange }: { readonly time: string; readonly onChange: (time: string) => void }) {
   const t = useWebT();
   const [hour = "00", minute = "00"] = time.split(":");
-  const formatter = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+  const formatter = uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }, useWebLocale());
   const dateAt = (h: number, m: number) => new Date(2020, 0, 1, h, m);
   const parts = formatter.formatToParts(dateAt(Number(hour), Number(minute)));
   const usesDayPeriod = parts.some((part) => part.type === "dayPeriod");
@@ -537,15 +539,15 @@ function SnoozeTimeFields({ time, locale, onChange }: { readonly time: string; r
   const pad = (n: number) => String(n).padStart(2, "0");
   return <span className="inline-flex items-center text-sm" data-snooze-time="">
     {parts.map((part, index) => part.type === "hour" ? <select key={index} aria-label={t("settings.general.snooze.hourAria")} value={hour}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${event.currentTarget.value}:${minute}`)}>
       {Array.from({ length: usesDayPeriod ? 12 : 24 }, (_, i) => usesDayPeriod ? i + period : i).map((h) => <option key={h} value={pad(h)}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "hour")?.value}</option>)}
     </select> : part.type === "minute" ? <select key={index} aria-label={t("settings.general.snooze.minuteAria")} value={minute}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${hour}:${event.currentTarget.value}`)}>
       {Array.from({ length: 60 }, (_, m) => <option key={m} value={pad(m)}>{formatter.formatToParts(dateAt(0, m)).find((p) => p.type === "minute")?.value}</option>)}
     </select> : part.type === "dayPeriod" ? <select key={index} aria-label={t("settings.general.snooze.periodAria")} value={String(period)}
-      className="rounded border border-input bg-background text-foreground"
+      className="rounded-sm border border-input bg-background text-foreground"
       onChange={(event) => onChange(`${pad(Number(hour) % 12 + Number(event.currentTarget.value))}:${minute}`)}>
       {[0, 12].map((h) => <option key={h} value={h}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "dayPeriod")?.value}</option>)}
     </select> : <span key={index}>{part.value}</span>)}

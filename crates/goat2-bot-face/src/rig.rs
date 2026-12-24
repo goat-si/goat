@@ -174,6 +174,8 @@ pub(crate) struct Face {
     pub(crate) eyes: [[f64; 2]; 2],
     pub(crate) round_scale: f64,
     pub(crate) ball: Ball,
+    /// How far the mouth moves up the face as the bot looks down, in units at a right angle. 0 for most shapes.
+    pub(crate) mouth_lift: f64,
     pub(crate) roll_centre: [f64; 2],
     pub(crate) ground_y: f64,
     pub(crate) centre: [f64; 2],
@@ -184,8 +186,11 @@ pub(crate) struct Goat {
     pub(crate) face: Face,
     pub(crate) radii: [f64; 2],
     pub(crate) body_points: usize,
-    pub(crate) ball_points: usize,
+    pub(crate) thickness: f64,
     pub(crate) ear_reach: f64,
+    pub(crate) fill: [usize; 2],
+    pub(crate) fill_from: f64,
+    pub(crate) fill_over: f64,
     pub(crate) back_depth: f64,
     pub(crate) near_depth: f64,
     pub(crate) near_gain: f64,
@@ -198,9 +203,7 @@ pub(crate) struct Part {
     pub(crate) side: f64,
     pub(crate) ear: bool,
     pub(crate) pivot: [f64; 2],
-    pub(crate) points: Numbers,
-    pub(crate) z: f64,
-    /// x, y, depth and radius of each ball that gives the part thickness.
+    /// x, y, depth and radius of each ball in the row that fills the part, and how freely it hangs.
     pub(crate) balls: Numbers,
 }
 
@@ -466,7 +469,6 @@ mod tests {
         let parts = file["goat"]["parts"].as_array().expect("parts");
         assert_eq!(PARTS.len(), parts.len());
         for (part, file) in PARTS.iter().zip(parts) {
-            assert_eq!(singles(part.points), numbers(&file["points"]));
             assert_eq!(singles(part.balls), numbers(&file["balls"]));
         }
 

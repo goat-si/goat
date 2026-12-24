@@ -1,4 +1,5 @@
-import { getWebLocale, t } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 // Times as the boards show them: "3:41 PM" today, "Yesterday", else "Nov 26", in the UI language ("오후 3:41", "어제",
 // "11월 26일" in Korean).
@@ -8,15 +9,11 @@ export function shortTime(iso: string | null, now: Date): string {
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86400000);
   if (diff === 0) return clock(iso);
-  if (diff === 1) return t("time.yesterday");
-  return d.toLocaleDateString(uiLocale(), { month: "short", day: "numeric" });
+  if (diff === 1) return uiText("time.yesterday");
+  return uiDateTimeFormat({ month: "short", day: "numeric" }).format(d);
 }
 export function clock(iso: string): string {
-  return new Date(iso).toLocaleTimeString(uiLocale(), { hour: "numeric", minute: "2-digit" });
-}
-function uiLocale(): string {
-  const locale = getWebLocale();
-  return locale === "en" ? "en-US" : locale;
+  return uiDateTimeFormat({ hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 }
 export function duration(fromIso: string, toIso: string): string {
   const s = Math.max(0, Math.round((new Date(toIso).getTime() - new Date(fromIso).getTime()) / 1000));

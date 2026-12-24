@@ -27,7 +27,7 @@ vi.mock("../surfaces.shell.ts", () => ({ remoteReadToast: vi.fn() }));
 
 const { useRemoteReadSync } = await import("./useRemoteReadSync.ts");
 const surfaces = await import("../surfaces.shell.ts");
-const { HOST_WITHOUT_REMOTE_READS_NOTICE, REMOTE_READ_RETRY_MS } = await import("./remoteReadSync.ts");
+const { hostWithoutRemoteReadsNotice, REMOTE_READ_RETRY_MS } = await import("./remoteReadSync.ts");
 const { publishCardRevision } = await import("../host/cardRevisions.ts");
 
 const card = (id: string) => ({ id, machine: { nodeId: "air", name: "macbookair" }, appliedSeq: 3, unread: true }) as unknown as ThreadCard;
@@ -137,7 +137,7 @@ describe("useRemoteReadSync and this device's own host", () => {
     await act(async () => root.render(createElement(Shell, { tick: 1 })));
     await act(async () => root.render(createElement(Shell, { tick: 2 })));
     expect(sent).toEqual([]);
-    expect(toast.mock.calls).toEqual([[HOST_WITHOUT_REMOTE_READS_NOTICE]]);
+    expect(toast.mock.calls).toEqual([[hostWithoutRemoteReadsNotice()]]);
     // The host is updated: the kept reads go to their machine.
     support = true;
     await act(async () => root.render(createElement(Shell, { tick: 3 })));

@@ -253,7 +253,7 @@ export function BrowserDownloadPill(props: {
                     data-download-cancel={record.id}
                     aria-label={t("browser.downloads.cancel")}
                     onClick={() => handleCancel(record.id)}
-                    className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     <XIcon aria-hidden="true" className="size-3.5" />
                   </button>
@@ -265,7 +265,7 @@ export function BrowserDownloadPill(props: {
                         data-download-reveal={record.id}
                         aria-label={t("browser.downloads.reveal")}
                         onClick={() => handleReveal(record.savePath)}
-                        className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                        className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                       >
                         <FolderOpenIcon aria-hidden="true" className="size-3.5" />
                       </button>
@@ -275,7 +275,7 @@ export function BrowserDownloadPill(props: {
                       data-download-dismiss={record.id}
                       aria-label={t("browser.downloads.dismiss")}
                       onClick={() => handleDismiss(record.id)}
-                      className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       <XIcon aria-hidden="true" className="size-3.5" />
                     </button>

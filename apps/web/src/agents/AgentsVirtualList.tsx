@@ -164,7 +164,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={tr('agents.clearFilter')}
-                  className="shrink-0 rounded px-1 text-xs text-muted-foreground hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="shrink-0 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   {tr('agents.clear')}
                 </button>
@@ -184,7 +184,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
           <button
             type="button"
             onClick={() => setQuery('')}
-            className="rounded border border-border px-2 py-1 text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-sm border border-border px-2 py-1 text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {tr('agents.clearFilter')}
           </button>
@@ -219,7 +219,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                     <AgentAvatar agent={agent} provider={providers.find(p => p.instanceId === agent.providerInstanceId) ?? null} bot={bot} />
                     <button
                       type="button"
-                      className="min-w-0 flex-1 rounded text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
                       aria-label={tr('agents.detailsFor', { name: label })}
                       onClick={() => onDetail(agent)}
                     >
