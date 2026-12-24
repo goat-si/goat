@@ -341,7 +341,13 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
             "A sensitive notification shade or secure overlay is active. Ask the person to dismiss it before calling phone.observe().",
         ),
         "surface_metadata_invalid" => Some(
-            "Surface metadata was missing attestation or malformed; nothing was sent. Call phone.observe() to re-verify the screen state.",
+            "GOAT already read the screen again where that was safe. Close any system dialog, wait briefly and call phone.observe(). If it repeats, close and reopen a simulator or emulator with device.close({ shutdown: true }) and device.open; on a physical phone ask the person to look at the screen.",
+        ),
+        "not_editable" => Some(
+            "This element takes no text. Type into a text field from phone.observe(). If a tap turns this element into a field, tap it, call phone.observe(), then type into the new field.",
+        ),
+        "tainted_session" => Some(
+            "Call phone.observe(): an accepted observation clears the taint. phone.releaseHid() lifts stuck touches meanwhile, but keeps the taint. If observing keeps failing, restart a simulator or emulator with device.close({ shutdown: true }) and device.open, or ask the person to unlock or reconnect a physical phone, then call phone.observe().",
         ),
         "coord_space_uncalibrated" => Some(
             "Screenshot coordinate scaling requires a recent screenshot observation. Call phone.observe({ screenshot: true }) first or pass logical coordinates.",

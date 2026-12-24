@@ -266,6 +266,13 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             reason: err.message,
         };
     }
+    // Only an explicit `dispatched: false` proves that the input was not sent.
+    if code == "foreground_changed" && err.dispatched == Some(false) {
+        return PhoneError::PolicyDenied {
+            code,
+            reason: err.message,
+        };
+    }
     if err.dispatched == Some(false) && crate::ios_diagnostics::is_ddi_not_mounted_code(&code) {
         return ddi_not_mounted_error();
     }

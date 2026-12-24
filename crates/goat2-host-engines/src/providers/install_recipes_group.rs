@@ -45,6 +45,16 @@ impl Group {
         info.si_signo == libc::SIGCHLD
     }
 
+    /// Ask everything in the group to end (SIGTERM).
+    pub fn ask_to_end(&self) {
+        if !self.reaped {
+            // SAFETY: the leader is unreaped, so this group id is still this installer's group.
+            unsafe {
+                libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM);
+            }
+        }
+    }
+
     /// KILL everything in the group (the leader and anything it left behind).
     pub fn kill(&self) {
         if !self.reaped {

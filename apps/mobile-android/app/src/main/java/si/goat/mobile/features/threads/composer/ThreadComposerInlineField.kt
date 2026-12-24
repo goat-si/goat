@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.features.secrets.LocalComposerSecretPaste
@@ -71,9 +72,7 @@ internal fun ThreadComposerInlineField(
     val textColor = if (enabled) colors.foreground else colors.iconMuted
     val textStyle = remember(textColor) { GoatType.Input.copy(color = textColor) }
     val cursorBrush = remember(colors.focus) { SolidColor(colors.focus) }
-    val visualTransformation = remember(colors) {
-        ComposerInlineTokenVisualTransformation(colors = colors, includeSlashCommands = true)
-    }
+    val visualTransformation = rememberThreadComposerTokens()
     val longPaste = LocalComposerLongPaste.current
     val secretPaste = LocalComposerSecretPaste.current
     val currentValue: TextFieldValue = sync.previewExternal(
@@ -154,4 +153,11 @@ internal fun ThreadComposerInlineField(
             }
         },
     )
+}
+
+/** What the thread's field shows for its text: mentions as labels, and marked tokens. */
+@Composable
+internal fun rememberThreadComposerTokens(): VisualTransformation {
+    val colors = GoatTheme.colors
+    return remember(colors) { ComposerInlineTokenVisualTransformation(colors = colors, includeSlashCommands = true) }
 }

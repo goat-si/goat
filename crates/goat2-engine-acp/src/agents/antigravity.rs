@@ -30,7 +30,10 @@ use super::antigravity_auth::{
     self, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AntigravityAuthConfig, AntigravityProfile,
     REMOVED_ENVIRONMENT_KEYS,
 };
-use super::{antigravity_files, antigravity_prompt, antigravity_protocol, antigravity_subagent};
+use super::{
+    antigravity_disposable, antigravity_files, antigravity_fork_source, antigravity_prompt,
+    antigravity_protocol, antigravity_recovery, antigravity_subagent,
+};
 use crate::{
     capabilities::acp_base_capabilities,
     flavor::{
@@ -316,6 +319,26 @@ impl Antigravity {
         let mut auth = self.auth.clone();
         auth.credential_storage = auth.effective_storage(!self.extra_instance, self.is_cli());
         auth
+    }
+
+    /// This instance's temp folders in GOAT's data, when its program no longer uses them: older
+    /// versions made them the native program's `TMPDIR`.
+    fn unused_temp_folders(&self) -> Vec<PathBuf> {
+        let Some(launch) = self.launch.as_ref().filter(|_| self.is_cli()) else {
+            return Vec::new();
+        };
+        let shared = launch.runtime_temp_directory.clone().filter(|folder| {
+            let name = |path: &std::path::Path| {
+                path.file_name().and_then(|n| n.to_str().map(str::to_owned))
+            };
+            folder.parent().and_then(name).as_deref() == Some("antigravity-tmp")
+                && name(folder).is_some_and(|key| {
+                    key.len() == 12 && key.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+        });
+        std::iter::once(launch.profile.temp_directory.clone())
+            .chain(shared)
+            .collect()
     }
 
     fn runtime_version(&self) -> Option<&str> {

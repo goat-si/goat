@@ -119,6 +119,12 @@ impl AcpEngineFactory {
             .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?
             .into_owned();
         factory.fork = Some(Arc::clone(&run));
+        // Held until the agent has ended.
+        let (flavor, source) = (Arc::clone(&factory.flavor), run.source.clone());
+        let _source = tokio::task::spawn_blocking(move || flavor.import_fork_source(&source))
+            .await
+            .map_err(|_| EngineError::Unsupported("fork: the source could not be read".into()))?
+            .map_err(|why| EngineError::Unsupported(format!("fork: {why}")))?;
         // A fork needs no GOAT MCP endpoint: the resumed session sends its own servers.
         let session = SessionSpec::new(
             spec.target_thread_id,

@@ -29,6 +29,7 @@ pub mod artifacts;
 pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
+mod code_cell_images;
 pub(crate) mod code_run;
 pub mod control_extended;
 mod describe;

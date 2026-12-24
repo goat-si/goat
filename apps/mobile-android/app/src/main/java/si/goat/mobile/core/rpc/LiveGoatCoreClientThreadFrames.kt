@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectThreadSessionUniFfi
 import si.goat.mobile.core.ffi.DirectWave19RoutingAndDeliveryUniFfi
 import si.goat.mobile.core.ffi.RustBackfillMachineRef
@@ -264,7 +265,7 @@ internal class LiveGoatCoreClientThreadFrames(
 
     fun clearEnvironment(environmentId: String) {
         val cleanEnv = environmentId.trim()
-        trackedReplayGapThreads.toList().forEach { scopedId ->
+        trackedReplayGapThreads.copyWhileShared().forEach { scopedId ->
             val parsed = HostScopedThreadId.parse(scopedId, cleanEnv)
             if (parsed.environmentId == cleanEnv) {
                 runCatching { session()?.clearReplayGap(parsed.environmentId, parsed.threadId) }
@@ -281,7 +282,7 @@ internal class LiveGoatCoreClientThreadFrames(
         _threadUsageByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
         _threadFindMatchesByScopedId.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
         _agentCursorsByThread.update { map -> map.filterKeys { HostScopedThreadId.parse(it, cleanEnv).environmentId != cleanEnv } }
-        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+        pendingBackfillWaiters.entries.copyWhileShared().forEach { (reqId, waiter) ->
             if (waiter.environmentId == cleanEnv ||
                 (waiter.scopedThreadId.isNotEmpty() && HostScopedThreadId.parse(waiter.scopedThreadId, cleanEnv).environmentId == cleanEnv)
             ) {
@@ -294,7 +295,7 @@ internal class LiveGoatCoreClientThreadFrames(
         val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
-        pendingBackfillWaiters.entries.toList().forEach { (reqId, waiter) ->
+        pendingBackfillWaiters.entries.copyWhileShared().forEach { (reqId, waiter) ->
             if (waiter.scopedThreadId == scopedId) failBackfillWaiter(reqId, "thread reset")
         }
         val written = live.text.answersByRow(scopedId)

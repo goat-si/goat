@@ -51,6 +51,8 @@ mod refusals;
 mod support;
 #[path = "phone_engine_surface.rs"]
 mod surface;
+#[path = "phone_engine_type.rs"]
+mod type_text;
 #[path = "phone_engine_unplugged.rs"]
 mod unplugged;
 #[path = "phone_engine_wait_auth.rs"]
