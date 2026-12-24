@@ -10,6 +10,16 @@ fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Start of the `subId` of every cards request made for an open sheet. Cards that answer it belong to the sheet, and
+/// this library does not save them in the list.
+pub(crate) const SHEET_SUB_ID_PREFIX: &str = "sheet:";
+
+/// The `subId` for a page of an open sheet. `unique` tells requests of one connection apart.
+#[uniffi::export]
+pub fn sheet_page_sub_id(unique: String) -> String {
+    format!("{SHEET_SUB_ID_PREFIX}{unique}")
+}
+
 /// One part of a group's line, in the order it is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiGroupSummaryPart {

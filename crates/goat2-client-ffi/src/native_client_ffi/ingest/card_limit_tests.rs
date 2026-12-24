@@ -65,3 +65,27 @@ fn a_launch_with_a_short_list_asks_only_for_changes() {
     assert_eq!(ids.len(), 200);
     assert!(cursor.is_some());
 }
+
+#[test]
+fn threads_loaded_for_an_open_sheet_are_not_saved_in_the_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = open(&dir.path().join("conversations.sqlite"));
+    let epoch = app
+        .attach_socket("env".into(), "sock".into(), 1)
+        .expect("attach")
+        .attachment_epoch;
+    let card = |id: &str| json!({"id": id, "title": "T", "projectId": "p", "status": "idle", "updatedAtMs": 5});
+    for frame in [
+        json!({"type": "card_changed", "subId": "sheet:1", "card": card("one")}),
+        json!({"type": "cards_changed", "subId": "sheet:1", "cards": [card("two")]}),
+        json!({"type": "card_changed", "subId": "cards", "card": card("live")}),
+    ] {
+        app.ingest_raw_frame("env".into(), "sock".into(), epoch, frame.to_string(), 2)
+            .expect("frame");
+    }
+    let page = app
+        .query_root_cards_page(default_root_cards_page_query())
+        .expect("cards");
+    let ids: Vec<_> = page.cards.into_iter().map(|c| c.thread_id).collect();
+    assert_eq!(ids, ["live"]);
+}
