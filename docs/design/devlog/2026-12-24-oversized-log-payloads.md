@@ -76,22 +76,26 @@ An independent plan audit (Opus 5.6, high) found no P0 and six P1s; decisions 5 
 
 - Red on the baseline: see above. The tests for decision 10 were also seen to fail with each fix taken out
   (not the one for a refused finish).
-- Observed at `a9c20b8e`, before `goat2` was merged in: the full suites of the changed Rust crates gave 7756
-  passed, 14 failed, 22 ignored. `goat2-thread-store` and `goat2-host-core` had no failures. Workspace Clippy
-  passed.
-- That run first found two regressions both reviews had missed, fixed in `a9c20b8e`: an item written with a
-  blob already in place lost its reference, and a send whose write failed released its uploads.
-- The 14 failures:
-  - `ws_host` (1) expects a skill list that `a372950d35` corrected on `goat2`.
-  - `offload` (7) fails under load with and without this change: 4 of 10 rounds each, run side by side.
-  - `headless_browser_host_tests` (2) fails under load with and without this change.
-  - `a_second_host_is_refused_before_it_signals_anything`, `every_command_with_a_host_runs_on_that_machine_only`
-    and `a_missed_write_during_the_backfill_reads_only_its_own_thread` pass alone (5, 8 and 8 runs). They were not
-    compared with the baseline under load.
-  - `online_hub_move_carries_a_busy_board_and_fences_the_old_hub` found the store still locked after a shutdown,
-    3 times on this branch. It then passed 17 of 17 runs, and the baseline 17 of 17. The cause is not known.
-- `goat2` was then merged in (`git merge`, three conflicts). The results for the merged head are in the pull
-  request.
+- Two regressions both reviews had missed were found by the wider `goat2-host` suites and fixed in
+  `a9c20b8e`: an item written with a blob already in place lost its reference, and a send whose write failed
+  released its uploads.
+- Observed at `a9c20b8e`, before `goat2` was merged in: the full suites of the changed Rust crates, all of
+  `goat2-host` included, gave 7756 passed, 14 failed, 22 ignored.
+- Observed at the merge `9cab1642`: ten Rust crates and the `goat2-host` suites this change touches gave 5816
+  passed, 4 failed, 10 ignored. `goat2-thread-store` and `goat2-host-core` had no failures.
+- Workspace Clippy with warnings denied, format, ratchets, parity, layers and discipline passed at `9cab1642`.
+- The failures, none in a test of this change:
+  - `headless_browser_host_tests` (2, both runs) also fail on the baseline under load, 3 of 3 rounds.
+  - `online_hub_move_carries_a_busy_board_and_fences_the_old_hub` (both runs) finds the store still locked
+    after a shutdown. The baseline fails at the same line. Side by side next to a running suite, the baseline
+    failed 1 of 7 rounds and this change 2 of 7.
+  - `every_command_with_a_host_runs_on_that_machine_only` (both runs) passes alone, 13 of 13. Inferred: the test
+    ends the sign-in as soon as it starts, so a slow command never sees the page. Not compared with the baseline.
+  - First run only: `offload` (7) fails under load on both, 4 of 10 rounds each side by side. `ws_host` (1)
+    expected a skill list that `a372950d35` corrected. `a_second_host_is_refused_before_it_signals_anything` and
+    `a_missed_write_during_the_backfill_reads_only_its_own_thread` pass alone (5 and 8 runs) and passed in the
+    second run.
+- The commits after `7d173709` have had no independent review: the two review rounds the rules allow were used.
 - NOT RUN: macOS and Windows, the native apps, and the comparison with GOAT 1.
 
 ## Open Gaps
