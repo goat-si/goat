@@ -760,6 +760,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
               <DockExpandedStack
                 items={queue.map((entry, idx) => ({
                   requestId: entry.requestId,
+                  kind: entry.kind,
                   index: idx,
                   typeLabel: t(DOCK_QUEUE_TYPE_LABEL_KEYS[entry.kind]),
                   summary:
