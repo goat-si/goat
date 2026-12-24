@@ -1318,6 +1318,7 @@ async fn observe_forwards_query_role_pushdown_and_include_ocr_flags() {
     assert_eq!(calls[0]["include_ocr"], json!(true));
     assert!(calls[0].get("query_role").is_none());
     assert_eq!(calls[1]["query_role"], json!("button"));
+    assert!(bound.read_partial, "the driver filtered the read");
     assert_eq!(calls[1]["include_ocr"], json!(true));
 
     // Explicit top-level query_role and include_ocr: false reach the first read directly.
@@ -1335,6 +1336,7 @@ async fn observe_forwards_query_role_pushdown_and_include_ocr_flags() {
     let direct_calls = fake_direct.sent();
     assert_eq!(direct_calls.len(), 1);
     assert_eq!(direct_calls[0]["query_role"], json!("AXButton"));
+    assert!(bound.read_partial, "the first read was filtered");
     assert_eq!(direct_calls[0]["include_ocr"], json!(false));
 
     // Invalid include_ocr type or disagreeing aliases fail closed with invalid_argument.

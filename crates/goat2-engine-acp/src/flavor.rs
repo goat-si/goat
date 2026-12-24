@@ -642,6 +642,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// The session was made for one answer (a title, a model check) and is over. An agent that keeps
     /// its sessions on disk and cannot delete one records here that it is GOAT's to remove. Blocking.
     fn session_was_one_off(&self, _session_id: &str) {}
+    /// Remove one session from the agent's own store ([goat2_engine_api::EngineFactory::remove_session]).
+    /// Blocking.
+    fn remove_session(
+        &self,
+        _removal: &goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        Ok(goat2_engine_api::SessionRemoved::Unsupported)
+    }
     /// The prompt text sent for one text generation request (titles, commit messages). Antigravity
     /// wraps it with an instruction to answer from the input alone; other agents get it unchanged.
     fn text_generation_prompt(&self, prompt: String) -> String {
@@ -672,6 +680,10 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// `initialize._meta` (Grok `clientType: extension`).
     fn initialize_meta(&self) -> Option<Map<String, Value>> {
         None
+    }
+    /// The ACP version `initialize` offers this agent.
+    fn offered_protocol_version(&self) -> u16 {
+        crate::engine::OFFERED_PROTOCOL_VERSION
     }
     fn client_capabilities(&self) -> ClientCaps {
         ClientCaps::default()

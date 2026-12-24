@@ -119,6 +119,7 @@ impl CuaAppEngine {
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
+                batch_step: None,
                 last_driver_resolve_ms: None,
                 stale_targets: HashMap::new(),
                 cell_trackers: HashMap::new(),
@@ -146,6 +147,8 @@ impl CuaAppEngine {
             secure_input_rises: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            window_text_override: std::sync::RwLock::new(None),
             #[cfg(test)]
             secure_input_pid_override: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             #[cfg(test)]

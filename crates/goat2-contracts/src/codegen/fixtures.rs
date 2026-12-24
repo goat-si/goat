@@ -18,6 +18,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut files = Files::new();
     for root in [
+        "cloud_agent_request",
+        "cloud_agent_result",
         "mesh_cache",
         "mesh_cache_entry",
         "thread_start_mcp_input",
@@ -403,6 +405,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "bot_connector_bindings",
         "standing_grant_record",
         "starter_catalog_entry",
+        "google_disconnect_preview",
+        "google_disconnect_preview_request",
+        "google_disconnect_purge_request",
+        "google_disconnect_result",
         "connector_failure_hint",
         "connector_approval_preview",
         "connectors_snapshot",

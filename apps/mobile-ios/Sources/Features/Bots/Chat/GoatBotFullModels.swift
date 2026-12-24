@@ -501,6 +501,7 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     public let hidesLiveReply: Bool
     /// What workers reported up to the end of this page.
     public let workReports: [GoatBotWorkReport]
+    public let lastRunEnd: GoatBotRunEnd?
 
     public init(
         botID: String,
@@ -523,9 +524,11 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
         activityPlacement: GoatBotActivityPlacement = .empty,
         personRequests: [GoatBotPersonRequest] = [],
         hidesLiveReply: Bool = false,
-        workReports: [GoatBotWorkReport] = []
+        workReports: [GoatBotWorkReport] = [],
+        lastRunEnd: GoatBotRunEnd? = nil
     ) {
         self.workReports = workReports
+        self.lastRunEnd = lastRunEnd
         self.hidesLiveReply = hidesLiveReply
         self.botID = botID
         self.chatID = chatID

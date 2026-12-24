@@ -317,7 +317,11 @@ impl CuaAppEngine {
                 let tok = prepared.element_token.as_deref();
                 (
                     Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
-                    Self::capture_element_fingerprint(b, tok),
+                    Self::capture_element_fingerprint(
+                        b,
+                        tok,
+                        super::stale_relocation::anchor_of(args_map),
+                    ),
                 )
             });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;

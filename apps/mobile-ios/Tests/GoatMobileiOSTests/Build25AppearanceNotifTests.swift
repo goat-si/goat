@@ -199,6 +199,26 @@ final class Build25AppearanceNotifTests: XCTestCase {
         XCTAssertEqual(system.requests, 1)
     }
 
+    /// The first computer connects while GOAT's face hops. The alert would cut that off.
+    func testTheQuestionWaitsForTheGreetingAndIsNotLost() async throws {
+        let suite = "b25-i1-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let system = FakeNotifications(permission: .undetermined), face = UUID()
+        FirstPairingGreeting.shared.set(true, for: face)
+        defer { FirstPairingGreeting.shared.set(false, for: face) }
+        let (client, _, _) = await Self.connectedClient()
+        let app = Self.window(GoatAppRootView(
+            client: client, identity: .preview, firstNotificationPrompt: FirstNotificationPrompt(notifications: system, defaults: defaults)
+        ))
+        // discipline-allow: test-fixed-sleep nothing may happen meanwhile
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(system.requests, 0)
+        FirstPairingGreeting.shared.set(false, for: face)
+        await waitUntilPolled("the permission request") { system.requests == 1 }
+        app.close()
+    }
+
     func testThePromptLeavesAnAnsweredPermissionAlone() async throws {
         let suite = "b25-i1-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

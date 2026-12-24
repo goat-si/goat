@@ -29,6 +29,7 @@ const ASSERTION_PREFIX: &[u8] = b"pen-login/1 assertion";
 const APPLE_SIGNIN_PREFIX: &[u8] = b"pen-login/1 apple-signin";
 const DELETE_ACCOUNT_PREFIX: &[u8] = b"pen-login/1 delete-account";
 const LINK_IDENTITY_PREFIX: &[u8] = b"pen-login/1 link-identity";
+const FLEET_RESET_PREFIX: &[u8] = b"pen-login/1 fleet-reset";
 const REDEEM_EARLY_ACCESS_PREFIX: &[u8] = b"pen-login/1 early-access-redeem";
 const MESH_VOUCH_PREFIX: &[u8] = b"pen-login/1 mesh-vouch";
 
@@ -111,6 +112,26 @@ pub fn register_message(assertion_body: &[u8], mesh_id: &str) -> Vec<u8> {
     out.extend_from_slice(REGISTER_PREFIX);
     out.extend_from_slice(&sum);
     out.extend_from_slice(mesh_id.as_bytes());
+    out
+}
+
+/// `FleetResetMessage`: what a `POST /v1/account/fleet/reset` proof signs. `old_mesh_id` is empty when the account has no
+/// registered mesh; `ts_ms` is Unix milliseconds.
+pub fn fleet_reset_message(
+    assertion_body: &[u8],
+    account_id: &str,
+    old_mesh_id: &str,
+    new_mesh_id: &str,
+    ts_ms: u64,
+) -> Vec<u8> {
+    let mut out = FLEET_RESET_PREFIX.to_vec();
+    out.extend_from_slice(&Sha256::digest(assertion_body));
+    out.extend_from_slice(account_id.as_bytes());
+    out.push(0);
+    out.extend_from_slice(old_mesh_id.as_bytes());
+    out.push(0);
+    out.extend_from_slice(new_mesh_id.as_bytes());
+    out.extend_from_slice(&ts_ms.to_be_bytes());
     out
 }
 

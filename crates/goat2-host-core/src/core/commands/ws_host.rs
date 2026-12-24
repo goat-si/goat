@@ -68,6 +68,9 @@ impl WsHost for Host {
     fn connectors_service(&self) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
         self.inner.mcp.connectors().cloned()
     }
+    fn google_ai_transfer_enforced(&self) -> bool {
+        self.enforces_google_ai_transfer()
+    }
     fn google_ai_transfer_states(&self) -> goat2_host_ports::api::TransferStates {
         self.google_ai_transfer_all()
     }
@@ -132,6 +135,11 @@ impl WsHost for Host {
     fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
         Some(self.inner.mcp.oauth()?.clone())
     }
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::google_disconnect::GoogleDisconnectApi>> {
+        Some(Arc::new(self.clone()))
+    }
     fn channel_oauth_callback_api(
         &self,
     ) -> Option<Arc<dyn goat2_host_ports::api::ChannelOAuthCallbackApi>> {
@@ -177,6 +185,9 @@ impl WsHost for Host {
     }
     fn soft_delete_receipts(&self) -> Option<bool> {
         Some(Host::soft_delete_receipts_enabled(self))
+    }
+    fn cloud_agents(&self) -> bool {
+        (self.inner.opts.cloud_runtime.as_ref()).is_some_and(|runtime| runtime.ready())
     }
     fn bot_model_policy(&self) -> bool {
         crate::bot::model_policy::enabled(self)

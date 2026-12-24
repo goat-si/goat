@@ -414,6 +414,7 @@ impl Actor {
             || self.resend_blocked()
             || self.usage_limit_retry_pending()
             || self.is_fenced()
+            || self.host.purge_fences(&self.id)
         {
             return;
         }

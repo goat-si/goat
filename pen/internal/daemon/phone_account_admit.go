@@ -361,6 +361,15 @@ func (d *Daemon) serveAccountPhone(ctx context.Context, sec *session.Secure) {
 	sec.Close(wire.CodeNormal)
 }
 
+// denySubject names the phone in the list of denials, under the id its fingerprint gives (like a machine's).
+func (e phoneAdmitEntry) denySubject() denySubject {
+	id := e.Fingerprint
+	if len(id) > 9 {
+		id = id[:9]
+	}
+	return denySubject{ID: id, Fingerprint: e.Fingerprint, Name: e.DeviceName, NoisePub: e.NoisePub}
+}
+
 func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAdmitAnswer, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -377,7 +386,7 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 	}
 	if !accept {
 		if entry.SignPub != "" {
-			if err := d.pending.denyKey(entry.SignPub, now); err != nil {
+			if err := d.pending.denyKey(entry.SignPub, entry.denySubject(), now); err != nil {
 				return PhoneAccountAdmitAnswer{}, err
 			}
 		}
@@ -397,7 +406,7 @@ func (d *Daemon) answerPhoneAccountAdmit(id string, accept bool) (PhoneAccountAd
 		return PhoneAccountAdmitAnswer{}, errors.New("this machine's account or mesh changed; request approval again")
 	}
 	if entry.SignPub != "" && d.pending.isDenied(entry.SignPub, now) {
-		return PhoneAccountAdmitAnswer{}, errors.New("this device was denied; it may ask again after 24 hours")
+		return PhoneAccountAdmitAnswer{}, errors.New("this device was denied; it may ask again later")
 	}
 	return PhoneAccountAdmitAnswer{
 		ID:         entry.ID,

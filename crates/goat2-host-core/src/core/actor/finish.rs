@@ -864,6 +864,7 @@ impl Actor {
         mut outcome: ChildOutcome,
         _delivered_in_wait: bool,
     ) {
+        self.strip_purged_child(&mut outcome);
         let child = self.host.inner.store.card(&outcome.child_thread_id);
         let as_sent = outcome.clone();
         let admitted = self.host.admit_child_outcome(&self.id, &mut outcome);

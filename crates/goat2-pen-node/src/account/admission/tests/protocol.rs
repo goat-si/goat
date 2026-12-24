@@ -14,8 +14,10 @@ use goat2_pen_proto::wire::ChannelTag;
 use tokio::time::Instant;
 
 use super::super::desk::Slots;
-use super::super::join::{AccountOutcome, account_join, go_os, refresh_account_qr, same_key};
-use super::super::pending::DENIED;
+use super::super::join::{
+    AccountOutcome, account_join, check_pending, go_os, refresh_account_qr, same_key,
+};
+use super::super::pending::{DENIED, DenySubject, PendingStatus};
 use super::super::protocol::{AccountResult, serve_account};
 use super::super::store::{AccountStore as _, Lines};
 use super::fixture::*;
@@ -52,7 +54,9 @@ async fn join(
 
 fn refused(r: &Result<AccountOutcome, JoinError>) -> (String, bool) {
     match r {
-        Err(JoinError::Refused { reason, not_member }) => (reason.clone(), *not_member),
+        Err(JoinError::Refused {
+            reason, not_member, ..
+        }) => (reason.clone(), *not_member),
         other => panic!("want a refusal, got {other:?}"),
     }
 }
@@ -218,14 +222,24 @@ async fn refusals_name_their_reason() {
         goat2_pen_proto::strictjson::parse(b"{\"body\":\"x\",\"sig\":\"y\",\"z\":1}").unwrap();
     let (_, r) = join(&fx, &b, &junk).await;
     assert_eq!(refused(&r).0, "malformed assertion");
-    // denied for 24 hours
+    // denied
     fx.acct
         .admission
         .pending
-        .deny_key(&b.sign_pub_b64(), fx.now())
+        .deny_key(&b.sign_pub_b64(), DenySubject::default(), fx.now())
         .unwrap();
     let (_, r) = join(&fx, &b, &assertion(&login, &b, SUB, T0)).await;
     assert_eq!(refused(&r).0, DENIED);
+    let until = |r: &Result<AccountOutcome, JoinError>| match r {
+        Err(JoinError::Refused {
+            denied_until_ms, ..
+        }) => *denied_until_ms,
+        other => panic!("want a refusal, got {other:?}"),
+    };
+    assert_eq!(until(&r), fx.now() + 15 * 60 * 1000);
+    // a copied assertion on another machine's session learns the refusal and nothing about its end
+    let (_, r) = join(&fx, &ident(4), &assertion(&login, &b, SUB, T0)).await;
+    assert_eq!((refused(&r).0.as_str(), until(&r)), (DENIED, 0));
     // revoked
     let c = ident(3);
     let (s, _) = join(&fx, &c, &assertion(&login, &c, SUB, T0)).await;
@@ -239,6 +253,53 @@ async fn refusals_name_their_reason() {
     let d = ident(6);
     let (_, r) = join(&fx2, &d, &assertion(&login, &d, SUB, T0)).await;
     assert_eq!(refused(&r), (NOT_MEMBER_REASON.to_owned(), true));
+}
+
+/// One `check-pending` of `joiner` against the fixture's member.
+async fn ask(fx: &Fx, joiner: &PenIdentity) -> Result<PendingStatus, JoinError> {
+    let (m, j) = link_pair();
+    let deadline = Instant::now() + DEADLINE;
+    let a = fx.acct.admission_for(None, "", joiner.noise_pub_b64());
+    let (_, answer) = tokio::join!(
+        serve_account(&m, joiner.noise_pub(), &a, deadline),
+        check_pending(&j, deadline)
+    );
+    answer
+}
+
+#[tokio::test]
+async fn a_waiting_machine_asks_what_became_of_its_request() {
+    let fx = Fx::new(Setup {
+        unlocked: false,
+        ..Setup::default()
+    });
+    let b = ident(3);
+    let none = "no pending join request for this device";
+    let refusal = |r: Result<PendingStatus, JoinError>| match r {
+        Err(JoinError::Refused { reason, .. }) => reason,
+        other => panic!("want a refusal, got {other:?}"),
+    };
+    assert_eq!(refusal(ask(&fx, &b).await), none);
+    join(&fx, &b, &assertion(&ident(9), &b, SUB, T0))
+        .await
+        .1
+        .unwrap();
+    assert_eq!(
+        ask(&fx, &b).await.unwrap(),
+        PendingStatus::Queued { qr_stale: false }
+    );
+    // another machine learns nothing of it
+    assert_eq!(refusal(ask(&fx, &ident(4)).await), none);
+    fx.acct.deny(&b.fingerprint()).unwrap();
+    assert_eq!(
+        ask(&fx, &b).await.unwrap(),
+        PendingStatus::Denied {
+            until_ms: fx.now() + 15 * 60 * 1000
+        }
+    );
+    // a machine that is no member answers nothing
+    fx.revoke(&ident(1).sign_pub_b64());
+    assert_eq!(refusal(ask(&fx, &b).await), NOT_MEMBER_REASON);
 }
 
 #[tokio::test]

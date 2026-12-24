@@ -67,6 +67,7 @@ export interface RemoteCommandGateFlags {
   readonly remoteSecrets: boolean;
   readonly remoteMemory: boolean;
   readonly remoteFleetRouting: boolean;
+  readonly cloudAgents: boolean;
   readonly remoteBots: boolean;
   readonly remoteSkillsMcp: boolean;
   /** patch_provider_accounts (host_status.multiAccountSettings). */
@@ -132,6 +133,7 @@ export function remoteSettingsCapabilityBlock(body: GatedBody, flags: RemoteComm
   }
   if (body.type.startsWith("memory_") && body.type !== "memory_turn_receipt") return gate(flags.remoteMemory);
   if (body.type === "fleet_routing") return gate(flags.remoteFleetRouting);
+  if (body.type === "cloud_agent") return gate(flags.cloudAgents);
   if (REMOTE_BOT_COMMAND_TYPES.has(body.type)) return gate(flags.remoteBots);
   if (REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) && !threadOf(body)) return gate(flags.remoteSkillsMcp);
   if (target && REMOTE_PROVIDER_FLOW_COMMAND_TYPES.has(body.type) && flags.remoteProviderFlowsSupported !== true) {

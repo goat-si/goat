@@ -247,6 +247,7 @@ export function surfaceActivityActionForToken(
       return "claimingControl";
     case "observe":
     case "screenshot":
+    case "find_text":
     case "verify_state":
     case "get_window_state":
     case "get_accessibility_tree":

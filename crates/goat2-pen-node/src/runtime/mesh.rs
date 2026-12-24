@@ -75,7 +75,7 @@ impl Core {
         self: &Arc<Self>,
         change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
     ) -> Result<Committed<R>, CommitError> {
-        self.commit(Policy::Keep, change)
+        self.commit(Policy::Keep, change, || ())
     }
 
     /// Commits a change that replaces the mesh (a join by token, an adopt): as [`Core::commit_mesh`], but a save that
@@ -84,13 +84,24 @@ impl Core {
         self: &Arc<Self>,
         change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
     ) -> Result<Committed<R>, CommitError> {
-        self.commit(Policy::RequireSaved, change)
+        self.commit(Policy::RequireSaved, change, || ())
+    }
+
+    /// [`Core::replace_mesh`] with `on_saved` run once the new mesh is on disk and right before it is published, under
+    /// the writer's lock: it must not block or call back into the core's writers.
+    pub fn replace_mesh_with<R>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
+        on_saved: impl FnOnce(),
+    ) -> Result<Committed<R>, CommitError> {
+        self.commit(Policy::RequireSaved, change, on_saved)
     }
 
     fn commit<R>(
         self: &Arc<Self>,
         policy: Policy,
         change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
+        on_saved: impl FnOnce(),
     ) -> Result<Committed<R>, CommitError> {
         let w = self.mesh.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = self.fail_closed() {
@@ -115,7 +126,10 @@ impl Core {
                 Saved::Failed(e) => {
                     return Ok(self.install(w, cand, value, Some(e)));
                 }
-                Saved::Ok => return Ok(self.install(w, cand, value, None)),
+                Saved::Ok => {
+                    on_saved();
+                    return Ok(self.install(w, cand, value, None));
+                }
             },
         };
         let reason = refusal.to_string();

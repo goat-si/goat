@@ -12,6 +12,7 @@ use goat2_pen_proto::strictjson::Value;
 use goat2_pen_proto::wire::{ChannelTag, close_code};
 use tokio::time::Instant;
 
+use super::pending::PendingStatus;
 use super::store::Lines;
 use crate::membership::{JoinError, SessionError};
 
@@ -54,7 +55,12 @@ fn refused(m: Msg) -> JoinError {
     JoinError::Refused {
         reason: m.reason,
         not_member: m.not_member,
+        denied_until_ms: m.denied_until_ms,
     }
+}
+
+fn mismatch(why: &str) -> JoinError {
+    JoinError::Mismatch(why.into())
 }
 
 /// `AccountJoin`: the joiner side of a confirmed kind 0x04 session with `assertion` (its JSON form), every read ending
@@ -81,7 +87,7 @@ pub(crate) async fn account_join(
     }
     if m.t != "offer" || m.mesh.is_empty() || !valid_node_id(&m.inviter) {
         link.close(close_code::CRYPTO).await;
-        return Err(SessionError::other("account join: expected an offer").into());
+        return Err(mismatch("expected an offer"));
     }
     let card = Card::make(id, ch, &m.mesh, &m.inviter, &m.nonce, name)
         .map_err(|e| SessionError::other(e.0))?;
@@ -111,13 +117,13 @@ pub(crate) async fn account_join(
                     .extend(m.records.into_iter().flatten().flatten());
                 if got > MAX_RECORDS {
                     link.close(close_code::CRYPTO).await;
-                    return Err(SessionError::other("account join: more than 4096 records").into());
+                    return Err(mismatch("more than 4096 records"));
                 }
             }
             "done" => {
                 if m.mesh != out.mesh_id {
                     link.close(close_code::CRYPTO).await;
-                    return Err(SessionError::other("account join: done names another mesh").into());
+                    return Err(mismatch("done names another mesh"));
                 }
                 return Ok(out);
             }
@@ -153,6 +159,36 @@ pub(crate) async fn refresh_account_qr(
     let mut out = AccountOutcome::default();
     out.queued(m);
     Ok(out)
+}
+
+/// `CheckPending`: asks a member over a confirmed kind 0x04 session what became of this machine's own request. A member
+/// older than this question refuses it (`expected an assertion`).
+pub(crate) async fn check_pending(
+    link: &dyn Link,
+    deadline: Instant,
+) -> Result<PendingStatus, JoinError> {
+    let mut c = Lines::new(link, deadline);
+    c.write(&Msg {
+        t: "check-pending".into(),
+        ..Msg::default()
+    })
+    .await?;
+    let m = c.read().await?;
+    if m.t == "refused" {
+        return Err(refused(m));
+    }
+    match (m.t.as_str(), m.status.as_str()) {
+        ("pending-status", "queued") => Ok(PendingStatus::Queued {
+            qr_stale: m.qr_stale,
+        }),
+        ("pending-status", "denied") => Ok(PendingStatus::Denied {
+            until_ms: m.denied_until_ms,
+        }),
+        _ => {
+            link.close(close_code::CRYPTO).await;
+            Err(SessionError::other("account join: expected a pending-status").into())
+        }
+    }
 }
 
 /// `SameKey`: whether base64url key `k` names `b`. Go exports it and nothing in its daemon calls it; the tests pin it.

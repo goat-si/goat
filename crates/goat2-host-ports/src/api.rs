@@ -553,6 +553,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn soft_delete_receipts(&self) -> Option<bool> {
         None
     }
+    /// Whether this build can start at least one provider's cloud agents: sent as `host_status.cloudAgents`.
+    fn cloud_agents(&self) -> bool {
+        false
+    }
     /// Whether this host runs the bot model policy: sent as `host_status.botModelPolicy` and
     /// advertised in the mesh hello ([goat2_contracts::BOT_MODEL_POLICY_CAPABILITY]).
     fn bot_model_policy(&self) -> bool {
@@ -1133,6 +1137,18 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// The MCP OAuth broker behind `/api/mcp/oauth/*` (W4-5); None leaves those routes unmounted.
     fn mcp_oauth_api(&self) -> Option<std::sync::Arc<dyn crate::mcp_oauth::McpOAuthApi>> {
+        None
+    }
+    /// Whether this host stops Google Workspace data from reaching an AI provider the person did not
+    /// allow. True only from a host that enforces it on every send. Reporting the policy, or its
+    /// fingerprint, is not enough.
+    fn google_ai_transfer_enforced(&self) -> bool {
+        false
+    }
+    /// The confirmed disconnect of Google Workspace connectors.
+    fn google_disconnect_api(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::google_disconnect::GoogleDisconnectApi>> {
         None
     }
     /// Loopback channel OAuth callback handler (`/api/channels/oauth/callback`).

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use goat2_pen_node::account::client::{OfferedMember, OfferedMesh, SKEW_SECS};
 use goat2_pen_node::account::{
-    AccountOutcome, JOINED_FILE, JoinCtx, JoinFail, JoinReach, check_joined,
+    AccountOutcome, JOINED_FILE, JoinCtx, JoinFail, JoinReach, account_join_error, check_joined,
 };
 use goat2_pen_proto::identity::fingerprint;
 use goat2_pen_proto::mesh::set::RecordSet;
@@ -144,7 +144,7 @@ impl LoginRun<'_> {
             .join_ctx()
             .finish_join(&reach, &s, &members, self.tok.assertion.as_ref())
             .await;
-        finished?;
+        finished.map_err(|e| e.to_string())?;
         if taken < 2 {
             let _ = writeln!(
                 self.err,
@@ -221,7 +221,7 @@ impl LoginRun<'_> {
                     );
                     return self.sync_as_member(&by, offer).await;
                 }
-                Err(e) => return Err(e.to_string().into()),
+                Err(e) => return Err(account_join_error(&e).into()),
                 Ok(o) if o.mesh_id != offer.mesh_id => {
                     return Err(format!(
                         "member {} offered mesh {}, but the account is registered with {}",

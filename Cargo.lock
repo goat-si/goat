@@ -1962,6 +1962,7 @@ name = "goat2-engine-claude"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-secret-redaction",
@@ -2108,6 +2109,7 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-checkpoint",
  "goat2-host-cli",
+ "goat2-host-cloud",
  "goat2-host-control-runtime",
  "goat2-host-core",
  "goat2-host-cua",
@@ -2374,6 +2376,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-cloud"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-acp",
+ "goat2-engine-api",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-secrets",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host-connectors"
 version = "0.0.0"
 dependencies = [
@@ -2388,6 +2415,7 @@ dependencies = [
  "goat2-host-peer",
  "goat2-host-secrets",
  "goat2-secret-redaction",
+ "goat2-thread-store",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3496,6 +3524,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -3877,6 +3906,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "time",

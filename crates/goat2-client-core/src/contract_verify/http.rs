@@ -153,7 +153,13 @@ pub fn validate_phone_http_route(method: &str, path: &str) -> ContractValidation
             [
                 "api",
                 "connectors",
-                "bot-scope" | "update" | "tool-tiers" | "default-write-tier" | "vault-secret",
+                "bot-scope"
+                | "update"
+                | "tool-tiers"
+                | "default-write-tier"
+                | "vault-secret"
+                | "google-disconnect-preview"
+                | "google-disconnect-purge",
             ],
         )
         | ("POST", ["api", "connectors", "standing-grants", "revoke"])

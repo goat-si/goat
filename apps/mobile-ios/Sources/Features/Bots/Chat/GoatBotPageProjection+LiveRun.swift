@@ -21,6 +21,20 @@ struct GoatBotCardRun: Equatable, Sendable {
     }
 }
 
+/// How the last run of a chat ended. Nil on a page while a run goes on, and where nothing says it.
+public struct GoatBotRunEnd: Sendable, Equatable {
+    let outcome: String?
+    let at: Date
+}
+
+extension GoatBotRunEnd {
+    /// From the chat's card, for a page that no longer has the end.
+    init?(_ card: BotFaceFacts.Conversation?) {
+        guard let card, card.runStatus == nil, let at = card.completedAt, card.hasFailed || card.status == "completed" else { return nil }
+        self.init(outcome: card.status, at: Date(timeIntervalSince1970: Double(at) / 1000))
+    }
+}
+
 extension GoatBotPageProjection {
     private static let toolTypes: Set<String> = [
         "tool_call", "command_execution", "file_change", "file_search", "web_search", "dynamic_tool", "screen_cell", "subagent",

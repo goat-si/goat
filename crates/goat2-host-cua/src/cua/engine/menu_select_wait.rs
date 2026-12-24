@@ -391,17 +391,21 @@ impl CuaAppEngine {
         let forwarded =
             crate::cua::desktop::selection_extras::select_text_args(args_map, bound, resolve)
                 .map_err(|e| app_error(&e))?;
-        let forwarded = Value::Object(forwarded);
+        self.send_select_text(inner, ctx, &key, Value::Object(forwarded), &app)
+            .await
+    }
+
+    /// Sends one prepared select_text and reads its answer.
+    pub(super) async fn send_select_text(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+        forwarded: Value,
+        app: &str,
+    ) -> Result<AppReply, AppError> {
         let envelope = self
-            .send_input_raw(
-                inner,
-                ctx,
-                &key,
-                "select_text",
-                forwarded.clone(),
-                &app,
-                None,
-            )
+            .send_input_raw(inner, ctx, key, "select_text", forwarded.clone(), app, None)
             .await?;
         if crate::cua::desktop::selection_extras::tool_unavailable(
             &envelope,

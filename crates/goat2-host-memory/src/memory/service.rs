@@ -61,6 +61,7 @@ mod pressure;
 mod semantic;
 mod store_ops;
 mod sync;
+mod thread_purge;
 mod vector_build;
 
 use policy::*;

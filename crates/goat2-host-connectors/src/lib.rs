@@ -6,6 +6,9 @@
 pub mod auto_review;
 pub mod catalog;
 pub mod google_ai_transfer;
+pub mod google_ledger;
+pub mod google_purge;
+pub mod google_scope;
 pub mod health;
 pub mod peer_proxy;
 pub mod policy;
@@ -110,6 +113,10 @@ pub struct ConnectorService {
     pub bot_read_only_allows: tool_policy::BotReadOnlyAllowStore,
     /// Consent and paid-key records of the Google Workspace AI-transfer policy.
     pub transfer_consents: google_ai_transfer::TransferConsentStore,
+    /// Which threads received Google Workspace data, for a disconnect.
+    pub google_access: google_ledger::GoogleAccessLedger,
+    /// Confirmed disconnects of Google Workspace connectors that have not finished.
+    pub google_purges: google_purge::PurgeJournals,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -124,8 +131,12 @@ impl ConnectorService {
             tool_policy::BotReadOnlyAllowStore::open(data_dir).map_err(|e| e.to_string())?;
         let transfer_consents =
             google_ai_transfer::TransferConsentStore::open(data_dir).map_err(|e| e.to_string())?;
+        let google_access = google_ledger::GoogleAccessLedger::open(data_dir)?;
+        let google_purges = google_purge::PurgeJournals::open(data_dir)?;
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
+            google_access,
+            google_purges,
             registry,
             standing_grants,
             provenance: RunProvenanceTracker::default(),
@@ -181,6 +192,11 @@ impl ConnectorService {
             google_ai_transfer: None,
             google_ai_transfer_per_bot: None,
             google_ai_transfer_per_provider: None,
+            // The sign-in store is not known here: the caller fills it in.
+            needs_reauth_or_disconnect_purge: Vec::new(),
+            // Neither are the host's guards or the client: only the caller can open it.
+            google_disconnect_purge_supported: false,
+            google_data_pending_purge: self.google_purges.unpurged(),
         }
     }
 

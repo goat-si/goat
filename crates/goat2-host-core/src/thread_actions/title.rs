@@ -79,10 +79,12 @@ impl Host {
         }
         let mut found = false;
         let mut start_title = String::new();
+        let mut start_epoch = goat2_contracts::Epoch::new("");
         let appended = self
             .append_decided(id, |card| {
                 found = true;
                 start_title = card.title.clone();
+                start_epoch = card.epoch.clone();
                 let mut events = Vec::new();
                 if let Some(stale) = &card.title_regeneration {
                     events.push(LogEvent::ThreadChanged(Box::new(ThreadChanged {
@@ -124,6 +126,7 @@ impl Host {
             id: id.clone(),
             request_id,
             start_title,
+            start_epoch,
             initial: None,
             start_seq,
             released: Default::default(),
@@ -220,11 +223,17 @@ impl Host {
         first_message: String,
         start_seq: u64,
     ) {
+        let start_epoch = self
+            .inner
+            .store
+            .thread_epoch(id)
+            .unwrap_or_else(|| goat2_contracts::Epoch::new(""));
         let job = Job {
             host: self.clone(),
             id: id.clone(),
             request_id,
             start_title,
+            start_epoch,
             initial: Some(first_message),
             start_seq,
             released: Default::default(),
@@ -240,6 +249,7 @@ struct Job {
     id: ThreadId,
     request_id: RequestId,
     start_title: String,
+    start_epoch: goat2_contracts::Epoch,
     /// The first message, for the automatic first-message title (v1 kind "initial"); `None` for an
     /// explicit regeneration.
     initial: Option<String>,
@@ -383,6 +393,9 @@ impl Job {
             let outcome = match outcome {
                 Outcome::Renamed(_)
                     if renamed_meanwhile
+                        // The text it was made from is being removed, or was.
+                        || self.host.purge_fences(&self.id)
+                        || card.epoch != self.start_epoch
                         || card.title != self.start_title
                         // The first-message title never replaces a person's title (lane C C5-7).
                         || (self.initial.is_some()

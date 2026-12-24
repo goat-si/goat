@@ -51,6 +51,8 @@ fn schema_file<T: JsonSchema>(files: &mut Files, name: &str) {
 /// One schema file per root in [ROOTS].
 pub fn render_json_schemas() -> Files {
     let mut files = Files::new();
+    schema_file::<CloudAgentRequest>(&mut files, "CloudAgentRequest");
+    schema_file::<CloudAgentResult>(&mut files, "CloudAgentResult");
     schema_file::<BotProfile>(&mut files, "BotProfile");
     schema_file::<BotProposal>(&mut files, "BotProposal");
     schema_file::<CardFile>(&mut files, "CardFile");
@@ -478,6 +480,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BotConnectorBindings>(&mut files, "BotConnectorBindings");
     schema_file::<StandingGrantRecord>(&mut files, "StandingGrantRecord");
     schema_file::<StarterCatalogEntry>(&mut files, "StarterCatalogEntry");
+    schema_file::<GoogleDisconnectPreview>(&mut files, "GoogleDisconnectPreview");
+    schema_file::<GoogleDisconnectPreviewRequest>(&mut files, "GoogleDisconnectPreviewRequest");
+    schema_file::<GoogleDisconnectPurgeRequest>(&mut files, "GoogleDisconnectPurgeRequest");
+    schema_file::<GoogleDisconnectResult>(&mut files, "GoogleDisconnectResult");
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");

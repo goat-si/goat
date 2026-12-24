@@ -31,6 +31,12 @@ impl Host {
         Some(ask(&policy))
     }
 
+    /// Whether every send is checked against stored consent. Without the connector records nothing can
+    /// be checked: transfers are refused, and new Google connections stay closed.
+    pub(super) fn enforces_google_ai_transfer(&self) -> bool {
+        self.with_transfer_policy(|_| ()).is_some()
+    }
+
     /// The AI-transfer policy of a provider instance now. None when the host cannot check it: no such
     /// instance, or no connector records.
     pub fn google_ai_transfer_state(

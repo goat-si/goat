@@ -267,7 +267,6 @@ pub(super) struct FinishInFlight<'a> {
     pub(super) host: &'a Host,
     pub(super) key: &'a str,
     pub(super) answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
-    pub(super) issue_write: bool,
     pub(super) persist_unknown_on_drop: bool,
     pub(super) unknown_on_drop: bool,
 }
@@ -291,26 +290,12 @@ impl Drop for FinishInFlight<'_> {
         if self.persist_unknown_on_drop && self.answered.is_some() {
             // Keep the in-flight entry until a command-lock turn has passed: a concurrent retry
             // may already have read the cache and still needs to find this reservation.
-            let cleaning = self
-                .host
-                .inner
-                .in_flight
-                .lock()
-                .expect("in flight")
+            let args = (self.host.inner.in_flight.lock().expect("in flight"))
                 .get(self.key)
-                .is_some_and(|e| {
-                    e.args.get("type").and_then(Value::as_str)
-                        == Some("clean_worktree_build_artifacts")
-                });
+                .map_or(Value::Null, |e| e.args.clone());
             let mut error = command_error(
                 Reason::UnknownOutcome,
-                if cleaning {
-                    "Build output may have been removed. Refresh the worktree list before trying again."
-                } else if self.issue_write {
-                    "The change may have been applied. Check the issue before trying again."
-                } else {
-                    "The change may have been applied. Check the pull request before trying again."
-                },
+                crate::core::command_receipts::unknown_write_message(&args),
             );
             error.retryable = false;
             {
@@ -394,6 +379,7 @@ pub(super) fn runs_off_the_command_lock(frame: &Command) -> bool {
         | Command::CreateAssetUrl { .. }
         // Waits up to stop_agents_wait for runs to end: never under the command lock.
         | Command::StopAgents { .. }
+        | Command::CloudAgent { .. } // waits on a provider
         // git, a snapshot and a folder move (P5-W): never under the command lock.
         | Command::RemoveWorktree { .. }
         | Command::CleanWorktreeBuildArtifacts { .. }

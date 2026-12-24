@@ -44,7 +44,7 @@ fn run_with(home: &Home, pos: &[String], out: &mut dyn Write, err: &mut dyn Writ
     let denied = &result["denied"];
     let _ = writeln!(
         out,
-        "denied {} ({}); it is refused for 24 hours",
+        "denied {} ({}); it is refused for 15 minutes, longer when it was denied before",
         str_of(denied, "name"),
         str_of(denied, "fingerprint")
     );
@@ -90,7 +90,7 @@ mod tests {
             0
         );
         worker.join().unwrap();
-        assert_eq!(out, b"denied node (AB CD); it is refused for 24 hours\n");
+        assert_eq!(out, b"denied node (AB CD); it is refused for 15 minutes, longer when it was denied before\n");
         assert!(err.is_empty());
     }
 

@@ -33,6 +33,7 @@ pub mod capabilities;
 pub mod card;
 pub mod checkpoint_restore;
 pub mod client_ws_dict;
+pub mod cloud_agent;
 pub mod code_join;
 pub mod codegen;
 pub mod codex_hooks;
@@ -65,6 +66,7 @@ pub mod git_sync;
 pub mod goal;
 pub mod goat1_import;
 pub mod google_ai_transfer;
+pub mod google_disconnect;
 pub mod handoff_request;
 pub mod host_status;
 pub mod ids;
@@ -188,6 +190,7 @@ pub use client_ws_dict::{
     CLIENT_WS_ZSTD_DICT_MAX_BYTES, CLIENT_WS_ZSTD_DICT_PREFIX, CLIENT_WS_ZSTD_DICT_SHA256_16,
     parse_dict_hash_token,
 };
+pub use cloud_agent::*;
 pub use code_join::*;
 pub use codex_hooks::*;
 pub use computer_use_permissions::{
@@ -232,6 +235,7 @@ pub use git_sync::*;
 pub use goal::{GoalControlAction, GoalControlResult};
 pub use goat1_import::*;
 pub use google_ai_transfer::*;
+pub use google_disconnect::*;
 pub use handoff_request::*;
 pub use host_status::*;
 pub use ids::*;

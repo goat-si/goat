@@ -559,6 +559,7 @@ pub async fn run_observe(
             && bound.rows.as_ref().is_some_and(|r| !r.is_empty())
         {
             bound.full_rows = bound.rows.clone();
+            bound.rows_carried = false;
         }
         bound.elements_by_token = Some(inspect_tree_elements(
             &whole.elements,
@@ -569,6 +570,10 @@ pub async fn run_observe(
         let basis = tree_window_basis(&frames, next_bounds);
         bound.frames = Some(frames);
         bound.frames_outdated = false;
+        // A driver-side filter, or a picture that came without a tree.
+        bound.read_partial = filtered
+            || reader.extras.query_role.is_some()
+            || (capture && whole.elements.is_empty());
         bound.frames_basis = basis;
         let render_at = driver.now_ms();
         parse_ms = render_at - parse_at;
