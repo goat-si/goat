@@ -407,7 +407,7 @@ extension GoatBotFullViewModel {
     }
 
     /// Takes the saved name and face into the open chat without reloading it.
-    private func refreshBotProfile() async {
+    func refreshBotProfile() async {
         let captured = generation
         guard let listed = try? await service.listBots(), captured == generation, let bot,
               let updated = listed.first(where: { matchesSeededBot($0, seededBotID: bot.id, seededMachineID: bot.machineID) }) else { return }

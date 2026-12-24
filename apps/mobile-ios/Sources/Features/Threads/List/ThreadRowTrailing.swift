@@ -53,7 +53,7 @@ enum ThreadRowTrailing: Equatable {
             isPinned: t.isPinned, isArchived: t.isArchived, isOwnedAgent: t.isOwnedAgent,
             machineID: t.machineID, status: resolved, projectID: t.projectID, projectTitle: t.projectTitle,
             projectWorkspaceRoot: t.projectWorkspaceRoot, updatedAt: t.updatedAt, lastPromptAt: t.lastPromptAt,
-            providerID: t.providerID, botSession: t.botSession, botWorkKind: t.botWorkKind,
+            providerID: t.providerID, botSession: t.botSession, botID: t.botID, botWorkKind: t.botWorkKind,
             launchedBy: t.launchedBy, launchedByVia: t.launchedByVia,
             launchedByEnvironmentID: t.launchedByEnvironmentID, lineageParentThreadID: t.lineageParentThreadID,
             lineageRelationship: t.lineageRelationship, sideChatOfThreadID: t.sideChatOfThreadID,

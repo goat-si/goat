@@ -59,6 +59,7 @@ enum LiveGoatCoreClientProjections {
 
     struct ShellCardLineage: Sendable, Equatable {
         let botSession: Bool?
+        let botID: String?
         let botWorkKind: String?
         let launchedBy: String?
         let launchedByVia: String?
@@ -106,6 +107,7 @@ enum LiveGoatCoreClientProjections {
             ?? nonEmptyString(blob?["sideChatOfThreadId"])
         return ShellCardLineage(
             botSession: botSession,
+            botID: botSession == true ? nonEmptyString(blob?["botId"]) : nil,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
             launchedByVia: launchedByVia,
@@ -144,6 +146,7 @@ enum LiveGoatCoreClientProjections {
             projectWorkspaceRoot: nil,
             updatedAt: updatedAt,
             botSession: card.botSession,
+            botID: card.botID,
             botWorkKind: card.botWorkKind,
             launchedBy: card.launchedBy,
             launchedByVia: card.launchedByVia,

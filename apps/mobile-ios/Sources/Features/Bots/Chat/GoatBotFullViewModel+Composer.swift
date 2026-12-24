@@ -413,7 +413,7 @@ extension GoatBotFullViewModel {
             let chat = try await service.openChat(botID: bot.id)
             guard captured == generation else { return }
             chats.append(chat)
-            selectChat(chat.id)
+            pickChat(chat.id)
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
@@ -472,7 +472,7 @@ extension GoatBotFullViewModel {
             if !chats.contains(where: { $0.id == chat.id }) {
                 chats.append(chat.title == chat.id ? GoatBotChat(id: chat.id, title: closed.title) : chat)
             }
-            selectChat(chat.id)
+            pickChat(chat.id)
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)
@@ -499,7 +499,10 @@ extension GoatBotFullViewModel {
                 recentlyClosedChats.insert(closed, at: 0)
             }
             chats.removeAll { $0.id == id }
-            if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
+            if chatID == id, let first = chats.first {
+                releaseRequestedChat()
+                switchChat(to: first.id, clearRows: true)
+            }
         } catch {
             guard captured == generation, !(error is CancellationError) else { return }
             banner = Self.message(for: error)

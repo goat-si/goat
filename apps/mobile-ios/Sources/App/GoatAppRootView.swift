@@ -574,23 +574,25 @@ public struct GoatAppRootView: View {
     private func openAppLink(_ url: URL) {
         workspaceViewModel.markColdStartUserInteraction()
         guard let link = workspaceViewModel.navigator.link(from: url) else { return }
-        if GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
-        workspaceViewModel.navigator.openFromOutside(link)
+        openNotificationLink(link, namesMachine: GoatDeepLink.namesMachine(url))
     }
 
     private func openUniversalLink(_ userActivity: NSUserActivity) {
         _ = UniversalLinkActivityRouter.handle(userActivity: userActivity) { link in
-            if let url = userActivity.webpageURL, GoatDeepLink.namesMachine(url) { return openNotificationLink(link) }
-            workspaceViewModel.markColdStartUserInteraction()
-            workspaceViewModel.navigator.openFromOutside(link)
+            openNotificationLink(link, namesMachine: userActivity.webpageURL.map(GoatDeepLink.namesMachine) ?? false)
         }
     }
 
     /// A push or a copied thread link names its machine by another id than the app does, so the link is translated before it opens.
-    private func openNotificationLink(_ link: GoatDeepLink) {
+    private func openNotificationLink(_ link: GoatDeepLink, namesMachine: Bool = true) {
         workspaceViewModel.markColdStartUserInteraction()
+        guard namesMachine || workspaceViewModel.awaitsBots(of: link) else {
+            workspaceViewModel.navigator.openFromOutside(link)
+            return
+        }
         Task { @MainActor in
             let resolved = await link.resolvingPushMachine(with: workspaceViewModel.client)
+            guard await workspaceViewModel.waitForBots(of: resolved) else { return }
             workspaceViewModel.navigator.openFromOutside(resolved)
         }
     }
