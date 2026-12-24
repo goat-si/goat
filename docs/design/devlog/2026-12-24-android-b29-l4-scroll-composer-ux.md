@@ -64,7 +64,8 @@ No `animateContentSize` or other animated height was found in the thread's compo
   closed, and one new P1 in the fix for rows that are gone for a moment (a place from the middle of a scroll). Every P1 and five of the P2
   were first shown by a failing test or got a guard test, then fixed. The two rounds were the limit, so the last fix has its test and the
   full run behind it, and no third review.
-- FULLRUN
+- Full `previewDebug` unit and Compose run on `5a5cc6586eef76fe36cd18c7266d90b3fef6c083` (JDK 17, 6 GB for Gradle and for Kotlin, 2 workers): 5807 tests, 0 failed, 21 skipped. On this machine the Kotlin memory needs
+  `-Pkotlin.daemon.jvmargs=-Xmx6g`, because the 2 GB in the user file wins over the `-D` option.
 - `scripts/check-native-mobile-ratchets.ts`: every counter 0. `scripts/check-discipline.ts`: 0 findings.
 - NOT RUN: a device or an emulator. The frame checks are Robolectric. The keyboard is a real Compose input connection, without an
   Android keyboard app behind it.
