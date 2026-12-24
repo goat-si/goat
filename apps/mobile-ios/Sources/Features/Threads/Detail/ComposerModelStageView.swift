@@ -263,7 +263,7 @@ struct ComposerModelStageView: View {
                                 .foregroundStyle(inert ? palette.foregroundMuted.color : palette.foreground.color)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            if let account { ComposerAccountPill(account: account) }
+                            if let account { ComposerAccountPill(account: account, onSelectedRow: selected) }
                             if state.isDefaultModel(model) {
                                 Text("Default")
                                     .font(.system(size: 12))

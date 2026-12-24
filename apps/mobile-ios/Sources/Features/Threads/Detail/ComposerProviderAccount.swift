@@ -94,7 +94,7 @@ struct ComposerAccountHeader: View {
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 ComposerProviderMark(account: account, size: 15, surface: palette.card.color)
                 Text(account.fullLabel)
@@ -118,7 +118,7 @@ struct ComposerAccountHeader: View {
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
         }
-        .padding(.top, 10)
+        .padding(.top, 14)
         .padding(.bottom, siblings.count > 1 ? 6 : 2)
     }
 
@@ -147,6 +147,7 @@ struct ComposerAccountHeader: View {
 struct ComposerAccountPill: View {
     @Environment(\.goatPalette) private var palette
     let account: ComposerProviderAccount
+    var onSelectedRow = false
 
     var body: some View {
         Text(account.name)
@@ -155,6 +156,6 @@ struct ComposerAccountPill: View {
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.groupedCard.color))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill((onSelectedRow ? palette.card : palette.groupedCard).color))
     }
 }

@@ -61,7 +61,7 @@ struct SettingsProviderAccountAuthView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
             if signedIn, !model.active, let email = provider.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(revealed ? email : UsageFormatting.maskedAccount(email)) { revealed.toggle() }
+                Button(revealed ? email : SettingsL10n.pair(en: "Reveal account email", ko: "계정 이메일 표시", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))) { revealed.toggle() }
                     .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
             }
             interaction
@@ -236,7 +236,7 @@ struct SettingsProviderReadOnlyStatusRow: View {
             if provider.authStatus.lowercased() == "authenticated",
                let email = provider.email,
                !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(revealed ? email : UsageFormatting.maskedAccount(email)) { revealed.toggle() }
+                Button(revealed ? email : SettingsL10n.pair(en: "Reveal account email", ko: "계정 이메일 표시", locale: effectiveLocale)) { revealed.toggle() }
                     .accessibilityLabel(
                         SettingsL10n.pair(
                             en: revealed ? "Hide account email" : "Reveal account email",

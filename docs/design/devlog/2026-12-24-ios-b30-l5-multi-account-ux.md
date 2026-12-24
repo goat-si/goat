@@ -1,6 +1,6 @@
 # iOS: several accounts of one provider
 
-Status: built, checks in progress. Base `90432ec904`.
+Status: built; final checks in progress. Base `90432ec904`.
 
 A Codex account named "work" showed a generic chip in the iPhone's model picker, and two accounts with the same name shared one tab. The picker read the brand from the account's name. It now reads the host's `driver` field, and every account has its own tab, name and colour.
 
@@ -19,7 +19,14 @@ A Codex account named "work" showed a generic chip in the iPhone's model picker,
 - **The model list keeps the host's order.** The first model decides what a new task starts on, so `providerOrder`, `providerAccountOrder` and `driverDefaultAccounts` move only the picker's tabs.
 - **An edit never clears a config folder.** The host sends the names of config keys and never their values, so the phone sends only what the person typed.
 
-## Hookup left for the owner of ThreadComposerBarView.swift
+## Checks
+
+- **Red on the base** (`90432ec904`, Mac Studio, Swift 6.4.4): two Codex accounts gave 2 tabs where 3 are expected, and an account named "work" resolved to the generic mark.
+- **Baseline:** build with 0 warnings, 6,531 XCTest and 878 Swift Testing tests without a failure. Three tests in `Build26NewTaskListInboxTests` hang on macOS because a synthetic click waits for its mouse-up: `testALinkInADecisionOpensItsThread`, `testALinkInAQuestionOpensItsThread` and `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`.
+- **Review round 1** (Opus 5.6, high, on `8d92437f8f`): 0 P0, 0 P1, 4 P2, 6 P3. All are fixed except the fallback sheet in `ThreadDetailView.swift`, described below. New tasks now skip paused accounts; starting on the provider's chosen default account is not done.
+- NOT RUN: iOS Simulator or device. The pictures were rendered on macOS.
+
+## Hookups left for the owner of ThreadComposerBarView.swift
 
 The rail in a thread reads the brand from the instance id, which covers ids such as `codex_work` and `codex-2`. For an id that names no brand, and for the exact colour, `railPhrase` needs two more arguments:
 

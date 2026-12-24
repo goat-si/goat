@@ -110,6 +110,7 @@ struct SettingsAddProviderAccount: View {
                         Text(copy("Codex, Claude, Antigravity, Grok or Cursor, each with its own sign-in and limits.",
                                   "Codex, Claude, Antigravity, Grok, Cursor 계정을 각각의 로그인과 한도로 추가합니다."))
                             .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     } } icon: { Image(systemName: "plus") }
                 }.disabled(!model.enabled)
             }

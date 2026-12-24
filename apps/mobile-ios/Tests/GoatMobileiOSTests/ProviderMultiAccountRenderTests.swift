@@ -66,6 +66,10 @@ final class ProviderMultiAccountRenderTests: XCTestCase {
     private struct FixedEnvironment: SettingsProviderEnvironmentServing {
         let environment: SettingsProviderEnvironment
         func load(environmentID: String) async throws -> SettingsProviderEnvironment { environment }
+        func watch(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
+            let environment = environment
+            return AsyncThrowingStream { $0.yield(environment); $0.finish() }
+        }
     }
 
     private func write(_ name: String, height: CGFloat, @ViewBuilder _ view: () -> some View) throws {
