@@ -335,6 +335,7 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
         std::os::unix::fs::symlink(at("guard"), at("link")).unwrap();
         std::os::unix::fs::symlink(at("guard/below"), at("deep")).unwrap();
         std::os::unix::fs::symlink("guard/new", at("dangling")).unwrap();
+        std::os::unix::fs::symlink("/bin/rm", at("tool")).unwrap();
     }
     let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
         "rules": [{"program": "rm", "decision": "deny"}],
@@ -359,7 +360,7 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
         #[cfg(unix)]
         ("echo x > deep/../a", Deny),
         #[cfg(unix)]
-        ("echo x > dangling", Ask),
+        ("echo x > dangling", Deny),
         ("echo x > /v/pa\u{17f}s/a", Deny),
         ("echo x > /v/pa\u{df}/a", Deny),
         ("echo x > /v/pa\u{1e9e}/a", Deny),
@@ -373,6 +374,19 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
         ("exec 3<guard; echo x > /proc/self/fd/3/a", Ask),
         ("exec 3<guard; echo x > /dev/fd/3/a", Ask),
         ("echo x > /dev/stderr", Allow),
+        ("cat < a > /dev/stderr", Ask),
+        ("exec 3<guard/a; echo x > /dev/fd/3", Ask),
+        ("{ echo x > /dev/stdin; } < guard/a", Ask),
+        ("sh -c 'echo x > /dev/stdout' 1< guard/a", Ask),
+        #[cfg(unix)]
+        ("echo x > deep/../../../dev/stdout", Allow),
+        #[cfg(unix)]
+        ("echo x > deep/../dev/stdout", Deny),
+        #[cfg(unix)]
+        ("cd guard; echo x > link/../proc/self/cwd/a", Ask),
+        #[cfg(unix)]
+        ("./tool x", Deny),
+        ("cd /dev/fd; ./3 x", Ask),
         ("echo x > /dev/fd/2", Allow),
         ("echo x > /v/other/a", Allow),
         ("ENV rm x", Deny),
@@ -384,6 +398,21 @@ fn every_spelling_of_a_guarded_path_and_program_counts() {
     ] {
         assert_eq!(judge(script), wanted, "{script:?}");
     }
+}
+
+#[test]
+fn a_rule_whose_own_path_is_not_certain_matches_nothing_for_sure() {
+    let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
+        "redirects": [{"path": "/proc/self/cwd/guard", "decision": "deny"}],
+    }))
+    .unwrap();
+    let judge = |script: &str| {
+        policy
+            .judge_script(script, Some(Path::new("/work")), Allow)
+            .decision
+    };
+    assert_eq!(judge("echo x > /work/guard/a"), Ask);
+    assert_eq!(judge("echo x"), Allow);
 }
 
 #[test]

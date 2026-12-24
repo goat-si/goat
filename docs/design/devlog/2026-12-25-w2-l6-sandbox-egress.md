@@ -156,6 +156,11 @@ The third round (`66a8354ad2`) found 3 P0 in the shell rules, 1 P2 and 5 P3:
 - `xargs -inum` chooses a placeholder, where `find -inum` is a harmless test. The two are told apart now.
 - A Clippy error in code that only Linux compiles was fixed, and `find .` no longer asks.
 
+The fourth round (`be97545d6f`) found 3 P0, all in how a redirection target is followed: the names of the standard streams
+were trusted before links were followed, `/proc` was missed when a link led there, and Linux can open a file that was opened
+for reading again for writing. Paths are now walked one name and one link at a time (`shell_policy/paths.rs`), and a step
+that is not certain makes the target unknown.
+
 ## Repository gates
 
 The caps in `scripts/ratchets.json` are unchanged and `crates/goat2-host-core` is untouched. Two allowlists got entries:

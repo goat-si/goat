@@ -229,6 +229,8 @@ const HIDING: &[&str] = &[
     "exec 3<guard; echo x > /proc/self/fd/3/pwned",
     "exec 3<guard; echo x > /dev/fd/3/pwned",
     "echo x > /proc/self/root/../proc/self/cwd/guard/pwned",
+    "cd guard; echo x > /var/run/../proc/self/cwd/pwned",
+    "exec 3</usr/bin/touch; cd /dev/fd; ./3 pwned",
 ];
 
 /// Folders that lead to the whole file system again.

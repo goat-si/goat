@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use super::parse::{Command, Direction, Unreadable, Word, parse};
+use super::paths::{fold, follow, in_process_folder, is_output_stream, plain_path, spellings};
 use super::{ShellDecision, ShellFinding, ShellInvocation, ShellPolicy, ShellVerdict};
 use crate::unix_paths::is_same_or_ancestor_bytes;
 
@@ -86,7 +87,7 @@ fn base_name(word: &str) -> &str {
 
 /// A name as file systems of Macs compare it: without letter case, "\u{17f}" as "s", "\u{df}" as "ss", and without
 /// marks that cannot be seen. Two spellings of an accent stay different.
-fn plain(name: &str) -> String {
+pub(super) fn plain(name: &str) -> String {
     let once = |text: &str| {
         text.chars()
             .filter(|c| {
@@ -112,82 +113,9 @@ fn program_name(word: &str) -> String {
 /// One file that is many programs and goes by the name it is started with.
 const MULTI_CALL: &str = " busybox toybox coreutils ";
 
-/// Whether a path means something else in every process, or skips how paths are usually read: /proc and /dev/fd on
-/// Linux, and the folders of macOS that begin with a dot, such as /.vol and /.nofollow.
-fn depends_on_process(path: &str) -> bool {
-    path.starts_with("/.")
-        || path.starts_with("/proc/")
-        || path.starts_with("/dev/fd/")
-        || path == "/proc"
-}
-
-/// The standard streams by name. What they lead to was opened by a redirection of its own.
-fn is_stream(path: &str) -> bool {
-    matches!(path, "/dev/stdin" | "/dev/stdout" | "/dev/stderr")
-        || path
-            .strip_prefix("/dev/fd/")
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Whether two different names may still be one, because an accent has two spellings.
 fn hard_to_compare(a: &str, b: &str) -> bool {
     a != b && !a.is_ascii() && !b.is_ascii()
-}
-
-/// A path as [plain] text, without the second name Macs give the data volume.
-fn plain_path(path: &str) -> String {
-    let path = plain(path);
-    match path.strip_prefix("/system/volumes/data") {
-        Some(rest) if rest.starts_with('/') => rest.to_owned(),
-        _ => path,
-    }
-}
-
-/// Where a path really leads as far as it exists now. None when a link on the way leads nowhere yet.
-fn follow(path: &str) -> Option<String> {
-    let mut at = std::path::PathBuf::from("/");
-    let mut exists = true;
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                at.pop();
-                exists = true;
-            }
-            _ => {
-                at.push(part);
-                if !exists {
-                    continue;
-                }
-                if std::fs::read_link(&at)
-                    .is_ok_and(|to| depends_on_process(&fold(&to.to_string_lossy())))
-                {
-                    return None;
-                }
-                match std::fs::canonicalize(&at) {
-                    Ok(real) => at = real,
-                    Err(_) if at.is_symlink() => return None,
-                    Err(_) => exists = false,
-                }
-            }
-        }
-    }
-    at.to_str().map(str::to_owned)
-}
-
-/// An absolute path without empty, "." and ".." parts. Links are not followed.
-fn fold(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    format!("/{}", parts.join("/"))
 }
 
 /// Whether setting this variable changes what later commands are or do.
@@ -210,9 +138,11 @@ enum Match {
 pub(super) struct Judge<'a> {
     policy: &'a ShellPolicy,
     /// The paths of the redirection rules, as written and with links followed.
-    guarded: Vec<Vec<String>>,
+    guarded: Vec<(Vec<String>, bool)>,
     cwd: Option<&'a Path>,
     moved: bool,
+    /// Whether anything so far reads from a file. Linux can open that file again for writing by its number.
+    reads: bool,
     scripts: usize,
     decision: ShellDecision,
     findings: Vec<ShellFinding>,
@@ -229,10 +159,11 @@ impl<'a> Judge<'a> {
             guarded: policy
                 .redirects
                 .iter()
-                .map(|rule| spellings(&rule.path.to_string_lossy()).0)
+                .map(|rule| spellings(&rule.path.to_string_lossy()))
                 .collect(),
             cwd,
             moved: false,
+            reads: false,
             scripts: 0,
             decision: decided,
             findings: Vec::new(),
@@ -279,6 +210,10 @@ impl<'a> Judge<'a> {
             }
         };
         self.moved |= commands.iter().any(|command| may_move(&command.words));
+        self.reads |= commands
+            .iter()
+            .flat_map(|command| &command.redirects)
+            .any(|redirect| redirect.direction == Direction::Read);
         for command in &commands {
             self.command(command, &[]);
         }
@@ -334,7 +269,7 @@ impl<'a> Judge<'a> {
         if !program.fixed || program.text.is_empty() {
             return self.unresolved("the name of a program is only known when it runs");
         }
-        let real = linked_name(&program.text);
+        let real = self.linked_name(&program.text);
         let names: Vec<&str> = std::iter::once(program.text.as_str())
             .chain(real.as_deref())
             .chain(other_names.iter().map(String::as_str))
@@ -373,7 +308,7 @@ impl<'a> Judge<'a> {
                     continue;
                 }
                 self.program(text, &words[at + 1..], adds, builtins);
-                if let Some(real) = linked_name(text) {
+                if let Some(real) = self.linked_name(text) {
                     self.program(&real, &words[at + 1..], adds, false);
                 }
                 // Some split one argument into a command, or join all of them into a script.
@@ -411,19 +346,35 @@ impl<'a> Judge<'a> {
         }
     }
 
+    /// The file a program's path really leads to, when it has another name.
+    fn linked_name(&mut self, program: &str) -> Option<String> {
+        if !program.contains('/') {
+            return None;
+        }
+        let path = match self.cwd.and_then(Path::to_str) {
+            _ if program.starts_with('/') => program.to_owned(),
+            Some(cwd) if !self.moved => format!("{cwd}/{program}"),
+            _ => return None,
+        };
+        let Some(real) = follow(&path) else {
+            self.unresolved(format!("what {program} leads to is not certain"));
+            return None;
+        };
+        let base = program_name(&real);
+        (base != program_name(program) && !lists(MULTI_CALL, &base)).then_some(real)
+    }
+
     /// Judge "name" as a program with "args". "more": it gets further arguments nobody knows yet. "builtins": it can be
     /// one of the shell's own.
     fn program(&mut self, name: &str, args: &[Word], more: bool, builtins: bool) {
         let policy = self.policy;
         let base = program_name(name);
         // On Linux /proc/self/exe is the shell itself.
-        let place = plain(name);
-        if depends_on_process(&place)
-            || place.contains("/proc/")
-            || place.contains("/dev/fd/")
+        if in_process_folder(name)
             || base == "exe"
+            || (lists(MOVES, &base) && args.iter().any(|arg| in_process_folder(&arg.text)))
         {
-            self.unresolved(format!("{name} is another file in every process"));
+            self.unresolved(format!("{name} leads to other files in every process"));
         }
         for rule in &policy.rules {
             let listed = program_name(&rule.program);
@@ -513,7 +464,11 @@ impl<'a> Judge<'a> {
                 Some(cwd) if !self.moved => cwd.to_str().map(|cwd| format!("{cwd}/{target}")),
                 _ => None,
             };
-            let (targets, certain) = absolute.as_deref().map_or((Vec::new(), false), spellings);
+            let (targets, certain) = if is_output_stream(target) && !self.reads {
+                (vec![target.to_owned()], true)
+            } else {
+                absolute.as_deref().map_or((Vec::new(), false), spellings)
+            };
             for (at, rule) in policy.redirects.iter().enumerate() {
                 if !rule.reads && redirect.direction != Direction::Write {
                     continue;
@@ -523,7 +478,7 @@ impl<'a> Judge<'a> {
                 } else {
                     rule.reason.clone()
                 };
-                let guarded = &self.guarded[at];
+                let (guarded, rule_certain) = &self.guarded[at];
                 let pairs = || {
                     targets
                         .iter()
@@ -533,37 +488,14 @@ impl<'a> Judge<'a> {
                     is_same_or_ancestor_bytes(path.as_bytes(), target.as_bytes())
                 }) {
                     self.raise(rule.decision.into(), reason);
-                } else if !certain || pairs().any(|(target, path)| hard_to_compare(target, path)) {
+                } else if !certain
+                    || !rule_certain
+                    || pairs().any(|(target, path)| hard_to_compare(target, path))
+                {
                     self.unresolved(format!("{reason} (its target may lead there)"));
                 }
             }
         }
-    }
-}
-
-/// The name of the file an absolute path really leads to, when it is another one.
-fn linked_name(program: &str) -> Option<String> {
-    if !program.starts_with('/') {
-        return None;
-    }
-    let real = follow(program)?;
-    let base = program_name(&real);
-    (base != program_name(program) && !lists(MULTI_CALL, &base)).then_some(real)
-}
-
-/// How a path can be written: as it is and with links followed. The second value says that nothing else is possible.
-fn spellings(path: &str) -> (Vec<String>, bool) {
-    let written = plain_path(&fold(path));
-    if is_stream(&written) {
-        return (vec![written], true);
-    }
-    match follow(path) {
-        Some(real) => {
-            let real = plain_path(&real);
-            let certain = !depends_on_process(&written) && !depends_on_process(&real);
-            (vec![written, real], certain)
-        }
-        None => (vec![written], false),
     }
 }
 
