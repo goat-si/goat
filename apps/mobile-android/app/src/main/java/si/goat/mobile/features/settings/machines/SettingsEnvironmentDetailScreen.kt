@@ -76,6 +76,7 @@ import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsHeldSteps
 import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsScreen
 import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsViewModel
 import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgentsStrings
@@ -173,6 +174,7 @@ private fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClien
             @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
                 send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
+                held = CloudAgentsHeldSteps.of(environmentId),
             ) as T
         },
     )

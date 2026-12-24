@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -74,7 +75,13 @@ class CloudAgentsTest {
             val json = JSONObject(step).apply { if (opt("allowWake") == false) remove("allowWake") }
             envelope(expected("requests", "step", json))
         },
-        isDefinite = { code -> cases("refusals").firstOrNull { !it.isNull("code") && it.getString("code") == code }?.getBoolean("expect") ?: false },
+        stepOutcome = { code, held ->
+            cases("outcomes").first { plain(it.opt("code")) == code && plain(it.opt("held")) == held }.getString("expect")
+        },
+        // The cases stand at the limit, so another wait has the answer of the nearest one.
+        refreshSettles = { outcome, waited ->
+            cases("settles").last { it.getString("outcome") == outcome && it.getLong("waitedMs") <= waited }.getBoolean("expect")
+        },
         limitCents = { typed, current ->
             cases("limits").firstOrNull { it.getString("typed") == typed && plain(it.opt("current")) == current?.toLong() }
                 ?.let { if (it.isNull("expect")) null else it.getInt("expect") }
@@ -99,10 +106,16 @@ class CloudAgentsTest {
         }
     }
 
-    private fun loaded(computer: Computer): CloudAgentsViewModel {
-        var next = 0
-        return CloudAgentsViewModel(computer.send, golden, CoroutineScope(Dispatchers.Unconfined)) { "id-${++next}" }.also { it.load() }
+    /** The app's clock and held steps, shared by the pages of one test. */
+    private class Phone {
+        val held = CloudAgentsHeldSteps()
+        var nowMs = 1_000_000L
+        var ids = 0
     }
+
+    private fun loaded(computer: Computer, phone: Phone = Phone()) = CloudAgentsViewModel(
+        computer.send, phone.held, golden, { phone.nowMs }, CoroutineScope(Dispatchers.Unconfined), { "id-${++phone.ids}" },
+    ).also { it.load() }
 
     private fun CloudAgentsViewModel.session(id: String) = uiState.value.sessions.first { it.id == id }
 
@@ -166,30 +179,34 @@ class CloudAgentsTest {
         assertNull(model.uiState.value.prompt)
     }
 
-    /** The golden requests are for session s-1, so the steps go to a session with that id. */
-    private fun step(action: String, confirm: String?, vararg answers: CoreValueResult<String>): Pair<CloudAgentsViewModel, Computer> {
-        val computer = Computer()
-        val model = loaded(computer)
-        computer.sent.clear()
-        computer.answers += answers
+    /**
+     * Takes a step as a person does, agreeing to it when asked, and returns the request id it was sent with. The golden requests are for session
+     * s-1, so the step goes to a session with that id.
+     */
+    private fun take(
+        action: String, model: CloudAgentsViewModel, computer: Computer, answer: CoreValueResult<String>, confirm: String? = "costs_money",
+    ): String {
+        computer.answers.clear()
+        computer.answers += answer
+        val before = computer.sent.size
         val shown = model.session("sleeping").copy(id = "s-1", maxCostCents = 500)
-        repeat(answers.size) {
-            model.choose(CloudAgentAction(action, available = true, confirm = confirm), shown)
-            if (model.uiState.value.prompt != null) {
-                model.typeLimit("9")
-                model.agree()
-            }
+        model.choose(CloudAgentAction(action, available = true, confirm = confirm), shown)
+        if (model.uiState.value.prompt != null) {
+            model.typeLimit("9")
+            model.agree()
         }
-        return model to computer
+        assertEquals(before + 1, computer.sent.size)
+        return computer.sent.last().second
     }
+
+    private fun lost(code: String? = null) = CoreValueResult.Failure("Connection lost.", errorCode = code)
 
     @Test
     fun anUnansweredStepIsSentAgainWithTheSameRequestId() {
-        for (code in listOf(null, "rpc_outcome_unknown", "unknown_outcome", "internal")) {
-            val lost = CoreValueResult.Failure("Connection lost.", errorCode = code)
-            val (model, computer) = step("wake", "costs_money", lost, lost)
-            assertEquals("$code", 2, computer.sent.size)
-            assertEquals("$code", 1, computer.sent.map { it.second }.toSet().size)
+        for (code in listOf(null, "outcome_unknown", "unknown_outcome", "internal")) {
+            val computer = Computer()
+            val model = loaded(computer)
+            assertEquals("$code", take("wake", model, computer, lost(code)), take("wake", model, computer, lost(code)))
             assertEquals(CloudAgentsProblem.Unsure("Connection lost."), model.uiState.value.problem)
         }
     }
@@ -198,16 +215,66 @@ class CloudAgentsTest {
     fun aRefusedStepGetsANewRequestId() {
         for (code in listOf("unavailable", "failed_precondition")) {
             val refused = CoreValueResult.Failure("The account is paused.", errorCode = code)
-            val (model, computer) = step("sleep", null, refused, refused)
-            assertEquals(code, 2, computer.sent.map { it.second }.toSet().size)
+            val computer = Computer()
+            val model = loaded(computer)
+            assertNotEquals(code, take("wake", model, computer, refused), take("wake", model, computer, refused))
             assertEquals(CloudAgentsProblem.Refused("The account is paused."), model.uiState.value.problem)
         }
     }
 
+    /** The refusal says nothing about the first try, which may have started the machine. */
+    @Test
+    fun aRefusalBeforeTheStepRanKeepsTheIdOfAnUnansweredOne() {
+        for (code in listOf("unavailable", "pending_limit_exceeded", "revoked")) {
+            val computer = Computer()
+            val model = loaded(computer)
+            val first = take("wake", model, computer, lost())
+            take("wake", model, computer, CoreValueResult.Failure("Busy.", errorCode = code))
+            assertEquals(CloudAgentsProblem.Unsure("Busy."), model.uiState.value.problem)
+            assertEquals(code, first, take("wake", model, computer, lost()))
+        }
+    }
+
+    /** The computer answers a used id with "unknown" forever, so without this a running session could not be stopped. */
+    @Test
+    fun afterARefreshAnUnknownStepIsTakenAnew() {
+        val computer = Computer()
+        val model = loaded(computer)
+        val first = take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session")
+        computer.answers += lost()
+        model.refresh("s-1")
+        assertEquals(first, take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session"))
+        model.refresh("s-1")
+        assertNotEquals(first, take("stop", model, computer, lost("unknown_outcome"), confirm = "ends_session"))
+    }
+
+    @Test
+    fun aLostStepIsGivenUpOnlyWhenItCannotBeOnItsWay() {
+        val phone = Phone()
+        val computer = Computer()
+        val model = loaded(computer, phone)
+        val first = take("wake", model, computer, lost())
+        phone.nowMs += 29_999
+        model.refresh("s-1")
+        assertEquals(first, take("wake", model, computer, lost()))
+        phone.nowMs += 30_000
+        model.refresh("s-1")
+        assertNotEquals(first, take("wake", model, computer, lost()))
+    }
+
+    @Test
+    fun anUnansweredStepOutlivesThePage() {
+        val phone = Phone()
+        val computer = Computer()
+        val first = take("wake", loaded(computer, phone), computer, lost())
+        assertEquals(first, take("wake", loaded(computer, phone), computer, lost()))
+    }
+
     @Test
     fun raisingTheLimitSendsTheTypedAmount() {
-        val (_, computer) = step("raise_budget", "costs_money", answer(0))
-        assertEquals(900, computer.sent.single().first.getJSONObject("control").getInt("maxCostCents"))
+        val computer = Computer()
+        take("raise_budget", loaded(computer), computer, answer(0))
+        assertEquals(900, computer.sent.last().first.getJSONObject("control").getInt("maxCostCents"))
     }
 
     @Test
@@ -259,9 +326,13 @@ class CloudAgentsTest {
         }
         for (case in cases("requests")) check(DirectCloudAgentsUniFfi.request(case.getJSONObject("step").toString()), case.getJSONObject("expect"))
         for (case in cases("available")) assertEquals(case.getBoolean("expect"), DirectCloudAgentsUniFfi.isAvailable(case.get("status").toString()))
-        for (case in cases("refusals")) {
-            val code = if (case.isNull("code")) null else case.getString("code")
-            assertEquals("$code", case.getBoolean("expect"), DirectCloudAgentsUniFfi.isDefinite(code))
+        for (case in cases("outcomes")) {
+            val outcome = DirectCloudAgentsUniFfi.stepOutcome(plain(case.opt("code")) as String?, plain(case.opt("held")) as String?)
+            assertEquals("$case", case.getString("expect"), outcome)
+        }
+        for (case in cases("settles")) {
+            val settles = DirectCloudAgentsUniFfi.refreshSettles(case.getString("outcome"), case.getLong("waitedMs"))
+            assertEquals("$case", case.getBoolean("expect"), settles)
         }
         for (case in cases("limits")) {
             val current = if (case.isNull("current")) null else case.getInt("current")

@@ -340,7 +340,8 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agent_request_json",
     "func_cloud_agents_available_json",
     "func_cloud_agents_cost_limit_cents",
-    "func_cloud_agents_refusal_is_definite",
+    "func_cloud_agents_refresh_settles",
+    "func_cloud_agents_step_outcome",
     "func_project_cloud_agents_json",
 )
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +

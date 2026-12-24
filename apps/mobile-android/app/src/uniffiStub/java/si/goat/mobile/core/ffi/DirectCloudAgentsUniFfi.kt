@@ -8,7 +8,9 @@ internal object DirectCloudAgentsUniFfi {
 
     fun request(@Suppress("UNUSED_PARAMETER") stepJson: String): String = ""
 
-    fun isDefinite(@Suppress("UNUSED_PARAMETER") code: String?): Boolean = false
+    fun stepOutcome(@Suppress("UNUSED_PARAMETER") code: String?, @Suppress("UNUSED_PARAMETER") held: String?): String = "lost"
+
+    fun refreshSettles(@Suppress("UNUSED_PARAMETER") outcome: String, @Suppress("UNUSED_PARAMETER") waitedMs: Long): Boolean = false
 
     fun limitCents(@Suppress("UNUSED_PARAMETER") typed: String, @Suppress("UNUSED_PARAMETER") currentCents: Int?): Int? = null
 }

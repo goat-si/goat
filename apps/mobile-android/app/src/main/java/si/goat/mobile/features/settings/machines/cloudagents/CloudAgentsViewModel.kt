@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settings.machines.cloudagents
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.util.UUID
@@ -43,16 +44,36 @@ internal data class CloudAgentsUiState(
     val newLimit: String = "",
 )
 
+/**
+ * The steps without a definite answer, by session of one computer. They outlive the page, so a step that is tried after the page was closed uses its
+ * old request id. Used on the main thread only.
+ */
+internal class CloudAgentsHeldSteps {
+    /** [outcome] is the shared core's word for it. */
+    data class Step(val requestId: String, val outcome: String, val sentAtMs: Long)
+
+    val steps = HashMap<CloudAgentStep.Act, Step>()
+
+    companion object {
+        private val byComputer = HashMap<String, CloudAgentsHeldSteps>()
+
+        fun of(environmentId: String): CloudAgentsHeldSteps = byComputer.getOrPut(environmentId, ::CloudAgentsHeldSteps)
+    }
+}
+
 /** The cloud sessions of one machine. */
 internal class CloudAgentsViewModel(
     private val send: CloudAgentsSend,
+    private val held: CloudAgentsHeldSteps,
     private val rules: CloudAgentsRules = CloudAgentsRules.core,
+    /** Milliseconds that only go up. */
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
     private val scope: CoroutineScope? = null,
     private val makeId: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
     private sealed interface Outcome<out T> {
         data class Done<T>(val value: T) : Outcome<T>
-        data class Failed(val problem: CloudAgentsProblem, val isDefinite: Boolean) : Outcome<Nothing>
+        data class Failed(val problem: CloudAgentsProblem, val code: String? = null) : Outcome<Nothing>
     }
 
     private val activeScope: CoroutineScope get() = scope ?: viewModelScope
@@ -61,9 +82,6 @@ internal class CloudAgentsViewModel(
 
     private var overview = ""
     private var generation = 0
-
-    /** The request id of a step without a definite answer. Sending the step again uses it, so it never runs twice. */
-    private val openRequests = HashMap<CloudAgentStep.Act, String>()
 
     fun load() {
         val current = ++generation
@@ -100,10 +118,7 @@ internal class CloudAgentsViewModel(
                     is Outcome.Failed -> state.copy(problem = page.problem)
                     is Outcome.Done -> {
                         val known = state.sessions.mapTo(HashSet()) { it.id }
-                        state.copy(
-                            sessions = state.sessions + page.value.sessions.filter { it.id !in known }, nextCursor = page.value.nextCursor,
-                            needsYou = state.needsYou + page.value.needsYou, working = state.working + page.value.working,
-                        )
+                        state.with(state.sessions + page.value.sessions.filter { it.id !in known }).copy(nextCursor = page.value.nextCursor)
                     }
                 }
             }
@@ -111,7 +126,14 @@ internal class CloudAgentsViewModel(
     }
 
     /** Asks the provider about one session. The machine stays asleep. */
-    fun refresh(id: String) = change(id) { projection(CloudAgentStep.Open(id)) }
+    fun refresh(id: String) = change(id) {
+        val start = nowMs()
+        projection(CloudAgentStep.Open(id)).also { page ->
+            if (page is Outcome.Done) {
+                held.steps.entries.removeAll { (step, tried) -> step.id == id && rules.refreshSettles(tried.outcome, start - tried.sentAtMs) }
+            }
+        }
+    }
 
     fun choose(action: CloudAgentAction, session: CloudAgentSession) {
         if (_uiState.value.busySessionId != null || !action.available) return
@@ -140,14 +162,19 @@ internal class CloudAgentsViewModel(
     }
 
     private fun perform(step: CloudAgentStep.Act) = change(step.id) {
-        val requestId = openRequests.getOrPut(step, makeId)
-        val page = projection(step, requestId)
-        when {
-            page is Outcome.Failed && !page.isDefinite -> {
-                val message = (page.problem as? CloudAgentsProblem.Refused)?.message
-                if (message == null) page else page.copy(problem = CloudAgentsProblem.Unsure(message))
-            }
-            else -> page.also { openRequests.remove(step) }
+        val earlier = held.steps[step]
+        // Held before it is sent, so a page that is closed meanwhile does not lose it.
+        val tried = CloudAgentsHeldSteps.Step(earlier?.requestId ?: makeId(), earlier?.outcome ?: rules.stepOutcome(null, null), nowMs())
+        held.steps[step] = tried
+        val page = projection(step, tried.requestId)
+        val outcome = if (page is Outcome.Failed) rules.stepOutcome(page.code, earlier?.outcome) else null
+        if (page !is Outcome.Failed || outcome == null || outcome == "refused") {
+            held.steps.remove(step)
+            page
+        } else {
+            held.steps[step] = tried.copy(outcome = outcome)
+            val message = (page.problem as? CloudAgentsProblem.Refused)?.message
+            if (message == null) page else page.copy(problem = CloudAgentsProblem.Unsure(message))
         }
     }
 
@@ -160,12 +187,7 @@ internal class CloudAgentsViewModel(
                     is Outcome.Failed -> _uiState.update { it.copy(problem = page.problem) }
                     is Outcome.Done -> page.value.sessions.firstOrNull()?.let { next ->
                         _uiState.update { state ->
-                            val sessions = state.sessions.map { if (it.id == id) next else it }
-                            // The tones are the core's.
-                            state.copy(
-                                sessions = sessions, needsYou = sessions.count { it.tone == "needs_you" },
-                                working = sessions.count { it.tone == "working" },
-                            )
+                            state.with(state.sessions.map { if (it.id == id) next else it })
                         }
                     }
                 }
@@ -175,20 +197,24 @@ internal class CloudAgentsViewModel(
         }
     }
 
+    /** The tones are the core's. */
+    private fun CloudAgentsUiState.with(sessions: List<CloudAgentSession>) = copy(
+        sessions = sessions, needsYou = sessions.count { it.tone == "needs_you" }, working = sessions.count { it.tone == "working" },
+    )
+
     private suspend fun projection(step: CloudAgentStep, requestId: String = makeId()): Outcome<CloudAgentsProjection> =
         when (val answer = answer(step, requestId)) {
             is Outcome.Failed -> answer
             is Outcome.Done -> rules.projection(answer.value, overview)?.let { Outcome.Done(it) }
-                ?: Outcome.Failed(CloudAgentsProblem.Unreadable, isDefinite = false)
+                ?: Outcome.Failed(CloudAgentsProblem.Unreadable)
         }
 
     private suspend fun answer(step: CloudAgentStep, requestId: String = makeId()): Outcome<String> {
-        val request = rules.requestFor(step) ?: return Outcome.Failed(CloudAgentsProblem.NotSent, isDefinite = true)
+        val request = rules.requestFor(step) ?: return Outcome.Failed(CloudAgentsProblem.NotSent, code = "invalid_request")
         return when (val result = send("cloud_agent", JSONObject().put("request", request), requestId)) {
-            is CoreValueResult.Failure ->
-                Outcome.Failed(CloudAgentsProblem.Refused(result.message), isDefinite = rules.isDefinite(result.errorCode))
+            is CoreValueResult.Failure -> Outcome.Failed(CloudAgentsProblem.Refused(result.message), result.errorCode)
             is CoreValueResult.Success -> runCatching { JSONObject(result.value) }.getOrNull()?.optJSONObject("cloudAgent")
-                ?.let { Outcome.Done(it.toString()) } ?: Outcome.Failed(CloudAgentsProblem.Unreadable, isDefinite = false)
+                ?.let { Outcome.Done(it.toString()) } ?: Outcome.Failed(CloudAgentsProblem.Unreadable)
         }
     }
 }

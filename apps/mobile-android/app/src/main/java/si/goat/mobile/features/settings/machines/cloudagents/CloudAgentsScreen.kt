@@ -84,7 +84,8 @@ internal fun CloudAgentsScreen(
     val strings = rememberCloudAgentsStrings()
     var openId by rememberSaveable { mutableStateOf(initialSessionId) }
     val open = state.sessions.firstOrNull { it.id == openId }
-    LaunchedEffect(viewModel) { if (!state.isLoaded && !state.isLoading) viewModel.load() }
+    // Each time the page opens, and when it comes back after a reconnect.
+    LaunchedEffect(viewModel) { viewModel.load() }
     BackHandler { if (open != null) openId = null else onNavigateBack() }
 
     state.prompt?.let { CloudAgentsPromptDialog(it, state.newLimit, strings, viewModel) }
