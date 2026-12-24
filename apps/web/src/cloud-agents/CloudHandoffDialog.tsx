@@ -1,6 +1,6 @@
 // Local work to a cloud agent. A person sees every file before anything is written, then the steps run in order: push, check, start.
 // Nothing starts after a step that failed, and trying again goes on where it stopped.
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { CloudAgentRepoTarget } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
@@ -23,6 +23,7 @@ import { linkCloudThread } from "./cloudThreadLinks.ts";
 import { limitLost } from "./cloudSpawn.ts";
 import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
+import { oneAtATime } from "./oneAtATime.ts";
 import { limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
 import "../i18n/groups/cloudAgents.ts";
 
@@ -62,7 +63,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   /** The handoff branch the folder is on. null: it did not move, or was switched back. */
   const [at, setAt] = useState<string | null>(null);
   /** One step at a time: a push and a switch back must never meet in the folder. */
-  const working = useRef(false);
+  const [alone] = useState(oneAtATime);
   const [switching, setSwitching] = useState(false);
   /** The branch the folder came from, the files that were handed over and where they are now. */
   const [home, setHome] = useState<string | null>(null);
@@ -102,12 +103,6 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const overLimit = target !== null && limitLost(request.choices, capabilitiesOf(accounts, target));
   const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
   const close = () => { if (!busy && !switching) openCloudDialog(null); };
-  /** Also for a press that comes before the buttons are drawn as off. */
-  const alone = async (work: () => Promise<void>) => {
-    if (working.current) return;
-    working.current = true;
-    try { await work(); } finally { working.current = false; }
-  };
 
   const start = async (repo: CloudAgentRepoTarget, another: boolean) => {
     if (!target) return;
@@ -185,10 +180,11 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
     await start(repo, offer === "another");
   });
   const switchBack = async (to: string) => {
-    if (working.current) throw new Error(t("cloudAgents.handoff.gitFailed"));
-    working.current = true;
-    setSwitching(true);
-    try { await port.checkout(to); } finally { working.current = false; setSwitching(false); }
+    const ran = await alone(() => {
+      setSwitching(true);
+      return port.checkout(to).finally(() => setSwitching(false));
+    });
+    if (!ran) throw new Error(t("cloudAgents.handoff.gitFailed"));
   };
 
   const label = trouble?.offer === "anyway" ? t("cloudAgents.gate.startAnyway") : trouble?.offer === "another" ? t("cloudAgents.openStart.another")

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GitActionResult, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
 import { FakeCloudAgents, withLocalWork } from "../host/fakeCloudAgents.ts";
+import { oneAtATime } from "./oneAtATime.ts";
 import { branchIsOnRemote, handoffBlock, handoffBranch, HandoffChangedError, HandoffMissedError, HandoffRemoteError, HandoffStepError, hasLocalWork, type HandoffPreview, HANDOFF_MAX_FILES, looksSecret, pushAgain, pushHandoff, readHandoffPreview, resumeAfter, safeSelection, type HandoffPort } from "./cloudHandoff.ts";
 
 const statusOf = (scene: FakeCloudAgents): GitStatusResult => {
@@ -189,4 +190,17 @@ describe("the push", () => {
     expect(branchIsOnRemote({ push: { status: "failed", branch: plan.branch, upstreamBranch: "origin/" + plan.branch } }, plan.branch, "origin")).toBe(false);
     expect(branchIsOnRemote({ push: { status: "skipped_up_to_date", branch: plan.branch, upstreamBranch: "origin/" + plan.branch } }, plan.branch, "origin")).toBe(true);
   });
+});
+
+it("turns a step away while another one runs, and takes the next one after it, also after a failure", async () => {
+  const alone = oneAtATime();
+  let finish = () => {};
+  const first = alone(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const second = vi.fn(async () => {});
+  expect(await alone(second)).toBe(false);
+  expect(second).not.toHaveBeenCalled();
+  finish();
+  expect(await first).toBe(true);
+  await expect(alone(() => Promise.reject(new Error("no")))).rejects.toThrow("no");
+  expect(await alone(second)).toBe(true);
 });
