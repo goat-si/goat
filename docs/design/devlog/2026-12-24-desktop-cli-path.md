@@ -69,7 +69,39 @@ another account can take over once the folder is gone). Its corrections are part
 
 ## Verification Proofs
 
-PROOFS
+Linux x64, Node 26.15.1, makensis 3.09, Wine 12.0-rc2. The new tests failed first: 5 of the Wine cases on the old setup, the
+Linux app cases, the server installer script and 3 Rust tests.
+
+| Command | Result |
+|---|---|
+| `node --test scripts/release/windows-nsis-real.test.ts` with `GOAT2_NSIS_WINE` | 16 pass, 0 fail |
+| `node --test "scripts/release/*.test.ts"` | 359 pass, 1 fail (needs a default Rust toolchain, also noted for #7265) |
+| `node --test` on the NSIS hardening and update models | 59 pass |
+| `apps/desktop` `cliShim.test.ts` | 24 pass |
+| Desktop `node --test "src/**/*.test.ts"`, before the review fixes | 2622 pass, 3 fail in `compileCache.test.ts`, which #7265 lists on its base too |
+| `cargo test -p goat2-host-service --lib` | 847 pass, 1 ignored |
+| `cargo test -p goat2-host --test uninstall_keepalive` | 6 pass |
+| `cargo clippy -p goat2-host-service --all-targets -- -D warnings` | pass |
+| `scripts/test-install-goat2-server.sh` | pass |
+| `pnpm -r typecheck`, ratchets, surface parity, discipline | pass |
+| actionlint 1.7.12 on both release workflows | only notes on lines this change does not touch |
+
+The Wine run covers a PATH of more than 2,000 characters, both text types, no PATH at all, a full PATH, damaged values, every
+spelling of the entry with an 8.3 name, a new install folder, both channels, a PATH another program changes before the
+write, and a second channel that waits. Taking out the lock, the compare or the register restore made exactly the test for it fail.
+
+By hand with the real `goat2` and `goat2-host` in a scratch home: the app's start made the link, `goat2 --version` and both
+`goat2 doctor` commands ran through it (`--storage` asks for a running host, as before), `goat2 uninstall --dry-run` changed
+nothing, `--yes` took the link away, and the server's `goat2 uninstall` kept the link of a live app and removed a dead one.
+
+The independent code review (claude-opus-5-6, high) passed with no P0 or P1. Its two P2 and five P3 are fixed.
+
+NOT RUN:
+
+- Anything on real Windows, including PowerShell, Git Bash and Windows on Arm
+- The two release workflows
+- A packaged Linux app with a window: its start step ran from the source with a release folder layout
+- The opt-in `ci:*` jobs
 
 ## Open Gaps
 
