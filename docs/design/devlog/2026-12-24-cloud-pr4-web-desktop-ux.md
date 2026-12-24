@@ -102,7 +102,8 @@ Baseline `2634dfb3097` (2026-12-24), which contains #7212 (`1fbf6b871e4`). Obser
 | `apps/web/src/threads/thread-mode/ThreadColumn.tsx` | one branch before a local start, net zero lines |
 | `apps/web/src/sidebar/ThreadSidebarList.tsx`, `sidebar/threadMenu.ts` | section mount, menu entry |
 | `apps/web/src/components/chat/TimelineEnvironmentRows.tsx`, `timeline/V1ThreadTimeline.tsx` | cloud-run row, its card |
-| `apps/web/src/providers/catalogMeta.ts` | names of the six cloud providers for this surface, without new catalog rows |
+| `apps/web/v1-lift-manifest.json` | lists the new components, because Tailwind reads only listed files |
+| `DESIGN.md` | section 4.3 names the Cloud section |
 | `apps/web/src/i18n/**` | `cloudAgents.json` in 9 languages, group and core list |
 | `apps/web/src/host/**` (demo host only) | serves `cloud_agent` for tests and Playwright, off unless a test turns it on |
 | `apps/web/e2e/cloud-agents.spec.ts` | light and dark, contrast, wake, handoff |
@@ -140,8 +141,17 @@ Round 2 (last, same auditor): PASS, no P0 or P1. Its P2 are all taken into the b
 - With `remote.pushDefault` set, a wrong remote is noticed only after the push. Nothing starts then.
 - For Cloud-PR-2 and Cloud-PR-3: `wake` and `raiseBudgetAndResume` have to change nothing when they run twice.
 
+## Build Findings
+- Tailwind generated none of the classes that only the new files used, because it reads only the files in the lift manifest. Danger text was black and the
+  chosen filter had no background. The files are listed now, and the repository's own web check (check-web-flat) passes.
+- All 158 strings were English in the eight other languages. The translation check counts keys only, so it passed. They are translated now, and
+  cloudStrings.test.ts fails when a sentence is copied or a placeholder is lost. The translations were written by the lane's model. No native speaker has read them.
+- Eight effect hooks were over the frozen ceiling. The reads moved to one keyed store that starts a read when its answer is first shown
+  (cloudReads.ts). The ceiling is unchanged.
+- The provider names live in cloudProviders.ts. catalogMeta.ts did not have to change.
+
 ## Verification Proofs
-Pending.
+See the pull request for the head these ran on. The final numbers are added after the code review.
 
 ## Open Gaps
 - No real provider has been used, because no driver works yet. Every proof here uses the demo host.

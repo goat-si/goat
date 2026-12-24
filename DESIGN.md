@@ -337,6 +337,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
   1. **`Pinned`** — always first when non-empty, in user drag order.
   2. **`Priority (N)`** — rank 0 needs-you, rank 1 running, rank 2 unread finished. Header retains sort (`•••`) and clear-read (`≡✓`) `1.75px` monochrome SVGs. Child threads launched by a parent fold under the parent row on a **pinned `12px` single-line truncated launch fold** (`› N threads · M running`, `min-w-0 truncate`, `shrink-0` status dots — never wraps to 2 lines even at `168px`).
   3. **Bottom `Threads N ^` Collapsible Shelf Button** — clickable shelf footer at `z-index: 30` (collapsed by default, persisted per user), showing settled/idle threads.
+  4. **`Cloud`** — after the thread sections and only while cloud sessions exist: what needs a person, what works, then the rest. Two-line rows, provider filter only with two or more providers. Opening a row never wakes a session.
   - **No fake `Recent` section.**
 - **Strict 2-Line Row Truncation (`ROW-TRUNCATE-01`):** Every thread row renders exactly two single-line truncated rows (`min-w-0 truncate`): Line 1 (`13px`, leading `@goat2/provider-icons` SVG, title, status/age/hover actions, blue needs-you dot) + Line 2 (`12px`, project folder, origin/PR badge, remote machine indicator). Never wrap titles to 2 lines and never add a 3rd preview line.
 

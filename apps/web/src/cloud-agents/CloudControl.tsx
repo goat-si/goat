@@ -1,6 +1,5 @@
 // The second row's Cloud dropdown. It shows where the draft runs and opens the panel. It asks this machine for its accounts once, and a
 // provider only after a person picked an account.
-import { useEffect } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { ComposerControl, ComposerControlChevron } from "../components/chat/ComposerControl.tsx";
 import { CloudIcon } from "../components/solar";
@@ -13,6 +12,7 @@ import { CloudPanel } from "./CloudPanel.tsx";
 import { checkKey, runCloudCheck, startDecision, useCloudCheck } from "./cloudCheck.ts";
 import { changeCloudDraft, useCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
+import { useCloudRead } from "./cloudReads.ts";
 import { findAccount, offersCloud } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
 import "../i18n/groups/cloudAgents.ts";
@@ -31,12 +31,9 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
   const checkout = draftCheckout(draft);
   const key = target && checkout && !cloud.withoutRepository ? checkKey(target, checkout) : null;
 
-  // ratchet-allow react-effect-hooks -- reads this machine's accounts once per host; the answer lives in an external store.
-  useEffect(() => { void loadCloudAccounts(client, null); }, [client]);
-  // ratchet-allow react-effect-hooks -- asks about the repository when the picked account, folder or branch changes, wherever it was changed.
-  useEffect(() => {
-    if (key !== null && target && checkout) void runCloudCheck(client, target, checkout);
-  }, [client, key]);
+  useCloudRead(client, "accounts", () => loadCloudAccounts(client, null));
+  // Another account, folder or branch is another key, wherever it was changed.
+  useCloudRead(key === null ? null : client, "check:" + key, async () => { if (target && checkout) await runCloudCheck(client, target, checkout); });
 
   if (!accounts.some(offersCloud)) return null;
   const account = target ? findAccount(accounts, target) : null;

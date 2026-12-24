@@ -1,5 +1,4 @@
 // A thread's cloud session, as one quiet row of its timeline. It shows what is known and opens the session on a press.
-import { useEffect } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -8,6 +7,7 @@ import { readCloudSession } from "./cloudAgentClient.ts";
 import { openCloudDialog } from "./cloudDialogs.ts";
 import { cloudState } from "./cloudLifecycle.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
+import { useCloudRead } from "./cloudReads.ts";
 import { keepCloudSession, useKnownCloudSessions } from "./cloudSessions.ts";
 import type { CloudThreadLink } from "./cloudThreadLinks.ts";
 import "../i18n/groups/cloudAgents.ts";
@@ -16,10 +16,11 @@ export function CloudRunRow({ link }: { readonly link: CloudThreadLink }) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const session = useKnownCloudSessions(client).find((row) => row.session.id === link.session)?.session;
-  // ratchet-allow react-effect-hooks -- reads the host's own record once when the sidebar's list does not have the session; no provider is asked.
-  useEffect(() => {
-    if (client && !session) void readCloudSession(client, link.session, link.machine, false).then((answer) => { if (answer.ok) keepCloudSession(client, link.machine, answer.value); });
-  }, [client, link]);
+  // The host's own record, when the sidebar's list does not have the session. No provider is asked.
+  useCloudRead(session ? null : client, "row:" + (link.machine?.nodeId ?? "") + ":" + link.session, async () => {
+    const answer = client ? await readCloudSession(client, link.session, link.machine, false) : null;
+    if (client && answer?.ok) keepCloudSession(client, link.machine, answer.value);
+  });
   const { label, driver } = cloudProviderMeta(link.provider);
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-[13px]" data-cloud-run-row={link.session}>

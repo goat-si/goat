@@ -1,0 +1,192 @@
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import path from "node:path";
+import { lowContrastText } from "./testing/contrast.ts";
+
+// Cloud agents in the real page against the demo host's cloud preset (src/host/fakeCloudAgents.ts), which keeps every request it
+// answered. GOAT2_SHOT_DIR keeps the screenshots.
+const shotDir = process.env.GOAT2_SHOT_DIR;
+const PARTS = "[data-cloud-panel],[data-cloud-sessions],[data-cloud-session-dialog],[data-cloud-handoff],[data-new-thread-toolbar]";
+
+interface Seen { readonly type: string; readonly request?: { readonly kind: string; readonly id?: string; readonly refresh?: boolean; readonly control?: { readonly kind: string; readonly allowWake?: boolean }; readonly input?: Record<string, unknown> }; readonly action?: string; readonly filePaths?: string[]; readonly branchName?: string; readonly branch?: string }
+interface Scene { seen: Seen[]; access: Record<string, unknown>; refusals: Record<string, unknown>; branch: string | null; files: unknown[]; unpushed: number }
+
+const seen = (page: Page) => page.evaluate(() => (window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents.seen);
+const patch = (page: Page, change: Partial<Scene>) =>
+  page.evaluate((next) => { Object.assign((window as unknown as { __goat2FakeHost: { cloudAgents: Scene } }).__goat2FakeHost.cloudAgents, next); }, change);
+const kinds = (frames: ReadonlyArray<Seen>) => frames.map((frame) => frame.request?.kind ?? frame.action ?? frame.type);
+
+async function open(browser: Browser, scheme: "light" | "dark") {
+  const context = await browser.newContext({ locale: "en-US", colorScheme: scheme, viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/?fake=machine-picker&demo=cloud");
+  await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
+  await expect(page.locator("[data-cloud-control]")).toHaveText("Cloud");
+  return { page, done: async () => { expect(errors).toEqual([]); await context.close(); } };
+}
+
+async function pick(page: Page, account: string) {
+  await page.locator("[data-cloud-control]").click();
+  await page.locator('[data-cloud-account="' + account + '"]').click();
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  const shoot = async (page: Page, name: string) => {
+    await page.mouse.move(0, 0);
+    if (shotDir) await page.screenshot({ path: path.join(shotDir, name + "-" + scheme + ".png"), animations: "disabled" });
+    expect(await lowContrastText(page, PARTS, "[data-cloud-panel-body], [data-cloud-session-dialog], [data-cloud-handoff]"), name).toEqual([]);
+  };
+
+  test("composer panel and gate " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await patch(page, { files: [] });
+    // Nothing was asked of a provider yet: the draft is off the cloud.
+    expect(kinds(await seen(page)).filter((kind) => kind === "preflight" || kind === "spawn")).toEqual([]);
+    await pick(page, "devin-work");
+    await expect(page.locator('[data-cloud-gate="start"]')).toContainText("github.com/goat-si/goat · main · private");
+    await expect(page.locator('[data-cloud-account="devin-old"]')).toContainText("Paused in Settings.");
+    await expect(page.locator('[data-cloud-connect="codexCloud"]')).toContainText("Connect Codex");
+    await expect(page.locator('[data-cloud-account="antigravity-2"]')).toContainText("Add API key");
+    await page.locator('[data-cloud-option="model"]').click();
+    await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+    await page.locator('[data-cloud-option="machine"]').click();
+    await expect(page.getByRole("option", { name: /GPU/ })).toContainText("8 vCPU · 64 GB · 400 GB disk · A10G");
+    await page.getByRole("option", { name: /GPU/ }).click();
+    await page.locator('input[data-cloud-option="limit"]').fill("5");
+    await shoot(page, "1-composer-panel");
+
+    await patch(page, { access: { "devin-work": { access: "reauth_or_install_needed", actionUrl: "https://github.com/apps/devin" } } });
+    await page.locator('[data-cloud-account="antigravity"]').click();
+    await expect(page.locator('[data-cloud-advisory="antigravity"]')).toBeVisible();
+    await page.locator('[data-cloud-account="devin-work"]').click();
+    await expect(page.locator('[data-cloud-gate="blocked"]')).toContainText("Devin has no access to this repository");
+    await page.locator("[data-cloud-panel-body]").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await shoot(page, "2-gate-blocked");
+    // One press moves to the account that reaches it.
+    await page.locator('[data-cloud-switch="devin-personal"]').click();
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    await expect(page.locator("[data-cloud-control]")).toContainText("Devin · Personal");
+    await done();
+  });
+
+  test("lifecycle " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    const section = page.locator("[data-cloud-sessions]");
+    await expect(section.locator("[data-cloud-session]")).toHaveCount(5);
+    await expect(section.locator("[data-cloud-session]").first()).toContainText("Waiting for you");
+    await section.locator('[data-cloud-session="s-sleep"]').click();
+    const dialog = page.locator("[data-cloud-session-dialog]");
+    await expect(dialog).toContainText("Sleeping");
+    await expect(dialog.locator('[data-cloud-step="wake"]')).toBeVisible();
+    await shoot(page, "3-session-sleeping");
+    await page.keyboard.press("Escape");
+    await section.locator('[data-cloud-session="s-pr"]').click();
+    await expect(dialog).toContainText("github.com/goat-si/goat/pull/7300");
+    await page.keyboard.press("Escape");
+    // Looking at them asked no provider about them and sent no step.
+    const looked = (await seen(page)).filter((frame) => frame.request?.kind === "control" || (frame.request?.refresh && frame.request.id !== "s-run"));
+    expect(looked).toEqual([]);
+
+    await section.locator('[data-cloud-session="s-run"]').click();
+    await expect(dialog).toContainText("$1.20 of $5.00");
+    await shoot(page, "4-session-running");
+    await dialog.locator('[data-cloud-step="keepAwake"]').click();
+    await dialog.locator('[data-cloud-step="cancelKeepAwake"]').click();
+    await dialog.locator('[data-cloud-step="sleep"]').click();
+    await dialog.locator("[data-cloud-message]").fill("Go on");
+    await dialog.locator('[data-cloud-step="wakeAndSend"]').click();
+    await expect(dialog.locator('[data-cloud-step="sleep"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await section.locator('[data-cloud-session="s-limit"]').click();
+    const raise = dialog.locator('[data-cloud-step="raiseBudgetAndResume"]');
+    await dialog.locator("[data-cloud-raise] input").fill("5");
+    await expect(raise).toBeDisabled();
+    await dialog.locator("[data-cloud-raise] input").fill("8");
+    await shoot(page, "5-session-limit");
+    await raise.click();
+    await expect(dialog).toContainText("Working");
+    const controls = (await seen(page)).flatMap((frame) => (frame.request?.kind === "control" ? [frame.request.control] : []));
+    expect(controls).toEqual([{ kind: "keepAwake" }, { kind: "cancelKeepAwake" }, { kind: "sleep" }, { kind: "send", text: "Go on", allowWake: true }, { kind: "raiseBudgetAndResume", maxCostCents: 800 }]);
+    await done();
+  });
+
+  test("handoff " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await pick(page, "devin-work");
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Message", { exact: true }).fill("Speed up the search");
+    await page.keyboard.press("Enter");
+    const dialog = page.locator("[data-cloud-handoff]");
+    await expect(dialog.locator("[data-cloud-handoff-file]")).toHaveCount(6);
+    // The secret inside the new folder is named, first and not selected.
+    await expect(dialog.locator('[data-cloud-handoff-file="services/api/.env"]')).toContainText("Looks like a secret");
+    await expect(dialog.locator('[data-cloud-handoff-file="services/api/.env"]').getByRole("checkbox")).not.toBeChecked();
+    await expect(dialog.locator("[data-cloud-handoff-count]")).toHaveText("4 of 6 files");
+    await shoot(page, "6-handoff");
+    const push = dialog.locator("[data-cloud-handoff-push]");
+    await dialog.locator('[data-cloud-handoff-file=".env.local"]').getByRole("checkbox").click();
+    await expect(push).toBeDisabled();
+    await expect(dialog.locator('[data-cloud-handoff-confirm="secrets"]')).toBeVisible();
+    await shoot(page, "7-handoff-secret");
+    await dialog.locator('[data-cloud-handoff-file=".env.local"]').getByRole("checkbox").click();
+    expect(kinds(await seen(page)).filter((kind) => ["commit_push", "push", "git_create_branch", "spawn"].includes(kind))).toEqual([]);
+
+    // A hook refuses the push after the branch was made: nothing starts, and trying again goes on from there.
+    await patch(page, { refusals: { after_commit: { code: "failed_precondition", reason: "git_failed", message: "The pre-push hook refused this push.", retryable: false } } });
+    await push.click();
+    await expect(dialog.locator('[data-cloud-handoff-trouble="retry"]')).toContainText("pre-push hook");
+    expect(kinds(await seen(page))).not.toContain("spawn");
+    await push.click();
+    await expect(page.locator('[data-cloud-handoff="done"]')).toContainText("Started in Devin");
+    await shoot(page, "8-handoff-done");
+    const frames = await seen(page);
+    const steps = frames.filter((frame) => frame.action || frame.request?.kind === "spawn");
+    expect(kinds(steps)).toEqual(["commit_push", "push", "spawn"]);
+    expect(steps[0]?.filePaths).toEqual(["apps/web/src/search/index.ts", "apps/web/src/search/rank.ts", "services/api/routes/health.ts", "services/api/server.ts"]);
+    expect(steps[0]?.branchName).toMatch(/^goat-handoff\/speed-up-the-search-[0-9a-f]{8}$/);
+    expect(steps[2]?.request?.input).toMatchObject({ providerId: "devinCloud", providerInstanceId: "devin-work", prompt: "Speed up the search", repos: [{ branch: steps[0]?.branchName }] });
+    await page.getByRole("button", { name: "Switch back to main" }).click();
+    await expect(page.locator("[data-cloud-switch-back]")).toHaveCount(0);
+    expect((await seen(page)).filter((frame) => frame.type === "git_checkout_branch")).toMatchObject([{ branch: "main" }]);
+    await page.getByRole("button", { name: "Close", exact: true }).last().click();
+    // The draft is empty and off the cloud again, and the session is in the list.
+    await expect(page.locator("[data-cloud-control]")).toHaveText("Cloud");
+    await expect(page.getByLabel("Message", { exact: true })).toHaveText("");
+    await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
+    await done();
+  });
+}
+
+test("a clean project starts at once, and a blocked account opens the panel with the draft kept", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await patch(page, { files: [], access: { "devin-work": { access: "sso_authorization_required" } } });
+  await pick(page, "devin-work");
+  await expect(page.locator('[data-cloud-gate="blocked"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-cloud-panel]")).toHaveCount(0);
+  await page.getByLabel("Message", { exact: true }).fill("Tidy the readme");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-cloud-panel]")).toBeVisible();
+  await expect(page.getByLabel("Message", { exact: true })).toHaveText("Tidy the readme");
+  expect(kinds(await seen(page))).not.toContain("spawn");
+  await patch(page, { access: {} });
+  await page.locator('[data-cloud-gate-action="check_again"]').click();
+  await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect(page.locator('[data-cloud-session="s-new-1"]')).toBeVisible();
+  expect(kinds(await seen(page)).filter((kind) => kind === "spawn")).toHaveLength(1);
+  await done();
+});
+
+test("a host without cloud agents shows none of it", async ({ page }) => {
+  await page.goto("/?fake=machine-picker");
+  await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
+  await expect(page.locator("[data-new-thread-toolbar]").getByLabel("Run on")).toBeVisible();
+  await expect(page.locator("[data-cloud-control], [data-cloud-sessions]")).toHaveCount(0);
+});

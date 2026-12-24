@@ -1,11 +1,11 @@
 // What the check says about the picked account, with the one or two things a person can do about it.
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Button } from "../components/ui/button.tsx";
 import { Spinner } from "../components/ui/spinner.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { openExternalUrl } from "../surfaces.shell.ts";
-import { forgetCloudRefusals } from "./cloudAgentClient.ts";
+import { askAfterVisit } from "./cloudVisit.ts";
 import { checkKey, runCloudCheck, type CloudCheck, type CloudCheckout } from "./cloudCheck.ts";
 import { changeCloudDraft, pickCloudTarget, useCloudDraft } from "./cloudDraftStore.ts";
 import type { GateAction } from "./cloudGate.ts";
@@ -37,19 +37,7 @@ export function CloudGateNote({ client, target, checkout, accounts, check, check
   const t = useWebT();
   const draft = useCloudDraft();
   const provider = cloudProviderMeta(target.providerId).label;
-  const [visited, setVisited] = useState(false);
   const again = (refresh: boolean) => { if (checkout) void runCloudCheck(client, target, checkout, refresh); };
-  // ratchet-allow react-effect-hooks -- after a visit to the provider's page, coming back to the window asks again: the person may have fixed it there.
-  useEffect(() => {
-    if (!visited) return;
-    const back = () => {
-      setVisited(false);
-      void forgetCloudRefusals(client, { providerId: target.providerId, providerInstanceId: target.providerInstanceId }, target.machine).then(() => again(false));
-    };
-    window.addEventListener("focus", back);
-    return () => window.removeEventListener("focus", back);
-  }, [visited, client]);
-
   if (draft.openStart) {
     return <Note state="open-start" title={t("cloudAgents.openStart.title")} help={t("cloudAgents.openStart.help")}>
       <Button size="xs" variant="outline" data-cloud-start-another="" onClick={() => { forgetOpenStarts(); changeCloudDraft({ openStart: false }); }}>{t("cloudAgents.openStart.another")}</Button>
@@ -81,7 +69,7 @@ export function CloudGateNote({ client, target, checkout, accounts, check, check
     if (action === "check_again") again(true);
     else if (action === "without_repository") changeCloudDraft({ withoutRepository: true });
     else if (action === "start_anyway") changeCloudDraft({ startAnyway: accepted ? null : check.key });
-    else if (gate.pageUrl) { setVisited(true); void openExternalUrl(gate.pageUrl); }
+    else if (gate.pageUrl) { askAfterVisit(client, target); void openExternalUrl(gate.pageUrl); }
   };
   const repository = [gate.repository, check.repo?.branch].filter(Boolean).join(" · ");
   const seen = check.visibility === "public" ? t("cloudAgents.gate.public") : check.visibility === "private" ? t("cloudAgents.gate.private") : null;

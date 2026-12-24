@@ -1,6 +1,6 @@
 // One cloud session: where it is, what it cost, and the steps that fit its state. Opening it shows what this machine knows. Only a
 // button that says so starts a machine or raises a cost.
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CloudAgentControl, CloudAgentSessionState, MachineRef } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { Button } from "../components/ui/button.tsx";
@@ -18,6 +18,7 @@ import { pageUrl } from "./cloudGate.ts";
 import { cloudState, cloudSteps, type CloudStep } from "./cloudLifecycle.ts";
 import { loadCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
 import { cloudProviderMeta, knownCloudProvider } from "./cloudProviders.ts";
+import { useCloudRead } from "./cloudReads.ts";
 import { keepCloudSession, readCloudSessions, subscribeCloudSessions } from "./cloudSessions.ts";
 import { limitCents } from "./cloudSpawn.ts";
 import { capabilitiesOf, findAccount } from "./cloudTargets.ts";
@@ -66,25 +67,29 @@ export function CloudSessionDialog({ client, id, machine }: { readonly client: H
   const rows = useSyncExternalStore(subscribe, () => readCloudSessions(client));
   const session = rows.find((row) => row.session.id === id && (row.machine?.nodeId ?? null) === (machine?.nodeId ?? null))?.session ?? null;
   const [busy, setBusy] = useState<string | null>(null);
-  const [failure, setFailure] = useState<CloudFailure | null>(null);
+  // undefined: nothing was pressed yet, so a first read that failed shows.
+  const [pressed, setPressed] = useState<CloudFailure | null | undefined>(undefined);
   const [text, setText] = useState("");
   const [limit, setLimit] = useState("");
   const [stopping, setStopping] = useState(false);
 
-  // ratchet-allow react-effect-hooks -- reads what the host knows about this session when the dialog opens: no refresh, so no provider is asked and nothing wakes.
-  useEffect(() => {
-    void readCloudSession(client, id, machine, false).then((answer) => { if (answer.ok) keepCloudSession(client, machine, answer.value); else setFailure(answer); });
+  // What the host knows about this session: no refresh, so no provider is asked and nothing wakes.
+  const opened = useCloudRead(client, "session:" + (machine?.nodeId ?? "") + ":" + id, async () => {
     void loadCloudAccounts(client, machine);
-  }, [client, id]);
+    const answer = await readCloudSession(client, id, machine, false);
+    if (answer.ok) keepCloudSession(client, machine, answer.value);
+    return answer;
+  });
+  const failure = pressed !== undefined ? pressed : opened.done && opened.value && !opened.value.ok ? opened.value : null;
 
   const close = () => openCloudDialog(null);
   const work = async (name: string, step: () => ReturnType<typeof readCloudSession>) => {
     setBusy(name);
-    setFailure(null);
+    setPressed(null);
     const answer = await step();
     setBusy(null);
     if (answer.ok) keepCloudSession(client, machine, answer.value);
-    else setFailure(answer);
+    else setPressed(answer);
     return answer.ok;
   };
   const act = (control: CloudAgentControl) => work(control.kind, () => controlCloudSession(client, id, control, machine));

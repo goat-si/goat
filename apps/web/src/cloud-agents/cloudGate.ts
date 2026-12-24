@@ -2,6 +2,7 @@
 import type { CloudAgentRepoPreflight, CloudAgentRepoResult } from "@goat2/contracts-rs";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
+import "../i18n/groups/cloudAgents.ts";
 
 /** start: goes out. confirm: a person has to say so once more. handoff: the branch has to be pushed first. blocked: nothing starts. */
 export type GateVerdict = "start" | "confirm" | "handoff" | "blocked";

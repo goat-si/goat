@@ -1,7 +1,7 @@
 // Local work to a cloud agent. A person sees every file before anything is written, then the steps run in order: push, check, start.
 // Nothing starts after a step that failed, and trying again goes on where it stopped.
-import { useEffect, useState } from "react";
-import type { CloudAgentRepoTarget, CloudAgentRepoVisibility } from "@goat2/contracts-rs";
+import { useState } from "react";
+import type { CloudAgentRepoTarget } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../components/ui/select.tsx";
@@ -14,9 +14,9 @@ import { SwitchBack } from "./SwitchBack.tsx";
 import { isAnotherStart } from "./cloudAgentClient.ts";
 import { askGate } from "./cloudCheck.ts";
 import { openCloudDialog, type HandoffRequest } from "./cloudDialogs.ts";
-import type { GateView } from "./cloudGate.ts";
-import { handoffBlock, handoffBranch, handoffId, HandoffRemoteError, pushHandoff, readHandoffPreview, safeSelection, type HandoffPreview } from "./cloudHandoff.ts";
+import { handoffBlock, handoffBranch, handoffId, HandoffRemoteError, pushHandoff, readHandoffPreview, safeSelection } from "./cloudHandoff.ts";
 import { loadCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
+import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
 import { linkCloudThread } from "./cloudThreadLinks.ts";
@@ -28,9 +28,9 @@ import "../i18n/groups/cloudAgents.ts";
 type Step = "idle" | "pushing" | "checking" | "starting" | "done";
 /** What went wrong, and what the main button offers instead of a plain retry. */
 interface Trouble { readonly message: string; readonly offer: "retry" | "anyway" | "another" }
-interface Access { readonly key: string; readonly gate: GateView | null; readonly visibility: CloudAgentRepoVisibility | null; readonly message: string | null }
 
 const COMMIT_TITLE_MAX = 60;
+const NO_PATHS: ReadonlySet<string> = new Set();
 
 export function CloudHandoffDialog({ client, request }: { readonly client: HostClient; readonly request: HandoffRequest }) {
   const t = useWebT();
@@ -41,52 +41,41 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const account = target ? findAccount(accounts, target) : null;
   const [prompt, setPrompt] = useState(request.prompt);
   const [branch] = useState(() => handoffBranch(request.prompt || request.title, handoffId()));
-  const [root, setRoot] = useState(checkout.cwd);
-  const [preview, setPreview] = useState<HandoffPreview | null>(null);
-  const [unread, setUnread] = useState<string | null>(null);
   const [reads, setReads] = useState(0);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  // null: the files that are safe to send, as the dialog proposes them.
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
   const [secrets, setSecrets] = useState(false);
   const [commits, setCommits] = useState(false);
-  const [access, setAccess] = useState<Access | null>(null);
   const [step, setStep] = useState<Step>("idle");
   const [pushed, setPushed] = useState(false);
   const [moved, setMoved] = useState(false);
   const [trouble, setTrouble] = useState<Trouble | null>(null);
   const targetKey = target ? cloudTargetKey(target) : null;
 
-  // ratchet-allow react-effect-hooks -- reads the folder once when the dialog opens and again on Try again; nothing is written.
-  useEffect(() => {
-    let live = true;
+  // The folder, once when the dialog opens and again on Try again. Nothing is written.
+  const folder = useCloudRead(request, "folder:" + reads, async () => {
     let top = checkout.cwd;
-    const port = handoffPort(client, checkout, () => top);
-    void port.status().then(async (status) => {
-      top = status.workingTree.rootPath ?? checkout.cwd;
-      const next = await readHandoffPreview(status, port.list);
-      if (!live) return;
-      setRoot(top);
-      setPreview(next);
-      setSelected(safeSelection(next));
-      setUnread(null);
-    }).catch((error: unknown) => { if (live) setUnread(error instanceof Error ? error.message : t("cloudAgents.handoff.gitFailed")); });
-    return () => { live = false; };
-  }, [client, reads]);
-  // ratchet-allow react-effect-hooks -- the accounts may not be loaded when the dialog opens from a thread.
-  useEffect(() => { if (accounts.length === 0) void loadCloudAccounts(client, null); }, [client]);
-  // ratchet-allow react-effect-hooks -- asks whether the shown account reaches the repository before anything can be pushed for it.
-  useEffect(() => {
-    if (!target || targetKey === null) return;
-    let live = true;
-    void askGate(client, target, checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}, false).then((answer) => {
-      if (live) setAccess(answer.ok ? { key: targetKey, gate: answer.value.gate, visibility: answer.value.visibility, message: null } : { key: targetKey, gate: null, visibility: null, message: answer.message });
-    });
-    return () => { live = false; };
-  }, [client, targetKey]);
+    const reader = handoffPort(client, checkout, () => top);
+    const status = await reader.status();
+    top = status.workingTree.rootPath ?? checkout.cwd;
+    return { root: top, preview: await readHandoffPreview(status, reader.list) };
+  });
+  const read = folder.done ? folder.value : null;
+  const root = read?.root ?? checkout.cwd;
+  const preview = read?.preview ?? null;
+  const unread = !folder.done || read ? null : folder.error instanceof Error ? folder.error.message : t("cloudAgents.handoff.gitFailed");
+  const selected = chosen ?? (preview ? safeSelection(preview) : NO_PATHS);
+  // The accounts may not be loaded when the dialog opens from a thread.
+  useCloudRead(accounts.length === 0 ? client : null, "handoff-accounts", () => loadCloudAccounts(client, null));
+  // Whether the shown account reaches the repository, before anything can be pushed for it.
+  const access = useCloudRead(target ? request : null, "access:" + targetKey, async () =>
+    target ? askGate(client, target, checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}, false) : null);
 
   const provider = cloudProviderMeta(target?.providerId ?? "").label;
   const busy = step === "pushing" || step === "checking" || step === "starting";
   const port = handoffPort(client, checkout, () => root);
-  const known = access !== null && access.key === targetKey ? access : null;
+  const answered = access.done ? access.value : null;
+  const known = !answered ? null : answered.ok ? { gate: answered.value.gate, visibility: answered.value.visibility, message: null } : { gate: null, visibility: null, message: answered.message };
   const reaches = known?.gate != null && known.gate.verdict !== "blocked";
   const block = preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
   const wrongPrompt = prompt.trim() === "" ? null : promptBlock(prompt);
@@ -196,7 +185,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
           {known && !reaches ? <p role="alert" data-cloud-handoff-access="" className="text-(--signal-danger) text-xs">{known.gate ? t(known.gate.title, { provider }) : known.message}</p> : null}
           {known?.visibility === "public" ? <p data-cloud-handoff-public="" className="font-semibold text-xs">{t("cloudAgents.handoff.public")}</p> : null}
           {preview ? (
-            <HandoffFiles preview={preview} selected={selected} onSelect={setSelected} locked={busy || moved} secrets={secrets} onSecrets={setSecrets} commits={commits} onCommits={setCommits} />
+            <HandoffFiles preview={preview} selected={selected} onSelect={setChosen} locked={busy || moved} secrets={secrets} onSecrets={setSecrets} commits={commits} onCommits={setCommits} />
           ) : unread === null ? (
             <p role="status" className="inline-flex items-center gap-1.5 text-muted-foreground text-xs"><Spinner aria-hidden="true" className="size-3" />{t("cloudAgents.handoff.reading")}</p>
           ) : (
