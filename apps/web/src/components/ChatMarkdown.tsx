@@ -107,6 +107,7 @@ import {
   usePreferredEditor,
 } from "../editorPreferences";
 import { openInEditorMenuLabel } from "../editorLabels";
+import { useWebT } from "../i18n/index.ts";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
@@ -593,7 +594,8 @@ function useChatMarkdownState({
   );
   const projects = useProjects();
   const [preferredEditor] = usePreferredEditor(availableEditors);
-  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor);
+  const t = useWebT();
+  const preferredEditorMenuLabel = openInEditorMenuLabel(preferredEditor, t);
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
     availableEditors,
