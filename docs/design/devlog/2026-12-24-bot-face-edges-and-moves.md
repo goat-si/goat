@@ -20,13 +20,16 @@ Baseline `58e4140395`, 2026-12-24.
 | A hidden stretch runs along the rim once, and a cut mark below 0.15 square units is dropped | Both leave no slivers for a dotted line |
 | Mirrored outlines are stored as their right half | Saves about 1,200 bytes without changing a number |
 | Working draws 1 headbutt in 15, idle 1 in 13, waiting 1 in 9 | A headbutt comes about as often as a spin or a flip |
+| Waiting opens with a nod when the last move was a big one | Its hop had followed a big move for 171 to 195 of 1,000 bots that went from working to waiting |
+| The generator takes a seed modulo 2^31 - 1, and 1 for 0 | The bot id `9ooytm` drew 0 for ever and never flipped |
+| The narrow rim in dragged poses stays and is documented, 0.17 units on the cat | The eyes are held against the points of the outline, which lie far apart on a steep ear. Lines would cost more per frame, and nothing is cut |
 | The edge light starts at 55 percent and ends at 24 percent white | Stronger light turned black into grey |
 | The click on the inspector face still opens the face editor | A face inside a button leaves the click to it. Coordinator, 2026-12-24 |
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `feat/desktop-native-parity-faces` | lane E | engine, web face, motion documents | `90564a8d96` before this entry |
+| `feat/desktop-native-parity-faces` | lane E | engine, web face, motion documents | `90564a8d96` before this entry, `ccb770bc9f` for the review fixes |
 
 ## Verification Proofs
 - The rim test fails on the baseline engine for all 17 heads and passes now. The lowest distance is 0.27 units.
@@ -36,7 +39,22 @@ Baseline `58e4140395`, 2026-12-24.
 - 408 of 408 rest pictures and 16 of 16 outlines are the same as on the baseline.
 - Engine time per frame: 5 to 9 microseconds before, 6 to 23 after.
 
-NOT RUN: iOS and Android builds and tests, the packaged desktop app, Safari and Firefox.
+Review fixes at `ccb770bc9f`:
+- Each new test fails without its fix: the nod in both engines, the seed, `RIM_POINTS` at 1, and the edge light taken from
+  the still picture, the painter or the page's colours.
+- With the edge light the still and the canvas picture of a black bot differ in 1.0 to 1.4 percent of the pixels, without
+  it on one side in 44 to 59 percent.
+- 1,000 bots from working to waiting: 171 nods, 829 hops, no two big moves in a row. Full turns stay 15.0 s apart.
+- The worker chunk is 24,777 bytes gzip, 24,744 before the fixes.
+- Android, with a library of this commit: 150 face, pairing and first connection tests pass.
+- iOS on the Mac, with a library of this commit: 58 tests pass (`BotFaceTests`, `BotFaceFactsTests`,
+  `Build29SharedCoreTests`). For this run only, the package linked the library on macOS and `finishShake()` stood outside its
+  UIKit condition.
+- `BotFaceOnScreenTests` told a full turn by the width of the outline, which a hop and a headbutt change as much. It reads
+  the eyes now, as Android does, with the same limits.
+
+NOT RUN: `BotFaceOnScreenTests` (29 tests, they need an iOS Simulator), the growth of the phone libraries, the packaged
+desktop app, Safari and Firefox.
 
 ## Open Gaps
 - The phones draw near-black bots without the edge light until `BotFacePaint.swift` and `BotFacePaint.kt` get it.
