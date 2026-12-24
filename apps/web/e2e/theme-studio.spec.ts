@@ -243,3 +243,36 @@ for (const mode of ["Light", "Dark"] as const) {
     await shot(page, `studio-json-${suffix}`);
   });
 }
+
+test("the most extreme CSS the guard takes leaves Send, Stop, Approve and Decline on screen", async ({ page }) => {
+  await start(page, "Light");
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  const apply = (css: string) =>
+    page.evaluate(async (text) => {
+      const theme = (await import("/src/themeCss.ts" as string)) as { applyThemeCss: (css: string) => Promise<void> };
+      return theme.applyThemeCss(text).then(() => "shown", () => "refused");
+    }, css);
+  const everything = '[data-workspace-area="conversation"] *';
+  for (const thread of ["Refactor billing webhooks", "Fix flaky auth redirect test"]) {
+    await page.locator('[data-testid="sidebar-row-card"]').filter({ hasText: thread }).click();
+    const controls = page.locator("[data-composer-primary-action], [data-chat-composer-top-drawer] button");
+    await expect(controls).toHaveCount(thread.startsWith("Fix") ? 5 : 1);
+    expect(await apply(`${everything}{border:16px solid #fff}`)).toBe("refused");
+    expect(await apply(`${everything}{border-width:var(--container-7xl)}`)).toBe("refused");
+    const css = `${everything}{border:4px solid #fff;line-height:3;letter-spacing:8px;color:#fff;box-shadow:0 0 0 16px #fff;outline:16px solid #fff}
+      ${everything}{background:#fff;fill:#fff;stroke:#fff}`;
+    expect(await apply(css)).toBe("shown");
+    await expect
+      .poll(() =>
+        controls.evaluateAll((buttons) =>
+          buttons.filter((button) => {
+            const { left, top, width, height } = button.getBoundingClientRect();
+            return document.elementFromPoint(left + width / 2, top + height / 2)?.closest("button") !== button;
+          }).length,
+        ),
+      )
+      .toBe(0);
+    await shot(page, `css-extreme-${thread.startsWith("Fix") ? "approval" : "stop"}`);
+    await apply("");
+  }
+});

@@ -166,8 +166,9 @@ function checkRuleContrast(declarations: readonly CssNode[], root: boolean): voi
 const LENGTH_LIMITS: Readonly<Record<string, readonly [min: number, max: number]>> = {
   outline: [0, 16],
   "outline-width": [0, 16],
-  border: [0, 16],
-  "border-width": [0, 16],
+  // Borders of nested elements add up, and wide ones push Send and Stop out of the window.
+  border: [0, 4],
+  "border-width": [0, 4],
   "box-shadow": [-32, 32],
   "text-shadow": [-32, 32],
   "letter-spacing": [-1, 8],
