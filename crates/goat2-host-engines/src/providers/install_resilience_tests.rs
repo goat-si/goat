@@ -79,6 +79,12 @@ link
 
     /// Runs the Codex recipe: its exit code. `stopped`: GOAT ended the last install before npm did.
     fn install(&self, repair: Option<&Path>, stopped: bool) -> Option<i32> {
+        let mut cmd = self.command(repair, stopped);
+        let out = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.output()).unwrap();
+        out.status.code()
+    }
+
+    fn command(&self, repair: Option<&Path>, stopped: bool) -> std::process::Command {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.arg("-c")
             .arg(script(recipe_for("codex").unwrap()))
@@ -91,8 +97,7 @@ link
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
             );
-        let out = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.output()).unwrap();
-        out.status.code()
+        cmd
     }
 }
 
@@ -163,6 +168,47 @@ fn a_copy_that_works_is_never_replaced_by_a_leftover() {
     assert_eq!(machine.installed(), "finished");
 }
 
+/// Two leftovers: once one is back in place and starts, the other cannot take its place.
+#[test]
+fn one_copy_put_back_is_enough() {
+    let machine = Machine::new();
+    machine.package("codex", "half");
+    machine.package(LEFTOVER, "old");
+    machine.package(".codex-Zz99Zz99", "older");
+    std::fs::write(machine.path("offline"), "").unwrap();
+    assert_eq!(machine.install(None, true), Some(1));
+    assert_eq!(machine.installed(), "old");
+}
+
+/// The signal that stops an install also ends the program being tried out. That says nothing about its copy.
+#[test]
+fn a_cancel_while_a_copy_is_tried_out_changes_nothing() {
+    use std::os::unix::process::CommandExt;
+    let machine = Machine::new();
+    machine.package("codex", "good");
+    machine.package(LEFTOVER, "half");
+    let started = machine.path("started");
+    executable(
+        &machine.link(),
+        &format!("#!/bin/sh\ntouch '{}'\nexec sleep 30", started.display()),
+    );
+    let mut cmd = machine.command(None, true);
+    cmd.process_group(0);
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !started.exists() && std::time::Instant::now() < until {
+        // discipline-allow: test-fixed-sleep bounded poll for the program's own proof that it started
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(started.exists());
+    // SAFETY: the child is unreaped, so the group is still its own.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert_eq!(machine.installed(), "good");
+    assert!(machine.scope().join(LEFTOVER).exists());
+    assert_eq!(machine.calls().len(), 1, "{:?}", machine.calls());
+}
+
 /// A `~/.cache` of root's: a vendor's installer worked there before GOAT had a lock for it, and npm's says why not.
 #[tokio::test]
 async fn a_lock_folder_that_cannot_be_made_stops_only_npm() {
@@ -209,12 +255,25 @@ async fn a_cancelled_install_may_put_the_old_copy_back_first() {
     let body = format!(
         "trap 'sleep 0.3; touch \"{d}/rolled-back\"; exit 1' TERM\necho $$ > '{d}/pid'\nwhile :; do sleep 0.05; done"
     );
-    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(None));
+    let lock = dir.path().join("npm-global.lock");
+    let mark = dir.path().join("npm-sh.unfinished");
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(Some(lock)));
     let (first, mut rx) = run_recipe(&installs, &NPM_RECIPE, &body, None);
     pid_in(&dir.path().join("pid")).await;
+    assert!(mark.exists());
     assert!(installs.cancel(first.operation_id.as_deref().unwrap()));
     assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Cancelled);
     assert!(dir.path().join("rolled-back").exists());
+    // It left nothing, so the next install takes no other npm's copy for a leftover.
+    assert!(!mark.exists());
+
+    std::fs::remove_file(dir.path().join("pid")).unwrap();
+    let body = format!("trap '' TERM\necho $$ > '{d}/pid'\nwhile :; do sleep 0.05; done");
+    let (second, mut rx) = run_recipe(&installs, &NPM_RECIPE, &body, None);
+    pid_in(&dir.path().join("pid")).await;
+    assert!(installs.cancel(second.operation_id.as_deref().unwrap()));
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Cancelled);
+    assert!(mark.exists(), "it had to be killed");
 }
 
 /// Two GOATs on one machine (or its fleet updater) never run one vendor's installer at once.

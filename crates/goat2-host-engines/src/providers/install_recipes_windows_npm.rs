@@ -12,6 +12,9 @@ use super::ps_quote;
 ///
 /// When the installed copy starts, no npm needs an old one to go back to, and all of them go before npm runs. Over one
 /// whose program still runs, npm ends half way with EBUSY and leaves files of both versions (npm 11.17.0).
+///
+/// When the installed copy does not start and the old one is put back, the other goes aside under a leftover's name and
+/// is deleted once the old one starts.
 pub(super) fn install_into(binary: &str, package: &str, arguments: &str) -> String {
     let (scope, name) = package.rsplit_once('/').unwrap_or(("", package));
     let folder = ps_quote(&format!("node_modules\\{}", scope.replace('/', "\\")));
@@ -43,18 +46,25 @@ pub(super) fn install_into(binary: &str, package: &str, arguments: &str) -> Stri
            $main = Join-Path (Join-Path $root {folder}) {name}\n  \
            $link = Join-Path $root {link}\n  \
            if (-not (Test-Path -LiteralPath (Join-Path $main 'package.json')) -or -not (Test-Path -LiteralPath $link)) {{ return $false }}\n  \
+           $global:LASTEXITCODE = 1\n  \
            & $link --version 2>$null | Out-Null\n  \
            return $LASTEXITCODE -eq 0\n\
          }}\n\
-         function Clear-Leftovers([string]$root, $leftovers) {{\n  \
+         function Clear-Leftovers([string]$root, $leftovers, [string[]]$npmArguments) {{\n  \
            $main = Join-Path (Join-Path $root {folder}) {name}\n  \
            $cleared = $false\n  \
            foreach ($old in $leftovers) {{\n    \
              if (-not (Test-Path -LiteralPath $old.FullName)) {{ continue }}\n    \
              if (-not (Test-Works $root) -and (Test-Path -LiteralPath (Join-Path $old.FullName 'package.json'))) {{\n      \
-               Remove-Item -LiteralPath $main -Recurse -Force -ErrorAction SilentlyContinue\n      \
-               if (-not (Test-Path -LiteralPath $main)) {{ Move-Item -LiteralPath $old.FullName -Destination $main -ErrorAction SilentlyContinue }}\n    \
-             }} else {{ Remove-Leftover $old }}\n    \
+               $aside = Join-Path (Split-Path -Parent $main) ('.' + {name} + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))\n      \
+               if (Test-Path -LiteralPath $main) {{ Move-Item -LiteralPath $main -Destination $aside -ErrorAction SilentlyContinue }}\n      \
+               if (Test-Path -LiteralPath $main) {{ return $false }}\n      \
+               Move-Item -LiteralPath $old.FullName -Destination $main -ErrorAction SilentlyContinue\n      \
+               & $npmCmd.Source rebuild -g @npmArguments --ignore-scripts {package} | Out-Null\n      \
+               if ((Test-Path -LiteralPath $aside) -and (Test-Works $root)) {{ Remove-Leftover (Get-Item -LiteralPath $aside -Force) }}\n      \
+               return $true\n    \
+             }}\n    \
+             Remove-Leftover $old\n    \
              if (-not (Test-Path -LiteralPath $old.FullName)) {{ $cleared = $true }}\n  \
            }}\n  \
            return $cleared\n\
@@ -68,11 +78,10 @@ pub(super) fn install_into(binary: &str, package: &str, arguments: &str) -> Stri
            if (-not (Test-Unused $root)) {{ $leftovers = @() }}\n  \
            & $npmCmd.Source install -g @npmArguments {arguments}\n  \
            $code = $LASTEXITCODE\n  \
-           if ($code -ne 0 -and (Clear-Leftovers $root $leftovers)) {{\n    \
+           if ($code -ne 0 -and (Clear-Leftovers $root $leftovers $npmArguments)) {{\n    \
              Write-Output 'Cleared what a stopped npm install left behind. Trying again.'\n    \
              & $npmCmd.Source install -g @npmArguments {arguments}\n    \
-             $code = $LASTEXITCODE\n    \
-             if ($code -ne 0 -and -not (Test-Works $root)) {{ & $npmCmd.Source rebuild -g @npmArguments --ignore-scripts {package} | Out-Null }}\n  \
+             $code = $LASTEXITCODE\n  \
            }}\n  \
            $global:LASTEXITCODE = $code\n\
          }}\n"

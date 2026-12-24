@@ -9,7 +9,8 @@ use crate::providers::cli_scan::{Cli, Copy};
 fn record(pid: u32, started_at_ms: u64) -> HostJson {
     HostJson {
         pid,
-        port: 4100,
+        // No port of a program that runs here: one test asks it whether it is the host.
+        port: 0,
         started_at_ms,
         version: "1.0.0".into(),
         token: Some("host-token-3f9a".into()),
@@ -205,6 +206,21 @@ fn the_running_host_and_this_terminal_are_compared() {
             "GOAT uses Codex at /host/codex",
             "",
         ),
+        // Not checked yet: nothing says that there is one.
+        (
+            Vec::new(),
+            json!({"version": null, "status": "warning"}),
+            Status::Fail,
+            "not installed",
+            "npm install",
+        ),
+        (
+            vec![copy("/b/codex", true, None)],
+            json!({"binaryPath": "/host/codex"}),
+            Status::Warn,
+            "does not start",
+            "--version",
+        ),
         (
             vec![copy("/c/codex", false, Some("0.180.0"))],
             json!({}),
@@ -280,7 +296,7 @@ fn json_and_text_carry_the_same_report_and_exit_code() {
     assert!(failed.stdout.contains("\"problems_found\""));
 }
 
-/// The whole command on a data folder of its own: it leaves every file as it was.
+/// The checks of a data folder leave every file in it as it was.
 #[tokio::test]
 async fn a_stopped_goats_data_folder_is_checked_without_changing_it() {
     let dir = tempfile::tempdir().unwrap();

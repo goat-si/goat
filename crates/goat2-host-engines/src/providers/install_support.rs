@@ -5,10 +5,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use goat2_engine_api::install_lock::{InstallLockError, LOCKS_DIR};
+use goat2_contracts::{ProviderInstallPhase, ProviderInstallState};
+use goat2_engine_api::install_lock::{InstallLock, InstallLockError, LOCKS_DIR, acquire};
 
-use super::{Method, Recipe};
+use super::{Ended, Method, NPM_LOCK_WAIT, Recipe, Run, WAITING};
 
 /// The npm package `recipe` installs on this OS; None for a vendor's own installer. Some CLIs differ (OpenCode is
 /// an npm package on Windows, Grok is not).
@@ -49,10 +51,48 @@ pub(super) fn prepare_env(command: &mut Command) {
     command.env_remove("PSModulePath");
 }
 
+impl Run {
+    /// The machine's lock at `path`. None: it cannot be used, which only an npm install needs. A vendor's own
+    /// installer writes nothing another CLI's does, so it runs without one.
+    pub(super) async fn machine_lock(
+        &mut self,
+        path: &Path,
+        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
+        first_message: Option<String>,
+    ) -> Result<Option<InstallLock>, Ended> {
+        let recipe = self.recipe;
+        let without = |error: InstallLockError| {
+            tracing::warn!(%error, "install lock not taken");
+            without_lock(recipe, &error).map_or(Ok(None), |why| Err(Ended::Refused(why)))
+        };
+        match acquire(path, Duration::ZERO).await {
+            Ok(held) => return Ok(Some(held)),
+            Err(InstallLockError::TimedOut(_)) => {}
+            Err(error) => return without(error),
+        }
+        let _ = self.updates.send(state(
+            ProviderInstallPhase::Downloading,
+            Some(WAITING.into()),
+        ));
+        let mut cancel = self.cancel.clone();
+        tokio::select! {
+            held = acquire(path, NPM_LOCK_WAIT) => {
+                let held = held.map_or_else(without, |held| Ok(Some(held)));
+                // Its turn came: it installs now.
+                if held.is_ok() {
+                    let _ = self.updates.send(state(ProviderInstallPhase::Downloading, first_message));
+                }
+                held
+            }
+            _ = cancel.wait_for(|c| *c) => Err(Ended::Cancelled),
+        }
+    }
+}
+
 /// Why `recipe` is not installed when the machine's lock was not taken; None when it runs without one. Two npm
 /// installs at once can break the prefix they share. A vendor's own installer needs the lock only against itself, so
 /// a folder GOAT cannot write its locks into does not stop it.
-pub(super) fn without_lock(recipe: &Recipe, error: &InstallLockError) -> Option<String> {
+fn without_lock(recipe: &Recipe, error: &InstallLockError) -> Option<String> {
     let name = recipe.display_name;
     match error {
         InstallLockError::TimedOut(_) => Some(format!(

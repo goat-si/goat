@@ -560,6 +560,7 @@ impl RecipeInstalls {
             timeout,
             cancel: cancel_rx,
             updates: updates.clone(),
+            ended_itself: false,
         };
         let first_message = first.message.clone();
         tokio::spawn(async move {
@@ -591,6 +592,8 @@ struct Run {
     timeout: Duration,
     cancel: watch::Receiver<bool>,
     updates: mpsc::UnboundedSender<ProviderInstallState>,
+    /// The installer ended by itself, when GOAT asked it to too, and was not killed.
+    ended_itself: bool,
 }
 
 impl Run {
@@ -742,47 +745,10 @@ impl Run {
         }
         let (unfinished, before) = support::Unfinished::begin(lock.as_deref(), binary);
         let ended = self.spawn_and_wait(before).await;
-        if matches!(ended, Ended::Exited(Some(_), _)) {
+        if self.ended_itself {
             unfinished.ended();
         }
         ended
-    }
-
-    /// The machine's lock at `path`. None: it cannot be used, which only an npm install needs. A vendor's own
-    /// installer writes nothing another CLI's does, so it runs without one.
-    async fn machine_lock(
-        &mut self,
-        path: &Path,
-        state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
-        first_message: Option<String>,
-    ) -> Result<Option<goat2_engine_api::install_lock::InstallLock>, Ended> {
-        use goat2_engine_api::install_lock::{InstallLockError, acquire};
-        let recipe = self.recipe;
-        let without = |error: InstallLockError| {
-            tracing::warn!(%error, "install lock not taken");
-            support::without_lock(recipe, &error).map_or(Ok(None), |why| Err(Ended::Refused(why)))
-        };
-        match acquire(path, Duration::ZERO).await {
-            Ok(held) => return Ok(Some(held)),
-            Err(InstallLockError::TimedOut(_)) => {}
-            Err(error) => return without(error),
-        }
-        let _ = self.updates.send(state(
-            ProviderInstallPhase::Downloading,
-            Some(WAITING.into()),
-        ));
-        let mut cancel = self.cancel.clone();
-        tokio::select! {
-            held = acquire(path, NPM_LOCK_WAIT) => {
-                let held = held.map_or_else(without, |held| Ok(Some(held)));
-                // Its turn came: it installs now.
-                if held.is_ok() {
-                    let _ = self.updates.send(state(ProviderInstallPhase::Downloading, first_message));
-                }
-                held
-            }
-            _ = cancel.wait_for(|c| *c) => Err(Ended::Cancelled),
-        }
     }
 
     /// `after_stop`: the last npm install of this CLI never ended by itself.
@@ -916,6 +882,11 @@ impl Run {
             while !group.leader_exited() && tokio::time::Instant::now() < grace {
                 tokio::time::sleep(POLL).await;
             }
+        }
+        self.ended_itself = stopped.is_none();
+        #[cfg(unix)]
+        if let Some(group) = group.as_mut() {
+            self.ended_itself = group.leader_exited();
         }
         // Cancelled, past its deadline, or ended with something it started still running
         // (npm lifecycle scripts, a vendor helper): nothing of the install outlives it.

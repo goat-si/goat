@@ -346,7 +346,7 @@ mod tests {
         };
         let path = install_lock::cli_path(home.path(), "claude");
         let out = run(
-            "(sleep 30 >/dev/null 2>&1 &); echo 'it'\\''s done'; exit 7",
+            "(sleep 3 >/dev/null 2>&1 &); echo 'it'\\''s done'; exit 7",
             5,
         );
         assert_eq!(out.status.code(), Some(7));

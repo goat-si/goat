@@ -8,6 +8,7 @@
 //!
 //! Which of the two copies works is told by starting the program. After a kill half way the new copy can have its
 //! package.json, and its link too once a later npm failed and rolled back, and still miss the platform's binary.
+//! The copy that goes is moved aside first and deleted once the other one starts.
 
 use super::{Method, Recipe};
 
@@ -85,44 +86,62 @@ fn npm_script(package: &str, extra_args: &[&str], binary: &str) -> String {
     format!(
         r#"command -v npm >/dev/null 2>&1 || missing npm
 stopped=${{3:-}}
-# GOAT stops the install: the shell waits until npm has put the old copy back, and starts nothing more.
+# GOAT stops the install: the shell waits until npm has put the old copy back, and changes nothing more. The signal
+# also ends a program being tried out, which then says nothing about its copy.
 ending=
 trap 'ending=1' TERM
+go_on() {{
+  [ -z "$ending" ] || exit 143
+}}
 # works <prefix>: the copy that is there starts.
 works() {{
   [ -f "$1/lib/node_modules"{folder}/{name}/package.json ] && "$1/bin/"{binary} --version </dev/null >/dev/null 2>&1
 }}
-# clear_leftovers <prefix>: true when it cleared one. One that may belong to an npm still running stays.
+# clear_leftovers <prefix> [npm arguments]: true when it cleared one. One that may belong to an npm still running stays.
+aside=
 clear_leftovers() {{
-  dir="$1/lib/node_modules"{folder}
+  root=$1
+  shift
+  main="$root/lib/node_modules"{folder}/{name}
   cleared=1
-  for old in "$dir/."{name}-{eight}; do
+  for old in "${{main%/*}}/."{name}-{eight}; do
     [ -d "$old" ] && [ ! -L "$old" ] || continue
     [ "$stopped" = stopped ] || [ -n "$(find "$old" -prune -cmin +{LEFTOVER_MINUTES} 2>/dev/null)" ] || continue
-    if works "$1" || [ ! -f "$old/package.json" ]; then
+    if works "$root" || [ ! -f "$old/package.json" ]; then
+      go_on
       rm -rf "$old" || continue
-    else
-      rm -rf "$dir/"{name} && mv "$old" "$dir/"{name} || continue
+      cleared=0
+      continue
     fi
-    cleared=0
+    go_on
+    # A name of the same kind, so an install that ends here leaves a leftover like any other.
+    aside="${{main%/*}}/."{name}-$(printf '%08d' "$$")
+    [ ! -e "$aside" ] || return 1
+    [ ! -e "$main" ] || mv "$main" "$aside" || return 1
+    mv "$old" "$main" || {{ mv "$aside" "$main"; return 1; }}
+    npm rebuild -g "$@" --ignore-scripts {package} >/dev/null 2>&1 || true
+    go_on
+    if works "$root"; then
+      go_on
+      rm -rf "$aside"
+    fi
+    return 0
   done
   return $cleared
 }}
 # install_into <prefix> [npm arguments]
 install_into() {{
-  root=$1
+  into=$1
   shift
   code=0
   npm install -g "$@"{flags} {spec} || code=$?
   [ "$code" -ne 0 ] || return 0
-  [ -z "$ending" ] || exit 143
-  clear_leftovers "$root" || return "$code"
+  go_on
+  clear_leftovers "$into" "$@" || return "$code"
+  go_on
   echo 'Cleared what a stopped npm install left behind. Trying again.'
-  code=0
-  npm install -g "$@"{flags} {spec} || code=$?
-  # The copy from before the stopped install is back, and still without its link.
-  [ "$code" -eq 0 ] || works "$root" || npm rebuild -g "$@" --ignore-scripts {package} >/dev/null 2>&1 || true
-  return "$code"
+  npm install -g "$@"{flags} {spec} || return $?
+  [ -z "$aside" ] || rm -rf "$aside"
 }}
 # $2: the prefix of the install being repaired (see [npm_prefix_of]), else empty.
 if [ -n "${{2:-}}" ]; then

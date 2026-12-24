@@ -322,16 +322,15 @@ pub fn windows_npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
     suffix.extend(&parts);
 
     // Case 1: direct file inside `<prefix>/node_modules/<pkg>/...`
-    // Case 1 names the prefix npm gets. Windows canonicalizes to `\\?\C:\...`, and npm ends every install into such a
+    // Both cases name the prefix npm gets. Windows canonicalizes to `\\?\C:\...`, and npm ends every install into such a
     // prefix with "Maximum call stack size exceeded" (npm 10, 11 and 12, exit 1, #7237): only the plain form is one.
     if let Ok(real) = std::fs::canonicalize(found)
-        && let Some(real) = plain_for_npm(&real)
         && let Some(root) = real.ancestors().find(|a| a.ends_with(&suffix))
         && let Some(prefix) = root.ancestors().nth(parts.len() + 1)
         && prefix.is_absolute()
         && root.join("package.json").is_file()
     {
-        return Some(prefix.to_path_buf());
+        return plain_for_npm(prefix);
     }
 
     // Case 2: npm `.cmd` shim directly in `<prefix>/<bin>.cmd` pointing into `%dp0%\node_modules\<pkg>\`
@@ -351,7 +350,7 @@ pub fn windows_npm_prefix_of(found: &Path, package: &str) -> Option<PathBuf> {
         );
         let pkg_root = prefix.join(&suffix);
         if normalized.contains(&needle) && pkg_root.join("package.json").is_file() {
-            return Some(prefix.to_path_buf());
+            return plain_for_npm(prefix);
         }
     }
     None

@@ -57,7 +57,14 @@ pub fn app_image_env_edits(
         .collect();
     for name in PATH_NAMES {
         let value = var(name);
-        if let Some(edit) = value.as_deref().and_then(|v| without(v, mount.as_deref())) {
+        // The loader takes a space between two libraries as well.
+        let separators: &[char] = if *name == "LD_PRELOAD" {
+            &[':', ' ']
+        } else {
+            &[':']
+        };
+        let value = value.as_deref();
+        if let Some(edit) = value.and_then(|v| without(v, separators, mount.as_deref())) {
             edits.push((name, edit));
         }
     }
@@ -77,7 +84,7 @@ fn mount(var: &impl Fn(&str) -> Option<OsString>) -> Option<String> {
 /// value without its entries under mount: None when it has none, Some(None) when nothing else is left. The
 /// launcher writes "<mount>/usr/lib:$LD_LIBRARY_PATH", so an unset variable leaves an empty entry, which would
 /// mean the working folder: only empty entries left counts as nothing left.
-fn without(value: &OsStr, mount: Option<&str>) -> Option<Option<OsString>> {
+fn without(value: &OsStr, separators: &[char], mount: Option<&str>) -> Option<Option<OsString>> {
     let value = value.to_str()?;
     let under = |entry: &str| {
         entry.starts_with("/tmp/.mount_")
@@ -85,7 +92,7 @@ fn without(value: &OsStr, mount: Option<&str>) -> Option<Option<OsString>> {
                 .and_then(|mount| entry.strip_prefix(mount))
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
-    let entries: Vec<&str> = value.split(':').collect();
+    let entries: Vec<&str> = value.split(separators).collect();
     let kept: Vec<&str> = entries.iter().copied().filter(|e| !under(e)).collect();
     if kept.len() == entries.len() {
         return None;
@@ -127,6 +134,10 @@ mod tests {
             ("LD_LIBRARY_PATH", "/tmp/.mount_GOATab/usr/lib:"),
             ("PYTHONHOME", "/tmp/.mount_GOATab/usr"),
             ("PYTHONPATH", "/home/a/lib"),
+            (
+                "LD_PRELOAD",
+                "/tmp/.mount_GOATab/usr/lib/a.so /usr/lib/mine.so",
+            ),
             ("XDG_DATA_DIRS", "/tmp/.mount_GOATab/usr/share:/usr/share"),
             ("PERLLIB", "/tmp/mount_GOATab/lib"),
         ]);
@@ -136,6 +147,7 @@ mod tests {
             ("PATH", Some("/usr/bin:/bin".to_owned())),
             ("LD_LIBRARY_PATH", None),
             ("PYTHONHOME", None),
+            ("LD_PRELOAD", Some("/usr/lib/mine.so".to_owned())),
             ("XDG_DATA_DIRS", Some("/usr/share".to_owned())),
         ]);
         assert_eq!(got, expected);

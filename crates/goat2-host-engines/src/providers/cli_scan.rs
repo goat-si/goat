@@ -37,13 +37,13 @@ pub struct Cli {
 /// Every built-in provider's CLI, with the copies found through `path` and under `home`. The versions are asked for
 /// at once, each for at most ten seconds.
 pub fn scan(path: Option<&OsStr>, home: Option<&Path>) -> Vec<Cli> {
-    let dirs = install_recipes::search_dirs(path, home);
+    scan_in(&install_recipes::search_dirs(path, home), path)
+}
+
+fn scan_in(dirs: &[PathBuf], path: Option<&OsStr>) -> Vec<Cli> {
     std::thread::scope(|scope| {
         let running: Vec<_> = install_recipes::all()
-            .map(|recipe| {
-                let dirs = &dirs;
-                (recipe, scope.spawn(move || copies(recipe, dirs, path)))
-            })
+            .map(|recipe| (recipe, scope.spawn(move || copies(recipe, dirs, path))))
             .collect();
         running
             .into_iter()
@@ -183,7 +183,10 @@ mod tests {
         }
         let path =
             std::env::join_paths(["first", "second", "alias"].map(|d| root.join(d))).unwrap();
-        let found = scan(Some(&path), Some(&root.join("home")));
+        // Not this machine's own folders, whose CLIs would be started.
+        let mut dirs = install_recipes::search_dirs(Some(&path), Some(&root.join("home")));
+        dirs.retain(|dir| dir.starts_with(root));
+        let found = scan_in(&dirs, Some(&path));
         let of = |driver: &str| {
             let cli = found.iter().find(|cli| cli.driver == driver).unwrap();
             let copies = cli.copies.iter().filter(|c| c.path.starts_with(root));

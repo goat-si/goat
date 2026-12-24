@@ -49,8 +49,12 @@ fn at(copy: &Copy) -> String {
 /// What this terminal finds. `entries`: the provider as the running host sees it, where it is turned on.
 fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
     let wanted = !entries.is_empty();
-    // A CLI GOAT uses is fine, wherever this terminal looks.
-    let in_use = entries.iter().find(|entry| entry.probe.installed);
+    // A CLI GOAT uses is fine, wherever this terminal looks. One it still checks reads as installed too, and has
+    // neither a version nor a path.
+    let in_use = entries.iter().find(|entry| {
+        let probe = &entry.probe;
+        probe.installed && (probe.version.is_some() || probe.binary_path.is_some())
+    });
     let name = cli.display_name;
     let check = |status, summary: String| {
         Check::new(
@@ -102,7 +106,11 @@ fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
         )
         .fix("Remove the copy that does not start, or update it in Settings > Providers."),
         (Some(first), None) => check(
-            if wanted { Status::Fail } else { Status::Warn },
+            if wanted && in_use.is_none() {
+                Status::Fail
+            } else {
+                Status::Warn
+            },
             format!("{name} at {} does not start or say its version.", at(first)),
         )
         .fix(format!(
@@ -124,7 +132,7 @@ fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
                 at(other)
             ),
         )
-        .fix("Add that folder to PATH in your shell profile to use it in a terminal."),
+        .fix("Add that folder to your account's PATH to use it in a terminal."),
         (None, None) if in_use.is_some() => {
             let path = in_use.and_then(|entry| entry.probe.binary_path.as_deref());
             let at = path.map_or(String::new(), |path| {

@@ -819,6 +819,10 @@ impl Providers {
                     self.record_install(host, &instance.driver, state.clone())?;
                     return Ok(state);
                 }
+                // The check just made may have found a copy that does not start.
+                let last = (self.state.lock().expect("providers").probes)
+                    .get(instance_id)
+                    .cloned();
                 let known = last.filter(|p| install_known(p) == Some(true));
                 let found = known.as_ref().and_then(|p| p.binary_path.clone());
                 // A self-updating CLI's installer would end at once over an installed copy and

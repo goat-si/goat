@@ -31,11 +31,13 @@ relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repe
    `$APPDIR` from a fixed list of path variables. What the person set stays. The host applies it to itself before any thread
    starts and keeps `APPDIR`/`APPIMAGE`, which `pen_node.rs` reads. `scrub_host_runtime_env` applies it to a child and drops those two as well.
    It does nothing unless `APPDIR` is set.
-3. **npm leftovers**: only after npm failed, and only a leftover of an install GOAT stopped or one older than ten minutes, because an npm
+3. **npm leftovers**: on macOS and Linux only after npm failed, and only a leftover of an install GOAT stopped or one older than ten minutes, because an npm
    running in a terminal keeps its rollback copy there. The copy that works is found by starting the program with `--version`: a
    `package.json` or a link in `bin` is there for a half-made copy too. When the leftover is the one that works it is put back, and linked again
-   if the retry fails. On Windows, which keeps no time for a moved folder, the write time of the folder around it is read before npm starts.
-   An install GOAT ends is asked first (SIGTERM, five seconds), so npm can roll back by itself.
+   before the retry. The other copy is moved aside and deleted only once this one starts. Windows keeps no time for a moved folder, so there the
+   write time of the folder around it is read before npm starts. Also on Windows, leftovers beside a copy that starts go before npm runs, whatever
+   their age: over one whose program still runs, npm 11.17.0 ended with EBUSY and mixed files of two versions.
+   An install GOAT ends is asked first (SIGTERM, five seconds), so npm can roll back by itself. When it did, nothing is marked as stopped.
 4. **Prefix choice**: npm's own prefix only when `lib/node_modules` and `bin` are writable too, else `~/.local`.
 5. **Windows**: the plain spelling of the prefix, no inherited `PSModulePath` for a PowerShell child, and before an install and after
    it the folders the registry's PATH gained since the host started are appended to the host's own PATH (Windows only, where changing the
@@ -99,6 +101,21 @@ Code review of `0414c0d766` (independent): no P0, one P1, eight P2, all fixed.
 | Exit 127 of a vendor script blamed Node.js | npm recipes only |
 | 'Waiting for another install' stayed up during the install | the first message is sent again |
 | Last access times on Windows | decision 3 |
+
+Code review, round 2, of `25dd66f5a8`: approved, no P0 or P1, two P2 and eleven P3, all fixed in the commit after it.
+
+| Finding | Fix |
+|---|---|
+| P2: a cancel during recovery ended the version check too, so a good copy read as broken and was deleted | the script stops before every change once it was asked to end |
+| P2: the mark of a stopped install stayed after npm had rolled back, so the next install skipped the age check | the mark goes when the installer ended without being killed |
+| Two leftovers: the second replaced the good one just put back | it stops after one was put back and linked |
+| The doctor read a provider still being checked as installed, and failed for a broken copy GOAT does not use | it needs a version or a path, and warns |
+| `$LASTEXITCODE` of an earlier program could pass for a working copy | reset before the check |
+| The verbatim path rule looked at the program's path, not the prefix | the prefix is converted, for shims too |
+| `LD_PRELOAD` may be separated by spaces | both separators |
+| Claude Code's second update try without its proxy ran without the lock | it takes the lock |
+| The first-install check's own result was not used for the repair | read again |
+| 'Shell profile' on Windows, tests that started real CLIs or asked a real port | neutral words, folders and ports of their own |
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
