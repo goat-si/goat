@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import kotlinx.coroutines.flow.drop
+import androidx.compose.runtime.snapshotFlow
 import si.goat.mobile.features.liveview.overlay.Wave11FAutomationStripSlot
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardSheetHost
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
@@ -325,6 +327,7 @@ fun ThreadDetailScreen(
                 controlCoordinator = controlCoordinator,
                 wave11f = wave11f,
                 listState = listState,
+                anchor = session.feedAnchor,
                 feedActions = feedActions,
                 uiScope = uiScope,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -371,6 +374,7 @@ private fun ThreadFeedPane(
     controlCoordinator: ThreadControlCoordinator,
     wave11f: Wave11FThreadSurfaces,
     listState: LazyListState,
+    anchor: ThreadFeedAnchor,
     feedActions: ThreadFeedActions,
     uiScope: CoroutineScope,
     modifier: Modifier = Modifier,
@@ -409,7 +413,10 @@ private fun ThreadFeedPane(
     }
     ThreadOlderHistoryEffect(listState, feed, feedController)
     val ownSends = remember(listState) { ThreadOwnSends(feed.rows) }
-    LaunchedEffect(listState, feed.rows) { if (ownSends.hasNew(feed.rows)) listState.scrollToItem(0) }
+    LaunchedEffect(listState, feed.rows) { if (ownSends.hasNew(feed.rows) && viewModel.composerSends.take()) anchor.showEnd(listState) }
+    LaunchedEffect(listState, viewModel) {
+        snapshotFlow { listState.isScrollInProgress }.drop(1).collect { if (it) viewModel.composerSends.forget() }
+    }
 
     val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
     val online = !overlay.isOffline && !workspaceOffline
@@ -465,6 +472,7 @@ private fun ThreadFeedPane(
                     rows = feed.rows,
                     presentation = feed.presentation,
                     listState = listState,
+                    anchor = anchor,
                     streamingState = framePacedStreamState,
                     actions = feedActions,
                     extras = extras,
@@ -474,7 +482,7 @@ private fun ThreadFeedPane(
                     JumpToBottomPill(
                         onClick = {
                             viewModel.markScrolledToBottom()
-                            uiScope.launch { listState.animateScrollToItem(0) }
+                            uiScope.launch { anchor.goToEnd(listState) }
                         },
                         modifier = Modifier.align(Alignment.BottomEnd).padding(horizontal = 16.dp, vertical = 10.dp),
                     )

@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +51,9 @@ import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadFeedRowContentType
 import si.goat.mobile.features.threads.detail.buildInlineMarkdownPresentation
 import si.goat.mobile.features.threads.detail.filterVisibleFeedRows
-import si.goat.mobile.features.threads.detail.shouldRecoverFeedScrollAnchor
+import si.goat.mobile.features.threads.detail.FeedPlace
+import si.goat.mobile.features.threads.detail.FeedRowOnScreen
+import si.goat.mobile.features.threads.detail.feedPlaceAfter
 import si.goat.mobile.features.threads.detail.stableFeedRowContentType
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
@@ -71,7 +74,7 @@ import kotlin.math.min
  *    `pendingBackgroundTasks`, `activeBackgroundProcesses`, `startHold`, `providerWait`, `fenced`,
  *    stale `ThreadListItemMetadata` reconciliation, and stale list-merge protection).
  * 3. Thread feed `LazyColumn` anti-blanking / anti-culling guards (`filterVisibleFeedRows`,
- *    reflection-free `ThreadFeedRowContentType`, and `shouldRecoverFeedScrollAnchor`).
+ *    reflection-free `ThreadFeedRowContentType`, and `feedPlaceAfter`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -769,91 +772,22 @@ class Beta20LiveQaWorkingTokensTest {
     }
 
     @Test
-    fun shouldRecoverFeedScrollAnchorPreventsBlankOpenAndCullingWithoutYankingScrolledReader() {
-        // 1. Opening a thread: 0 -> N rows immediately anchors at index 0.
-        assertTrue(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 0,
-                currentRowCount = 12,
-                firstVisibleItemIndex = 0,
-                totalItemsCount = 12,
-                visibleItemsCount = 5,
-                isScrollInProgress = false,
-            ),
-        )
-        // 2. Culled/blank viewport (`totalItemsCount > 0 && visibleItemsCount == 0`) always recovers!
-        assertTrue(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 12,
-                currentRowCount = 12,
-                firstVisibleItemIndex = 3,
-                totalItemsCount = 12,
-                visibleItemsCount = 0,
-                isScrollInProgress = false,
-            ),
-        )
-        // 3. Stranded index after rows shrink (`firstVisibleItemIndex >= currentRowCount`) always recovers!
-        assertTrue(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 20,
-                currentRowCount = 8,
-                firstVisibleItemIndex = 10,
-                totalItemsCount = 8,
-                visibleItemsCount = 0,
-                isScrollInProgress = false,
-            ),
-        )
-        // 4. Pinned at bottom when a new tail row arrives keeps index 0 anchored instead of drifting offscreen.
-        assertTrue(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 10,
-                currentRowCount = 11,
-                firstVisibleItemIndex = 1,
-                totalItemsCount = 11,
-                visibleItemsCount = 6,
-                isScrollInProgress = false,
-                wasPinnedToBottom = true,
-                previousBottomKey = "message:u1",
-                currentBottomKey = "message:a1",
-            ),
-        )
-        // 5. Reader scrolled up reading older messages is NOT yanked back to bottom when a new row arrives,
-        // even if `wasPinnedToBottom` was stale on the scroll-end frame (`firstVisibleItemIndex = 8 > 1`).
-        assertFalse(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 10,
-                currentRowCount = 11,
-                firstVisibleItemIndex = 8,
-                totalItemsCount = 11,
-                visibleItemsCount = 5,
-                isScrollInProgress = false,
-                wasPinnedToBottom = true,
-                previousBottomKey = "message:u1",
-                currentBottomKey = "message:a1",
-            ),
-        )
-        // 6. Re-entry with an in-bounds scrolled-up position (`previousRowCount == 0`, `firstVisibleItemIndex = 5`,
-        // `visibleItemsCount = 4`) must NOT yank the reader back to index 0.
-        assertFalse(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 0,
-                currentRowCount = 12,
-                firstVisibleItemIndex = 5,
-                totalItemsCount = 12,
-                visibleItemsCount = 4,
-                isScrollInProgress = false,
-            ),
-        )
-        // 7. Empty feed never triggers spurious scroll.
-        assertFalse(
-            shouldRecoverFeedScrollAnchor(
-                previousRowCount = 0,
-                currentRowCount = 0,
-                firstVisibleItemIndex = 0,
-                totalItemsCount = 0,
-                visibleItemsCount = 0,
-                isScrollInProgress = false,
-            ),
-        )
+    fun aChangedFeedKeepsTheReaderAndFollowsOnlyFromTheEnd() {
+        val rows = (12 downTo 1).map { "m$it" }
+        val top = listOf(FeedRowOnScreen("m4", 8, -20), FeedRowOnScreen("m3", 9, 80))
+        // At the end, a new row is followed.
+        assertEquals(FeedPlace.End, feedPlaceAfter(rows, listOf("a1") + rows, FeedPlace.End, listOf(FeedRowOnScreen("m12", 0, 0))))
+        // One pixel away from it, nothing is.
+        assertEquals(FeedPlace(1, 1), feedPlaceAfter(rows, listOf("a1") + rows, FeedPlace(0, 1), listOf(FeedRowOnScreen("m12", 0, -1))))
+        // A reader above stays at his row, however many arrive.
+        assertEquals(FeedPlace(9, 20), feedPlaceAfter(rows, listOf("a1") + rows, FeedPlace(8, 20), top))
+        // The row at the edge is gone: the next one stays where it is.
+        assertEquals(FeedPlace(8, -80), feedPlaceAfter(rows, rows - "m4", FeedPlace(8, 20), top))
+        // Nothing on screen is left: the nearest older row, and not the end.
+        assertEquals(FeedPlace(8, 0), feedPlaceAfter(rows, rows - "m4" - "m3", FeedPlace(8, 20), top))
+        assertEquals(FeedPlace(1, 0), feedPlaceAfter(rows, listOf("m12", "fold"), FeedPlace(8, 20), top))
+        // Another log, and an empty one, say nothing about the place.
+        assertNull(feedPlaceAfter(rows, listOf("x1", "x2"), FeedPlace(8, 20), top))
+        assertNull(feedPlaceAfter(rows, emptyList(), FeedPlace(8, 20), top))
     }
 }

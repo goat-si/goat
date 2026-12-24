@@ -64,6 +64,8 @@ internal fun ThreadComposerInlineField(
     resetKey: Any? = null,
     onSelectionChange: ((Int) -> Unit)? = null,
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
+    /** The text on screen. The composer passes its own, to lay itself out by the same text. */
+    sync: ComposerTextFieldSynchronizer = remember(resetKey) { ComposerTextFieldSynchronizer(value, externalRevision) },
 ) {
     val colors = GoatTheme.colors
     val textColor = if (enabled) colors.foreground else colors.iconMuted
@@ -74,12 +76,6 @@ internal fun ThreadComposerInlineField(
     }
     val longPaste = LocalComposerLongPaste.current
     val secretPaste = LocalComposerSecretPaste.current
-    val sync = remember(resetKey) {
-        ComposerTextFieldSynchronizer(
-            initialText = value,
-            initialExternalRevision = externalRevision,
-        )
-    }
     val currentValue: TextFieldValue = sync.previewExternal(
         externalText = value,
         externalRevision = externalRevision,
