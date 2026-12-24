@@ -154,8 +154,9 @@ export class FakeArtifacts {
     const scope = this.scope(frame.machine);
     const find = (id: unknown) => (typeof id === "string" ? scope.artifacts.get(id) : undefined);
     const missing: FakeArtifactAnswer = { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
-    const read = fakeLibraryRead(frame, [...scope.artifacts.values()].map((a) => a.record), this.revision, (versionId) => {
-      for (const a of scope.artifacts.values()) {
+    const read = fakeLibraryRead(frame, [...scope.artifacts.values()].map((a) => a.record), this.revision, (versionId, artifactId) => {
+      const known = find(artifactId);
+      for (const a of known ? [known] : scope.artifacts.values()) {
         const version = a.versions.find((v) => v.record.versionId === versionId);
         if (version) return { record: a.record, text: version.text };
       }

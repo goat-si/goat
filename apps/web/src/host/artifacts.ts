@@ -21,6 +21,7 @@ export {
   type ArtifactFacetsView,
   type ArtifactGetRequest,
   type ArtifactLibraryFilter,
+  type ArtifactLibrarySearchIn,
   type ArtifactLibrarySort,
   type ArtifactLibraryView,
   type ArtifactListRequest,

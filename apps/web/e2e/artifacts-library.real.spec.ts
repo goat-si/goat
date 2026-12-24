@@ -17,6 +17,7 @@ const COUNT = 130;
 const TITLES = ["Zebra notes", "apple plan", "Apple Report", "Ａｐｐｌｅ wide", "배포 계획", "배포 보고서".normalize("NFD"), "Éclair design", "eclair guide", "\u{1F600} smile", "\uFFFD mark"];
 
 test("real goat2-host: pages, order, counts, archive, purpose, opened and previews", async ({ page, baseURL }) => {
+  // discipline-allow: test-fixed-sleep the test's own ceiling for a real host, nothing waits for it
   test.setTimeout(90_000);
   const origin = new URL(baseURL!).origin;
   const run = resolve(root, "run-" + String(process.pid) + "-" + String(Date.now()));
@@ -33,6 +34,7 @@ test("real goat2-host: pages, order, counts, archive, purpose, opened and previe
     const [line] = await Promise.race([
       once(lines, "line") as Promise<[string]>,
       once(host, "exit").then(() => { throw new Error("Host exited before readiness"); }),
+      // discipline-allow: test-fixed-sleep fails a real host that never gets ready; the test goes on at its first line
       new Promise<never>((_, reject) => { setTimeout(() => reject(new Error("Host readiness timed out")), 20_000); }),
     ]);
     lines.close();
@@ -122,6 +124,17 @@ test("real goat2-host: pages, order, counts, archive, purpose, opened and previe
     await page.locator("[data-artifacts-search]").fill("apple q");
     await expect(names).toHaveText(["ＡＰＰＬＥ q"]);
 
+    // In contents, a word is found by its beginning, in the text the titles do not have.
+    await page.locator("[data-library-search-in]").selectOption("content");
+    await page.locator("[data-artifacts-search]").fill("bod 77");
+    await expect(names).toHaveText(["Item 077"]);
+    await expect(count).toHaveText("1");
+    await page.locator("[data-artifacts-search]").fill("nope");
+    await expect(page.locator("[data-library-empty]")).toBeVisible();
+    await page.locator("[data-library-search-in]").selectOption("title");
+    await page.locator("[data-artifacts-search]").fill("apple q");
+    await expect(names).toHaveText(["ＡＰＰＬＥ q"]);
+
     // Purpose, archive and opened, each read back from the store.
     const row = library.locator(".library-entry").first();
     const stored = async () => ((await command({ type: "artifact_get", artifactId: created.artifact.artifactId })).artifactDetail as { artifact: Record<string, unknown> }).artifact;
@@ -145,6 +158,7 @@ test("real goat2-host: pages, order, counts, archive, purpose, opened and previe
   } finally {
     socket?.close();
     host.kill("SIGTERM");
+    // discipline-allow: test-fixed-sleep bounds the wait for a real host's exit before its folder is removed
     await Promise.race([once(host, "exit"), new Promise((done) => { setTimeout(done, 5_000); })]);
     rmSync(run, { recursive: true, force: true });
   }

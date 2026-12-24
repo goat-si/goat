@@ -8,12 +8,14 @@ import type { CommandResult } from "./wire.ts";
 
 export type ArtifactLibraryView = "all" | "opened" | "starred" | "archived";
 export type ArtifactLibrarySort = "updated" | "created" | "title";
+export type ArtifactLibrarySearchIn = "title" | "content";
 export const ARTIFACT_LIBRARY_VIEWS: readonly ArtifactLibraryView[] = ["all", "opened", "starred", "archived"];
 
 export interface ArtifactLibraryFilter {
   readonly view?: ArtifactLibraryView;
-  /** Every word must occur in the title, in any order. */
+  /** Every word must occur in the title, in any order; with in: "content", start a word of the latest version's text. */
   readonly query?: string;
+  readonly in?: ArtifactLibrarySearchIn;
   readonly kind?: string;
   readonly purpose?: string;
   readonly projectId?: string;
@@ -45,7 +47,7 @@ export function libraryFilterFields(filter: ArtifactLibraryFilter): FilterFields
   const query = [...(filter.query ?? "").trim()].slice(0, ARTIFACT_LIBRARY_MAX_QUERY).join("");
   return {
     ...(filter.view && filter.view !== "all" ? { view: filter.view } : {}),
-    ...(query ? { query } : {}),
+    ...(query ? { query, ...(filter.in === "content" ? { in: filter.in } : {}) } : {}),
     ...(filter.kind ? { kind: filter.kind } : {}),
     ...(filter.purpose ? { purpose: filter.purpose } : {}),
     ...(filter.projectId ? { projectId: filter.projectId } : {}),
@@ -55,8 +57,8 @@ export function libraryFilterFields(filter: ArtifactLibraryFilter): FilterFields
 
 /** The same text for filters that ask for the same artifacts. */
 export function libraryFilterKey(filter: ArtifactLibraryFilter): string {
-  const { view, query, kind, purpose, projectId, threadId } = libraryFilterFields(filter);
-  return JSON.stringify([view ?? "all", searchWords(query), kind ?? null, purpose ?? null, projectId ?? null, threadId ?? null]);
+  const { view, query, in: within, kind, purpose, projectId, threadId } = libraryFilterFields(filter);
+  return JSON.stringify([view ?? "all", searchWords(query), within ?? "title", kind ?? null, purpose ?? null, projectId ?? null, threadId ?? null]);
 }
 
 /** The form titles are searched and sorted in: NFKC, lower case, NFKC again, as the host stores it. */
@@ -128,11 +130,14 @@ function queryPage(result: CommandResult): ArtifactPage {
 /** The pages of one view of the library, for useWindow. */
 export function librarySource(filter: ArtifactLibraryFilter, sort: ArtifactLibrarySort = "updated", limit: number = ARTIFACT_LIBRARY_PAGE): ArtifactPageSource {
   const fields = libraryFilterFields(filter);
+  const matches = libraryMatch(filter);
+  // Only the host has the texts: what it listed stays while the rest of the filter fits, and nothing else is added.
+  const listedMatches = fields.in === "content" ? libraryMatch({ ...filter, query: "" }) : null;
   return {
     key: "library:" + sort + ":" + String(limit) + ":" + libraryFilterKey(filter),
     request: (machine, cursor): ArtifactQueryRequest => ({ type: "artifact_query", ...fields, sort, limit, ...(cursor !== null ? { cursor } : {}), ...(machine ? { machine } : {}) }),
     page: queryPage,
-    matches: libraryMatch(filter),
+    matches: (artifact, listed) => (listedMatches ? listed && listedMatches(artifact) : matches(artifact)),
     compare: libraryOrder(fields.view ?? "all", sort),
   };
 }

@@ -8,9 +8,12 @@ type Frame = Readonly<Record<string, unknown>>;
 
 const PREVIEW_CHARS = 600;
 
+/** A version's text with its artifact; artifactId, where it is known, saves the search for it. */
+type LatestText = (versionId: string, artifactId?: string) => { readonly record: ArtifactRecord; readonly text: string } | null;
+
 function filterOf(frame: Frame): ArtifactLibraryFilter {
   const text = (key: string) => (typeof frame[key] === "string" ? { [key]: frame[key] } : {});
-  return { view: (typeof frame.view === "string" ? frame.view : "all") as ArtifactLibraryView, ...text("query"), ...text("kind"), ...text("purpose"), ...text("projectId"), ...text("threadId") };
+  return { view: (typeof frame.view === "string" ? frame.view : "all") as ArtifactLibraryView, ...text("query"), ...(frame.in === "content" ? { in: "content" as const } : {}), ...text("kind"), ...text("purpose"), ...text("projectId"), ...text("threadId") };
 }
 
 function readable(kind: string, text: string): string {
@@ -18,8 +21,18 @@ function readable(kind: string, text: string): string {
   return text.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** A content search as the host does it: every word starts a word of the latest version's text. */
+function holdsWords(query: string, latestText: LatestText): (record: ArtifactRecord) => boolean {
+  const split = (text: string) => text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const wanted = split(query);
+  return (record) => {
+    const words = split(readable(record.kind, latestText(record.latestVersionId, record.artifactId)?.text ?? ""));
+    return wanted.length > 0 && wanted.every((word) => words.some((one) => one.startsWith(word)));
+  };
+}
+
 /** The answer to a library read; null when the frame is not one. */
-export function fakeLibraryRead(frame: Frame, records: readonly ArtifactRecord[], revision: number, latestText: (versionId: string) => { readonly record: ArtifactRecord; readonly text: string } | null): FakeArtifactAnswer | null {
+export function fakeLibraryRead(frame: Frame, records: readonly ArtifactRecord[], revision: number, latestText: LatestText): FakeArtifactAnswer | null {
   if (frame.type === "artifact_previews") {
     const previews = (Array.isArray(frame.versionIds) ? frame.versionIds : []).flatMap((versionId: string) => {
       const found = latestText(versionId);
@@ -32,7 +45,9 @@ export function fakeLibraryRead(frame: Frame, records: readonly ArtifactRecord[]
   if (frame.type !== "artifact_query" && frame.type !== "artifact_facets") return null;
   const filter = filterOf(frame);
   const sort = (typeof frame.sort === "string" ? frame.sort : "updated") as ArtifactLibrarySort;
-  const { artifacts, facets } = browseArtifacts(records, filter, sort);
+  const { artifacts, facets } = filter.in === "content" && filter.query
+    ? browseArtifacts(records.filter(holdsWords(filter.query, latestText)), { ...filter, query: "" }, sort)
+    : browseArtifacts(records, filter, sort);
   if (frame.type === "artifact_facets") return { ok: true, value: { artifactFacets: { ...facets, revision } } };
   const key = sort + libraryFilterKey(filter);
   let start = 0;

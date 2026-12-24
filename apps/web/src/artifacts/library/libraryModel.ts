@@ -1,7 +1,7 @@
 // The Artifacts page over several machines: one ordered list out of each machine's pages, one set of counts, and which
 // request each machine gets for what the person chose. No React here.
 import type { ArtifactFacetCount, ArtifactFacetsValue, ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
-import type { ArtifactLibraryFilter, ArtifactLibrarySort, ArtifactLibraryView } from "../../host/artifacts.ts";
+import type { ArtifactLibraryFilter, ArtifactLibrarySearchIn, ArtifactLibrarySort, ArtifactLibraryView } from "../../host/artifacts.ts";
 
 /** A project as the page names it: the same title on several machines is one choice. */
 export interface LibraryProject {
@@ -14,6 +14,8 @@ export interface LibraryProject {
 export interface LibraryChoice {
   readonly view: ArtifactLibraryView;
   readonly query: string;
+  /** Where the query looks: titles, or the text of the latest versions. */
+  readonly in: ArtifactLibrarySearchIn;
   readonly kind: string;
   readonly purpose: string;
   readonly project: LibraryProject | null;
@@ -42,12 +44,12 @@ export function machineFilter(choice: LibraryChoice, machine: MachineRef | null)
   if (choice.machine !== "" && choice.machine !== key) return null;
   const projectId = choice.project?.ids[key];
   if (choice.project !== null && projectId === undefined) return null;
-  return { view: choice.view, query: choice.query, kind: choice.kind, purpose: choice.purpose, ...(projectId !== undefined ? { projectId } : {}) };
+  return { view: choice.view, query: choice.query, in: choice.in, kind: choice.kind, purpose: choice.purpose, ...(projectId !== undefined ? { projectId } : {}) };
 }
 
 /** The filter the machine's counts are read with: a machine the choice leaves out still counts its projects. */
 export function machineCountFilter(choice: LibraryChoice, machine: MachineRef | null): ArtifactLibraryFilter {
-  return machineFilter({ ...choice, machine: "" }, machine) ?? { view: choice.view, query: choice.query, kind: choice.kind, purpose: choice.purpose };
+  return machineFilter({ ...choice, machine: "" }, machine) ?? { view: choice.view, query: choice.query, in: choice.in, kind: choice.kind, purpose: choice.purpose };
 }
 
 export interface LibraryPart {

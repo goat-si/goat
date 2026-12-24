@@ -28,7 +28,7 @@ function seedMany(store: FakeArtifacts, count: number, machine: MachineRef | nul
   for (let n = 0; n < count; n += 1) store.seed({ machine, title: "Report " + String(n).padStart(3, "0"), kind: n % 2 ? "markdown" : "html", purpose: n % 3 ? "report" : "plan", projectId: "p" + String(n % 2), texts: ["Body " + String(n)], createdAtMs: NOW - (n + 1) * 60_000 });
 }
 
-async function open(seed: (store: FakeArtifacts) => void, { library = true, refuse }: { readonly library?: boolean; readonly refuse?: string } = {}) {
+async function open(seed: (store: FakeArtifacts) => void, { library = true, refuse, indexing = false }: { readonly library?: boolean; readonly refuse?: string; readonly indexing?: boolean } = {}) {
   setWebLocaleForTest("en");
   const host = new FakeHost(demoWorld(), { now: () => new Date(NOW).toISOString() });
   const store = host.enableArtifacts();
@@ -38,7 +38,9 @@ async function open(seed: (store: FakeArtifacts) => void, { library = true, refu
   store.command = (frame, origin) => {
     if (frame.type.startsWith("artifact_")) asked.push(frame);
     if (refuse && frame.type === refuse) return { ok: false, code: "unavailable", reason: "timeout", message: "The store did not answer." };
-    return real(frame, origin);
+    const answer = real(frame, origin);
+    if (!indexing || frame.type !== "artifact_facets" || frame.in !== "content" || !answer || !("ok" in answer) || !answer.ok) return answer;
+    return { ok: true, value: { artifactFacets: { ...(answer.value as { artifactFacets: object }).artifactFacets, indexing: true } } };
   };
   if (!library) {
     const onFrame = host.onFrame.bind(host);
@@ -57,6 +59,7 @@ async function open(seed: (store: FakeArtifacts) => void, { library = true, refu
     );
   });
   cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+  // discipline-allow: test-fixed-sleep zero-delay yield so the fake host's queued frames reach React, no fake child
   const flush = async () => { for (let i = 0; i < 15; i += 1) await act(async () => { await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); }); };
   await flush();
   const find = <T extends HTMLElement>(selector: string) => container.querySelector<T>(selector);
@@ -140,6 +143,36 @@ describe("the Artifacts page", () => {
     const before = h.asked.filter((f) => f.type === "artifact_query").length;
     await h.click("[data-library-trouble] button");
     expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
+  });
+
+  const searchContents = async (h: Awaited<ReturnType<typeof open>>, query: string) => {
+    act(() => { const select = h.find<HTMLSelectElement>("[data-library-search-in]")!; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, "content"); select.dispatchEvent(new Event("change", { bubbles: true })); });
+    act(() => setLibraryState({ query, typed: query }));
+    await h.flush();
+  };
+
+  it("searches contents on request, and says when nothing contains the words or older ones are not indexed yet", async () => {
+    const h = await open((store) => seedMany(store, 5), { indexing: true });
+    act(() => setLibraryState({ query: "body 3", typed: "body 3" }));
+    await h.flush();
+    expect(h.find("[data-library-empty]")?.textContent).toContain("No artifact title matches");
+    await searchContents(h, "body 3");
+    expect(h.rows()).toEqual(["Report 003"]);
+    expect(h.count()).toBe("1");
+    expect(h.find("[data-library-indexing]")?.textContent).toContain("still being indexed");
+    const before = h.asked.filter((f) => f.type === "artifact_query").length;
+    await h.click("[data-library-indexing] button");
+    expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
+    await searchContents(h, "nowhere");
+    expect(h.find("[data-library-empty]")?.textContent).toContain("No artifact contains “nowhere”.");
+  });
+
+  it("does not pass off title matches as contents on a host without the library", async () => {
+    const h = await open((store) => seedMany(store, 5), { library: false });
+    await searchContents(h, "report");
+    expect(h.rows()).toEqual([]);
+    expect(h.find("[data-library-unsearched]")?.textContent).toContain("Contents can't be searched");
+    expect(h.find("[data-library-limited]")).toBeNull();
   });
 
   it("browses a host without the library from its list, and says how far that goes", async () => {

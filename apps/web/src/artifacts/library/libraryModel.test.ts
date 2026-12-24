@@ -8,7 +8,7 @@ const A = { nodeId: "a", name: "Atlas" };
 const B = { nodeId: "b", name: "Birch" };
 const at = (id: string, updatedAtMs: number) => ({ artifactId: id, updatedAtMs }) as ArtifactRecord;
 const newest = (a: ArtifactRecord, b: ArtifactRecord) => b.updatedAtMs - a.updatedAtMs;
-const CHOICE: LibraryChoice = { view: "all", query: "", kind: "", purpose: "", project: null, machine: "", sort: "updated" };
+const CHOICE: LibraryChoice = { view: "all", query: "", in: "title", kind: "", purpose: "", project: null, machine: "", sort: "updated" };
 const facets = (over: Partial<ArtifactFacetsValue>): ArtifactFacetsValue => ({ total: 0, byView: [], byKind: [], byPurpose: [], byProject: [], revision: 1, ...over });
 
 describe("one list over several machines", () => {
@@ -42,7 +42,7 @@ describe("one list over several machines", () => {
     const project = { key: "Web", title: "Web", ids: { local: "p1", a: "p7" } };
     expect(machineFilter({ ...CHOICE, project }, A)).toMatchObject({ projectId: "p7" });
     expect(machineFilter({ ...CHOICE, project }, B)).toBeNull();
-    expect(machineCountFilter({ ...CHOICE, project, kind: "html" }, B)).toEqual({ view: "all", query: "", kind: "html", purpose: "" });
+    expect(machineCountFilter({ ...CHOICE, project, kind: "html" }, B)).toEqual({ view: "all", query: "", in: "title", kind: "html", purpose: "" });
     expect(machineFilter({ ...CHOICE, machine: "b" }, null)).toBeNull();
   });
 });

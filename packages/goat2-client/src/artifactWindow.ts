@@ -32,7 +32,8 @@ export interface ArtifactPageSource {
   /** The page after this cursor; null for the first page. */
   request(machine: MachineRef | null, cursor: string | null): ArtifactPageRequest;
   page(result: CommandResult): ArtifactPage;
-  matches(artifact: ArtifactRecord): boolean;
+  /** Whether the record belongs to the window. listed: a page or an earlier change already put it there. */
+  matches(artifact: ArtifactRecord, listed: boolean): boolean;
   /** The order the pages come in. */
   compare(a: ArtifactRecord, b: ArtifactRecord): number;
 }
@@ -149,7 +150,7 @@ class ArtifactWindow {
     const known = this.rows.get(id);
     if (!deleted && known && known.updatedAtMs > artifact.updatedAtMs) return;
     // A loaded record stays loaded where its new place is; a new one past the loaded range comes with a later page.
-    if (!deleted && this.source.matches(artifact) && (known || this.inRange(artifact))) this.rows.set(id, artifact);
+    if (!deleted && this.source.matches(artifact, known !== undefined) && (known || this.inRange(artifact))) this.rows.set(id, artifact);
     else if (!this.rows.delete(id)) return;
     this.showRows({});
   }
@@ -192,12 +193,12 @@ class ArtifactWindow {
       const live = this.rows.get(id) ?? said?.artifact;
       const record = live && live.updatedAtMs >= artifact.updatedAtMs ? live : artifact;
       // The host chose the page's records; only what the feed said later is checked here.
-      if (record === artifact || this.source.matches(record)) this.rows.set(id, record);
+      if (record === artifact || this.source.matches(record, true)) this.rows.set(id, record);
       else this.rows.delete(id);
     }
     // Made or changed while the page was read, and not in it: only what the loaded range now covers.
     for (const [id, { artifact, deleted }] of heard) {
-      if (!deleted && !this.rows.has(id) && this.source.matches(artifact) && this.inRange(artifact)) this.rows.set(id, artifact);
+      if (!deleted && !this.rows.has(id) && this.source.matches(artifact, false) && this.inRange(artifact)) this.rows.set(id, artifact);
     }
   }
 

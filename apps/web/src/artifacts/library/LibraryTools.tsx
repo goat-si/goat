@@ -3,13 +3,14 @@ import type { KeyboardEvent } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
-import type { ArtifactLibrarySort } from "../../host/artifacts.ts";
+import type { ArtifactLibrarySearchIn, ArtifactLibrarySort } from "../../host/artifacts.ts";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { ArtifactCloseIcon } from "../ArtifactIcons.tsx";
 import { LibraryGridIcon, LibraryListIcon, LibrarySearchIcon } from "./LibraryIcons.tsx";
 import { setLibraryState, typeLibrarySearch, type LibraryState } from "./libraryState.ts";
 
 const SORTS = ["updated", "created", "title"] as const;
+const SEARCH_IN = ["title", "content"] as const;
 const LAYOUTS = [{ layout: "grid", icon: <LibraryGridIcon /> }, { layout: "list", icon: <LibraryListIcon /> }] as const;
 
 /** Moves the keyboard from the search field into the list. */
@@ -34,7 +35,7 @@ export function LibraryTools({ state }: { readonly state: LibraryState }) {
           type="search"
           data-artifacts-search=""
           aria-label={t("artifacts.list.searchAria")}
-          placeholder={t("artifacts.library.searchPlaceholder")}
+          placeholder={t(state.in === "content" ? "artifacts.library.searchPlaceholder.content" : "artifacts.library.searchPlaceholder")}
           autoComplete="off"
           maxLength={200}
           value={state.typed}
@@ -44,7 +45,10 @@ export function LibraryTools({ state }: { readonly state: LibraryState }) {
         />
         {state.typed === "" ? <kbd aria-hidden="true">/</kbd> : <button type="button" className="library-icon-button" aria-label={t("artifacts.library.clearSearch")} onClick={() => typeLibrarySearch("", false)}><ArtifactCloseIcon /></button>}
       </label>
-      <select className="library-sort" data-library-sort="" aria-label={t("artifacts.filters.sort")} value={state.sort} onChange={(event) => setLibraryState({ sort: event.target.value as ArtifactLibrarySort })}>
+      <select className="library-sort" data-library-search-in="" aria-label={t("artifacts.library.searchIn")} value={state.in} onChange={(event) => setLibraryState({ in: event.target.value as ArtifactLibrarySearchIn })}>
+        {SEARCH_IN.map((one) => <option key={one} value={one}>{t(`artifacts.library.searchIn.${one}`)}</option>)}
+      </select>
+      <select className="library-sort library-sort-end" data-library-sort="" aria-label={t("artifacts.filters.sort")} value={state.sort} onChange={(event) => setLibraryState({ sort: event.target.value as ArtifactLibrarySort })}>
         {SORTS.map((sort) => <option key={sort} value={sort}>{t(`artifacts.filters.${sort}`)}</option>)}
       </select>
       <div className="library-layout" role="group" aria-label={t("artifacts.library.layout")}>

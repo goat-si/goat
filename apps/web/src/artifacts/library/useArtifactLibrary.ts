@@ -30,8 +30,14 @@ export interface ArtifactLibrary {
   readonly trouble: readonly LibraryTrouble[];
   /** Machines too old for the library: only their newest 2,000 can be browsed. */
   readonly limited: readonly (MachineRef | null)[];
+  /** Machines too old to search contents, while that is asked. */
+  readonly unsearched: readonly (MachineRef | null)[];
+  /** Machines whose content index still misses older artifacts, while contents are searched. */
+  readonly indexing: readonly (MachineRef | null)[];
   readonly loadMore: () => void;
   readonly retry: () => void;
+  /** Reads the machines that were still indexing again. */
+  readonly searchAgain: () => void;
 }
 
 export function useArtifactLibrary(
@@ -77,7 +83,11 @@ export function useArtifactLibrary(
     const counts = facets[i]?.facets;
     if (counts && !outdated.has(machineKey(machine))) counted.push({ machine, facets: counts });
   });
+  const searchesContent = choice.in === "content" && choice.query !== "";
+  const shows = (machine: MachineRef | null) => machineFilter(choice, machine) !== null;
   for (const machine of limited) {
+    // Its list has titles only: title matches would pass for content matches.
+    if (searchesContent) { if (shows(machine)) answered += 1; continue; }
     const list = lists[artifactsScopeKey(machine)];
     const filter = machineFilter(choice, machine);
     if (filter !== null) heard(list?.status ?? "loading", machine, list?.message ?? null);
@@ -101,8 +111,11 @@ export function useArtifactLibrary(
     reading: waiting > 0,
     hasMore: next.length > 0,
     trouble,
-    limited: limited.filter((machine) => machineFilter(choice, machine) !== null),
+    limited: searchesContent ? [] : limited.filter(shows),
+    unsearched: searchesContent ? limited.filter(shows) : [],
+    indexing: counted.filter(({ machine, facets: counts }) => counts.indexing === true && shows(machine)).map(({ machine }) => machine),
     loadMore: () => readOn(next),
     retry: () => readOn(trouble.map((one) => one.machine)),
+    searchAgain: () => { for (const { machine, facets: counts } of counted) if (counts.indexing === true) client.retryArtifacts(machine); },
   };
 }

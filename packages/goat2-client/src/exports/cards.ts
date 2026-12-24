@@ -19,6 +19,7 @@ export {
   librarySource,
   libraryTime,
   type ArtifactLibraryFilter,
+  type ArtifactLibrarySearchIn,
   type ArtifactLibrarySort,
   type ArtifactLibraryView,
 } from "../artifactLibrary.ts";

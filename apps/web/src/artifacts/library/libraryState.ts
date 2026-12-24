@@ -15,7 +15,7 @@ export interface LibraryState extends LibraryChoice {
 const STORAGE_KEY = "goat2:artifacts:library";
 const SEARCH_DELAY_MS = 180;
 const SORTS: readonly ArtifactLibrarySort[] = ["updated", "created", "title"];
-const EVERYTHING = { view: "all", query: "", typed: "", kind: "", purpose: "", project: null, machine: "" } as const satisfies Partial<LibraryState>;
+const EVERYTHING = { view: "all", query: "", typed: "", in: "title", kind: "", purpose: "", project: null, machine: "" } as const satisfies Partial<LibraryState>;
 
 function saved(): Pick<LibraryState, "layout" | "sort"> {
   let raw: { readonly layout?: unknown; readonly sort?: unknown } = {};

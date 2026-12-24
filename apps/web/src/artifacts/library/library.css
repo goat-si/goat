@@ -25,7 +25,8 @@
 .library-search input::placeholder { color: var(--fg-muted); }
 .library-search input::-webkit-search-cancel-button { display: none; }
 .library-search kbd { border: 1px solid var(--border-subtle); border-radius: var(--radius-mark); font: inherit; font-size: 12px; line-height: 18px; padding: 0 6px; }
-.library-sort { background: transparent; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--fg-primary); font: inherit; font-size: 13px; height: 34px; margin-inline-start: auto; padding: 0 8px; }
+.library-sort { background: transparent; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); color: var(--fg-primary); font: inherit; font-size: 13px; height: 34px; padding: 0 8px; }
+.library-sort-end { margin-inline-start: auto; }
 .library-layout { display: flex; gap: 2px; }
 .library-icon-button { align-items: center; background: transparent; border: 0; border-radius: var(--radius-control); color: var(--fg-muted); cursor: pointer; display: inline-flex; height: 32px; justify-content: center; transition: background-color 90ms ease-out; width: 32px; }
 .library-icon-button:hover { background: var(--surface-row-hover); transition-duration: 0ms; }

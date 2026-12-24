@@ -68,7 +68,7 @@ export function LibraryResults(props: LibraryResultsProps) {
   const missing = library.trouble.length > 0 && library.counts?.total !== 0;
   return (
     <>
-      <LibraryNotes trouble={library.trouble} limited={library.limited} onRetry={library.retry} />
+      <LibraryNotes library={library} />
       {waiting ? (
         <div className="library-loading" data-layout={layout} role="status" aria-label={t("artifacts.list.loading")}>
           {Array.from({ length: SKELETONS }, (_, i) => <div key={i} className="library-placeholder" aria-hidden="true"><span /><span /></div>)}

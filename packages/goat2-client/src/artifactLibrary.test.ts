@@ -103,6 +103,40 @@ describe("artifact library pages", () => {
   });
 });
 
+describe("a search in contents", () => {
+  const source = librarySource({ query: "budget", in: "content" });
+
+  it("asks the host for contents only with words to look for, and apart from the same words in titles", () => {
+    expect(source.request(null, null)).toMatchObject({ query: "budget", in: "content" });
+    expect(librarySource({ query: " ", in: "content" }).request(null, null)).not.toHaveProperty("in");
+    expect(libraryFilterKey({ query: "budget", in: "content" })).not.toBe(libraryFilterKey({ query: "budget" }));
+    expect(libraryFilterKey({ query: "", in: "content" })).toBe(libraryFilterKey({}));
+  });
+
+  it("keeps what the host listed while the rest of the filter fits, and adds nothing the host did not list", async () => {
+    const h = harness();
+    h.controller.useWindow(null, source, () => {});
+    await h.page(0, [record("listed", { title: "Notes", updatedAtMs: 5 })]);
+    const shown = () => h.controller.window(null, source).artifacts.map((a) => a.title);
+    h.live(record("new", { title: "budget", updatedAtMs: 9 }));
+    expect(shown()).toEqual(["Notes"]);
+    h.live(record("listed", { title: "Renamed", updatedAtMs: 6 }));
+    expect(shown()).toEqual(["Renamed"]);
+    h.live(record("listed", { title: "Renamed", updatedAtMs: 6, archivedAtMs: 7 }));
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe("retrying a machine", () => {
+  it("reads the held pages and counts again when no view lists the machine", () => {
+    const h = harness();
+    h.controller.useWindow(null, librarySource({}), () => {});
+    h.controller.useFacets(null, {}, () => {});
+    h.controller.retry(null);
+    expect([h.asked("artifact_query").length, h.asked("artifact_facets").length, h.asked("artifact_list").length]).toEqual([2, 2, 0]);
+  });
+});
+
 describe("artifact library counts", () => {
   it("reads each filter once for all its views, and once more after a burst of changes", async () => {
     const h = harness();

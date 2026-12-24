@@ -229,10 +229,10 @@ export class ArtifactsFeedController {
     return this.scopes.get(artifactsScopeKey(machine))?.facets.view(filter) ?? EMPTY_ARTIFACT_FACETS;
   }
 
-  /** Re-list an existing scope after a failed request without releasing other consumers. */
+  /** Subscribes again and reads anew all that views list or hold of the machine. */
   retry(machine: MachineRef | null): void {
     const scope = this.scopes.get(artifactsScopeKey(machine));
-    if (scope && scope.users > 0) this.start(scope);
+    if (scope && !this.isUnused(scope)) this.start(scope);
   }
 
   onOpen() {
