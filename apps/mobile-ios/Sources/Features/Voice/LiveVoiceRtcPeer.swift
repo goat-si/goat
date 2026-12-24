@@ -55,7 +55,10 @@ final class LiveVoiceRtcWebPeer: NSObject, LiveVoiceRtcPeer {
     }
 
     func send(_ command: LiveVoiceRtcCommand) {
-        webView.map { Self.deliver(command, to: $0) }
+        guard let view = webView else { return }
+        // Enabling the track does not start a capture that the system stopped. This does, and changes nothing otherwise.
+        if command.mute == false { view.setMicrophoneCaptureState(.active) }
+        Self.deliver(command, to: view)
     }
 
     func stop() {
@@ -194,7 +197,7 @@ final class LiveVoiceRtcCall {
         case .offer(let sdp): settle(.success(sdp))
         case .unsupported: settle(.failure(LiveVoiceRtcFailure.unsupported))
         case .failed(let cause): settle(.failure(LiveVoiceRtcFailure.failed(cause)))
-        case .connected, .level, .channelOpen, .provider: break
+        case .connected, .level, .interrupted, .channelOpen, .provider: break
         }
     }
 
