@@ -125,7 +125,8 @@ fn an_answered_prompt_comes_back_only_on_a_later_screen() {
 fn a_ticket_fits_only_the_terminal_it_was_made_for() {
     let (mut tracker, was) = shown();
     let other_prompt = live(&mut tracker, &approval("rm -r build"), 1).prompt;
-    let changes: Vec<(TicketRefusal, Box<dyn Fn(&mut LiveTerminal)>)> = vec![
+    type Change = Box<dyn Fn(&mut LiveTerminal)>;
+    let changes: Vec<(TicketRefusal, Change)> = vec![
         (TicketRefusal::OtherEpoch, Box::new(|t| t.epoch += 1)),
         (TicketRefusal::OtherProcess, Box::new(|t| t.child_pid += 1)),
         (

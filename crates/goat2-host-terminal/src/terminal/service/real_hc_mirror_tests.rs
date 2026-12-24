@@ -129,11 +129,11 @@ async fn real_hc_mirror_reads_types_and_agrees_on_status() {
     let mut input_seq = 1;
     for (frame, state, message) in [
         (
-            "state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiB0byBjb250aW51ZQ==",
+            "state=blocked:kind=auth:app=example-cli:msg=U2lnbiBpbiB0byBjb250aW51ZQ==",
             ProgramStateKind::Blocked,
             Some("Sign in to continue"),
         ),
-        ("state=idle:app=claude-code", ProgramStateKind::Idle, None),
+        ("state=idle:app=example-cli", ProgramStateKind::Idle, None),
     ] {
         let before = screen_with("ready>").await.revision;
         let input = PaneInput {

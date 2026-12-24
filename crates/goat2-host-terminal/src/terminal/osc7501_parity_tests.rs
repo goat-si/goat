@@ -40,12 +40,12 @@ fn captured() -> Vec<(String, Value)> {
     let long = |n: usize, c: char| c.to_string().repeat(n);
     vec![
         (
-            format!("state=blocked:kind=auth:app=antigravity:msg={SIGN_IN}"),
-            json!({"app": "antigravity", "kind": "auth", "msg": "Sign in to continue", "state": "blocked"}),
+            format!("state=blocked:kind=auth:app=example-cli:msg={SIGN_IN}"),
+            json!({"app": "example-cli", "kind": "auth", "msg": "Sign in to continue", "state": "blocked"}),
         ),
         (
-            "state=idle:app=claude-code".into(),
-            json!({"app": "claude-code", "state": "idle"}),
+            "state=idle:app=example-cli".into(),
+            json!({"app": "example-cli", "state": "idle"}),
         ),
         (
             "kind=auth:state=blocked:msg=aGk=".into(),
@@ -140,7 +140,7 @@ fn colon_frames_give_the_same_state_kind_and_message_as_hc_status_events() {
 
 #[test]
 fn colon_frames_split_at_every_byte_parse_the_same() {
-    let payload = format!("state=blocked:kind=auth:app=antigravity:msg={SIGN_IN}");
+    let payload = format!("state=blocked:kind=auth:app=example-cli:msg={SIGN_IN}");
     let frame = framed(&payload);
     for at in 1..frame.len() {
         let mut parser = Osc7501Parser::new();
