@@ -29,7 +29,7 @@ export function sameRecord(a: ArtifactRecord, b: ArtifactRecord | undefined): bo
   return b !== undefined && (a === b || (a.artifactId === b.artifactId && a.updatedAtMs === b.updatedAtMs &&
     a.latestVersion === b.latestVersion && a.title === b.title && a.kind === b.kind && a.status === b.status &&
     a.starred === b.starred && a.versionCount === b.versionCount && a.pinnedCount === b.pinnedCount &&
-    a.purpose === b.purpose && a.archivedAtMs === b.archivedAtMs && a.lastOpenedAtMs === b.lastOpenedAtMs &&
+    a.purpose === b.purpose && a.purposeSource === b.purposeSource && a.archivedAtMs === b.archivedAtMs && a.lastOpenedAtMs === b.lastOpenedAtMs &&
     (a.projectId ?? null) === (b.projectId ?? null) && (a.threadId ?? null) === (b.threadId ?? null)));
 }
 

@@ -17,8 +17,10 @@ export interface ArtifactFacetsView {
 
 export const EMPTY_ARTIFACT_FACETS: ArtifactFacetsView = { status: "loading", facets: null, message: null };
 
-/** Changes within this time are counted once. */
+/** Changes within this time are counted once; a host that was busy is asked again after it. */
 export const ARTIFACT_FACETS_DELAY_MS = 500;
+/** Counts one machine is asked for at once: each reads its whole library, and a host refuses more than a few reads. */
+const AT_ONCE = 4;
 
 export type ArtifactTimers = Pick<TimerPort, "setTimeout" | "clearTimeout">;
 
@@ -28,12 +30,19 @@ interface HeldFacets {
   view: ArtifactFacetsView;
   /** The read whose answer still counts; an answer to any other read is dropped. */
   read: object | null;
+  /** The host had no room for the last read: it is asked again shortly. */
+  busy: boolean;
 }
 
 export class ArtifactFacetHolds {
   private readonly held = new Map<string, HeldFacets>();
   private live = false;
   private timer: ReturnType<TimerPort["setTimeout"]> | null = null;
+  /** The machine's artifacts changed since the last count. */
+  private outdated = false;
+  /** Reads waiting for their turn, and those on their way on this subscription. */
+  private waiting: { readonly entry: HeldFacets; readonly read: object }[] = [];
+  private running = new Set<object>();
   private readonly machine: MachineRef | null;
   private readonly send: (request: ArtifactFacetsRequest) => Promise<CommandResult>;
   private readonly timers: ArtifactTimers;
@@ -54,7 +63,7 @@ export class ArtifactFacetHolds {
     const key = libraryFilterKey(filter);
     let entry = this.held.get(key);
     if (!entry) {
-      entry = { filter, watchers: new Set(), view: EMPTY_ARTIFACT_FACETS, read: null };
+      entry = { filter, watchers: new Set(), view: EMPTY_ARTIFACT_FACETS, read: null, busy: false };
       this.held.set(key, entry);
     }
     const { watchers } = entry;
@@ -70,18 +79,20 @@ export class ArtifactFacetHolds {
   /** Reads the filter's counts unless they are known or being read. */
   ensure(filter: ArtifactLibraryFilter): void {
     const entry = this.held.get(libraryFilterKey(filter));
-    if (entry && this.live && entry.read === null && entry.view.status !== "ready") void this.readOne(entry);
+    if (entry && this.live && entry.read === null && entry.view.status !== "ready") this.readOne(entry);
   }
 
   /** A new subscription: what changed before it may have been missed. */
   start(): void {
     this.live = true;
+    this.running = new Set();
     this.readAll();
   }
 
   stop(): void {
     this.live = false;
     this.clearTimer();
+    this.waiting = [];
     for (const entry of this.held.values()) entry.read = null;
   }
 
@@ -91,13 +102,23 @@ export class ArtifactFacetHolds {
   }
 
   onUpdated(): void {
-    if (!this.live || this.held.size === 0 || this.timer !== null) return;
-    this.timer = this.timers.setTimeout(() => { this.timer = null; this.readAll(); }, ARTIFACT_FACETS_DELAY_MS);
+    if (!this.live || this.held.size === 0) return;
+    this.outdated = true;
+    this.readSoon();
+  }
+
+  private readSoon(): void {
+    this.timer ??= this.timers.setTimeout(() => {
+      this.timer = null;
+      if (this.outdated) this.readAll();
+      else for (const entry of this.held.values()) if (entry.read === null && entry.busy) this.readOne(entry);
+    }, ARTIFACT_FACETS_DELAY_MS);
   }
 
   private readAll(): void {
     this.clearTimer();
-    for (const entry of this.held.values()) void this.readOne(entry);
+    this.outdated = false;
+    for (const entry of this.held.values()) this.readOne(entry);
   }
 
   private clearTimer(): void {
@@ -105,13 +126,36 @@ export class ArtifactFacetHolds {
     this.timer = null;
   }
 
-  private async readOne(entry: HeldFacets): Promise<void> {
+  private readOne(entry: HeldFacets): void {
     const read = {};
     entry.read = read;
+    entry.busy = false;
     if (entry.view.facets === null) this.show(entry, EMPTY_ARTIFACT_FACETS);
+    this.waiting.push({ entry, read });
+    this.readNext();
+  }
+
+  private readNext(): void {
+    while (this.running.size < AT_ONCE) {
+      const next = this.waiting.shift();
+      if (!next) return;
+      // Replaced by a newer read, or no view holds it any more.
+      if (next.entry.read !== next.read || next.entry.watchers.size === 0) continue;
+      const { running } = this;
+      running.add(next.read);
+      void this.ask(next.entry, next.read).finally(() => { running.delete(next.read); this.readNext(); });
+    }
+  }
+
+  private async ask(entry: HeldFacets, read: object): Promise<void> {
     const result = await this.send({ type: "artifact_facets", ...libraryFilterFields(entry.filter), ...(this.machine ? { machine: this.machine } : {}) });
     if (entry.read !== read) return;
     entry.read = null;
+    if (!result.ok && result.error?.reason === "busy") {
+      entry.busy = true;
+      this.readSoon();
+      return;
+    }
     const facets = result.ok ? (result.value as { readonly artifactFacets?: ArtifactFacetsValue } | undefined)?.artifactFacets : undefined;
     if (facets) this.show(entry, { status: "ready", facets, message: null });
     else this.show(entry, { ...entry.view, status: "unavailable", message: result.error?.message ?? null, reason: result.error?.reason });

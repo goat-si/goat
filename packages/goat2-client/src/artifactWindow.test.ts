@@ -73,7 +73,7 @@ describe("artifact windows", () => {
   it("reads one page when opened and the next only on loadMore, one request at a time", async () => {
     const h = harness();
     h.controller.useWindow(null, T1, () => {});
-    expect(h.view()).toEqual({ status: "loading", artifacts: [], hasMore: false, reading: true, message: null });
+    expect(h.view()).toEqual({ status: "loading", artifacts: [], hasMore: false, end: null, reading: true, message: null });
     h.controller.loadMore(null, T1);
     expect(h.lists).toEqual([{ type: "artifact_list", limit: 100, threadId: "t-1" }]);
     await h.page(0, [record("d", 40), record("b", 20)], "c1");
@@ -191,9 +191,41 @@ describe("artifact windows", () => {
     expect(h.ids()).toEqual(["d", "b"]);
     h.live(record("e", 50));
     await h.page(2, [record("d", 40, { updatedAtMs: 70, title: "D2" })], "n1");
-    expect(h.view().artifacts.map((a) => a.title)).toEqual(["e", "D2"]);
-    h.controller.loadMore(null, T1);
+    // The page after it is read by itself, up to where the window was.
+    expect(h.view().artifacts.map((a) => a.title)).toEqual(["e", "D2", "b"]);
     expect(h.lists[3]).toMatchObject({ cursor: "n1" });
+    await h.page(3, [record("c", 30)], "n2");
+    expect(h.ids()).toEqual(["e", "d", "c", "b"]);
+    await h.page(4, [record("a", 10)], "n3");
+    expect(h.ids()).toEqual(["e", "d", "c", "a"]);
+    expect(h.view()).toMatchObject({ reading: false, hasMore: true });
+    expect(h.lists).toHaveLength(5);
+  });
+
+  it("never shows fewer rows than before while it reads back after a reconnect", async () => {
+    const h = harness();
+    h.controller.useWindow(null, T1, () => {});
+    const all = Array.from({ length: 12 }, (_, i) => record("r" + String(i).padStart(2, "0"), 100 - i));
+    for (let page = 0; page < 3; page += 1) { await h.page(page, all.slice(page * 4, page * 4 + 4), "c" + String(page)); if (page < 2) h.controller.loadMore(null, T1); }
+    h.controller.onClosed();
+    h.controller.onOpen();
+    for (let page = 0; page < 3; page += 1) {
+      await h.page(3 + page, all.slice(page * 4, page * 4 + 4), "d" + String(page));
+      expect(h.ids()).toEqual(all.map((a) => a.artifactId));
+      expect(h.view().end?.artifactId).toBe("r11");
+    }
+    expect(h.lists).toHaveLength(6);
+  });
+
+  it("names the end of the loaded range, also when a loaded record moved past it", async () => {
+    const h = await paged();
+    expect(h.view().end?.artifactId).toBe("b");
+    const byTitle: ArtifactPageSource = { ...T1, key: "title", compare: (a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0) };
+    h.controller.useWindow(null, byTitle, () => {});
+    await h.page(1, [record("a", 1), record("m", 2)], "c1");
+    h.live(record("a", 1, { updatedAtMs: 9, title: "z" }));
+    expect(h.view(byTitle).artifacts.map((a) => a.title)).toEqual(["m", "z"]);
+    expect(h.view(byTitle).end?.title).toBe("m");
   });
 
   it("keeps its rows while disconnected and reads the first page again on reconnect", async () => {
@@ -215,14 +247,14 @@ describe("artifact windows", () => {
     const h = harness();
     h.controller.useWindow(null, T1, () => {});
     await h.fail(0, "No answer");
-    expect(h.view()).toEqual({ status: "unavailable", artifacts: [], hasMore: false, reading: false, message: "No answer", reason: "timeout" });
+    expect(h.view()).toEqual({ status: "unavailable", artifacts: [], hasMore: false, end: null, reading: false, message: "No answer", reason: "timeout" });
     h.controller.loadMore(null, T1);
     expect(h.view()).toMatchObject({ status: "loading", reading: true, message: null });
     await h.fail(1, "Still none");
     h.controller.useWindow(null, T1, () => {});
     expect(h.lists[2]).toEqual({ type: "artifact_list", limit: 100, threadId: "t-1" });
     await h.page(2, []);
-    expect(h.view()).toEqual({ status: "ready", artifacts: [], hasMore: false, reading: false, message: null });
+    expect(h.view()).toEqual({ status: "ready", artifacts: [], hasMore: false, end: null, reading: false, message: null });
   });
 
   it("keeps the rows when a later page fails, and loadMore asks for that page again", async () => {

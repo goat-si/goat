@@ -1,5 +1,6 @@
 // A filtered, ordered part of one machine's artifacts (one thread's), read page by page and kept live. A window reads one
-// page when a view opens it and one more per loadMore, never on its own. What it reads, in which order and which records
+// page when a view opens it and one more per loadMore. After a new subscription it reads back to where it was, a page
+// at a time, and the rows of before stay until the page that covers them has arrived. What it reads, in which order and which records
 // belong to it come from its ArtifactPageSource. ArtifactsFeedController (artifactsFeed.ts) owns the subscription the
 // live changes arrive on and says when to start over. A window no view holds is forgotten.
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
@@ -44,6 +45,8 @@ export interface ArtifactWindowView {
   readonly artifacts: readonly ArtifactRecord[];
   /** Another page follows the loaded ones. */
   readonly hasMore: boolean;
+  /** Where the loaded range ends while another page follows: what sorts after it may have unread records before it. */
+  readonly end: ArtifactRecord | null;
   /** A page is on its way: the first one, one more, or the first one again after a new subscription. */
   readonly reading: boolean;
   /** Why the window is unavailable or, while it is ready, why the last page could not be read. */
@@ -52,7 +55,10 @@ export interface ArtifactWindowView {
   readonly reason?: string | undefined;
 }
 
-export const EMPTY_ARTIFACT_WINDOW: ArtifactWindowView = { status: "loading", artifacts: [], hasMore: false, reading: false, message: null };
+export const EMPTY_ARTIFACT_WINDOW: ArtifactWindowView = { status: "loading", artifacts: [], hasMore: false, end: null, reading: false, message: null };
+
+/** Most pages read to get back to where a window was; the rows after them are dropped. */
+const PAGES_BACK = 25;
 
 /** Artifacts one artifact_list page asks for (the host's most). */
 export const ARTIFACT_LIST_PAGE = 100;
@@ -94,6 +100,9 @@ class ArtifactWindow {
   /** The last record of the last page read, as that page had it: the loaded range ends there. */
   private end: ArtifactRecord | null = null;
   private cursor: string | null = null;
+  /** Rows of an earlier subscription that no page since has covered, and the pages read for them. */
+  private readonly stale = new Set<string>();
+  private pagesBack = 0;
   /** The first page has been read, ever and on this subscription. */
   private ranged = false;
   private fresh = false;
@@ -111,7 +120,7 @@ class ArtifactWindow {
     this.send = send;
   }
 
-  /** A new subscription: reads the first page again, which replaces the window when it arrives. */
+  /** A new subscription: reads again from the first page to where the window was. */
   start(): void {
     this.live = true;
     this.fresh = false;
@@ -145,6 +154,7 @@ class ArtifactWindow {
 
   onUpdated(artifact: ArtifactRecord, deleted: boolean): void {
     const id = artifact.artifactId;
+    this.stale.delete(id);
     const heard = this.read?.get(id);
     if (deleted || !heard || heard.deleted || heard.artifact.updatedAtMs <= artifact.updatedAtMs) this.read?.set(id, { artifact, deleted });
     const known = this.rows.get(id);
@@ -173,14 +183,26 @@ class ArtifactWindow {
       return;
     }
     const page = this.source.page(result);
-    if (first) { this.rows.clear(); this.end = null; }
+    if (first) {
+      this.pagesBack = 0;
+      for (const id of this.rows.keys()) if (!heard.has(id)) this.stale.add(id);
+    }
     this.fresh = true;
     this.ranged = true;
-    this.end = page.artifacts.at(-1) ?? this.end;
+    this.end = page.artifacts.at(-1) ?? (first ? null : this.end);
     // A page that names itself as the next one would be read forever.
     this.cursor = !first && page.nextCursor === this.cursor ? null : page.nextCursor;
     this.merge(page, heard);
-    this.showRows({ status: "ready", reading: false, message: null, reason: undefined });
+    this.pagesBack += 1;
+    for (const id of this.stale) {
+      const row = this.rows.get(id);
+      if (row && this.cursor !== null && this.pagesBack < PAGES_BACK && this.end !== null && this.source.compare(row, this.end) > 0) continue;
+      this.stale.delete(id);
+      this.rows.delete(id);
+    }
+    const back = this.stale.size > 0;
+    this.showRows({ status: "ready", reading: back, message: null, reason: undefined });
+    if (back) void this.readPage();
   }
 
   /** Adds a page to the rows. The feed is newer than the page unless the page's record says otherwise. */
@@ -190,7 +212,7 @@ class ArtifactWindow {
       const said = heard.get(id);
       heard.delete(id);
       if (said?.deleted) continue;
-      const live = this.rows.get(id) ?? said?.artifact;
+      const live = this.stale.delete(id) ? said?.artifact : this.rows.get(id) ?? said?.artifact;
       const record = live && live.updatedAtMs >= artifact.updatedAtMs ? live : artifact;
       // The host chose the page's records; only what the feed said later is checked here.
       if (record === artifact || this.source.matches(record, true)) this.rows.set(id, record);
@@ -206,13 +228,19 @@ class ArtifactWindow {
     const artifacts = [...this.rows.values()].sort((a, b) => this.source.compare(a, b));
     const shown = this.view.artifacts;
     const same = shown.length === artifacts.length && shown.every((a, i) => sameRecord(a, artifacts[i]));
-    this.show({ ...this.view, ...next, artifacts: same ? shown : artifacts, hasMore: this.cursor !== null });
+    this.show({ ...this.view, ...next, artifacts: same ? shown : artifacts, hasMore: this.cursor !== null, end: this.shownEnd(artifacts) });
+  }
+
+  private shownEnd(artifacts: readonly ArtifactRecord[]): ArtifactRecord | null {
+    if (this.cursor === null) return null;
+    const last = this.stale.size > 0 ? artifacts.findLast((artifact) => this.stale.has(artifact.artifactId)) : undefined;
+    return last && (this.end === null || this.source.compare(last, this.end) > 0) ? last : this.end;
   }
 
   /** Shows a view that differs from the shown one, and tells the views that hold the window. */
   private show(next: ArtifactWindowView): void {
     const { view } = this;
-    if (view.status === next.status && view.artifacts === next.artifacts && view.hasMore === next.hasMore && view.reading === next.reading && view.message === next.message) return;
+    if (view.status === next.status && view.artifacts === next.artifacts && view.hasMore === next.hasMore && view.end === next.end && view.reading === next.reading && view.message === next.message) return;
     this.view = next;
     for (const watcher of this.watchers) watcher.changed();
   }

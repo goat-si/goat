@@ -54,11 +54,13 @@ export interface ArtifactsFeed {
   readonly library: boolean;
   /** host_status.remoteArtifactLibrary: this host forwards them to other machines. */
   readonly remoteLibrary: boolean;
+  /** Machines (artifactsScopeKey) that answered that they are too old for the library. */
+  readonly outdated: readonly string[];
   /** The machines some view lists; one with only records, windows or counts held is not among them. */
   readonly scopes: Readonly<Record<string, ArtifactsScopeList>>;
 }
 
-export const EMPTY_ARTIFACTS_FEED: ArtifactsFeed = { known: false, available: false, remote: false, library: false, remoteLibrary: false, scopes: {} };
+export const EMPTY_ARTIFACTS_FEED: ArtifactsFeed = { known: false, available: false, remote: false, library: false, remoteLibrary: false, outdated: [], scopes: {} };
 /** A scope reads at most this many pages of 100; older artifacts stay reachable from their thread. */
 const MAX_PAGES = 20;
 
@@ -67,9 +69,9 @@ export function artifactsScopeKey(machine: MachineRef | null | undefined): strin
   return machine ? "m:" + machine.nodeId : "local";
 }
 
-/** Whether the connected host answers library commands for this machine. The machine itself may still be too old. */
+/** Whether library commands reach this machine: the connected host sends them, and the machine has not refused them. */
 export function servesArtifactLibrary(feed: ArtifactsFeed, machine: MachineRef | null): boolean {
-  return feed.available && (machine === null ? feed.library : feed.remote && feed.remoteLibrary);
+  return feed.available && (machine === null ? feed.library : feed.remote && feed.remoteLibrary && !feed.outdated.includes(artifactsScopeKey(machine)));
 }
 
 /** The machine is too old for the library: its artifacts can only be listed. */
@@ -132,7 +134,18 @@ export class ArtifactsFeedController {
     this.send = send;
     this.nextSubId = nextSubId;
     this.statusFeed = statusFeed;
-    this.read = read;
+    this.read = async (frame) => {
+      const result = await read(frame);
+      if (!result.ok && frame.machine && (frame.type === "artifact_query" || frame.type === "artifact_facets") && isOutdated({ reason: result.error?.reason })) this.setOutdated(frame.machine, true);
+      return result;
+    };
+  }
+
+  /** Remembers what a machine said until the connection, or that machine's feed, starts anew. */
+  private setOutdated(machine: MachineRef | null, outdated: boolean): void {
+    const key = artifactsScopeKey(machine);
+    if (this.feed.outdated.includes(key) === outdated) return;
+    this.publish({ ...this.feed, outdated: outdated ? [...this.feed.outdated, key] : this.feed.outdated.filter((one) => one !== key) });
   }
 
   get current(): ArtifactsFeed { return this.feed; }
@@ -232,11 +245,14 @@ export class ArtifactsFeedController {
   /** Subscribes again and reads anew all that views list or hold of the machine. */
   retry(machine: MachineRef | null): void {
     const scope = this.scopes.get(artifactsScopeKey(machine));
-    if (scope && !this.isUnused(scope)) this.start(scope);
+    if (!scope || this.isUnused(scope)) return;
+    this.setOutdated(machine, false);
+    if (!this.isUnused(scope)) this.start(scope);
   }
 
   onOpen() {
     this.open = true;
+    if (this.feed.outdated.length > 0) this.publish({ ...this.feed, outdated: [] });
     for (const scope of this.scopes.values()) { scope.subId = null; this.start(scope); }
   }
 
@@ -271,8 +287,10 @@ export class ArtifactsFeedController {
       this.changed(scope);
     } else if (frame.type === "error") {
       scope.subId = null;
-      if (frame.code === "artifacts_resync") this.start(scope);
-      else {
+      if (frame.code === "artifacts_resync") {
+        this.setOutdated(scope.machine, false);
+        this.start(scope);
+      } else {
         scope.epoch += 1;
         scope.listing = false;
         this.unavailable(scope, frame.message || frame.code);

@@ -127,7 +127,46 @@ describe("a search in contents", () => {
   });
 });
 
+describe("a machine that cannot answer", () => {
+  it("is remembered as too old until it is tried again or its feed starts anew", async () => {
+    const h = harness();
+    h.controller.useWindow(REMOTE, librarySource({}), () => {});
+    const serves = () => servesArtifactLibrary(h.controller.current, REMOTE);
+    await h.fail("artifact_query", 0, "remote_outdated");
+    expect([serves(), servesArtifactLibrary(h.controller.current, null)]).toEqual([false, true]);
+    h.controller.retry(REMOTE);
+    expect(serves()).toBe(true);
+    await h.fail("artifact_query", 1, "remote_outdated");
+    h.resync();
+    expect(serves()).toBe(true);
+  });
+
+  it("is asked for a few counts at once, and again for those it was too busy for", async () => {
+    const h = harness();
+    const filters = Array.from({ length: 7 }, (_, i): ArtifactLibraryFilter => ({ projectId: "p" + String(i) }));
+    for (const filter of filters) h.controller.useFacets(null, filter, () => {});
+    expect(h.asked("artifact_facets")).toHaveLength(4);
+    await h.fail("artifact_facets", 0, "busy");
+    expect(h.asked("artifact_facets")).toHaveLength(5);
+    for (let nth = 1; nth < 7; nth += 1) await h.count(nth, nth);
+    expect(h.controller.facets(null, filters[0]!).status).toBe("loading");
+    expect(h.elapse()).toEqual([ARTIFACT_FACETS_DELAY_MS]);
+    expect(h.asked("artifact_facets").slice(7)).toEqual([{ type: "artifact_facets", projectId: "p0" }]);
+    await h.count(7, 9);
+    expect(h.controller.facets(null, filters[0]!).facets?.total).toBe(9);
+  });
+});
+
 describe("retrying a machine", () => {
+  it("shows who chose a purpose even when the purpose stays the same", async () => {
+    const h = harness();
+    const source = librarySource({});
+    h.controller.useWindow(null, source, () => {});
+    await h.page(0, [record("a", { purpose: "plan", purposeSource: "rule" })]);
+    h.live(record("a", { purpose: "plan", purposeSource: "person" }));
+    expect(h.controller.window(null, source).artifacts[0]?.purposeSource).toBe("person");
+  });
+
   it("reads the held pages and counts again when no view lists the machine", () => {
     const h = harness();
     h.controller.useWindow(null, librarySource({}), () => {});
