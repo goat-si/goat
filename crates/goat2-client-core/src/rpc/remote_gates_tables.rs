@@ -215,6 +215,7 @@ pub const CLIENT_FRAME_OPTIONAL_MACHINE_REF: &[&str] = &[
     "live_view_navigate",
     "live_view_release_control",
     "live_view_take_control",
+    "mark_group_read",
     "mark_read",
     "mcp_app_request",
     "memory_cancel_dream",
