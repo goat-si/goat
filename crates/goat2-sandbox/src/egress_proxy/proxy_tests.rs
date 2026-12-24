@@ -1,0 +1,314 @@
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
+
+use super::*;
+use crate::policy::NetworkPolicy;
+
+fn rules(hosts: &[&str], ports: &[u16]) -> EgressRules {
+    EgressRules::from_policy(&NetworkPolicy::Allowlist {
+        hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+        ports: ports.to_vec(),
+    })
+    .unwrap()
+}
+
+fn start(rules: EgressRules, dialer: Dialer) -> EgressProxy {
+    EgressProxy::run(ProxyServer::with_dialer(
+        rules,
+        ProxyToken::random().unwrap(),
+        dialer,
+    ))
+    .unwrap()
+}
+
+fn credential(proxy: &EgressProxy) -> String {
+    format!(
+        "Proxy-Authorization: Basic {}\r\n",
+        String::from_utf8(proxy.server.token.basic.clone()).unwrap()
+    )
+}
+
+/// Send "raw" and read until the proxy closes.
+fn talk(proxy: &EgressProxy, raw: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", proxy.port())).unwrap();
+    stream.write_all(raw.as_bytes()).unwrap();
+    let mut said = Vec::new();
+    let _ = stream.read_to_end(&mut said);
+    String::from_utf8_lossy(&said).into_owned()
+}
+
+fn status(proxy: &EgressProxy, raw: &str) -> String {
+    talk(proxy, raw)
+        .split(' ')
+        .nth(1)
+        .unwrap_or("none")
+        .to_owned()
+}
+
+/// A server that answers each connection with what it received up to the first empty line and "body" bytes.
+fn echo(body: usize) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let mut got = String::new();
+            while reader.read_line(&mut got).is_ok_and(|n| n > 2) {}
+            let mut rest = vec![0; body];
+            reader.read_exact(&mut rest).unwrap();
+            got.push_str(&String::from_utf8(rest).unwrap());
+            // Anything the proxy wrongly forwards behind the body shows up here.
+            stream
+                .set_read_timeout(Some(Duration::from_millis(100)))
+                .unwrap();
+            let mut more = Vec::new();
+            let _ = reader.read_to_end(&mut more);
+            got.push_str(&String::from_utf8_lossy(&more));
+            log.lock().unwrap().push(got);
+            let _ = write!(&stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhi");
+        }
+    });
+    (address, seen)
+}
+
+#[test]
+fn a_tunnel_and_a_plain_request_reach_a_listed_host() {
+    let (address, seen) = echo(3);
+    let port = address.port();
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(
+            move |name, _| {
+                assert_eq!(name, "ok.test");
+                Ok(vec![address])
+            },
+            |_| true,
+        ),
+    );
+    let auth = credential(&proxy);
+    let answer = talk(
+        &proxy,
+        &format!("CONNECT ok.test:{port} HTTP/1.1\r\n{auth}\r\nPING\r\n\r\nabc"),
+    );
+    assert!(
+        answer.starts_with("HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 200 OK"),
+        "{answer}"
+    );
+    let answer = talk(
+        &proxy,
+        &format!(
+            "POST http://ok.test:{port}/x HTTP/1.1\r\n{auth}Content-Length: 3\r\n\r\nabcGET http://evil.test/ HTTP/1.1\r\n\r\n"
+        ),
+    );
+    assert!(answer.ends_with("hi"), "{answer}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0], "PING\r\n\r\nabc");
+    assert_eq!(
+        seen[1],
+        format!(
+            "POST /x HTTP/1.1\r\nHost: ok.test:{port}\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc"
+        ),
+        "only the one checked request may travel on, without the credential"
+    );
+}
+
+#[test]
+fn refusals_come_before_any_lookup() {
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&lookups);
+    let proxy = start(
+        rules(&["ok.test"], &[443]),
+        Dialer::for_tests(
+            move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            },
+            |_| true,
+        ),
+    );
+    let auth = credential(&proxy);
+    for (raw, wanted) in [
+        ("CONNECT ok.test:443 HTTP/1.1\r\n\r\n".to_owned(), "407"),
+        (
+            "CONNECT ok.test:443 HTTP/1.1\r\nProxy-Authorization: Basic Z29hdDp4\r\n\r\n"
+                .to_owned(),
+            "407",
+        ),
+        (
+            format!("CONNECT evil.test:443 HTTP/1.1\r\n{auth}\r\n"),
+            "403",
+        ),
+        (format!("CONNECT ok.test:22 HTTP/1.1\r\n{auth}\r\n"), "403"),
+        (format!("GET http://ok.test/ HTTP/1.1\r\n{auth}\r\n"), "403"),
+        (
+            format!("GET http://ok.test:22/ HTTP/1.1\r\n{auth}\r\n"),
+            "403",
+        ),
+        (
+            format!("CONNECT 127.0.0.1:443 HTTP/1.1\r\n{auth}\r\n"),
+            "403",
+        ),
+        (
+            format!("GET http://ok.test:443/ HTTP/1.1\r\n{auth}Transfer-Encoding: chunked\r\n\r\n"),
+            "400",
+        ),
+        (
+            format!(
+                "GET / HTTP/1.1\r\n{auth}X: {}\r\n\r\n",
+                "a".repeat(MAX_HEAD_BYTES)
+            ),
+            "400",
+        ),
+    ] {
+        assert_eq!(
+            status(&proxy, &raw),
+            wanted,
+            "{}",
+            &raw[..raw.len().min(90)]
+        );
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        status(
+            &proxy,
+            &format!("CONNECT ok.test:443 HTTP/1.1\r\n{auth}\r\n")
+        ),
+        "502"
+    );
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn rebinding_answers_are_refused() {
+    let (inside, seen) = echo(0);
+    let port = inside.port();
+    // The first lookup is mixed, later ones are private: neither may be connected to.
+    let answers: Arc<Mutex<Vec<Vec<IpAddr>>>> = Arc::new(Mutex::new(vec![
+        vec!["127.0.0.1".parse().unwrap()],
+        vec!["::ffff:127.0.0.1".parse().unwrap()],
+        vec!["1.1.1.1".parse().unwrap(), "127.0.0.1".parse().unwrap()],
+    ]));
+    let proxy = start(
+        rules(&["ok.test"], &[port]),
+        Dialer::for_tests(
+            move |_, port| {
+                let next = answers.lock().unwrap().pop().unwrap();
+                Ok(next
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect())
+            },
+            is_public_address,
+        ),
+    );
+    let auth = credential(&proxy);
+    for _ in 0..3 {
+        assert_eq!(
+            status(
+                &proxy,
+                &format!("CONNECT ok.test:{port} HTTP/1.1\r\n{auth}\r\n")
+            ),
+            "403"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_name_is_looked_up_once_and_the_checked_address_is_used() {
+    let (address, _) = echo(0);
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&lookups);
+    let proxy = start(
+        rules(&["ok.test"], &[address.port()]),
+        Dialer::for_tests(
+            move |_, _| {
+                // A second lookup would lead somewhere else.
+                Ok(match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => vec![address],
+                    _ => vec!["127.0.0.1:1".parse().unwrap()],
+                })
+            },
+            |_| true,
+        ),
+    );
+    let auth = credential(&proxy);
+    let answer = talk(
+        &proxy,
+        &format!(
+            "GET http://ok.test:{}/ HTTP/1.1\r\n{auth}\r\n",
+            address.port()
+        ),
+    );
+    assert!(answer.ends_with("hi"), "{answer}");
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn this_machines_own_addresses_are_refused() {
+    let proxy = start(rules(&["localhost"], &[443]), Dialer::system());
+    let auth = credential(&proxy);
+    assert_eq!(
+        status(
+            &proxy,
+            &format!("CONNECT localhost:443 HTTP/1.1\r\n{auth}\r\n")
+        ),
+        "403"
+    );
+}
+
+#[test]
+fn waiting_clients_are_limited_and_let_go() {
+    let proxy = start(
+        rules(&["ok.test"], &[443]),
+        Dialer::for_tests(|_, _| Ok(Vec::new()), |_| true),
+    );
+    let idle: Vec<TcpStream> = (0..MAX_WAITING)
+        .map(|_| TcpStream::connect(("127.0.0.1", proxy.port())).unwrap())
+        .collect();
+    let until = Instant::now() + Duration::from_secs(10);
+    while proxy.server.active() < MAX_WAITING && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let auth = credential(&proxy);
+    let ask = format!("CONNECT ok.test:443 HTTP/1.1\r\n{auth}\r\n");
+    assert_eq!(status(&proxy, &ask), "none", "one more is turned away");
+    drop(idle);
+    while proxy.server.active() > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(status(&proxy, &ask), "502");
+}
+
+#[test]
+fn a_dropped_proxy_stops_listening() {
+    let proxy = start(rules(&["ok.test"], &[443]), Dialer::system());
+    let port = proxy.port();
+    assert!(
+        proxy.url().starts_with("http://goat:")
+            && proxy.url().ends_with(&format!("@127.0.0.1:{port}"))
+    );
+    assert!(!format!("{proxy:?}").contains(&proxy.server.token.hex));
+    drop(proxy);
+    let gone = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        TcpStream::connect(("127.0.0.1", port)).is_err()
+    });
+    assert!(gone);
+}
+
+#[test]
+fn base64_matches_the_standard_vectors() {
+    for (plain, coded) in [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(base64(plain.as_bytes()), coded);
+    }
+}

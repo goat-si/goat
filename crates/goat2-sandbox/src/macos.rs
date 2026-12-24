@@ -266,16 +266,6 @@ pub fn compile_seatbelt_profile_for_homes(
     // Enforce immutable safety gate AFTER path validation so path errors keep their exact type.
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
-    // Fail closed on network modes Seatbelt SBPL cannot strictly enforce.
-    if let NetworkPolicy::Allowlist { .. } = &policy.network {
-        return Err(SandboxError::EnforcementFailed {
-            stage: "macos_seatbelt_network",
-            detail: "macOS Seatbelt cannot enforce host-level egress allowlists; \
-                     use network mode `deny`, `loopback_only`, or `proxy_only`"
-                .to_string(),
-        });
-    }
-
     // Pre-expand proxy Unix domain socket paths (if any) before emitting SBPL.
     let mut proxy_socket_literals: Vec<String> = Vec::new();
     if let NetworkPolicy::ProxyOnly {
@@ -412,7 +402,9 @@ pub fn compile_seatbelt_profile_for_homes(
 
     // Network policy (fail-closed; directional loopback or proxy-only rules).
     match &policy.network {
-        NetworkPolicy::Deny => {
+        // Seatbelt cannot tell hosts apart. The launcher starts the egress proxy and applies
+        // [SandboxPolicy::with_egress_proxy] instead; without one a host list opens nothing.
+        NetworkPolicy::Deny | NetworkPolicy::Allowlist { .. } => {
             out.push_str("(deny network*)\n");
         }
         NetworkPolicy::LoopbackOnly { allow_local_ports } if !allow_local_ports.is_empty() => {
@@ -441,7 +433,6 @@ pub fn compile_seatbelt_profile_for_homes(
                 ));
             }
         }
-        NetworkPolicy::Allowlist { .. } => unreachable!("rejected fail-closed above"),
     }
 
     Ok(out)
@@ -691,7 +682,7 @@ mod tests {
         assert!(profile.contains("(allow network-inbound (local ip \"localhost:*\"))\n"));
         assert!(!profile.contains("(allow network* (local ip \"localhost:*\"))\n"));
 
-        // Allowlist fails closed on macOS Seatbelt (SBPL cannot enforce hostname allowlists).
+        // A host list opens nothing until a proxy for it runs, and then only the proxy's port.
         let allowlist = SandboxPolicy {
             network: NetworkPolicy::Allowlist {
                 hosts: vec!["api.example.com".to_string()],
@@ -699,13 +690,13 @@ mod tests {
             },
             ..Default::default()
         };
-        assert!(matches!(
-            compile_seatbelt_profile(&allowlist),
-            Err(SandboxError::EnforcementFailed {
-                stage: "macos_seatbelt_network",
-                ..
-            })
-        ));
+        let closed = compile_seatbelt_profile(&allowlist).unwrap();
+        assert!(closed.contains("(deny network*)\n") && !closed.contains("(allow network"));
+        let bound = allowlist.with_egress_proxy(8123).unwrap();
+        let profile = compile_seatbelt_profile(&bound).unwrap();
+        assert_eq!(profile.matches("(allow network").count(), 1);
+        assert!(profile.contains("(allow network-outbound (remote tcp \"localhost:8123\"))\n"));
+        assert!(bound.with_egress_proxy(8123).is_err());
 
         // Writable paths are not granted file-map-executable (W^X).
         let mut wx = SandboxPolicy::default();

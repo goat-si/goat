@@ -86,11 +86,13 @@ pub enum NetworkPolicy {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allow_local_ports: Vec<u16>,
     },
-    /// Permit outbound connections restricted to specific hosts and ports.
+    /// Permit outbound connections to specific hosts and ports, through the launcher's own HTTP proxy
+    /// ([crate::egress_proxy]). The operating system opens nothing but that proxy.
     Allowlist {
-        /// Allowed hostnames or IP literals (must be non-empty).
+        /// Allowed host names, "*.example.com" for every name below one, or public IP literals (must be
+        /// non-empty).
         hosts: Vec<String>,
-        /// Allowed TCP/UDP port numbers (must be non-empty, each > 0).
+        /// Allowed TCP port numbers (must be non-empty, each > 0).
         ports: Vec<u16>,
     },
 }
@@ -328,6 +330,26 @@ impl Default for SandboxPolicy {
 }
 
 impl SandboxPolicy {
+    /// The policy the operating system enforces once an egress proxy for this allowlist listens on "port":
+    /// that port and nothing else.
+    pub fn with_egress_proxy(&self, port: u16) -> Result<Self, SandboxError> {
+        if !matches!(self.network, NetworkPolicy::Allowlist { .. }) {
+            return Err(SandboxError::InvalidNetworkPolicy(
+                "only network mode allowlist takes an egress proxy".to_owned(),
+            ));
+        }
+        let bound = Self {
+            network: NetworkPolicy::ProxyOnly {
+                proxy_port: Some(port),
+                proxy_socket: None,
+                allow_local_ports: Vec::new(),
+            },
+            ..self.clone()
+        };
+        bound.validate()?;
+        Ok(bound)
+    }
+
     /// Deserialize and strictly validate a policy from a UTF-8 JSON byte slice.
     ///
     /// Fails closed if `bytes.len() > MAX_POLICY_BYTES`, if JSON contains unknown

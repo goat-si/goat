@@ -31,9 +31,11 @@ pub fn exec_bwrap_sandbox(
     program: &std::ffi::OsStr,
     program_args: &[OsString],
     status_fd: Option<i32>,
+    gate: Option<crate::broker::linux_net::BwrapGate>,
 ) -> Result<std::convert::Infallible, SandboxError> {
     use std::ffi::CString;
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::process::Command;
 
@@ -117,6 +119,31 @@ pub fn exec_bwrap_sandbox(
         }
 
         match &binding.kind {
+            BwrapFdKind::ContainerInfo | BwrapFdKind::ContainerGate => {
+                let descriptor = gate.as_ref().map(|gate| match binding.kind {
+                    BwrapFdKind::ContainerInfo => gate.info.as_raw_fd(),
+                    _ => gate.wait.as_raw_fd(),
+                });
+                let Some(descriptor) = descriptor else {
+                    close_all(&staged);
+                    return Err(SandboxError::EnforcementFailed {
+                        stage: "linux_bwrap_network",
+                        detail: "this network mode needs the launcher's network helper".to_string(),
+                    });
+                };
+                // SAFETY: duplicates a live descriptor of the gate.
+                let copy =
+                    unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, min_staging_fd) };
+                if copy < 0 {
+                    let source = io::Error::last_os_error();
+                    close_all(&staged);
+                    return Err(SandboxError::Io {
+                        stage: "linux_bwrap_fd_stage",
+                        source,
+                    });
+                }
+                staged.push((copy, binding.fd));
+            }
             BwrapFdKind::BindMount {
                 source, read_only, ..
             } => {
@@ -218,6 +245,8 @@ pub fn exec_bwrap_sandbox(
         }
     }
 
+    // The gate's own descriptors may sit on target numbers. Its copies are staged, so let go of it first.
+    drop(gate);
     // Move each staged descriptor onto its exact target fd and clear FD_CLOEXEC so bwrap inherits it.
     for (idx, &(src_fd, target_fd)) in staged.iter().enumerate() {
         if unsafe { libc::dup2(src_fd, target_fd) } < 0 {

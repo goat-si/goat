@@ -14,6 +14,15 @@
 //! launcher writes `fence:<reason>\n` to the status descriptor and exits, and the program is never started.
 //! With `--check-only` it puts up the whole fence around itself and exits with 0, or refuses in the same way.
 //!
+//! `goat2-sandbox-exec --self-check --policy-fd <N> [--use-bwrap]` puts the sandbox up for real, tries to reach
+//! descriptors, servers and shared memory of this machine from inside, and prints a JSON report. Exit code 0 means
+//! that nothing was reachable. Every ordinary launch without `--use-bwrap` runs the cheap part of these checks
+//! itself just before it starts the program.
+//!
+//! Named loopback ports on Linux and host lists (`allowlist`) start a helper process outside the sandbox
+//! (goat2_sandbox::broker). With `--use-bwrap` the status descriptor says `exec` before that helper is ready: if it
+//! then fails, the program is killed or runs without a network.
+//!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
 //! - Rejects `--policy-fd <N>` with `N < 3`.
@@ -31,6 +40,7 @@ struct CliArgs {
     argv0: Option<OsString>,
     check_only: bool,
     use_bwrap: bool,
+    self_check: bool,
     vault_fence: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
@@ -59,6 +69,7 @@ where
     let mut argv0: Option<OsString> = None;
     let mut check_only = false;
     let mut use_bwrap = false;
+    let mut self_check = false;
     let mut vault_fence = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
@@ -114,6 +125,11 @@ where
                 return Err("duplicate --use-bwrap flag".to_string());
             }
             use_bwrap = true;
+        } else if text == "--self-check" {
+            if self_check {
+                return Err("duplicate --self-check flag".to_string());
+            }
+            self_check = true;
         } else if text == "--vault-fence" {
             if vault_fence {
                 return Err("duplicate --vault-fence flag".to_string());
@@ -129,9 +145,12 @@ where
     if vault_fence && use_bwrap {
         return Err("--vault-fence cannot be combined with --use-bwrap".to_string());
     }
-    if check_only {
+    if self_check && (vault_fence || check_only || status_fd.is_some() || argv0.is_some()) {
+        return Err("--self-check only goes with --policy-fd and --use-bwrap".to_string());
+    }
+    if check_only || self_check {
         if saw_separator || program.is_some() {
-            return Err("--check-only cannot be combined with a target command".to_string());
+            return Err("a check cannot be combined with a target command".to_string());
         }
     } else {
         if !saw_separator {
@@ -156,6 +175,7 @@ where
         argv0,
         check_only,
         use_bwrap,
+        self_check,
         vault_fence,
         program,
         program_args,
@@ -240,18 +260,21 @@ fn close_on_exec(fd: i32) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run(args: CliArgs) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
 
+    use goat2_sandbox::confinement::{
+        Confinement, Side, probe, split_for_self_check, verify_launch,
+    };
     use goat2_sandbox::{
         DEFAULT_HELPER_OOM_SCORE_ADJ, ImmutableSafetyGate, apply_helper_oom_score_adj,
-        apply_rlimits, candidate_home_dirs_with_policy, clear_process_environment, close_extra_fds,
-        mask_process_environ_secrets_in_place, read_policy_from_fd,
-        resolve_exec_target_preserving_argv0, restore_default_sigpipe, suppress_sigpipe,
-        validate_os_sandbox_plan,
+        apply_open_files_limit, apply_rlimits_but_open_files, candidate_home_dirs_with_policy,
+        clear_process_environment, close_extra_fds, mask_process_environ_secrets_in_place,
+        read_policy_from_fd, resolve_exec_target_preserving_argv0, restore_default_sigpipe,
+        suppress_sigpipe, validate_os_sandbox_plan,
     };
 
     // 0. Harden launcher process: suppress SIGPIPE during setup/status writes and raise
@@ -259,14 +282,36 @@ fn run(args: CliArgs) -> Result<(), String> {
     let _ = suppress_sigpipe();
     let _ = apply_helper_oom_score_adj(DEFAULT_HELPER_OOM_SCORE_ADJ);
 
+    // 0a. A self-check goes on in a copy of this process and ends with its probes.
+    let canaries = if args.self_check {
+        match split_for_self_check().map_err(|e| format!("self-check failed: {e}"))? {
+            Side::Inside(canaries) => Some(canaries),
+            Side::Outside(None) => return Err("the sandbox could not be put up".to_string()),
+            Side::Outside(Some((ok, report))) => {
+                println!("{report}");
+                std::process::exit(i32::from(!ok));
+            }
+        }
+    } else {
+        None
+    };
+
     // 0b. The status descriptor must not reach the program: close-on-exec.
     if let Some(fd) = args.status_fd {
         close_on_exec(fd).map_err(|err| format!("status fd {fd}: {err}"))?;
     }
 
     // 1. Read & validate policy from --policy-fd (closes the fd immediately).
-    let policy =
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut policy =
         read_policy_from_fd(args.policy_fd).map_err(|e| format!("policy load failed: {e}"))?;
+
+    // 1b. Inside Bubblewrap the probes run as a program of their own: this one, readable there.
+    let self_program = std::env::current_exe().map_err(|e| format!("no launcher path: {e}"))?;
+    #[cfg(target_os = "linux")]
+    if canaries.is_some() && args.use_bwrap {
+        policy.read_paths.push(self_program.clone());
+    }
 
     // 2. Close all remaining descriptors >= 3.
     close_extra_fds(args.status_fd).map_err(|e| format!("fd hygiene failed: {e}"))?;
@@ -306,17 +351,30 @@ fn run(args: CliArgs) -> Result<(), String> {
         return Ok(());
     }
 
-    let program = args
-        .program
-        .ok_or_else(|| "missing target program".to_string())?;
+    let (program, program_args) = match (&canaries, args.program) {
+        (Some(canaries), _) => {
+            let mut probe_args = vec![OsString::from(PROBE_FLAG)];
+            probe_args.extend(canaries.to_args().map(OsString::from));
+            let policy = serde_json::to_string(&policy).map_err(|e| e.to_string())?;
+            probe_args.push(policy.into());
+            (self_program.into_os_string(), probe_args)
+        }
+        (None, Some(program)) => (program, args.program_args),
+        (None, None) => return Err("missing target program".to_string()),
+    };
 
     // 5. Snapshot & scrub inherited environment, enforce POSIX exec hijacking checks (preserving
     //    BusyBox argv[0] and absolute paths containing `=`), mask `/proc/self/environ` secret
     //    values in-place, then wipe env.
-    let inherited: Vec<(String, String)> = std::env::vars().collect();
-    let scrubbed_env = policy
+    let mut inherited: Vec<(String, String)> = std::env::vars().collect();
+    let mut scrubbed_env = policy
         .scrub_environment(&inherited)
         .map_err(|e| format!("environment scrub failed: {e}"))?;
+    // The network helper is a copy of this process that lives on, so nothing the program may not see stays in memory.
+    for (_, value) in &mut inherited {
+        forget(value);
+    }
+    drop(inherited);
     let resolved_target = if policy.block_exec_hijacking {
         Some(
             resolve_exec_target_preserving_argv0(Path::new(&program), &scrubbed_env)
@@ -343,23 +401,42 @@ fn run(args: CliArgs) -> Result<(), String> {
     // Ignore EPERM when this process is already a process group leader.
     let _ = unsafe { libc::setsid() };
 
+    // 7b. Start the network helper where the policy needs one: outside the sandbox and its limits, and after the
+    //     host's environment is gone. It leaves with this process and whatever this process becomes.
+    #[cfg(target_os = "linux")]
+    let gate = if args.use_bwrap {
+        goat2_sandbox::broker::start_for_bwrap(&policy, &mut scrubbed_env)
+            .map_err(|e| format!("network helper failed: {e}"))?
+    } else {
+        None
+    };
+    let enforced = if args.use_bwrap {
+        policy.clone()
+    } else {
+        goat2_sandbox::broker::start(&policy, &mut scrubbed_env)
+            .map_err(|e| format!("network helper failed: {e}"))?
+    };
+
     // 8. Enforce POSIX resource limits.
-    apply_rlimits(&policy.limits).map_err(|e| format!("rlimit enforcement failed: {e}"))?;
+    let limit_failed = |e| format!("rlimit enforcement failed: {e}");
+    apply_rlimits_but_open_files(&policy.limits).map_err(limit_failed)?;
 
     // 9. Optional Linux Bubblewrap path: skip pre-exec `apply_linux` (which blocks unshare/mount)
     //    and hand sealed memfds (--args, --seccomp, --ro-bind-data) directly to trusted `bwrap`.
     if args.use_bwrap {
         #[cfg(target_os = "linux")]
         {
+            apply_open_files_limit(&policy.limits).map_err(limit_failed)?;
             // Restore default SIGPIPE before exec'ing bwrap so child processes never inherit SIG_IGN.
             let _ = restore_default_sigpipe();
             return goat2_sandbox::exec_bwrap_sandbox(
-                &policy,
+                &enforced,
                 &captured_homes,
                 &scrubbed_env,
                 &program,
-                &args.program_args,
+                &program_args,
                 args.status_fd,
+                gate,
             )
             .map(|never| match never {})
             .map_err(|e| format!("bwrap sandbox failed: {e}"));
@@ -372,14 +449,25 @@ fn run(args: CliArgs) -> Result<(), String> {
 
     // 10. Apply native OS sandbox (Seatbelt with captured homes on macOS, Landlock+Seccomp on Linux).
     #[cfg(target_os = "macos")]
-    goat2_sandbox::apply_seatbelt_for_homes(&policy, &captured_homes)
+    goat2_sandbox::apply_seatbelt_for_homes(&enforced, &captured_homes)
         .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let _ = &captured_homes;
-        goat2_sandbox::apply_os_sandbox(&policy)
-            .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
+        if goat2_sandbox::linux::needs_private_network(&enforced.network) {
+            goat2_sandbox::apply_linux_in_private_network(&enforced)
+        } else {
+            goat2_sandbox::apply_linux(&enforced)
+        }
+        .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
     }
+
+    // 10b. Try to get out before the program can. A self-check ends here.
+    if let Some(canaries) = &canaries {
+        std::process::exit(probe(&enforced, Confinement::Native, canaries).into());
+    }
+    verify_launch(&enforced).map_err(|e| format!("OS sandbox verification failed: {e}"))?;
+    apply_open_files_limit(&policy.limits).map_err(limit_failed)?;
 
     // 11. Replace process image with target program, preserved argv[0], and scrubbed environment.
     if let Some(fd) = args.status_fd {
@@ -388,12 +476,41 @@ fn run(args: CliArgs) -> Result<(), String> {
     let _ = restore_default_sigpipe();
     let mut cmd = Command::new(&program);
     cmd.arg0(&effective_argv0)
-        .args(&args.program_args)
+        .args(&program_args)
         .env_clear()
         .envs(&scrubbed_env);
     let err = cmd.exec();
 
     Err(format!("exec failed for {program:?}: {err}"))
+}
+
+/// First argument of the process a self-check runs inside Bubblewrap. It only tries to get out.
+const PROBE_FLAG: &str = "--self-check-probe";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run_probe(args: &[OsString]) -> Option<ExitCode> {
+    use goat2_sandbox::confinement::{Canaries, Confinement, probe};
+
+    let args: Vec<&str> = args.iter().map(|arg| arg.to_str()).collect::<Option<_>>()?;
+    let (policy, canaries) = args.split_last()?;
+    let policy = goat2_sandbox::SandboxPolicy::from_json_slice(policy.as_bytes()).ok()?;
+    let canaries = Canaries::from_args(canaries)?;
+    Some(probe(&policy, Confinement::Container, &canaries).into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run_probe(_args: &[OsString]) -> Option<ExitCode> {
+    None
+}
+
+/// Overwrite a string before its memory is given back.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn forget(value: &mut str) {
+    // SAFETY: zero bytes are valid UTF-8.
+    for byte in unsafe { value.as_bytes_mut() } {
+        // SAFETY: a plain write to a live byte, which the compiler may not leave out.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
 }
 
 #[cfg(windows)]
@@ -405,7 +522,7 @@ fn run(_args: CliArgs) -> Result<(), String> {
     )
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn run(_args: CliArgs) -> Result<(), String> {
     Err("goat2-sandbox-exec is unsupported on this operating system".to_string())
 }
@@ -419,6 +536,11 @@ fn write_status(fd: i32, text: &str) {
 }
 
 fn main() -> ExitCode {
+    let mut raw = std::env::args_os().skip(1);
+    if raw.next().is_some_and(|flag| flag == PROBE_FLAG) {
+        let code = run_probe(&raw.collect::<Vec<_>>());
+        return code.unwrap_or(ExitCode::from(2));
+    }
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(msg) => {

@@ -381,9 +381,10 @@ pub fn build_windows_wfp_egress_plan(
         NetworkPolicy::Allowlist { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "windows_wfp",
-                detail: "Windows WFP IP-layer filters cannot enforce DNS host allowlists; \
-                         use `deny` or `proxy_only` with an enforcing local egress proxy"
-                    .to_string(),
+                detail:
+                    "Windows WFP filters see addresses, never host names; start an EgressProxy for \
+                         the allowlist and plan SandboxPolicy::with_egress_proxy with its port"
+                        .to_string(),
             });
         }
     }
