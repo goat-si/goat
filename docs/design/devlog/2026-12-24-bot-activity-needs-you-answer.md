@@ -22,7 +22,8 @@ Baseline `2634dfb3092`, rebased onto `f8beaae65c` before the pull request (2026-
 - One classifier in `botActivity.ts` feeds both the counts and the filter, so a filtered list always matches its count. A
   ledger row leaves with its card. Left behind, the Tasks list would draw it again as work of its own.
 - The workspace keeps the filter with the open inspector tab, so Back from a task returns to it. A bucket that empties drops
-  the filter. The Done filter lists every finished task.
+  the filter and leaves the open tab alone. The Done filter lists every finished task.
+- Once a request is answered its controls leave. Focus that was on them goes to the panel's title.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -32,11 +33,14 @@ Baseline `2634dfb3092`, rebased onto `f8beaae65c` before the pull request (2026-
 ## Verification Proofs
 On the branch, 2026-12-24:
 - New tests against the baseline code: 15 failed. With the change they pass.
-- Vitest `unit` and `unit-compiled` over bot-home, slot-features, app, requests, dock, inbox, agents, threads and i18n: 1,512
+- Vitest `unit` and `unit-compiled` over bot-home, slot-features, app, requests, dock, inbox, agents, threads and i18n: 1,517
   passed, 3 skipped.
-- Playwright `e2e/bot-activity-needs-you.spec.ts`: 6 passed (Light and Dark, a 620px high window, contrast at least 4.5:1).
+- Playwright `e2e/bot-activity-needs-you.spec.ts`: 9 passed (Light and Dark, a 620px high window, contrast at least 4.5:1,
+  focus after an answer, general bot work).
 - Web typecheck, `check:i18n` (0 problems), `check:ratchets` and `check-entry-bundle.mjs` passed.
 - Independent plan audit: round 1 found four P1, folded in or withdrawn. Round 2 passed with 0 P0 and 0 P1.
+- Independent final review, round 1: one P1 (an emptied filter switched the open tab to Activity) and two P2 (button
+  styles in general bot work, focus after an answer). All fixed, each with a test.
 
 NOT RUN: a real second machine. The remote path is covered by tests that check the command names the worker's machine.
 
