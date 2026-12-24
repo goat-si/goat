@@ -52,7 +52,7 @@ import {
   type ImportedThemePalette,
 } from "./appearanceThemeImport.ts";
 import { SERVER_SNAPSHOT, type AppearancePaletteSnapshot, type HostAppearanceSyncStatus } from "./appearance/paletteSnapshot.ts";
-import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forgetHostCss, forHost, noteHostCss, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
+import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forgetHostCss, forHost, noteHostCss, settleDeviceExtras, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import {
   readStoredEnvironmentTheme,
@@ -142,7 +142,6 @@ export function shownCustomTheme(): ImportedThemePalette | null {
 }
 
 let backgroundLoaded = false;
-
 /** Paints the palette on screen: the studio's preview, else the selected one. */
 export function applyShownPalette(appearance: ThemeAppearance): void {
   ensureInitialized();
@@ -153,7 +152,6 @@ export function applyShownPalette(appearance: ThemeAppearance): void {
   backgroundLoaded = true;
   void import("./appearance/themeBackground.ts").then((m) => m.applyThemeBackground(shownCustomTheme()), () => {});
 }
-
 /** Tries a theme in this window, or (null) goes back to the selected one. Nothing is stored or sent. */
 export function setThemePreview(preview: ImportedThemePalette | null): void {
   ensureInitialized();
@@ -161,7 +159,6 @@ export function setThemePreview(preview: ImportedThemePalette | null): void {
 }
 
 function hostRecord(theme: ImportedThemePalette): EnvironmentThemeRecord {
-  // Without a host nothing is sent, so no part has to be kept apart.
   return importedThemeToRecord(activePort ? forHost(theme, state.studioSupported) : theme);
 }
 
@@ -242,13 +239,16 @@ export function reloadAppearancePaletteFromStorage(): void {
 }
 
 function persistPatchToHost(patch: AppearanceSettingsPatch): void {
-  if (!activePort || hostUnsupported) return;
-  const port = activePort;
-  void port.save(patch).catch(() => {
-    // Keep local optimistic state + localStorage cache when host write fails transiently.
-  });
+  // A transient failure keeps the local state and its cache.
+  if (activePort && !hostUnsupported) void saveToHost(activePort, patch);
 }
 
+function saveToHost(port: AppearanceHostPort, patch: AppearanceSettingsPatch): Promise<boolean> {
+  return port.save(patch).then((saved) => {
+    if (saved && state.studioSupported && port === activePort) settleDeviceExtras(patch.customThemes ?? []);
+    return saved;
+  }, () => false);
+}
 /** Syncs a user-initiated themeMode change to the connected host (no-op when offline/unsupported). */
 export function syncThemeModeToHost(mode: ThemeModeLike): void {
   localMutationSeq += 1;
@@ -345,7 +345,7 @@ export async function addImportedCustomThemeThroughHost(
   noteHostCss(theme.id, theme.css);
   writeStoredCustomThemes(added);
   setState({ ...state, customThemes: added });
-  const accepted = await port.save({ customThemes: added.map(hostRecord) }).catch(() => false);
+  const accepted = await saveToHost(port, { customThemes: added.map(hostRecord) });
   if (accepted) return "saved";
   noteHostCss(theme.id, replaced?.css);
   if (!state.customThemes.includes(theme)) return "refused";

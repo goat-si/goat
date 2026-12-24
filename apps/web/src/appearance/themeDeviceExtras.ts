@@ -46,15 +46,18 @@ export function setDeviceThemeExtras(id: string, extras: DeviceThemeExtras | nul
 /** A theme as the host answered with it, with this device's parts where the host has none. */
 export function withDeviceExtras(theme: ImportedThemePalette, studioSupported: boolean): ImportedThemePalette {
   if (!studioSupported) noteHostCss(theme.id, theme.css);
-  let extras = all()[theme.id];
-  if (extras && studioSupported && (theme.css || theme.marks || theme.variantMarks)) {
-    // The host has the theme's newer parts now. What it lacks was taken away on purpose, except this device's image.
-    const { backgroundImage } = extras;
-    extras = backgroundImage && !theme.backgroundImage ? { backgroundImage } : undefined;
-    setDeviceThemeExtras(theme.id, extras ?? null);
-  }
+  const extras = all()[theme.id];
   if (!extras) return theme;
   return { ...(typeof extras.css === "string" ? { css: extras.css } : {}), ...readThemeExtras(extras), ...theme };
+}
+
+/** A host with the Theme Studio took these themes with every part. From now on what it lacks was taken away on purpose. */
+export function settleDeviceExtras(themes: ReadonlyArray<{ readonly id: string }>): void {
+  for (const { id } of themes) {
+    const backgroundImage = all()[id]?.backgroundImage;
+    // Its image is still only here.
+    setDeviceThemeExtras(id, backgroundImage ? { backgroundImage } : null);
+  }
 }
 
 export function hasDeviceImage(theme: ImportedThemePalette): boolean {

@@ -259,6 +259,9 @@ it("leaves Stop, Approve and the studio as they are under CSS made to hide every
      [data-slot="button"] svg *{fill:var(--app-theme-canvas)} [data-slot="button"] *{color:#123456}`,
   );
   const after = looks();
+  // Nothing beside a request is painted over it either.
+  await applyThemeCss('[data-slot="button"]{box-shadow:0 0 0 32px #fff}');
+  expect([...host.querySelectorAll("button")].map((node) => getComputedStyle(node).boxShadow)).toEqual(["none", "none", "none", "none"]);
   expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
   expect(after[3]).not.toBe(before[3]);
 });

@@ -154,6 +154,7 @@ describe("a stylesheet's own color roles", () => {
 });
 
 describe("protected parts", () => {
+  const floating = '<unprotected>:where([data-slot$="-popup"])';
   const exempt = (css: string) => exemptProtectedParts(sanitizeThemeCss(css)).replace(/:where\(:not\(:is\(.*?\) \*\)\)/g, "<unprotected>");
   it.each([
     ['[data-slot="button"] svg *{stroke:red}', '[data-goat-theme-root] [data-slot="button"] svg *<unprotected>{stroke:red}'],
@@ -161,6 +162,18 @@ describe("protected parts", () => {
     [":root{--app-theme-text:#111}", "[data-goat-theme-root]{--app-theme-text:#111}"],
   ])("%s", (css, painted) => {
     expect(exempt(css)).toBe(painted);
+  });
+  it("lets only popups cast a wide shadow, so nothing beside a request covers it", () => {
+    const wide = "0 32px 0 32px #fff,32px 0 0 32px #fff";
+    expect(exempt(`[data-goat2-composer] *{box-shadow:${wide};color:red}`)).toBe(
+      `[data-goat-theme-root] [data-goat2-composer] *<unprotected>{color:red}[data-goat-theme-root] [data-goat2-composer] *${floating}{box-shadow:${wide}}`,
+    );
+    expect(exempt(".chat-markdown{box-shadow:var(--shadow-xl)}")).toContain(floating);
+    expect(exempt(".chat-markdown{outline:16px solid #fff}")).toContain(floating);
+    expect(exempt(".chat-markdown{text-shadow:0 0 30px #fff}")).toContain(floating);
+    for (const near of ["0 1px 2px #0003", "0 0 0 4px red", "inset 0 0 0 30px red", "none"]) {
+      expect(exempt(`.chat-markdown{box-shadow:${near}}`), near).not.toContain(floating);
+    }
   });
   it("covers each selector of a list, inside @media too", () => {
     expect(exempt("@media (hover){.chat-markdown,[data-mark-rank]:hover{color:red}}").match(/<unprotected>/g)).toHaveLength(2);

@@ -165,12 +165,25 @@ it("keeps what another window of this device stored", () => {
   expect(Object.keys(JSON.parse(localStorage.getItem("goat2:theme-device-extras")!))).toEqual(["custom-a", "custom-b", "custom-c"]);
 });
 
-it("lets a part go that was taken away on a host with the Theme Studio", async () => {
-  setDeviceThemeExtras(STUDIO.id, { css: NEW_CSS, marks: { shape: "plate" } });
-  const fake = await connect(true);
+it("gives an updated host the parts this device kept for it, then follows the host", async () => {
+  const older = await connect(false);
   const { css: _css, backgroundImage: _image, variantMarks: _variant, ...marked } = STUDIO;
-  fake.pushAppearance({ ...fake.getAppearance(), customThemes: [{ ...marked, updatedAt: "2026-12-24T00:00:00.000Z" }] as never });
+  addImportedCustomTheme(marked);
+  await vi.waitFor(() => expect(stored(older)).toHaveLength(1));
+  const record = { ...stored(older)[0], css: ".chat-markdown{color:#111111}" };
+  for (const close of open.splice(0)) close();
+
+  // The same record on the updated host, which already had CSS and never got the marks.
+  const updated = new FakeHost(demoWorld(), { connect: "open" });
+  updated.setAppearance({ ...older.getAppearance(), customThemes: [record] as never });
+  await connect(true, updated);
+  await vi.waitFor(() => expect(getAppearancePaletteState().customThemes[0]).toMatchObject({ css: record.css, marks: STUDIO.marks }));
+  addImportedCustomTheme(PLAIN);
+  await vi.waitFor(() => expect(stored(updated)[0]).toMatchObject({ marks: STUDIO.marks }));
+
+  // Another device takes the marks away. This one does not bring them back.
+  const { marks: _marks, ...unmarked } = stored(updated)[0]!;
+  updated.pushAppearance({ ...updated.getAppearance(), customThemes: [unmarked] as never });
   await vi.waitFor(() => expect(getAppearancePaletteState().customThemes).toHaveLength(1));
-  expect(getAppearancePaletteState().customThemes[0]).not.toHaveProperty("css");
-  expect(localStorage.getItem("goat2:theme-device-extras")).toBeNull();
+  expect(getAppearancePaletteState().customThemes[0]).not.toHaveProperty("marks");
 });

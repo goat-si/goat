@@ -2,7 +2,7 @@
 // load from outside, and no property may hide, move or cover the interface. Rules are scoped to the theme root and each
 // must name a documented hook (packages/shared themeCssHooks.ts), so a theme never reaches the recovery bar or a dialog
 // GOAT protects.
-import { generate, lexer, parse, walk, type CssNode, type Declaration, type Selector } from "css-tree";
+import { clone, generate, lexer, parse, walk, type CssNode, type Declaration, type List, type ListItem, type Rule, type Selector } from "css-tree";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { THEME_CSS_SELECTORS, THEME_PROTECTED_PARTS } from "./themeCssSelectors.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
@@ -282,11 +282,39 @@ export function sanitizeThemeCss(css: string): string {
   return checkedRules(ast, 0).join("\n");
 }
 
-/** Checked CSS as the page gets it: no rule applies to a protected part or inside one (themeCssSelectors.ts). */
+// A shadow or outline this close to its element covers nothing beside it.
+const NEAR = 8;
+// What floats above the page may cast a wide shadow. Anywhere else one could be painted over a request beside it.
+const FLOATING = ':where([data-slot$="-popup"])';
+
+/** Whether a declaration paints further out of its element than NEAR. A length the guard cannot read counts as far. */
+function paintsFar(node: CssNode): boolean {
+  if (node.type !== "Declaration" || node.value.type !== "Value") return false;
+  const name = node.property.toLowerCase();
+  if (!["box-shadow", "text-shadow", "outline", "outline-width"].includes(name)) return false;
+  if (generate(node.value).includes("var(")) return true;
+  const shadows: CssNode[][] = [[]];
+  for (const part of node.value.children.toArray()) {
+    if (part.type === "Operator" && part.value === ",") shadows.push([]);
+    else shadows.at(-1)?.push(part);
+  }
+  return shadows.some((shadow) => {
+    if (shadow.some((part) => part.type === "Identifier" && part.name.toLowerCase() === "inset")) return false;
+    const [x = 0, y = 0, ...spread] = shadow.flatMap((part) =>
+      part.type === "Dimension" ? [Number(part.value) * (PIXELS[part.unit.toLowerCase()] ?? Number.POSITIVE_INFINITY)] : part.type === "Number" ? [Number(part.value)] : [],
+    );
+    return Math.max(Math.abs(x), Math.abs(y)) + spread.reduce((sum, length) => sum + Math.max(0, length), 0) > NEAR;
+  });
+}
+
+/**
+ * Checked CSS as the page gets it: no rule applies to a protected part or inside one (themeCssSelectors.ts), and nothing on
+ * the page paints far enough to cover one.
+ */
 export function exemptProtectedParts(checked: string): string {
   const ast = parse(checked, { parseCustomProperty: true });
-  walk(ast, (rule) => {
-    if (rule.type !== "Rule" || rule.prelude.type !== "SelectorList") return;
+  const restrict = (rule: Rule, restriction: string) => {
+    if (rule.prelude.type !== "SelectorList") return;
     rule.prelude.children.forEach((selector) => {
       if (selector.type !== "Selector" || generate(selector) === SCOPE) return;
       const parts = selector.children.toArray();
@@ -296,10 +324,28 @@ export function exemptProtectedParts(checked: string): string {
         (part, index) =>
           index >= subject && (part.type === "PseudoElementSelector" || (part.type === "PseudoClassSelector" && LEGACY_PSEUDO.has(part.name))),
       );
-      parts.splice(pseudo < 0 ? parts.length : pseudo, 0, { type: "Raw", value: UNPROTECTED });
+      parts.splice(pseudo < 0 ? parts.length : pseudo, 0, { type: "Raw", value: restriction });
       selector.children.fromArray(parts);
     });
+  };
+  // Collected first: a rule added below is finished and must not be split again.
+  const rules: Array<{ readonly rule: Rule; readonly item: ListItem<CssNode>; readonly list: List<CssNode> }> = [];
+  walk(ast, (node, item, list) => {
+    if (node.type === "Rule") rules.push({ rule: node, item, list });
   });
+  for (const { rule, item, list } of rules) {
+    const declarations = rule.block.children.toArray();
+    const far = declarations.filter(paintsFar);
+    if (far.length > 0) {
+      const floating = clone(rule) as Rule;
+      floating.block.children.fromArray(far);
+      restrict(floating, UNPROTECTED + FLOATING);
+      rule.block.children.fromArray(declarations.filter((node) => !far.includes(node)));
+      if (item.next) list.insertData(floating, item.next);
+      else list.appendData(floating);
+    }
+    restrict(rule, UNPROTECTED);
+  }
   return generate(ast);
 }
 
