@@ -115,8 +115,6 @@
   "threadView.goalUsageLimited": "A meta atingiu um limite de uso",
   "threadView.guestNamed": "{name} (convidado)",
   "threadView.guestTag": "(convidado)",
-  "threadView.handedOffOne": "{count} turno repassado",
-  "threadView.handedOffOther": "{count} turnos repassados",
   "threadView.historyArchived": "arquivado",
   "threadView.historyArchivedDetail": "Histórico de ferramentas arquivado; é restaurado ao abrir",
   "threadView.historyDeleted": "histórico excluído",

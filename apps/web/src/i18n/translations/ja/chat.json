@@ -68,6 +68,8 @@
   "chat.generatedVideo": "生成した動画",
   "chat.goToQuote": "引用された回答に移動：{label}",
   "chat.goToReply": "これが返信している応答に移動：{label}",
+  "chat.handedOffOne": "{count} ターンを引き継ぎました",
+  "chat.handedOffOther": "{count} ターンを引き継ぎました",
   "chat.handoff": "コンテキストの引き継ぎ",
   "chat.handoffPending": "コンテキストの引き継ぎ待ち",
   "chat.imageLoadFailed": "画像を読み込めませんでした。",

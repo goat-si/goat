@@ -68,6 +68,8 @@
   "chat.generatedVideo": "Vídeo gerado",
   "chat.goToQuote": "Ir para a resposta citada: {label}",
   "chat.goToReply": "Ir para a resposta à qual esta responde: {label}",
+  "chat.handedOffOne": "{count} turno repassado",
+  "chat.handedOffOther": "{count} turnos repassados",
   "chat.handoff": "Transferência de contexto",
   "chat.handoffPending": "Transferência de contexto pendente",
   "chat.imageLoadFailed": "Não foi possível carregar a imagem.",

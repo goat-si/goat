@@ -68,6 +68,8 @@
   "chat.generatedVideo": "생성한 동영상",
   "chat.goToQuote": "인용한 응답으로 이동: {label}",
   "chat.goToReply": "이 답글의 원본 응답으로 이동: {label}",
+  "chat.handedOffOne": "턴 {count}개를 넘겼어요",
+  "chat.handedOffOther": "턴 {count}개를 넘겼어요",
   "chat.handoff": "컨텍스트 전달",
   "chat.handoffPending": "컨텍스트 전달 대기 중",
   "chat.imageLoadFailed": "이미지를 불러오지 못했어요.",

@@ -68,6 +68,8 @@
   "chat.generatedVideo": "Созданное видео",
   "chat.goToQuote": "Перейти к цитируемому ответу: {label}",
   "chat.goToReply": "Перейти к ответу, на который дан ответ: {label}",
+  "chat.handedOffOne": "передано ходов: {count}",
+  "chat.handedOffOther": "передано ходов: {count}",
   "chat.handoff": "Передача контекста",
   "chat.handoffPending": "Передача контекста ожидается",
   "chat.imageLoadFailed": "Не удалось загрузить изображение.",

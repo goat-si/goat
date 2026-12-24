@@ -68,6 +68,8 @@
   "chat.generatedVideo": "Generated video",
   "chat.goToQuote": "Go to quoted response: {label}",
   "chat.goToReply": "Go to the response this replies to: {label}",
+  "chat.handedOffOne": "handed off {count} turn",
+  "chat.handedOffOther": "handed off {count} turns",
   "chat.handoff": "Context handoff",
   "chat.handoffPending": "Context handoff pending",
   "chat.imageLoadFailed": "Image could not be loaded.",

@@ -115,8 +115,6 @@
   "threadView.goalUsageLimited": "目標が使用制限に達しました",
   "threadView.guestNamed": "{name}（ゲスト）",
   "threadView.guestTag": "（ゲスト）",
-  "threadView.handedOffOne": "{count} ターンを引き継ぎました",
-  "threadView.handedOffOther": "{count} ターンを引き継ぎました",
   "threadView.historyArchived": "アーカイブ済み",
   "threadView.historyArchivedDetail": "ツールの履歴はアーカイブ済みです。開くと復元されます",
   "threadView.historyDeleted": "履歴は削除済み",

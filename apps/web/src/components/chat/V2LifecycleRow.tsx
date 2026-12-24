@@ -1,5 +1,4 @@
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
-import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 // Seam (lane F / Wave 6-W5): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5ccc1b2.
 // Restores v1-faithful lifecycle timeline rows (run_interrupt_request, run_interrupt_result, compaction,
@@ -668,7 +667,7 @@ function ProviderSwitchRow(props: {
   // The projection writes the count into an English title (timeline/projectThread.ts).
   const turns = /^handed off (\d+) turns?$/.exec(props.detail ?? "")?.[1];
   const detail =
-    turns === undefined ? props.detail : t(turns === "1" ? "threadView.handedOffOne" : "threadView.handedOffOther", { count: turns });
+    turns === undefined ? props.detail : t(turns === "1" ? "chat.handedOffOne" : "chat.handedOffOther", { count: turns });
   const name = useAtomValue(
     providerSwitchDisplayNameAtom(JSON.stringify([props.environmentId, props.toInstanceId])),
   );

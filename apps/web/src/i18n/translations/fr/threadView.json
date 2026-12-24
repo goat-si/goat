@@ -115,8 +115,6 @@
   "threadView.goalUsageLimited": "L’objectif a atteint une limite d’utilisation",
   "threadView.guestNamed": "{name} (invité)",
   "threadView.guestTag": "(invité)",
-  "threadView.handedOffOne": "{count} tour transmis",
-  "threadView.handedOffOther": "{count} tours transmis",
   "threadView.historyArchived": "archivé",
   "threadView.historyArchivedDetail": "Historique des outils archivé, restauré à l’ouverture",
   "threadView.historyDeleted": "historique supprimé",

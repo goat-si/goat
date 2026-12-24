@@ -115,8 +115,6 @@
   "threadView.goalUsageLimited": "Goal hit a usage limit",
   "threadView.guestNamed": "{name} (guest)",
   "threadView.guestTag": "(guest)",
-  "threadView.handedOffOne": "handed off {count} turn",
-  "threadView.handedOffOther": "handed off {count} turns",
   "threadView.historyArchived": "archived",
   "threadView.historyArchivedDetail": "Tool history archived, restores on open",
   "threadView.historyDeleted": "history deleted",

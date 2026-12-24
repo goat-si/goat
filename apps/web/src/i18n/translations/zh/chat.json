@@ -68,6 +68,8 @@
   "chat.generatedVideo": "生成的视频",
   "chat.goToQuote": "跳转至被引用回复：{label}",
   "chat.goToReply": "转到此回复所针对的回复：{label}",
+  "chat.handedOffOne": "已交接 {count} 轮",
+  "chat.handedOffOther": "已交接 {count} 轮",
   "chat.handoff": "上下文交接",
   "chat.handoffPending": "等待上下文交接",
   "chat.imageLoadFailed": "无法加载图像。",
