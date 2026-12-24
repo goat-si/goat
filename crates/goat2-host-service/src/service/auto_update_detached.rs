@@ -76,7 +76,7 @@ pub(super) fn placement_here(
 /// None when it cannot be read (a user unit without a reachable user manager included).
 fn unit_main_pid(unit: &str, user_env: Option<&super::super::systemd::ManagerEnv>) -> Option<u32> {
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new("systemctl");
+    let mut cmd = Command::new(super::systemctl());
     {
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         cmd.no_console_window();
@@ -119,7 +119,7 @@ pub(super) fn user_bus_env() -> Option<super::super::systemd::ManagerEnv> {
     let bus = std::path::Path::new(&runtime).join("bus").exists();
     user_manager_answers(bus, || {
         use std::process::{Command, Stdio};
-        let mut cmd = Command::new("systemctl");
+        let mut cmd = Command::new(super::systemctl());
         {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             cmd.no_console_window();
@@ -345,7 +345,13 @@ pub fn start_detached_server_update_with(
     let bus_env = bus_env.unwrap_or_default();
     // A new name per start: a unit from an earlier attempt is never mistaken for this one.
     let unit = format!("goat2-auto-update-{}-{}", std::process::id(), unix_ms_now());
-    let mut cmd = Command::new(if in_unit { "systemd-run" } else { &argv[0] });
+    let started = if in_unit {
+        goat2_engine_api::vault_fence::program::unchangeable("systemd-run")
+            .map_err(|e| format!("could not start systemd-run: {e}"))?
+    } else {
+        argv[0].as_str().into()
+    };
+    let mut cmd = Command::new(started);
     if in_unit {
         with_manager_env(&mut cmd, &bus_env);
         cmd.args(super::super::updater_fence::systemd_run_args(
@@ -384,7 +390,7 @@ pub fn start_detached_server_update_with(
         let stop_env = bus_env.clone();
         let stop_unit = unit.clone();
         confirmed = confirm_unit_started(&mut child, Duration::from_secs(15), move || {
-            let mut stop = Command::new("systemctl");
+            let mut stop = Command::new(super::systemctl());
             {
                 use goat2_engine_api::spawn_guard::NoConsoleWindow;
                 stop.no_console_window();

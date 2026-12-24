@@ -133,6 +133,7 @@ pub fn parse_a11y_is_enabled_output(output: &str) -> Option<bool> {
 
 #[cfg(target_os = "linux")]
 fn probe_linux_a11y_enabled(bus: &str) -> Option<bool> {
+    use goat2_engine_api::vault_fence::program::unchangeable;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
@@ -169,7 +170,7 @@ fn probe_linux_a11y_enabled(bus: &str) -> Option<bool> {
         }
     }
 
-    let mut busctl = Command::new("busctl");
+    let mut busctl = Command::new(unchangeable("busctl").ok()?);
     busctl.args([
         "--user",
         "get-property",
@@ -184,7 +185,7 @@ fn probe_linux_a11y_enabled(bus: &str) -> Option<bool> {
         return Some(val);
     }
 
-    let mut gdbus = Command::new("gdbus");
+    let mut gdbus = Command::new(unchangeable("gdbus").ok()?);
     gdbus.args([
         "call",
         "--session",
@@ -235,7 +236,8 @@ pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Optio
     if !pure_wayland_gnome {
         return None;
     }
-    let mut cmd = Command::new("gnome-shell");
+    let mut cmd =
+        Command::new(goat2_engine_api::vault_fence::program::unchangeable("gnome-shell").ok()?);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.arg("--version")
         .stdin(Stdio::null())

@@ -510,7 +510,11 @@ pub(super) async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord)
             tokio::time::sleep(Duration::from_millis(ready - now)).await;
         }
     }
-    let mut std_cmd = std::process::Command::new(&argv[0]);
+    let program = match goat2_engine_api::vault_fence::program::unchangeable(&argv[0]) {
+        Ok(program) => program,
+        Err(error) => return Outcome::failed("hook_not_started", error.to_string()),
+    };
+    let mut std_cmd = std::process::Command::new(program);
     std_cmd.args(&argv[1..]);
     goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
     std_cmd
