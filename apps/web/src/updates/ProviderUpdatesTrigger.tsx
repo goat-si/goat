@@ -219,7 +219,7 @@ function ProviderUpdatesTriggerInner({
             aria-label={label}
             {...railFooterButton}
             className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg", className)}
-            style={{ color: "var(--goat2-muted)" }}
+            style={{ ...railFooterButton.style, color: "var(--goat2-muted)" }}
             onClick={() => restartReady ? void desktop.installUpdate() : handleOpenChange(true)}
             onPointerEnter={prefetchDialog}
             onFocus={prefetchDialog}
