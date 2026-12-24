@@ -58,7 +58,7 @@ pub fn issue_token(secret: &[u8; 32], token: &TerminalToken) -> String {
     format!("{body}.{sig}")
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP answer type, built once per request
 pub fn read_token(secret: &[u8; 32], raw: &str) -> Result<TerminalToken, SurfaceResult> {
     let bad = || {
         invalid(
@@ -96,7 +96,7 @@ fn paths_match(a: &str, b: &str) -> bool {
     }
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP answer type, built once per request
 pub fn check_token_binding(
     caller: &Caller,
     permit: &TerminalPermit,
