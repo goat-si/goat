@@ -2,47 +2,48 @@
 // main.tsx waits for the start language before its first render. Once that wait is over every text is there at once: the
 // catalog with the words of pages that load later (Settings, Fleet, the terminal drawer), and the readers of finished
 // English sentences. e2e/start-language.spec.ts proves the frames in a real page.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings.ts";
-import { getWebLocale, resetWebCatalogsForTest, setWebLocaleLoaderForTest, webT } from "./index.ts";
-import { preloadStartLanguage } from "./startLanguage.ts";
-import { localizeWorkLabel } from "./workLabels.ts";
+import { afterEach, expect, it, vi } from "vitest";
 
-const language = (value: "en" | "ko" | "system") => __setClientSettingsForTests({ ...getClientSettings(), language: value });
+/** The modules as a page that just started has them: no catalog but English, and no sentence readers yet. */
+async function coldPage(language: "en" | "ko") {
+  vi.resetModules();
+  const settings = await import("../hooks/useSettings.ts");
+  settings.__setClientSettingsForTests({ ...settings.getClientSettings(), language });
+  document.documentElement.lang = language;
+  const [i18n, readers, { localizeWorkLabel }, { preloadStartLanguage }] = await Promise.all([
+    import("./index.ts"), import("./englishReaders.ts"), import("./workLabels.ts"), import("./startLanguage.ts"),
+  ]);
+  return { ...i18n, ...readers, localizeWorkLabel, preloadStartLanguage };
+}
 
-beforeEach(() => {
-  resetWebCatalogsForTest();
-  document.documentElement.lang = "ko";
-});
 afterEach(() => {
-  setWebLocaleLoaderForTest("ko", null);
   document.documentElement.lang = "en";
-  language("system");
+  localStorage.clear();
 });
 
-it("waits for nothing in English", () => {
-  language("en");
-  expect(preloadStartLanguage()).toBeNull();
+it("waits for nothing in English", async () => {
+  const page = await coldPage("en");
+  expect(page.preloadStartLanguage()).toBeNull();
 });
 
-it("has the words of every page and the sentence readers when the wait for Korean ends, and no part of them before", async () => {
+it("has the words of every page and the sentence readers when the wait for Korean ends, and stays English until then", async () => {
+  const page = await coldPage("ko");
   let arrive = () => {};
   const held = new Promise<void>((resolve) => { arrive = resolve; });
-  setWebLocaleLoaderForTest("ko", async () => { await held; return import("./translations/ko.ts"); });
-  language("ko");
-  const loaded = preloadStartLanguage();
+  page.setWebLocaleLoaderForTest("ko", async () => { await held; return import("./translations/ko.ts"); });
+  const loaded = page.preloadStartLanguage();
   expect(loaded).not.toBeNull();
   await vi.dynamicImportSettled();
-  // Still one language: the whole page stays English until everything is there.
-  expect(getWebLocale()).toBe("en");
+  expect(page.getWebLocale()).toBe("en");
   arrive();
   await loaded;
-  expect(getWebLocale()).toBe("ko");
+  expect(page.getWebLocale()).toBe("ko");
+  expect(page.englishReaders()).not.toBeNull();
   for (const text of [
-    webT("settings.section.computerUse"),
-    webT("settings.storage.worktreeCleanupFailed"),
-    webT("fleet.recovery.copy"),
-    webT("drawerView.closeTerminal"),
-    localizeWorkLabel("Provider error"),
+    page.webT("settings.section.computerUse"),
+    page.webT("settings.storage.worktreeCleanupFailed"),
+    page.webT("fleet.recovery.copy"),
+    page.webT("drawerView.closeTerminal"),
+    page.localizeWorkLabel("Provider error"),
   ]) expect(text).toMatch(/[가-힣]/);
 });
