@@ -1055,6 +1055,10 @@ plist_set LSMinimumSystemVersion "13.5" "$INFO"
 # macOS shows an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera, and charges the capture tool the host
 # starts to this app. The last sentence is as true here as for the microphone: the grant covers those commands too.
 plist_set NSCameraUsageDescription "GOAT 2 uses camera access to show the screen of an iPhone or iPad connected by USB (iOS or iPadOS 17 to 26). After you allow access, commands run by terminals and coding agents can also use the camera without asking again." "$INFO"
+# macOS shows this when a command first controls another app (osascript and Finder, for example). It needs the Apple Events
+# entitlement too (entitlements.mac.plist): without that macOS refuses and never asks. The snapshot part is
+# apps/desktop/src/snapShot/macContext.ts.
+plist_set NSAppleEventsUsageDescription "Commands run by terminals and coding agents in GOAT 2 may need to control other apps, such as Finder. After you allow an app, those commands can control it without asking again. GOAT 2 also asks System Events what the front window shows when you take a snapshot." "$INFO"
 # Links to the app's own origin (goat2-dev://app/..., goat2-nightly://app/..., or goat2://app/...) open in this app (apps/desktop/src/main.ts).
 plist "Delete :CFBundleURLTypes" "$INFO" 2>/dev/null || true
 plist "Add :CFBundleURLTypes array" "$INFO"

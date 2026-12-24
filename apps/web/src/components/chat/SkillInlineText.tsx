@@ -9,7 +9,8 @@ import type { ScopedThreadRef, ServerProviderSkill } from "@goat2/contracts";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
 import { formatProviderSkillDisplayName, matchInlineSkills } from "../../composer/inlineSkills";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { openFileTab } from "../../rightPanel/openPanelTab";
+import { usePanelThreadRef } from "../../rightPanel/panelThreadContext";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "../ContextChip";
 import { SKILL_CHIP_ICON_SVG } from "../composerInlineChip";
 import { Button } from "../ui/button";
@@ -82,6 +83,7 @@ function SkillChip(props: {
   threadRef: ScopedThreadRef | undefined;
 }) {
   const t = useWebT();
+  const panelRef = usePanelThreadRef(props.threadRef);
   const label = formatProviderSkillDisplayName(props.skill);
   const description = props.skill.description?.trim() || props.skill.shortDescription?.trim();
   return (
@@ -91,7 +93,7 @@ function SkillChip(props: {
           render={<Button variant="outline" size="sm" />}
           onClick={() => {
             if (props.threadRef)
-              useRightPanelStore.getState().openFile(props.threadRef, props.skill.path);
+              openFileTab(panelRef ?? props.threadRef, props.skill.path);
           }}
         >
           {t("chat.skillInstructions")}

@@ -2,6 +2,7 @@
 //! epoch) and `comm` as `ps -o lstart= -o comm=` prints them, without starting `ps`.
 
 /// `ps` lstart in locale C and UTC: `%a %b %e %H:%M:%S %Y`.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn lstart_utc(secs: i64) -> String {
     // 1970-01-01 was a Thursday.
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
@@ -102,6 +103,160 @@ fn reaped(pid: u32) -> Option<bool> {
     // SAFETY: kill with signal 0 only checks that the pid exists.
     let rc = unsafe { libc::kill(pid, 0) };
     (rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(true)
+}
+
+/// The parent of `pid`; None when it cannot be read.
+#[cfg(target_os = "macos")]
+fn parent(pid: u32) -> Option<u32> {
+    let info: libc::proc_bsdinfo =
+        pid_info(libc::c_int::try_from(pid).ok()?, libc::PROC_PIDTBSDINFO)?;
+    Some(info.pbi_ppid)
+}
+
+#[cfg(target_os = "linux")]
+fn parent(pid: u32) -> Option<u32> {
+    stat_fields(&pid.to_string())?
+        .split_ascii_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[cfg(windows)]
+fn parent(pid: u32) -> Option<u32> {
+    windows_processes::all()
+        .into_iter()
+        .find_map(|(child, parent)| (child == pid).then_some(parent))
+}
+
+/// The process table and the program of a process on Windows.
+#[cfg(windows)]
+mod windows_processes {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+
+    /// Every process and its parent.
+    pub(super) fn all() -> Vec<(u32, u32)> {
+        let mut found = Vec::new();
+        // SAFETY: a snapshot handle is returned or INVALID_HANDLE_VALUE.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        // SAFETY: PROCESSENTRY32W is plain data; all zeroes with its size set is what the call expects.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: the snapshot is open and `entry` is writable for each call.
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+        while more != 0 {
+            found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &mut entry) };
+        }
+        // SAFETY: this function opened the snapshot.
+        unsafe { CloseHandle(snapshot) };
+        found
+    }
+
+    /// The program `pid` runs; None for a process this account may not ask about.
+    pub(super) fn program(pid: u32) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        // SAFETY: OpenProcess returns a handle this function closes, or null.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut path = vec![0u16; 32 * 1024];
+        let mut len = path.len() as u32;
+        // SAFETY: `path` holds `len` UTF-16 units and the handle is open.
+        let read = unsafe { QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len) };
+        // SAFETY: this function opened the handle.
+        unsafe { CloseHandle(handle) };
+        (read != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
+    }
+}
+
+/// Whether `ancestor` is a parent of `pid`, at any depth.
+pub(crate) fn descends_from(pid: u32, ancestor: u32) -> bool {
+    let mut at = pid;
+    // A chain is never this long; the bound only ends a loop made by reused pids.
+    for _ in 0..256 {
+        match parent(at) {
+            Some(up) if up == ancestor => return true,
+            Some(up) if up > 1 => at = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The program each process of this user runs. Linux hides it for a host (it turns core dumps off), so there the
+/// first word of its command line stands in, links resolved.
+#[cfg(target_os = "linux")]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| crate::keepalive::is_ours(*pid))
+        .filter_map(|pid| {
+            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).or_else(|_| {
+                let line = std::fs::read(format!("/proc/{pid}/cmdline"))?;
+                let first = line.split(|b| *b == 0).next().unwrap_or_default();
+                std::fs::canonicalize(std::ffi::OsStr::from_bytes(first))
+            });
+            Some((pid, exe.ok()?))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a null buffer asks only for the number of pids.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut pids: Vec<libc::c_int> = vec![0; usize::try_from(count).unwrap_or(0) + 64];
+    let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())) else {
+        return Vec::new();
+    };
+    // SAFETY: proc_listallpids writes at most `bytes` bytes into `pids` and returns the count.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(listed).unwrap_or(0));
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    pids.into_iter()
+        .filter_map(|pid| {
+            let info: libc::proc_bsdinfo = pid_info(pid, libc::PROC_PIDTBSDINFO)?;
+            if info.pbi_uid != me {
+                return None;
+            }
+            let mut path = vec![0u8; 4096];
+            // SAFETY: proc_pidpath writes at most the given size into `path` and returns the length.
+            let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), 4096) };
+            path.truncate(usize::try_from(len).ok().filter(|len| *len > 0)?);
+            Some((
+                u32::try_from(pid).ok()?,
+                std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path)),
+            ))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn executables() -> Vec<(u32, std::path::PathBuf)> {
+    windows_processes::all()
+        .into_iter()
+        .filter_map(|(pid, _)| Some((pid, windows_processes::program(pid)?)))
+        .collect()
 }
 
 /// Resident memory (bytes) summed per process group, what `ps -A -o pgid=,rss=` adds up:
@@ -277,7 +432,7 @@ pub(crate) fn group_rss() -> Option<std::collections::HashMap<u32, u64>> {
     Some(totals)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::host_process::process_identity;

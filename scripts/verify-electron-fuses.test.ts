@@ -47,6 +47,8 @@ const REAL_RESOURCES_DIR = join(REPO_ROOT, "apps", "desktop", "resources");
 
 const tempDirs: string[] = [];
 
+const APPLE_EVENTS = "com.apple.security.automation.apple-events";
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -142,6 +144,7 @@ describe("5-plist minimal macOS entitlements", () => {
       "com.apple.security.cs.allow-jit",
       "com.apple.security.device.audio-input",
       CAMERA_ENTITLEMENT_KEY,
+      APPLE_EVENTS,
     ]);
     assert.deepEqual(byRole.get("helper")?.trueKeys, [
       "com.apple.security.cs.allow-jit",
@@ -172,17 +175,67 @@ describe("5-plist minimal macOS entitlements", () => {
   }
 
   for (const spec of REQUIRED_MAC_ENTITLEMENT_PLISTS.filter((entry) => entry.role !== "main")) {
-    for (const value of ["true", "false"]) {
-      it(`refuses the camera key in ${spec.filename}, even set to ${value}`, () => {
-        const dir = makeTempDir("goat2-ent-camera-");
-        copyRealPlists(dir);
-        const path = join(dir, spec.filename);
-        const body = `<key>${CAMERA_ENTITLEMENT_KEY}</key><${value}/>`;
-        writeFileSync(path, `<plist version="1.0"><dict>${body}</dict></plist>`);
-        assert.deepEqual(verifyMacEntitlementPlists(dir).issues, [`${spec.filename}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`]);
-      });
+    for (const key of [CAMERA_ENTITLEMENT_KEY, APPLE_EVENTS]) {
+      for (const value of ["true", "false"]) {
+        it(`refuses ${key} in ${spec.filename}, even set to ${value}`, () => {
+          const dir = makeTempDir("goat2-ent-main-only-");
+          copyRealPlists(dir);
+          const path = join(dir, spec.filename);
+          writeFileSync(path, `<plist version="1.0"><dict><key>${key}</key><${value}/></dict></plist>`);
+          assert.deepEqual(verifyMacEntitlementPlists(dir).issues, [`${spec.filename}: only the main app may claim ${key}`]);
+        });
+      }
     }
   }
+
+  it("lets the computer use helper's own plist claim Apple Events, and no other extra plist", () => {
+    const helperPlist = join(REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist");
+    assert.deepEqual(verifyMacEntitlementPlists(REAL_RESOURCES_DIR, [helperPlist]).issues, []);
+    const copy = join(makeTempDir("goat2-ent-extra-"), "entitlements.plist");
+    copyFileSync(helperPlist, copy);
+    assert.deepEqual(verifyMacEntitlementPlists(REAL_RESOURCES_DIR, [copy]).issues, [`${copy}: only the main app may claim ${APPLE_EVENTS}`]);
+  });
+
+  it("rejects a plist that hides a key behind a nested dictionary", () => {
+    const nested = `<plist version="1.0"><dict><key>a</key><dict><key>b</key><true/></dict><key>${APPLE_EVENTS}</key><true/></dict></plist>`;
+    assert.equal(parsePlistBooleanKeys(nested).valid, false);
+  });
+
+  it("refuses Apple Events in every signature but the main executable's and the computer use helper's", () => {
+    const app = join(makeTempDir("goat2-ent-ae-"), "GOAT 2.app");
+    const helperNames = ["GOAT 2 Computer Use", "GOAT 2 Computer Use (Nightly)", "GOAT 2 Computer Use (Dev)"];
+    const allowed = helperNames.map((name) => `Contents/Helpers/${name}.app/Contents/MacOS/${name}`);
+    const refused = [
+      "Contents/MacOS/second-tool",
+      "Contents/Frameworks/GOAT 2 Helper.app/Contents/MacOS/GOAT 2 Helper",
+      "Contents/Frameworks/GOAT 2 Helper (GPU).app/Contents/MacOS/GOAT 2 Helper (GPU)",
+      "Contents/Frameworks/GOAT 2 Helper (Renderer).app/Contents/MacOS/GOAT 2 Helper (Renderer)",
+      "Contents/Frameworks/GOAT 2 Helper (Plugin).app/Contents/MacOS/GOAT 2 Helper (Plugin)",
+      "Contents/Frameworks/GOAT 2 Host.app/Contents/MacOS/GOAT 2 Host",
+      "Contents/Resources/bin/goat2-host",
+      "Contents/Helpers/Other.app/Contents/MacOS/Other",
+      "Contents/Helpers/GOAT 2 Computer Use.app/Contents/MacOS/second-tool",
+      "Contents/Helpers/GOAT 2 Computer Use.app/Contents/Resources/cua-driver/cua-driver",
+      "Contents/Resources/Contents/Helpers/GOAT 2 Computer Use.app/Contents/MacOS/GOAT 2 Computer Use",
+    ];
+    for (const file of ["Contents/MacOS/GOAT 2", ...allowed, ...refused]) {
+      mkdirSync(dirname(join(app, file)), { recursive: true });
+      writeFileSync(join(app, file), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
+    }
+    const issuesWhenClaimedBy = (file: string, key: string) =>
+      verifySignedAppEntitlements(app, {
+        mainExecutable: () => "GOAT 2",
+        entitlements: (target) =>
+          target === app || target === join(app, file) ? `<plist version="1.0"><dict><key>${key}</key><true/></dict></plist>` : "",
+      }).issues;
+    for (const file of allowed) {
+      assert.deepEqual(issuesWhenClaimedBy(file, APPLE_EVENTS), [], file);
+      assert.deepEqual(issuesWhenClaimedBy(file, CAMERA_ENTITLEMENT_KEY), [`${file}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`]);
+    }
+    for (const file of refused) {
+      assert.deepEqual(issuesWhenClaimedBy(file, APPLE_EVENTS), [`${file}: only the main app may claim ${APPLE_EVENTS}`]);
+    }
+  });
 
   it("refuses the camera key in the computer use helper's plist", () => {
     const path = join(makeTempDir("goat2-ent-camera-extra-"), "entitlements.plist");
@@ -251,6 +304,7 @@ describe("5-plist minimal macOS entitlements", () => {
     sign(app, ...camera);
     assert.deepEqual(verifySignedAppEntitlements(app).issues, [
       `Contents/Resources/bin/goat2-host: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`,
+      `Contents/Resources/bin/goat2-host: only the main app may claim ${APPLE_EVENTS}`,
     ]);
   });
 

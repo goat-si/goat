@@ -596,3 +596,57 @@ export function formatMediaProviderLabel(
   if (p && m) return `${p} · ${m}`;
   return m || p || "";
 }
+
+/**
+ * Known causes of a failed generation, for one plain localized sentence (each UI maps a kind to its own copy and keeps
+ * the raw text as a smaller second line). Null when the cause is not one of these.
+ */
+export type MediaGenerationErrorKind = "missing_key" | "auth" | "rate_limit" | "safety" | "timeout" | "network" | "upstream";
+
+const ERROR_CODE_KINDS: Readonly<Record<string, MediaGenerationErrorKind>> = {
+  auth_missing: "missing_key",
+  content_policy_refused: "safety",
+  quota_exceeded: "rate_limit",
+  upstream_timeout: "timeout",
+  provider_error: "upstream",
+  circuit_open: "upstream",
+  no_host: "network",
+};
+
+function errorText(err: unknown): string {
+  if (typeof err === "string") return err;
+  const message = asRecord(err)?.message;
+  return typeof message === "string" ? message : "";
+}
+
+/**
+ * The kind of a failed request: the host's error code first (auth_missing, content_policy_refused, quota_exceeded,
+ * upstream_timeout, provider_error), then the HTTP status, then the wording of the message. Accepts a thrown error
+ * object (code, status, message), a bare message string, or nothing.
+ */
+export function classifyMediaGenerationError(err: unknown): MediaGenerationErrorKind | null {
+  const record = asRecord(err);
+  const code = typeof record?.code === "string" ? record.code.trim().toLowerCase() : "";
+  const byCode = ERROR_CODE_KINDS[code];
+  if (byCode) return byCode;
+  const text = errorText(err);
+  const lower = text.toLowerCase();
+  const status = typeof record?.status === "number" ? record.status : undefined;
+  if (status === 429 || lower.includes("rate_limit") || lower.includes("rate limit") || lower.includes("too many requests") || /\b429\b/.test(lower)) {
+    return "rate_limit";
+  }
+  if (/\b[A-Z]{2,}_(?:API_KEY|KEY)\b/.test(text) && /(missing|not set|required|no )/i.test(text)) return "missing_key";
+  if (lower.includes("api key") && /(missing|not set|required|no api key)/.test(lower)) return "missing_key";
+  if (status === 401 || status === 403 || lower.includes("unauthorized") || lower.includes("invalid_api_key") || lower.includes("invalid api key") || lower.includes("authentication") || /\b(401|403)\b/.test(lower)) {
+    return "auth";
+  }
+  if (lower.includes("content_policy") || lower.includes("safety") || lower.includes("moderation") || lower.includes("policy_violation")) return "safety";
+  if (status === 504 || lower.includes("timed out") || lower.includes("timeout") || lower.includes("etimedout")) return "timeout";
+  if (lower.includes("econnrefused") || lower.includes("failed to fetch") || lower.includes("networkerror") || lower.includes("enotfound") || lower.includes("socket hang up")) {
+    return "network";
+  }
+  if ((status !== undefined && status >= 500) || /\b5\d\d\b/.test(lower) || lower.includes("bad gateway") || lower.includes("service unavailable") || lower.includes("internal server error") || lower.includes("overloaded")) {
+    return "upstream";
+  }
+  return null;
+}

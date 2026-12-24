@@ -452,10 +452,12 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     return no_origin();
                 }
                 let sent = if files.is_empty() {
-                    let sent =
-                        crate::core::commands::ask_send(host, &binding.launcher_thread_id, |tx| {
-                            crate::core::actor::Msg::Wake(wake, tx)
-                        });
+                    let sent = crate::core::commands::ask_send(
+                        host,
+                        &binding.launcher_thread_id,
+                        |tx| crate::core::actor::Msg::Wake(wake, tx),
+                        |_| {},
+                    );
                     drop(admitted);
                     match sent {
                         Ok(reply) => reply.await,

@@ -155,6 +155,41 @@ pub fn manager_unit_dirs() -> Result<Option<Vec<PathBuf>>, String> {
     manager_unit_paths(&ProcessRunner)
 }
 
+/// Whether this machine's systemd is older than the oldest one the service supports.
+#[must_use]
+pub fn older_than_supported() -> bool {
+    ProcessRunner
+        .run("systemctl", &["--version"], Duration::from_secs(5))
+        .ok()
+        .and_then(|out| manager::systemd_version(&out.stdout))
+        .is_some_and(|version| version < manager::MIN_SYSTEMD)
+}
+
+/// Removes `dir`'s unit file at `path`, and the link that enables it, while no user manager answers: systemd would start
+/// it again at the next login. Refuses when a manager runs (its own uninstall applies) or the unit is not GOAT's.
+pub fn remove_unloaded(path: &Path, dir: &Path) -> Result<(), String> {
+    if manager_unit_dirs()?.is_some() {
+        return Err("the systemd user manager runs; uninstall the service through it".into());
+    }
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let body = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    if !validate_definition(&body, dir) {
+        return Err(format!(
+            "{} is not the unit GOAT writes for this data folder",
+            path.display()
+        ));
+    }
+    if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+        let link = folder.join("default.target.wants").join(name);
+        if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+        }
+    }
+    std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn dispatch(command: ServiceCommand, dir: &Path, os: &str) -> Result<Value, (i32, String)> {
     if os != "linux" {
         return Err((2, "not supported on this OS yet".into()));
