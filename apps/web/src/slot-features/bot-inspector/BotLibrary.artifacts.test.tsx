@@ -77,8 +77,10 @@ async function mount() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  const error = () => host.querySelector<HTMLElement>("[data-library-artifacts-error]")?.querySelector("span")?.textContent ?? null;
+  const retry = async () => { act(() => host.querySelector<HTMLButtonElement>("[data-library-artifacts-retry]")!.click()); await flush(); };
   const state = () => host.querySelector<HTMLElement>("[data-library-state]")?.dataset.libraryState ?? null;
-  return { show, unmount, lists, page, fail, resync, rows, search, state };
+  return { show, unmount, lists, page, fail, resync, rows, search, state, error, retry };
 }
 
 describe("BotLibrary artifacts", () => {
@@ -119,6 +121,45 @@ describe("BotLibrary artifacts", () => {
     await h.page(5, [record("a", 10)]);
     expect(h.rows()).toEqual(["e", "a"]);
     expect(h.lists()).toHaveLength(6);
+  });
+
+  it("does not call a search empty while pages are still coming", async () => {
+    const h = await mount();
+    await h.page(0, [record("e", 50)], "c1");
+    h.search("plan a");
+    expect(h.state()).toBe("loading");
+    await h.page(1, [record("c", 30)]);
+    expect(h.state()).toBe("empty");
+  });
+
+  it("says that a later page failed, below the rows it has, and reads that page again on request", async () => {
+    const h = await mount();
+    await h.page(0, [record("e", 50)], "c1");
+    await h.fail(1);
+    expect(h.rows()).toEqual(["e"]);
+    expect(h.error()).toBe("No answer");
+    // A search over part of the list does not claim that nothing matches.
+    h.search("plan a");
+    expect(h.state()).toBeNull();
+    expect(h.error()).toBe("No answer");
+    await h.retry();
+    expect(h.lists().map((f) => f.cursor)).toEqual([undefined, "c1", "c1"]);
+    expect(h.error()).toBeNull();
+    await h.page(2, [record("a", 10)]);
+    expect(h.rows()).toEqual(["a"]);
+    expect(h.error()).toBeNull();
+  });
+
+  it("says that the first page failed instead of loading on, and reads it again on request", async () => {
+    const h = await mount();
+    await h.fail(0);
+    expect(h.state()).toBeNull();
+    expect(h.error()).toBe("No answer");
+    await h.retry();
+    expect(h.state()).toBe("loading");
+    await h.page(1, [record("e", 50)]);
+    expect(h.rows()).toEqual(["e"]);
+    expect(h.error()).toBeNull();
   });
 
   it("asks nothing more for a thread the view left", async () => {
