@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// The Artifacts page on a host with the library, one without it, and with machines that do not answer.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { HostClient } from "../../host/client.ts";
+import { demoWorld } from "../../host/demoWorld.ts";
+import { FakeHost } from "../../host/fakeHost.ts";
+import type { FakeArtifacts } from "../../host/fakeArtifacts.ts";
+import { HostProvider } from "../../host/HostProvider.tsx";
+import { memoryStorage } from "../../host/outbox.ts";
+import type { ClientFrame, HostFrame } from "../../host/wire.ts";
+import { setWebLocaleForTest } from "../../i18n/index.ts";
+import { ArtifactsMode } from "../ArtifactsMode.tsx";
+import { chartPreviewBars, previewText } from "./cardPreview.ts";
+import { clearLibraryFilters, setLibraryState } from "./libraryState.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never;
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as never;
+
+const NOW = Date.parse("2026-12-25T00:00:00Z");
+let cleanup: (() => void) | null = null;
+afterEach(() => { cleanup?.(); cleanup = null; clearLibraryFilters(); setLibraryState({ view: "all" }); setWebLocaleForTest(null); window.localStorage.clear(); vi.useRealTimers(); });
+
+function seedMany(store: FakeArtifacts, count: number, machine: MachineRef | null = null) {
+  for (let n = 0; n < count; n += 1) store.seed({ machine, title: "Report " + String(n).padStart(3, "0"), kind: n % 2 ? "markdown" : "html", purpose: n % 3 ? "report" : "plan", projectId: "p" + String(n % 2), texts: ["Body " + String(n)], createdAtMs: NOW - (n + 1) * 60_000 });
+}
+
+async function open(seed: (store: FakeArtifacts) => void, { library = true, refuse }: { readonly library?: boolean; readonly refuse?: string } = {}) {
+  setWebLocaleForTest("en");
+  const host = new FakeHost(demoWorld(), { now: () => new Date(NOW).toISOString() });
+  const store = host.enableArtifacts();
+  seed(store);
+  const asked: Array<Record<string, unknown>> = [];
+  const real = store.command.bind(store);
+  store.command = (frame, origin) => {
+    if (frame.type.startsWith("artifact_")) asked.push(frame);
+    if (refuse && frame.type === refuse) return { ok: false, code: "unavailable", reason: "timeout", message: "The store did not answer." };
+    return real(frame, origin);
+  };
+  if (!library) {
+    const onFrame = host.onFrame.bind(host);
+    host.onFrame = (cb) => onFrame((frame: HostFrame) => cb(frame.type === "host_status" ? { ...frame, artifactLibrary: false, remoteArtifactLibrary: false } as HostFrame : frame));
+  }
+  const sent: ClientFrame[] = [];
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "artifacts" });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <HostProvider value={{ client, now: () => new Date(NOW), desktop: false, build: null }}>
+        <ArtifactsMode top={null} rail={null} projectTitle={(_, id) => ({ p0: "Web", p1: "Host" })[id] ?? null} now={() => new Date(NOW)} />
+      </HostProvider>,
+    );
+  });
+  cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+  const flush = async () => { for (let i = 0; i < 15; i += 1) await act(async () => { await Promise.resolve(); await new Promise((resolve) => setTimeout(resolve, 0)); }); };
+  await flush();
+  const find = <T extends HTMLElement>(selector: string) => container.querySelector<T>(selector);
+  return {
+    container, store, asked, sent, flush, find,
+    rows: () => [...container.querySelectorAll("[data-artifact-row] .library-entry-name")].map((el) => el.textContent),
+    choices: () => Object.fromEntries([...container.querySelectorAll<HTMLElement>("[data-library-choice]")].map((el) => [el.dataset.libraryChoice, el.querySelector(".library-choice-count")?.textContent])),
+    count: () => find("[data-artifacts-count]")?.textContent,
+    click: async (selector: string) => { act(() => { const el = find(selector); if (!el) throw new Error("nothing at " + selector); el.click(); }); await flush(); },
+    key: async (key: string) => { act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); }); await flush(); },
+  };
+}
+
+describe("the Artifacts page", () => {
+  it("shows one page of a large library with its counts, opens nothing and lists nothing", async () => {
+    const h = await open((store) => seedMany(store, 300));
+    expect(h.count()).toBe("300");
+    expect(h.rows().slice(0, 2)).toEqual(["Report 000", "Report 001"]);
+    expect(h.container.querySelectorAll("[data-library-item]").length).toBeLessThanOrEqual(60);
+    expect(h.choices()).toMatchObject({ "view:all": "300", "view:archived": "0", "purpose:report": "200", "purpose:plan": "100", "kind:html": "150", "project:Web": "150", "project:Host": "150" });
+    expect(h.asked.filter((f) => f.type === "artifact_query")).toHaveLength(1);
+    expect(h.asked.filter((f) => ["artifact_list", "artifact_mark_opened", "artifact_get"].includes(String(f.type)))).toEqual([]);
+    expect(h.find("[data-right-panel=artifact]")).toBeNull();
+  });
+
+  it("narrows by purpose and project, keeps the other values countable, and clears", async () => {
+    const h = await open((store) => seedMany(store, 60));
+    await h.click('[data-library-choice="purpose:plan"]');
+    await h.click('[data-library-choice="project:Web"]');
+    expect(h.asked.findLast((f) => f.type === "artifact_query")).toMatchObject({ purpose: "plan", projectId: "p0" });
+    expect(h.count()).toBe("10");
+    expect(h.choices()).toMatchObject({ "purpose:report": "20", "project:Host": "10" });
+    await h.click("[data-library-clear]");
+    expect(h.count()).toBe("60");
+  });
+
+  it("archives with the keyboard, offers the way back, and finds it in the archive", async () => {
+    const h = await open((store) => seedMany(store, 5));
+    act(() => h.find("[data-library-current] button")!.focus());
+    await h.key("ArrowRight");
+    expect((document.activeElement as HTMLElement).textContent).toContain("Report 001");
+    await h.key("e");
+    expect(h.rows()).not.toContain("Report 001");
+    expect(h.find("[data-library-archived]")?.textContent).toBe("Archived: 1");
+    await h.click("[data-library-undo]");
+    expect(h.rows()).toContain("Report 001");
+    await h.click('[data-library-choice="view:archived"]');
+    expect(h.find("[data-library-empty]")?.textContent).toContain("The archive is empty.");
+  });
+
+  it("changes a purpose from the item's menu, and back to automatic", async () => {
+    const h = await open((store) => seedMany(store, 1));
+    const choose = async (value: string) => {
+      const select = h.find<HTMLSelectElement>("[data-artifact-purpose]")!;
+      act(() => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, value); select.dispatchEvent(new Event("change", { bubbles: true })); });
+      await h.flush();
+    };
+    await choose("design");
+    expect(h.asked.findLast((f) => f.type === "artifact_set_purpose")).toMatchObject({ purpose: "design" });
+    expect(h.find(".library-entry-meta")?.textContent).toContain("Design");
+    await choose("");
+    expect(h.asked.findLast((f) => f.type === "artifact_set_purpose")).toMatchObject({ purpose: null });
+  });
+
+  it("says that a failed library did not answer instead of calling it empty, and reads it again", async () => {
+    const h = await open((store) => seedMany(store, 3), { refuse: "artifact_query" });
+    expect(h.find("[data-library-trouble]")?.textContent).toContain("The store did not answer.");
+    expect(h.find("[data-library-empty]")).toBeNull();
+    const before = h.asked.filter((f) => f.type === "artifact_query").length;
+    await h.click("[data-library-trouble] button");
+    expect(h.asked.filter((f) => f.type === "artifact_query").length).toBe(before + 1);
+  });
+
+  it("browses a host without the library from its list, and says how far that goes", async () => {
+    const h = await open((store) => seedMany(store, 30), { library: false });
+    expect(h.count()).toBe("30");
+    expect(h.find("[data-library-limited]")?.textContent).toContain("newest 2,000");
+    await h.click('[data-library-choice="kind:html"]');
+    expect(h.count()).toBe("15");
+    expect(h.asked.filter((f) => ["artifact_query", "artifact_facets", "artifact_previews"].includes(String(f.type)))).toEqual([]);
+  });
+});
+
+describe("a card's preview", () => {
+  it("leaves out the title the text starts with", () => {
+    expect(previewText("# Release plan Ship on Friday.", "Release plan")).toBe("Ship on Friday.");
+    expect(previewText("RELEASE PLAN Ship", "Release plan")).toBe("Ship");
+    expect(previewText("Release plan", "Release plan")).toBe("Release plan");
+    expect(previewText("Ship on Friday.", "Release plan")).toBe("Ship on Friday.");
+  });
+
+  it("draws a chart from its values or its first series, and nothing from a cut or empty one", () => {
+    expect(chartPreviewBars('{"type":"bar","values":[5,-10,0]}')).toEqual([0.5, 1, 0]);
+    expect(chartPreviewBars('{"series":[{"name":"a","data":[{"x":"Mon","y":2},{"x":"Tue","y":4}]}]}')).toEqual([0.5, 1]);
+    expect(chartPreviewBars('{"values":[5,1')).toBeNull();
+    expect(chartPreviewBars('{"values":[0,0]}')).toBeNull();
+  });
+});

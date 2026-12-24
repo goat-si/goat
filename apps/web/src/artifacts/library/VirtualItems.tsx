@@ -1,0 +1,146 @@
+// A long list of equal items that draws only what is on screen, plus the item the keyboard is on. Arrow keys move, Enter
+// opens (the item's own button), and the scroll position is remembered by the caller.
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { useStableCallback } from "../../lib/useLatest.ts";
+import { itemAfterKey, itemPlace, itemsGeometry, itemsHeight, itemsInView, scrollToItem, type ItemsLayout } from "./itemsGeometry.ts";
+
+/** Before the element is measured, and where nothing can be (a test's DOM). */
+const UNMEASURED = { width: 960, height: 720 };
+const READ_AHEAD = 1.5;
+
+/** Where a list was left: kept by the page while an artifact is open in the list's place. */
+export interface ItemsPosition {
+  scrollTop: number;
+  key: string | null;
+  /** The choice the place belongs to: another one starts at the top. */
+  choice?: string;
+}
+
+interface VirtualItemsProps<T extends { readonly key: string }> {
+  readonly items: readonly T[];
+  readonly layout: ItemsLayout;
+  readonly label: string;
+  readonly position: ItemsPosition;
+  readonly choice: string;
+  /** A list beside an open item: it starts at that item and leaves the remembered place alone. */
+  readonly reveal: string | null;
+  /** All items the library has, for the reader of one; items holds those loaded. */
+  readonly total: number | null;
+  /** Placeholders after the items: another page is on its way or can be read. */
+  readonly tail: boolean;
+  readonly onReachEnd: () => void;
+  /** A button above the items when newer ones arrived while the person was further down. */
+  readonly renderNew: (count: number, show: () => void) => ReactNode;
+  readonly onItemKey: (item: T, event: KeyboardEvent) => void;
+  readonly children: (item: T, current: boolean) => ReactNode;
+}
+
+export function VirtualItems<T extends { readonly key: string }>(props: VirtualItemsProps<T>) {
+  const { layout } = props;
+  const [position] = useState<ItemsPosition>(() => (layout !== "side" && props.position.choice === props.choice ? props.position : { scrollTop: 0, key: props.reveal }));
+  /** Writes the place back for the list that replaces this one after an artifact was open. */
+  const remember = (change: Partial<ItemsPosition>) => {
+    Object.assign(position, change);
+    if (layout !== "side") Object.assign(props.position, position, { choice: props.choice });
+  };
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = useState(UNMEASURED);
+  const [scrollTop, setScrollTop] = useState(position.scrollTop);
+  const [currentKey, setCurrentKey] = useState(position.key);
+  // The first item when the person scrolled away from it. What arrives above it waits, so nothing on screen moves.
+  const [firstKey, setFirstKey] = useState<string | null>(null);
+  const arrived = firstKey === null ? 0 : Math.max(0, props.items.findIndex((item) => item.key === firstKey));
+  const items = arrived === 0 ? props.items : props.items.slice(arrived);
+  const geometry = itemsGeometry(layout, box.width);
+  const { from, to } = itemsInView(geometry, items.length, scrollTop, box.height);
+  const known = items.findIndex((item) => item.key === currentKey);
+  const current = known === -1 ? Math.min(from + (from > 0 ? geometry.columns : 0), items.length - 1) : known;
+  const tail = props.tail ? geometry.columns * (layout === "grid" ? 1 : 3) : 0;
+  const height = itemsHeight(geometry, items.length + tail);
+
+  const readOn = useStableCallback((top: number, viewport: number) => {
+    if (props.tail && top + viewport * (1 + READ_AHEAD) >= itemsHeight(itemsGeometry(layout, box.width), items.length)) props.onReachEnd();
+  });
+  const attach = useStableCallback((element: HTMLDivElement | null) => {
+    scroller.current = element;
+    if (!element) return;
+    const measure = () => {
+      const width = element.firstElementChild?.clientWidth || UNMEASURED.width;
+      const next = { width, height: element.clientHeight || UNMEASURED.height };
+      setBox((old) => (old.width === next.width && old.height === next.height ? old : next));
+      readOn(element.scrollTop, next.height);
+    };
+    measure();
+    const at = props.reveal ? items.findIndex((item) => item.key === props.reveal) : -1;
+    if (at >= 0) {
+      element.scrollTop = Math.max(0, itemPlace(itemsGeometry(layout, box.width), at).top - element.clientHeight / 2);
+    } else element.scrollTop = position.scrollTop;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    // The space grows when a page arrives: the next one may be due without a scroll.
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  });
+  const onScroll = (element: HTMLDivElement) => {
+    const top = element.scrollTop;
+    remember({ scrollTop: top });
+    const stride = geometry.height + geometry.gap;
+    if (Math.floor(top / stride) !== Math.floor(scrollTop / stride) || (top === 0) !== (scrollTop === 0)) setScrollTop(top);
+    if (top <= 1) setFirstKey(null);
+    else if (firstKey === null) setFirstKey(props.items[0]?.key ?? null);
+    readOn(top, element.clientHeight);
+  };
+  const goTo = (index: number) => {
+    const item = items[index];
+    const element = scroller.current;
+    if (!item || !element) return;
+    remember({ key: item.key });
+    const top = scrollToItem(geometry, index, element.scrollTop, element.clientHeight || UNMEASURED.height);
+    flushSync(() => { setCurrentKey(item.key); setScrollTop(top); });
+    element.scrollTop = top;
+    element.querySelector<HTMLElement>("[data-library-current] button")?.focus({ preventScroll: true });
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const item = items[current];
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing || !item) return;
+    // A menu or a checkbox inside the item keeps its own keys.
+    if (!(event.target instanceof HTMLElement) || !event.target.matches("[data-artifact-row]")) return;
+    const next = itemAfterKey(geometry, items.length, current, event.key, box.height);
+    if (next === null) { props.onItemKey(item, event); return; }
+    event.preventDefault();
+    goTo(next);
+  };
+  const showNew = () => {
+    setFirstKey(null);
+    setScrollTop(0);
+    if (scroller.current) scroller.current.scrollTop = 0;
+  };
+  const drawn = items.slice(from, to).map((item, i) => ({ item, index: from + i }));
+  const kept = items[current];
+  if (kept && (current < from || current >= to)) drawn.push({ item: kept, index: current });
+  return (
+    <div className="library-items" data-layout={layout} data-library-items="" ref={attach} onScroll={(event) => onScroll(event.currentTarget)} onKeyDown={onKeyDown}>
+      <ul className="library-items-space" aria-label={props.label} style={{ height }}>
+        {drawn.map(({ item, index }) => (
+          <li
+            key={item.key}
+            className="library-item"
+            data-library-item={item.key}
+            data-library-current={index === current ? "" : undefined}
+            aria-posinset={index + 1}
+            aria-setsize={props.total === null ? -1 : Math.max(props.total, items.length)}
+            style={{ ...itemPlace(geometry, index), width: geometry.width, height: geometry.height }}
+            onFocus={() => { remember({ key: item.key }); setCurrentKey(item.key); }}
+          >
+            {props.children(item, index === current)}
+          </li>
+        ))}
+        {tail > 0 && to >= items.length - 1 ? Array.from({ length: tail }, (_, i) => (
+          <li key={"tail-" + String(i)} aria-hidden="true" className="library-item library-placeholder" style={{ ...itemPlace(geometry, items.length + i), width: geometry.width, height: geometry.height }}><span /><span /></li>
+        )) : null}
+      </ul>
+      {arrived > 0 ? props.renderNew(arrived, showNew) : null}
+    </div>
+  );
+}
