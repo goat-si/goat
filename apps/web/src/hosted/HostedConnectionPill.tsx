@@ -11,6 +11,7 @@ import {
   RefreshCwIcon,
 } from "../solarEntry.ts";
 import {
+  hostedTimeText,
   buildNativeAppDeepLink,
   retryHostedConnection,
   selectHostedNode,
@@ -452,7 +453,7 @@ export function HostedHostSwitcher({
                     <span>
                       {host.online
                         ? tr("hosted.hostOnline")
-                        : tr("hosted.hostAsleepAgo", { time: host.lastSeenLabel })}
+                        : tr("hosted.hostAsleepAgo", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                     </span>
                   </span>
                 </button>

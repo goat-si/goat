@@ -14,6 +14,7 @@ import {
 import type { PendingSubagentRequest } from "@goat2/client/runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type * as Option from "effect/Option";
+import { webT } from "../i18n/index.ts";
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";
 
@@ -70,8 +71,8 @@ export function childThreadInputsTitle(
   children: ReadonlyArray<Pick<EnvironmentThreadShell, "hasPendingApprovals">>,
 ): string {
   const approvals = children.filter((child) => child.hasPendingApprovals).length;
-  const need = approvals === 0 ? "input" : approvals === children.length ? "approval" : "you";
-  return children.length === 1
-    ? `Subagent needs ${need}`
-    : `${children.length} subagents need ${need}`;
+  const count = children.length;
+  if (approvals === 0) return webT(count === 1 ? "appError.subagentInputOne" : "appError.subagentInputOther", { count });
+  if (approvals === count) return webT(count === 1 ? "appError.subagentApprovalOne" : "appError.subagentApprovalOther", { count });
+  return webT("appError.subagentYouOther", { count });
 }

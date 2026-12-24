@@ -4,7 +4,6 @@ import { commandForProjectScript } from "../projectScripts";
 import {
   decodeProjectScriptKeybindingRule,
   keybindingValueForCommand,
-  PROJECT_SCRIPT_KEYBINDING_INVALID_MESSAGE,
 } from "./projectScriptKeybindings";
 
 describe("projectScriptKeybindings", () => {
@@ -13,7 +12,7 @@ describe("projectScriptKeybindings", () => {
     expect(keybindingValueForCommand([], command)).toBeNull();
     expect(decodeProjectScriptKeybindingRule({ keybinding: null, command })).toBeNull();
     expect(() => decodeProjectScriptKeybindingRule({ keybinding: "mod+k", command })).toThrowError(
-      PROJECT_SCRIPT_KEYBINDING_INVALID_MESSAGE,
+      "Invalid keybinding.",
     );
   });
 });

@@ -43,7 +43,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { V1DialogPortalContainer, v1SheetPortalRoot } from "../popup/base-ui/portalRoot";
 import {
-  SURFACE_DISABLED_REASONS,
   type RightPanelLauncherSurface,
 } from "../components/rightPanelSurfaceAvailability";
 import { requestWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
@@ -118,27 +117,28 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact" | "media">;
 
 function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: UnavailableKind }> }) {
+  const t = useWebT();
   // P3-T / P3-F / P3-D: terminal, files, and diff tabs are live; one kept from a thread that lacks a workspace folder or
   // thread id shows v1's disabled reason. A Pull Requests tab kept on a host without forge says so, as the Pulls screen does.
   if (surface.kind === "terminal") {
-    return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.terminal}</p>;
+    return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.terminalProjectOnly")}</p>;
   }
   if (surface.kind === "files" || surface.kind === "file") {
-    return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.files}</p>;
+    return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.filesProjectOnly")}</p>;
   }
   if (surface.kind === "board") {
     // A Board tab kept for a thread whose host no longer serves boards, or stopped forwarding them.
-    return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("boardTab.notServedHere")}</p>;
+    return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("boardTab.notServedHere")}</p>;
   }
   if (surface.kind === "diff") {
-    return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.diff}</p>;
+    return <p data-unavailable-surface="diff" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("rightPanel.diffRepoOnly")}</p>;
   }
   if (surface.kind !== "pull-request" && surface.kind !== "pull-requests") {
     // A new right-panel kind must say its own reason here instead of inheriting the forge sentence.
     const unhandled: never = surface;
     return unhandled;
   }
-  return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("pulls.unavailableDescription")}</p>;
+  return <p data-unavailable-surface="pull-requests" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{t("pulls.unavailableDescription")}</p>;
 }
 
 export interface V1ThreadRightPanelProps {
@@ -880,7 +880,7 @@ function PresentRightPanel(
   if (props.fullPane && open && state.surfaces.length === 1 && activeSurface?.kind === "artifact") {
     return (
       <div
-        {...workspaceAreaProps("panel", 4, "Workspace panel")}
+        {...workspaceAreaProps("panel", 4, webT("rightPanel.workspacePanel"))}
         data-workspace-focus-key={`panel:${ref.environmentId}:${activeSurface.id}`}
         className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
       >

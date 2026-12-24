@@ -6,6 +6,7 @@ import { EDITORS, type EditorId, type EnvironmentId, type FileManagerRevealKind,
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import type { AtomCommand } from "~/lib/atomCommands.ts";
+import { webT } from "../i18n/index.ts";
 
 export interface DesktopAvailableEditorsSnapshot {
   readonly editors: ReadonlyArray<EditorId>;
@@ -122,8 +123,6 @@ export interface ShellOpenInEditorRequest {
   readonly input: LaunchEditorInput;
 }
 
-const unavailable = new Error("GOAT 2 desktop bridge is not available to open files in an editor.");
-
 export const shellEnvironment: {
   readonly openInEditor: AtomCommand<ShellOpenInEditorRequest, void, Error>;
 } = {
@@ -132,7 +131,7 @@ export const shellEnvironment: {
     run: async (_registry, request) => {
       const bridge = readDesktopShellBridge();
       if (!bridge) {
-        return AsyncResult.failure(Cause.fail(unavailable));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.editorNeedsDesktop"))));
       }
       const { input } = request;
       try {
@@ -149,7 +148,7 @@ export const shellEnvironment: {
           });
           return AsyncResult.success(undefined);
         }
-        return AsyncResult.failure(Cause.fail(unavailable));
+        return AsyncResult.failure(Cause.fail(new Error(webT("appError.editorNeedsDesktop"))));
       } catch (error) {
         return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))));
       }
