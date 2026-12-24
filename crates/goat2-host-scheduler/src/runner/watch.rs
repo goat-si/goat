@@ -164,9 +164,11 @@ impl Runner {
                                 .await;
                                 return;
                             }
-                            Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card))
-                                if card.id == thread_id =>
-                            {
+                            Ok(update) => {
+                                let mut cards = update.cards().iter();
+                                let Some(card) = cards.find(|card| card.id == thread_id) else {
+                                    continue;
+                                };
                                 if card.active_run_id.is_some()
                                     && tracked_run_id.is_none()
                                     && let Some(fold) = watch_host.store().fold(&thread_id)
@@ -190,7 +192,7 @@ impl Runner {
                                     return;
                                 }
                             }
-                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => return,
                         }
                     }

@@ -139,6 +139,12 @@ pub(crate) async fn ui_thread_control(
                 "Update the remote machine to share read state with it",
             ));
         }
+        // The client sends single marks then.
+        Some(ThreadCommandKind::MarkReadMany)
+            if !client.supports(goat2_host_peer::peer::MESH_CAP_UI_MARK_READ_MANY) =>
+        {
+            return Err(outdated(&format!("Update GOAT 2 on {}", client.peer_name)));
+        }
         Some(ThreadCommandKind::Command) if !client.supports_ui_thread_commands => {
             return Err(outdated(
                 "Update the remote machine to change its threads from here",

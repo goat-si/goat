@@ -30,10 +30,10 @@ fn read_marks_for_resuming_subscribers_are_never_dropped() {
     let host = test_host(dir.path());
     let head = host.store().card_head();
     for n in 0..1100 {
-        host.note_read_refreshed(&ThreadId::new(format!("t{n}")));
+        host.note_read_refreshed(&[ThreadId::new(format!("t{n}"))]);
     }
     // Marking a thread again keeps one entry for it.
-    host.note_read_refreshed(&ThreadId::from("t0"));
+    host.note_read_refreshed(&[ThreadId::from("t0")]);
     let since = host.read_refreshed_since(head);
     assert_eq!(since.len(), 1100);
     assert!(since.contains(&ThreadId::from("t0")));

@@ -96,6 +96,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         workspace_files_thread_scope: false,
         remote_panels: false,
         remote_mark_read: false,
+        mark_read_many: false,
         remote_delete_archive: false,
         multi_folder_threads: false,
         remote_side_chat_fork: false,

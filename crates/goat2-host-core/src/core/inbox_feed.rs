@@ -273,6 +273,9 @@ impl Seen {
         match update {
             // A refresh serves the same card again with UI state changed (unread): compared like
             // a changed card (its cardSeq may be the one already seen).
+            CardUpdate::RefreshedMany(cards) => cards.iter().fold(false, |any, card| {
+                self.affects(&CardUpdate::Refreshed(card.clone())) || any
+            }),
             CardUpdate::Changed(card) | CardUpdate::Refreshed(card) => {
                 // The inbox lists this host's threads only.
                 if card.machine.is_some() {

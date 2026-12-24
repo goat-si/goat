@@ -491,10 +491,10 @@ impl Host {
                 // stopped and an unread finished one as unread. Both are read before the counter's
                 // lock, never under it.
                 let served = match &msg {
-                    Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
-                        Some(serve_counted(inner.clone(), (**card).clone()).await)
+                    Ok(update) if !update.cards().is_empty() => {
+                        serve_counted(inner.clone(), update.cards().to_vec()).await
                     }
-                    _ => None,
+                    _ => Vec::new(),
                 };
                 let reread = if matches!(
                     msg,
@@ -508,8 +508,8 @@ impl Host {
                 inner.mesh.with_live_heads(|guard| {
                     if let Some(heads) = guard.as_mut() {
                         match &msg {
-                            Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
-                                if let Some(card) = served.as_ref() {
+                            Ok(update) if !update.cards().is_empty() => {
+                                for card in &served {
                                     if card.archived_at.is_some() {
                                         heads.card_removed(&card.id);
                                     } else {
@@ -531,9 +531,9 @@ impl Host {
                 let Some(changed) = inner.mesh.with_fleet_work(|guard| {
                     let counter = guard.as_mut()?;
                     Some(match msg {
-                        Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
-                            served.as_ref().is_some_and(|card| counter.update(card))
-                        }
+                        Ok(update) if !update.cards().is_empty() => served
+                            .iter()
+                            .fold(false, |any, card| counter.update(card) || any),
                         Ok(CardUpdate::Removed {
                             thread_id,
                             card_seq,
@@ -782,13 +782,14 @@ fn serve_counted_blocking(
 
 async fn serve_counted(
     inner: Arc<Inner>,
-    card: goat2_contracts::ThreadCard,
-) -> goat2_contracts::ThreadCard {
-    let id = card.id.clone();
-    match tokio::task::spawn_blocking(move || serve_counted_blocking(&Host { inner }, card)).await {
-        Ok(card) => card,
+    cards: Vec<Arc<goat2_contracts::ThreadCard>>,
+) -> Vec<goat2_contracts::ThreadCard> {
+    let host = Host { inner };
+    let serve = move |card: Arc<_>| serve_counted_blocking(&host, Arc::unwrap_or_clone(card));
+    match tokio::task::spawn_blocking(move || cards.into_iter().map(serve).collect()).await {
+        Ok(cards) => cards,
         Err(err) => {
-            tracing::warn!(target: "goat2_host_core::core", thread = %id, %err, "serving a card for the fleet counters failed");
+            tracing::warn!(target: "goat2_host_core::core", %err, "serving cards for the fleet counters failed");
             std::panic::resume_unwind(err.into_panic())
         }
     }

@@ -14,6 +14,8 @@ pub enum ThreadCommandKind {
     Artifacts,
     /// mark_read: `ui_thread_control.mark_read/1`.
     MarkRead,
+    /// mark_read_many: ui_thread_control.mark_read_many/1.
+    MarkReadMany,
     /// Everything else in this list: `ui_thread_control.commands/1`.
     Command,
     /// delete_thread, archive_thread: `ui_thread_control.delete_archive/1`; the owner also needs
@@ -91,6 +93,9 @@ macro_rules! forwarded {
                 $body(ThreadCommandKind::Artifacts)
             }
             ClientFrame::MarkRead { machine: $bind, .. } => $body(ThreadCommandKind::MarkRead),
+            ClientFrame::MarkReadMany { machine: $bind, .. } => {
+                $body(ThreadCommandKind::MarkReadMany)
+            }
             ClientFrame::ChangeThread { machine: $bind, .. }
             | ClientFrame::EditQueued { machine: $bind, .. }
             | ClientFrame::CancelQueued { machine: $bind, .. }
@@ -224,6 +229,10 @@ mod tests {
             (
                 serde_json::json!({"type": "mark_read", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine, "seq": 3}),
                 ThreadCommandKind::MarkRead,
+            ),
+            (
+                serde_json::json!({"type": "mark_read_many", "reqId": "r", "clientRequestId": "c", "machine": machine, "entries": [{"threadId": "t", "seq": 3}]}),
+                ThreadCommandKind::MarkReadMany,
             ),
             (
                 serde_json::json!({"type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t", "machine": machine}),

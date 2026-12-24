@@ -100,14 +100,19 @@ pub(super) async fn cards(
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
                 // ahead of it.
-                Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
-                    let served = host.serve_card((*card).clone());
-                    if client
-                        .pages
-                        .as_ref()
-                        .is_none_or(|pages| pages.hidden.refresh(&served))
-                    {
-                        client.card_frame(&tx, &sub_id, served, &card);
+                Some(Ok(update @ (CardUpdate::Refreshed(_) | CardUpdate::RefreshedMany(_)))) => {
+                    for card in update.cards() {
+                        if !seen.has(&card.id, card.card_seq) {
+                            continue;
+                        }
+                        let served = host.serve_card((**card).clone());
+                        if client
+                            .pages
+                            .as_ref()
+                            .is_none_or(|pages| pages.hidden.refresh(&served))
+                        {
+                            client.card_frame(&tx, &sub_id, served, card);
+                        }
                     }
                 }
                 Some(Ok(CardUpdate::Removed {

@@ -287,6 +287,7 @@ pub(super) const ORCHESTRATION_OPERATE_METHODS: &[&str] = &[
     "reorder_queued",
     "promote_to_steer",
     "mark_read",
+    "mark_read_many",
     "create_bot",
     "resolve_bot_proposal",
     "archive_bot",

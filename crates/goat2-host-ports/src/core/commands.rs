@@ -248,6 +248,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::HandoffWorktree { .. }
         | Command::OffloadThread { .. }
         | Command::MarkRead { .. }
+        | Command::MarkReadMany { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
         | Command::ClearSession { .. }

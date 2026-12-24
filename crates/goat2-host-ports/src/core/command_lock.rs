@@ -149,6 +149,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ResolveBotProposal { .. } => "ResolveBotProposal",
         crate::api::Command::WriteBotNotes { .. } => "WriteBotNotes",
         crate::api::Command::MarkRead { .. } => "MarkRead",
+        crate::api::Command::MarkReadMany { .. } => "MarkReadMany",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
         crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
         crate::api::Command::ArtifactList { .. } => "ArtifactList",
@@ -440,6 +441,8 @@ pub fn runs_off_the_command_lock(frame: &Command) -> bool {
         Command::FleetUpdateCheck { .. }
         // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
         | Command::PersistenceControl { .. }
+        // Marks only move forward and the attention lock orders them; a cold unread scan reads logs.
+        | Command::MarkReadMany { .. }
         | Command::IdentityRead { .. }
         | Command::IdentitySet { .. }
         // Commits through the Pool record's leader (a quorum round trip): never under the command lock.

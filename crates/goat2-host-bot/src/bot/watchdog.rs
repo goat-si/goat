@@ -894,9 +894,9 @@ pub fn start_supervisor(host: &Host) {
                     }
                     // A worker's in-memory overlay changed (its run's provider wait): the same
                     // cardSeq, so nothing for the ledger, but its row may change (waiting_reset).
-                    Ok(CardUpdate::Refreshed(card)) => {
+                    Ok(update @ (CardUpdate::Refreshed(_) | CardUpdate::RefreshedMany(_))) => {
                         blocking(&h, move |h| {
-                            if worker_bot(h, &card).is_some() {
+                            if update.cards().iter().any(|card| worker_bot(h, card).is_some()) {
                                 publish_rows(h);
                             }
                         })
