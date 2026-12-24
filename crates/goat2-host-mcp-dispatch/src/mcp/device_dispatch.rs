@@ -957,14 +957,16 @@ async fn handle_screenshot<B: DeviceBackend + ?Sized>(
         .find(|d| d.host_id == target.host_id && d.id == target.device_id)
         .and_then(|d| serde_json::to_value(d).ok())
         .unwrap_or_else(|| json!({ "id": target.device_id, "hostId": target.host_id }));
+    let image_ref = crate::util::new_id("device-screenshot");
     Ok(SurfaceResult::Ok {
         value: json!({
             "device": device_json,
+            "imageRef": image_ref,
             "screenshot": { "mimeType": shot.mime_type, "width": shot.width.unwrap_or(pw), "height": shot.height.unwrap_or(ph) }
         }),
         meta: None,
         images: vec![AppImage {
-            image_ref: format!("device-screenshot-{}", target.device_id),
+            image_ref,
             mime_type: shot.mime_type,
             bytes: shot.bytes,
         }],

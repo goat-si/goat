@@ -22,6 +22,9 @@ pub(crate) struct CoverElement {
     pub enabled: bool,
     pub is_secure: bool,
     pub focused: bool,
+    /// One of two text views in the same place, where one's value is the other's label. iOS lists a
+    /// read-only text (a chat bubble) that way; an editor's label is its name, never its text.
+    pub mirrored_text: bool,
 }
 
 /// GOAT's verdict on a ref tap the sidecar refused with an AX cover/occlusion error.
@@ -70,9 +73,8 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
             return None;
         }
     }
-    let elements: Vec<CoverElement> = detail
-        .get("elements")?
-        .as_array()?
+    let raw = detail.get("elements")?.as_array()?;
+    let mut elements: Vec<CoverElement> = raw
         .iter()
         .map(|el| {
             let ref_id = el
@@ -104,13 +106,50 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
                     .or_else(|| el.get("is_focused"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                mirrored_text: false,
             })
         })
         .collect::<Option<Vec<_>>>()?;
+    mark_mirrored_texts(&mut elements, raw);
     if is_truncated && elements.iter().any(is_secure_element) {
         return None;
     }
     Some(elements)
+}
+
+fn mark_mirrored_texts(elements: &mut [CoverElement], raw: &[Value]) {
+    const SLACK: f64 = 2.0;
+    let texts: Vec<(usize, &str, &str)> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| norm(&el.role) == "textview" && !el.is_secure && !el.focused)
+        .map(|(i, _)| {
+            let text = |key: &str| raw[i].get(key).and_then(Value::as_str).unwrap_or_default();
+            (i, text("label").trim(), text("value").trim())
+        })
+        .collect();
+    let same_place = |a: &BoundingBox, b: &BoundingBox| {
+        [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height]
+            .iter()
+            .all(|d| d.abs() <= SLACK)
+    };
+    let mut mirrored = Vec::new();
+    for (i, label, value) in &texts {
+        for (j, other_label, other_value) in &texts {
+            if i != j
+                && label.is_empty()
+                && other_value.is_empty()
+                && !value.is_empty()
+                && value == other_label
+                && same_place(&elements[*i].bounds, &elements[*j].bounds)
+            {
+                mirrored.extend([*i, *j]);
+            }
+        }
+    }
+    for i in mirrored {
+        elements[i].mirrored_text = true;
+    }
 }
 
 fn positive(b: &BoundingBox) -> bool {
@@ -404,6 +443,158 @@ fn is_passive_or_wrapper(role: &str) -> bool {
             | "pane"
             | "frame"
     ) || role.ends_with("layout")
+}
+
+/// Roles on iOS that never take typed text themselves.
+fn is_non_text_role(role: &str) -> bool {
+    matches!(
+        role,
+        "statictext"
+            | "text"
+            | "label"
+            | "heading"
+            | "image"
+            | "icon"
+            | "link"
+            | "switch"
+            | "toggle"
+            | "slider"
+            | "stepper"
+            | "tab"
+            | "tabbar"
+            | "navigationbar"
+            | "toolbar"
+            | "statusbar"
+            | "scrollbar"
+            | "pageindicator"
+            | "progressindicator"
+            | "activityindicator"
+            | "keyboardkey"
+    )
+}
+
+/// Whether typing into `target_ref` cannot work on iOS: a role that takes no text, or a read-only
+/// text view, with no text field over its center. Anything unclear is left to the driver.
+/// Safari's address button turns into a field when it is tapped, so buttons pass there. A mirrored
+/// text view passes while the keyboard is open: a tap that opened it shows that text can be typed.
+pub(crate) fn takes_no_text(
+    elements: &[CoverElement],
+    target_ref: &str,
+    in_safari: bool,
+    keyboard_visible: bool,
+) -> bool {
+    let mut matches = elements.iter().filter(|e| e.ref_id == target_ref);
+    let (Some(target), None) = (matches.next(), matches.next()) else {
+        return false;
+    };
+    if is_secure_element(target) || target.focused || !positive(&target.bounds) {
+        return false;
+    }
+    let role = norm(&target.role);
+    let takes_none = (target.mirrored_text && !keyboard_visible)
+        || is_non_text_role(&role)
+        || (role == "button" && !in_safari);
+    let (cx, cy) = center(&target.bounds);
+    takes_none
+        && !elements.iter().any(|e| {
+            e.ref_id != target.ref_id
+                && contains_point(&e.bounds, cx, cy)
+                && !e.mirrored_text
+                && (is_secure_element(e) || is_editable_text_role(&norm(&e.role)))
+        })
+}
+
+fn center(b: &BoundingBox) -> (f64, f64) {
+    (b.x + b.width / 2.0, b.y + b.height / 2.0)
+}
+
+/// What names a text field again after the keyboard moved it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldIdentity {
+    role: String,
+    label: String,
+}
+
+/// The field `target_ref` when it is a plain text field without focus.
+pub(crate) fn unfocused_field(
+    elements: &[CoverElement],
+    target_ref: &str,
+) -> Option<FieldIdentity> {
+    let mut matches = elements.iter().filter(|e| e.ref_id == target_ref);
+    let (Some(target), None) = (matches.next(), matches.next()) else {
+        return None;
+    };
+    let role = norm(&target.role);
+    (!is_secure_element(target)
+        && target.enabled
+        && !target.focused
+        && !target.mirrored_text
+        && is_editable_text_role(&role))
+    .then(|| FieldIdentity {
+        role,
+        label: target.label.clone(),
+    })
+}
+
+/// Where a field is after it was tapped.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RefoundField {
+    /// Safe to type into: the on-screen keyboard is closed, or its keys are below the field.
+    Clear { ref_id: String },
+    /// The keyboard is open, but the driver listed none of its keys. The bounds tell whether the
+    /// field still moves.
+    KeysUnknown { ref_id: String, bounds: BoundingBox },
+    /// The keyboard covers the place the driver reports for the field.
+    UnderKeyboard,
+    /// No field, or more than one, fits.
+    Missing,
+}
+
+/// Finds the tapped field in a newer frame: the one focused text field, or else the one field with
+/// the same role and label.
+pub(crate) fn refind_field(
+    elements: &[CoverElement],
+    keyboard_visible: bool,
+    field: &FieldIdentity,
+) -> RefoundField {
+    let fields: Vec<&CoverElement> = elements
+        .iter()
+        .filter(|e| {
+            e.enabled
+                && !e.mirrored_text
+                && positive(&e.bounds)
+                && is_editable_text_role(&norm(&e.role))
+        })
+        .collect();
+    let focused: Vec<&CoverElement> = fields.iter().copied().filter(|e| e.focused).collect();
+    let candidates = if focused.is_empty() {
+        fields
+            .into_iter()
+            .filter(|e| norm(&e.role) == field.role && e.label == field.label)
+            .collect()
+    } else {
+        focused
+    };
+    let [found] = candidates.as_slice() else {
+        return RefoundField::Missing;
+    };
+    if is_secure_element(found) {
+        return RefoundField::Missing;
+    }
+    let ref_id = found.ref_id.clone();
+    let keys_top = elements
+        .iter()
+        .filter(|e| norm(&e.role) == "keyboardkey" && positive(&e.bounds))
+        .map(|e| e.bounds.y)
+        .reduce(f64::min);
+    match keys_top {
+        Some(top) if center(&found.bounds).1 >= top => RefoundField::UnderKeyboard,
+        None if keyboard_visible => RefoundField::KeysUnknown {
+            ref_id,
+            bounds: found.bounds.clone(),
+        },
+        _ => RefoundField::Clear { ref_id },
+    }
 }
 
 /// Finds a safe text-area focus point inside `target_ref` that prefers avoiding interactive child

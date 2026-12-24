@@ -29,6 +29,8 @@ pub(crate) struct CachedObservationGuard {
     /// The snapshot's elements for the `target_covered` recheck; `None` when the tree was
     /// partial or unreadable.
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
+    /// The driver reported an open on-screen keyboard.
+    pub keyboard_visible: bool,
     /// True only when this observation passed host multi-surface leak screening
     /// (`detect_sensitive_surface_leak`) with no sensitive secondary surfaces present.
     pub surface_screened: bool,
@@ -57,6 +59,7 @@ impl CachedObservationGuard {
             orientation: None,
             os_version: None,
             cover_elements: None,
+            keyboard_visible: false,
             surface_screened: false,
             observed_at: None,
             mutated_since_observe: false,
@@ -142,6 +145,10 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         orientation,
         os_version,
         cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
+        keyboard_visible: ["keyboardSummary", "keyboard_summary"]
+            .iter()
+            .filter_map(|key| receipt.detail.get(*key)?.get("visible")?.as_bool())
+            .any(|visible| visible),
         surface_screened: false,
         observed_at: None,
         mutated_since_observe: false,

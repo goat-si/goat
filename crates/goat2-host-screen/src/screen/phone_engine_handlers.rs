@@ -235,10 +235,10 @@ impl Goat2PhoneEngine {
         } else {
             None
         };
-        let receipt = self
+        let read = self
             .adapter
-            .observe_with_options(Self::command_target(binding), &options)
-            .await;
+            .observe_with_options(Self::command_target(binding), &options);
+        let receipt = super::budget::with_read_budget(ctx, read).await;
         let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         if receipt.verdict != CommandVerdict::Confirmed
             && matches!(
@@ -625,7 +625,7 @@ impl Goat2PhoneEngine {
     /// Taps the point `(x, y)` immediately after `coverRecheck` cleared a `target_covered`
     /// (`NotSent`) refusal from `act(Tap)`, reusing the foreground verification performed
     /// milliseconds earlier instead of repeating full pre-mutation probes.
-    async fn tap_point_after_cover_recheck(
+    pub(super) async fn tap_point_after_cover_recheck(
         &self,
         binding: &PhoneBinding,
         x: f64,
@@ -761,6 +761,20 @@ impl Goat2PhoneEngine {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid_arg("phone.type requires a text string."))?
             .to_owned();
+        match self.adapter.plan_fill(
+            &binding.device_id,
+            &ref_id,
+            resolved_snapshot.as_ref(),
+            &text,
+        ) {
+            goat2_phone::FillPlan::NotEditable => return Err(refusal("not_editable")),
+            goat2_phone::FillPlan::FocusFirst { x, y, field }
+                if binding.control_epoch.is_some() =>
+            {
+                return Box::pin(self.type_after_focus(binding, x, y, &field, text)).await;
+            }
+            _ => {}
+        }
         let receipt = self
             .adapter
             .act(
