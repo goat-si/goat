@@ -1,6 +1,6 @@
 # iOS: several accounts of one provider
 
-Status: built; final checks in progress. Base `90432ec904`.
+Status: done, ready for integration. Base `90432ec904`, last code commit `9be8171f01`.
 
 A Codex account named "work" showed a generic chip in the iPhone's model picker, and two accounts with the same name shared one tab. The picker read the brand from the account's name. It now reads the host's `driver` field, and every account has its own tab, name and colour.
 
@@ -25,8 +25,9 @@ A Codex account named "work" showed a generic chip in the iPhone's model picker,
 - **Baseline:** build with 0 warnings, 6,531 XCTest and 878 Swift Testing tests without a failure. Three tests in `Build26NewTaskListInboxTests` hang on macOS because a synthetic click waits for its mouse-up: `testALinkInADecisionOpensItsThread`, `testALinkInAQuestionOpensItsThread` and `testALinkInThePastDecisionsOpensItsThreadAndTheRowOpensItsOwn`.
 - **Review round 1** (Opus 5.6, high, on `8d92437f8f`): 0 P0, 0 P1, 4 P2, 6 P3. All are fixed except the fallback sheet in `ThreadDetailView.swift`, described below. New tasks now skip paused accounts; starting on the provider's chosen default account is not done.
 - **Review round 2** (Opus 5.6, high, on `f64581c8cb`): 0 P0, 0 P1, 2 P2, 6 P3. Fixed afterwards, except one P3: when the connection drops while an account is being added and the form is rebuilt, adding the same name again can create a second account. No reviewer has read these last fixes.
-- **Full run on `f64581c8cb`** (Mac Studio): build with 0 warnings; 6,541 XCTest and 902 Swift Testing tests without a failure, the three hanging tests skipped; iOS Simulator compile (scheme `GoatMobileiOS`) with 0 errors and 0 warnings; both check scripts with 0 findings.
-- NOT RUN: the app on an iOS Simulator or device. The pictures were rendered on macOS.
+- **Full run on `9be8171f01`** (Mac Studio): build with 0 errors and 0 warnings; 6,541 XCTest tests with 0 failures, 90 of them skipped at run time because they need UIKit, a Simulator or an opt-in setting; 904 Swift Testing tests passed; iOS Simulator compile (scheme `GoatMobileiOS`) with 0 errors and 0 warnings; `check-native-mobile-ratchets.ts --ios` and `check-discipline.ts` with 0 findings.
+- NOT RUN: the three hanging tests listed under Baseline.
+- NOT RUN: the app on an iOS Simulator or device. The pictures were rendered on macOS from `f64581c8cb`, before the last fixes.
 
 ## Hookups left for the owner of ThreadComposerBarView.swift
 
