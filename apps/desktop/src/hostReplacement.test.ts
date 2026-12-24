@@ -23,6 +23,7 @@ async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out");
+    // discipline-allow: test-fixed-sleep one step of a poll bounded by the deadline above; it waits for the condition.
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
