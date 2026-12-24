@@ -4,10 +4,10 @@ import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
 import "./popupPolish.css";
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { cdp } from "vitest/browser";
+import { cdp, userEvent } from "vitest/browser";
 import { AlertDialog, AlertDialogPopup, AlertDialogTitle } from "../components/ui/alert-dialog.tsx";
 import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover.tsx";
@@ -98,6 +98,39 @@ it("popover: gives the focus back at once on close", async () => {
   await act(async () => { await frame(); await frame(); });
   expect(document.activeElement).toBe(document.querySelector('[data-slot="popover-trigger"]'));
 });
+
+/** Opens as from a shortcut and closes with Escape, as in the app. */
+function Closable({ slot }: { readonly slot: "dialog" | "command-dialog" }) {
+  const [open, setOpen] = useState(false);
+  const inside = <input aria-label="Inside" />;
+  return (
+    <>
+      <textarea aria-label="Message" />
+      <button type="button" onClick={() => setOpen(true)}>Open</button>
+      {slot === "dialog"
+        ? <Dialog open={open} onOpenChange={setOpen}><DialogPopup><DialogTitle>Rename</DialogTitle>{inside}</DialogPopup></Dialog>
+        : <CommandDialog open={open} onOpenChange={setOpen}><CommandDialogPopup>{inside}</CommandDialogPopup></CommandDialog>}
+    </>
+  );
+}
+
+for (const slot of ["dialog", "command-dialog"] as const) {
+  it(`${slot}: letters typed right after Escape all reach the message`, async () => {
+    await mount(<Closable slot={slot} />);
+    const message = (await find('[aria-label="Message"]')) as HTMLTextAreaElement;
+    message.focus();
+    // A click from script leaves the focus in the message, as a shortcut does.
+    await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Open")!.click());
+    const popup = await find(`[data-slot="${slot}-popup"]`);
+    await expect.poll(() => popup.contains(document.activeElement)).toBe(true);
+    await settled(popup);
+    await userEvent.keyboard("{Escape}");
+    // Three frames, about 50 ms: quicker than a person's next key, and far shorter than a closing fade.
+    await act(async () => { await frame(); await frame(); await frame(); });
+    await userEvent.keyboard("abcdefgh");
+    expect(message.value).toBe("abcdefgh");
+  });
+}
 
 it("tooltip: shares the overlay timing and stands still under the system's reduced motion", async () => {
   await mount(<Tooltip open><TooltipTrigger>Files</TooltipTrigger><TooltipPopup>Files</TooltipPopup></Tooltip>);
