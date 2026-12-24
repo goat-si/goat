@@ -16,13 +16,16 @@ layer = 3
 
 [features]
 # Test helpers goat2-host-core's project script tests call (TrackedScriptHandle::wait_exited_unreaped).
-test-support = []
+# vault_fence::vault_fence_for_this_thread needs the test registry of goat2-engine-api.
+test-support = ["goat2-engine-api/test-support"]
 
 [dependencies]
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-api.workspace = true
 goat2-host-assets.workspace = true
+# The settings, the main port and durable writes (vault_fence).
+goat2-host-kit.workspace = true
 # Project secrets: references read on this machine when a script starts (P15-PR5).
 goat2-host-secrets.workspace = true
 # config::home_dir for the sandbox's macOS toolchain read paths (sandbox.rs).
@@ -51,5 +54,6 @@ libc.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 tempfile.workspace = true

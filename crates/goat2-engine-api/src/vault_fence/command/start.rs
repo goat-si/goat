@@ -9,14 +9,14 @@ use tokio::process::{Child, Command};
 use super::super::{FenceFailure, FenceRequest, FenceStartError};
 use super::FencedCommand;
 use super::answer::{self, AnswerLine, CLEANUP_TIMEOUT, MAX_DETAIL_BYTES};
-use crate::GroupGuard;
+use super::stop::LauncherGuard;
 
-/// A launcher that was started and has not answered. Dropping it ends its whole process group.
+/// A launcher that was started and has not answered. Dropping it ends it with everything it started.
 #[must_use = "dropping it stops the program"]
 pub struct StartingChild {
     request: FenceRequest,
-    /// Before the child, so that the group is ended while the child still holds its number.
-    group: GroupGuard,
+    /// Before the child, so that it acts while the child still holds its number.
+    guard: LauncherGuard,
     child: Child,
     pid: u32,
     keep_stdin: bool,
@@ -41,7 +41,7 @@ impl FencedCommand {
         };
         Ok(StartingChild {
             request: self.request,
-            group: GroupGuard::new(Some(pid)),
+            guard: LauncherGuard::new(pid),
             child,
             pid,
             keep_stdin: self.keep_stdin,
@@ -74,13 +74,13 @@ impl StartingChild {
                 if self.merged {
                     self.child.stderr.take();
                 }
-                self.group.disarm();
+                self.guard.disarm();
                 return Ok(self.child);
             }
             Err(failure) => failure,
         };
         self.request.record_failed(failure.code());
-        self.group.kill_now();
+        self.guard.kill_now();
         let mut said = Vec::new();
         // Both parts are bounded. A child that does not go away stays with Tokio, which reads its status later.
         let _ = tokio::time::timeout(CLEANUP_TIMEOUT, async {

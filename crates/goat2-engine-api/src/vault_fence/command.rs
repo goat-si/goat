@@ -11,18 +11,26 @@ use super::FenceRequest;
 #[cfg(unix)]
 mod answer;
 #[cfg(unix)]
+mod pipes;
+#[cfg(unix)]
+mod probe;
+#[cfg(unix)]
 mod start;
 #[cfg(unix)]
 mod start_std;
+#[cfg(unix)]
+mod stop;
 #[cfg(not(unix))]
 mod unsupported;
 
+#[cfg(unix)]
+pub use probe::probe_machine;
 #[cfg(unix)]
 pub use start::StartingChild;
 #[cfg(unix)]
 pub use start_std::StartingStdChild;
 #[cfg(not(unix))]
-pub use unsupported::{StartingChild, StartingStdChild};
+pub use unsupported::{StartingChild, StartingStdChild, probe_machine};
 
 /// How long a launcher may take to answer once somebody waits for it.
 pub const FENCE_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -32,7 +40,8 @@ const MERGE_OUTPUT: &str = r#"exec "$0" "$@" 2>&1"#;
 
 /// A program and how to start it behind the fence.
 ///
-/// It leads a process group of its own. Its standard output and error are pipes, and its standard input is at its end
+/// It leads a process group of its own. After [Self::new_session] it leads a session too, which the launcher makes
+/// before it reads the policy. Its standard output and error are pipes, and its standard input is at its end
 /// unless [Self::keep_stdin] was called. Of this host's environment it gets everything except the variables that belong
 /// to the host itself and those of the dynamic loader. The loader's cannot be set either, because they would act in the
 /// launcher before it puts up the fence.
@@ -48,27 +57,48 @@ pub struct FencedCommand {
     command: Command,
     keep_stdin: bool,
     merged: bool,
+    #[cfg(unix)]
+    new_session: bool,
     answer_timeout: Duration,
+}
+
+/// What the program runs in and where its error output goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Plain,
+    Merged,
+    NewSession,
 }
 
 impl FencedCommand {
     /// `program` must be an absolute path. A name would be looked up inside the launcher, on a `PATH` agents can change.
     pub fn new(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
-        Self::build(request, program.into(), false)
+        Self::build(request, program.into(), Form::Plain)
     }
 
     /// Like [Self::new], with the program's error output in its standard output, in the order it was written.
     pub fn merged(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
-        Self::build(request, program.into(), true)
+        Self::build(request, program.into(), Form::Merged)
     }
 
-    fn build(request: FenceRequest, program: PathBuf, merged: bool) -> Self {
+    /// Like [Self::new], with a session of its own for the program. An interactive login shell needs that: in this
+    /// host's session it would take the terminal the host was started from. A caller that puts the launcher into
+    /// another session or process group gets a refusal, because the launcher then cannot make the session.
+    pub fn new_session(request: FenceRequest, program: impl Into<PathBuf>) -> Self {
+        Self::build(request, program.into(), Form::NewSession)
+    }
+
+    fn build(request: FenceRequest, program: PathBuf, form: Form) -> Self {
         let mut command = Command::new(request.launcher());
         crate::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         // Before anything the caller sets.
         crate::process::scrub_host_runtime_env(&mut command);
-        command.args(["--vault-fence", "--agent-stdio", "--"]);
-        if merged {
+        command.args(["--vault-fence", "--agent-stdio"]);
+        if form == Form::NewSession {
+            command.arg("--new-session");
+        }
+        command.arg("--");
+        if form == Form::Merged {
             command.args(["/bin/sh", "-c", MERGE_OUTPUT]);
         }
         command.arg(&program);
@@ -77,7 +107,9 @@ impl FencedCommand {
             program,
             command,
             keep_stdin: false,
-            merged,
+            merged: form == Form::Merged,
+            #[cfg(unix)]
+            new_session: form == Form::NewSession,
             answer_timeout: FENCE_START_TIMEOUT,
         }
     }
@@ -118,19 +150,23 @@ impl FencedCommand {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // setsid fails in a process that leads a group already.
         #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut self.command, 0);
-        self.prepare_env(std::env::vars_os().map(|(name, _)| name));
+        if !self.new_session {
+            std::os::unix::process::CommandExt::process_group(&mut self.command, 0);
+        }
+        let inherited = std::env::vars_os().map(|(name, _)| name);
+        remove_loader_variables(&mut self.command, inherited);
         Ok(())
     }
+}
 
-    /// Remove the loader's variables, those the caller set and the `inherited` ones.
-    fn prepare_env(&mut self, inherited: impl IntoIterator<Item = OsString>) {
-        let set = self.command.get_envs().map(|(name, _)| name.to_os_string());
-        let names: Vec<_> = set.chain(inherited).collect();
-        for name in names.iter().filter(|name| is_loader_variable(name)) {
-            self.command.env_remove(name);
-        }
+/// Remove the loader's variables from what the launcher gets, those set on `command` and the `inherited` ones.
+fn remove_loader_variables(command: &mut Command, inherited: impl IntoIterator<Item = OsString>) {
+    let set = command.get_envs().map(|(name, _)| name.to_os_string());
+    let names: Vec<_> = set.chain(inherited).collect();
+    for name in names.iter().filter(|name| is_loader_variable(name)) {
+        command.env_remove(name);
     }
 }
 
@@ -143,3 +179,7 @@ fn is_loader_variable(name: &OsStr) -> bool {
 #[cfg(all(test, unix))]
 #[path = "command_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "command_session_tests.rs"]
+mod session_tests;

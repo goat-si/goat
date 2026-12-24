@@ -191,6 +191,16 @@ pub trait EngineFactory: Send + Sync + 'static {
     fn screen_approval_identity(&self) -> bool {
         false
     }
+    /// Whether this driver can start sessions of `target` behind the Vault fence ([crate::vault_fence]). The host asks
+    /// before each start and sends [SessionSpec::vault_fence] only after `Supported`. A factory that wraps another one
+    /// has to forward it. May read the account's files, so call it off the runtime.
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> crate::vault_fence::VaultFenceSupport {
+        let _ = target;
+        crate::vault_fence::VaultFenceSupport::default()
+    }
     /// Install, version, sign-in state and models, without starting a session. The host probes
     /// every registered provider through this, without knowing the driver crate.
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {

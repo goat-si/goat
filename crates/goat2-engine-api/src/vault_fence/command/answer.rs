@@ -1,5 +1,6 @@
 //! The launcher's answer: one line, `exec` or `fence:<code>`. Both forms of waiting read it with these rules.
 
+use std::path::Path;
 use std::time::Duration;
 
 use super::super::{FenceFailure, FenceRequest, FenceStartError};
@@ -63,20 +64,31 @@ pub(super) fn failed(failure: FenceFailure, said: &[u8]) -> FenceStartError {
     FenceStartError::new(failure, goat2_secret_redaction::redact_text(said.trim()))
 }
 
-/// Start the launcher through `spawn`, which must take the spawn lock.
+/// Start the launcher for `request` through `spawn`, which must take the spawn lock.
 pub(super) fn launch<T>(
     request: &FenceRequest,
     spawn: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     request.claim()?;
-    let started = if request.launcher().is_absolute() {
+    run_launcher(request.launcher(), spawn).map_err(|error| {
+        request.record_failed(error.failure.code());
+        error.into()
+    })
+}
+
+/// Start `launcher` through `spawn`, which must take the spawn lock. A name would be looked up on `PATH`, which agents
+/// can change.
+pub(super) fn run_launcher<T>(
+    launcher: &Path,
+    spawn: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T, FenceStartError> {
+    let started = if launcher.is_absolute() {
         spawn()
     } else {
         Err(std::io::ErrorKind::InvalidInput.into())
     };
     started.map_err(|error| {
         let failure = FenceFailure::LauncherFailed(error.kind());
-        request.record_failed(failure.code());
-        FenceStartError::new(failure, error.to_string()).into()
+        FenceStartError::new(failure, error.to_string())
     })
 }

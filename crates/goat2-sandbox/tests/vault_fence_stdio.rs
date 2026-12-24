@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::fs::symlink;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use goat2_sandbox::{FenceUnavailable, VaultFencePolicy};
 
@@ -83,6 +83,56 @@ fn the_answer_comes_while_standard_input_is_still_open() {
     output.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, if can_fence() { "later" } else { "" });
     child.wait().unwrap();
+}
+
+/// The launcher with the flag that gives the program a session of its own.
+fn new_session(fixture: &Fixture, program: &[&str]) -> Command {
+    let plain = fixture.agent_stdio(program);
+    let mut command = Command::new(plain.get_program());
+    command
+        .args(["--vault-fence", "--agent-stdio", "--new-session", "--"])
+        .args(program)
+        .current_dir(&fixture.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn only_the_flag_gives_the_program_a_session_of_its_own() {
+    let fixture = Fixture::new();
+    let mut own = new_session(&fixture, &["/bin/cat"]).spawn().unwrap();
+    let mut shared = fixture.agent_stdio(&["/bin/cat"]).spawn().unwrap();
+    for (child, leads) in [(&mut own, true), (&mut shared, false)] {
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&framed(&fixture.policy(&[1]))).unwrap();
+        let mut answer = [0; 5];
+        let read = child.stdout.take().unwrap().read_exact(&mut answer);
+        read.unwrap();
+        let pid = child.id() as i32;
+        // SAFETY: only reads the session of a child nobody has waited for.
+        let session = unsafe { libc::getsid(pid) };
+        drop(input);
+        child.wait().unwrap();
+        if can_fence() {
+            assert_eq!(&answer, b"exec\n");
+        }
+        assert_eq!(session == pid, leads);
+    }
+}
+
+/// A host that made the launcher a group leader could not stop what it starts, so nothing may start.
+#[test]
+fn a_session_that_cannot_be_made_is_a_refusal() {
+    let fixture = Fixture::new();
+    let mut command = new_session(&fixture, &["/bin/echo", "ran"]);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let output = finish(command, &framed(&fixture.policy(&[1])));
+    let (stdout, stderr) = said(&output);
+    assert_eq!(stdout, "fence:unsupported\n", "{stderr}");
+    assert!(stderr.contains("a session of its own"), "{stderr}");
+    assert!(!output.status.success());
 }
 
 #[test]

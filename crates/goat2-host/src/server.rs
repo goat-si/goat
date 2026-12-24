@@ -40,6 +40,7 @@ use goat2_host_assets::html_render::browser_install;
 use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
+use goat2_host_projects::vault_fence;
 
 /// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
 pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
@@ -537,7 +538,7 @@ async fn start_inner(
         host.enable_provider_install_recipes();
     }
 
-    let (listener, port_guard) = bind_exclusive(cfg.port)?;
+    let (listener, port_guard) = vault_fence::serve(cfg.port, &data_dir, host.settings_store())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());

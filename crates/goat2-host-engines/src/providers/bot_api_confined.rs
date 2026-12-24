@@ -94,6 +94,13 @@ impl EngineFactory for ApiGateFactory {
         self.inner.screen_approval_identity()
     }
 
+    fn vault_fence_support(
+        &self,
+        target: &ProviderTarget,
+    ) -> goat2_engine_api::vault_fence::VaultFenceSupport {
+        self.inner.vault_fence_support(target)
+    }
+
     fn supports_bot_api_confinement(&self) -> bool {
         self.inner.supports_bot_api_confinement()
     }

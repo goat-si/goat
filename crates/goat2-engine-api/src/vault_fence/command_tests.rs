@@ -17,13 +17,13 @@ dd bs=1 count="$length" of="$here/policy" 2>/dev/null
 "#;
 
 /// A scratch folder with a launcher in it.
-struct Fixture {
+pub(super) struct Fixture {
     dir: tempfile::TempDir,
-    request: FenceRequest,
+    pub(super) request: FenceRequest,
 }
 
 /// A launcher that runs `body`, with `$here` as its scratch folder.
-fn launcher(body: &str, policy: &[u8]) -> Fixture {
+pub(super) fn launcher(body: &str, policy: &[u8]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let launcher = dir.path().join("launcher");
     write_script(
@@ -57,7 +57,7 @@ impl Fixture {
     }
 
     /// The process id a child wrote, once it has. This proves that the child runs.
-    fn pid(&self, name: &str) -> i32 {
+    pub(super) fn pid(&self, name: &str) -> i32 {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let text = std::fs::read_to_string(self.path(name)).unwrap_or_default();
@@ -72,7 +72,7 @@ impl Fixture {
     }
 }
 
-fn failure(error: &io::Error) -> &FenceFailure {
+pub(super) fn failure(error: &io::Error) -> &FenceFailure {
     &FenceStartError::of(error)
         .unwrap_or_else(|| panic!("not a fence failure: {error}"))
         .failure
@@ -80,7 +80,7 @@ fn failure(error: &io::Error) -> &FenceFailure {
 
 /// Waits until a process is gone. One that was killed stays until its parent has read its status. For a child nobody holds
 /// any more Tokio does that, so this must not block the runtime.
-async fn gone(pid: i32) -> bool {
+pub(super) async fn gone(pid: i32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     // SAFETY: signal 0 only asks whether the process exists.
     while unsafe { libc::kill(pid, 0) } == 0 {
@@ -371,10 +371,8 @@ async fn planted_loader_variables_never_reach_the_launcher() {
         .as_std_mut()
         .envs(set.map(|name| (name, "/tmp/planted")))
         .env("KEPT", "kept");
-    command.prepare_env([
-        OsString::from("DYLD_FRAMEWORK_PATH"),
-        OsString::from("PATH"),
-    ]);
+    let inherited = ["DYLD_FRAMEWORK_PATH", "PATH"].map(OsString::from);
+    remove_loader_variables(command.as_std_mut(), inherited);
     let names: Vec<_> = command.as_std_mut().get_envs().collect();
     // macOS itself drops DYLD variables for /bin/sh, so the script cannot show those.
     for name in set.into_iter().chain(["DYLD_FRAMEWORK_PATH"]) {

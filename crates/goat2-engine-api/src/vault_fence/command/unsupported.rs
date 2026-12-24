@@ -1,6 +1,7 @@
 //! Systems without a launcher. The host never makes a request there, so one that arrives is refused.
 
 use std::io;
+use std::path::Path;
 
 use super::super::FenceStartError;
 use super::FencedCommand;
@@ -9,6 +10,15 @@ use super::FencedCommand;
 pub enum StartingChild {}
 /// Never made on this system.
 pub enum StartingStdChild {}
+
+/// The host answers for these systems itself. This gives the same answer without starting anything.
+pub fn probe_machine(_launcher: &Path) -> Result<(), FenceStartError> {
+    Err(no_launcher())
+}
+
+fn no_launcher() -> FenceStartError {
+    FenceStartError::refused("system_unsupported", "there is no launcher here")
+}
 
 impl FencedCommand {
     pub fn spawn(self) -> io::Result<StartingChild> {
@@ -23,7 +33,7 @@ impl FencedCommand {
         if let Err(error) = self.prepare() {
             return error;
         }
-        let error = FenceStartError::refused("system_unsupported", "there is no launcher here");
+        let error = no_launcher();
         self.request.record_failed(error.failure.code());
         error.into()
     }

@@ -5,7 +5,7 @@
 //!   `goat2-sandbox-exec --policy-fd <N> --check-only`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> -- <program> [args...]`
 //!   `goat2-sandbox-exec --vault-fence --policy-fd <N> --check-only`
-//!   `goat2-sandbox-exec --vault-fence --agent-stdio -- <program> [args...]`
+//!   `goat2-sandbox-exec --vault-fence --agent-stdio [--new-session] -- <program> [args...]`
 //!   `goat2-sandbox-exec --probe-machine`
 //!   `--status-fd <M>` (optional, before `--`): the launcher writes `exec\n` there just before it
 //!   execs the program and its error text if it fails first; the descriptor is close-on-exec, so a
@@ -24,6 +24,11 @@
 //! everything after it is left unread for the program. Standard output starts with `exec\n` just before the
 //! program replaces the launcher, or holds only `fence:<reason>\n`. If starting the program fails after `exec`,
 //! only standard error says so.
+//!
+//! `--new-session`, only with `--agent-stdio`, makes the launcher and so the program the leader of a new session
+//! before anything is read. An interactive login shell needs that, because in the host's session it would take the
+//! terminal the host was started from. The host cannot do it, because the hook it would need makes its spawn a fork.
+//! When the launcher already leads a process group the session cannot be made and the start is refused.
 //!
 //! Security invariants:
 //! - Never reads policy paths, flags, or bypass switches from any environment variable.
@@ -46,6 +51,8 @@ struct CliArgs {
     /// The policy comes from standard input and the status goes to standard output. `policy_fd` and
     /// `status_fd` are then unused.
     agent_stdio: bool,
+    /// The program leads a session of its own.
+    new_session: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -75,6 +82,7 @@ where
     let mut use_bwrap = false;
     let mut vault_fence = false;
     let mut agent_stdio = false;
+    let mut new_session = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -139,6 +147,11 @@ where
                 return Err("duplicate --agent-stdio flag".to_string());
             }
             agent_stdio = true;
+        } else if text == "--new-session" {
+            if new_session {
+                return Err("duplicate --new-session flag".to_string());
+            }
+            new_session = true;
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
@@ -157,6 +170,8 @@ where
             return Err("--agent-stdio cannot be combined with --check-only".to_string());
         }
         policy_fd = Some(0);
+    } else if new_session {
+        return Err("--new-session requires --agent-stdio".to_string());
     }
     let policy_fd = policy_fd.ok_or_else(|| "missing required --policy-fd <N> flag".to_string())?;
 
@@ -192,6 +207,7 @@ where
         use_bwrap,
         vault_fence,
         agent_stdio,
+        new_session,
         program,
         program_args,
     })
@@ -241,6 +257,12 @@ fn enter_vault_fence(args: &CliArgs) -> Result<(), goat2_sandbox::FenceRefusal> 
     let failed = |what: &str, err: &dyn std::fmt::Display| {
         FenceRefusal::new(FenceUnavailable::Unsupported, format!("{what}: {err}"))
     };
+    // First, so that from here on the host reaches everything this process starts through one process group.
+    // SAFETY: setsid takes no arguments and changes only this process.
+    if args.new_session && unsafe { libc::setsid() } == -1 {
+        let err = std::io::Error::last_os_error();
+        return Err(failed("a session of its own", &err));
+    }
     harden_launcher(args.status_fd)?;
     let policy = if args.agent_stdio {
         read_policy_from_stdin().map_err(|err| failed("policy", &err))?
@@ -729,6 +751,10 @@ mod tests {
         assert_eq!(stdio.status_fd, None);
         assert_eq!(stdio.program, Some(OsString::from("claude")));
         assert_eq!(stdio.program_args, vec![OsString::from("-p")]);
+
+        let flags = ["--vault-fence", "--agent-stdio", "--new-session"];
+        let session = parse_args(flags.into_iter().chain(["--", "zsh"])).unwrap();
+        assert!(session.new_session && !stdio.new_session);
     }
 
     #[cfg(unix)]
@@ -789,6 +815,23 @@ mod tests {
             &["--agent-stdio", "--policy-fd", "3", "--", "/bin/echo"],
             &["--vault-fence", "--agent-stdio"],
             &["--vault-fence", "--agent-stdio", "--check-only"],
+            &["--new-session", "--policy-fd", "3", "--", "/bin/echo"],
+            &[
+                "--vault-fence",
+                "--new-session",
+                "--policy-fd",
+                "3",
+                "--",
+                "/bin/echo",
+            ],
+            &[
+                "--vault-fence",
+                "--agent-stdio",
+                "--new-session",
+                "--new-session",
+                "--",
+                "/bin/echo",
+            ],
             &[
                 "--vault-fence",
                 "--agent-stdio",

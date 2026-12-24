@@ -281,6 +281,7 @@ async fn run(
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
         prompt_suggestions: false,
+        vault_fence: None,
         skills: Default::default(),
     };
 

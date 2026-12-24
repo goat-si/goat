@@ -2,8 +2,10 @@
 //! `Unsupported` for probe, set_config and read_item instead of pretending to succeed.
 
 use goat2_contracts::{
-    EngineItemLocator, ModelSelection, ProviderCapabilities, ProviderInstanceId, RuntimeMode,
+    EngineConfig, EngineItemLocator, ModelSelection, ProviderCapabilities, ProviderInstanceId,
+    RuntimeMode,
 };
+use goat2_engine_api::vault_fence::{FenceRequest, VaultFenceSupport};
 use goat2_engine_api::*;
 
 fn caps() -> ProviderCapabilities {
@@ -52,6 +54,41 @@ impl EngineSession for MinimalSession {
         Ok(())
     }
     async fn shutdown(&self) {}
+}
+
+/// A driver has to say itself that it can start behind the fence, and a session has no fence unless the host asks.
+#[test]
+fn nothing_is_fenced_by_default() {
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::from("codex"),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    assert_eq!(
+        MinimalFactory.vault_fence_support(&target),
+        VaultFenceSupport::Unsupported
+    );
+
+    let model = ModelSelection {
+        instance_id: ProviderInstanceId::from("codex"),
+        model: "m".into(),
+        options: None,
+    };
+    let engine = EngineConfig::new(model, RuntimeMode::FullAccess, "/tmp".into());
+    let mcp = McpEndpoint {
+        url: String::new(),
+        bearer_token: String::new(),
+    };
+    let spec = SessionSpec::new("thread".into(), engine, mcp);
+    assert_eq!(spec.vault_fence, None);
+    let request = FenceRequest::new("/opt/goat/goat2-sandbox-exec", &b"/home/me/.goat2"[..]);
+    let spec = spec.with_vault_fence(Some(request.clone()));
+    assert_eq!(spec.vault_fence, Some(request));
+    let printed = format!("{spec:?}");
+    assert!(!printed.contains("/opt/goat"), "{printed}");
 }
 
 #[tokio::test]
