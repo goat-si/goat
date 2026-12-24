@@ -79,7 +79,7 @@ async function runStorageCleanup(
   { client, runInFlightRef, generationRef, remoteMachineRef, mountedClientRef, setRunPending, setRunUnavailable, setCleanupFeed }: RunCleanupContext,
 ): Promise<RunStorageCleanupOutcome> {
   if (!client) {
-    return { ok: false, notAvailable: false, error: webT("providerSetup.notConnected") };
+    return { ok: false, notAvailable: false, error: webT("appError.notConnected") };
   }
   if (runInFlightRef.current) {
     return { ok: false, notAvailable: false, ignored: true, error: "" };

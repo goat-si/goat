@@ -258,10 +258,10 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
         kind: "action",
         value: "action:new-thread",
         searchTerms: ["new thread", "chat", "create", "draft"],
-        title: webRich(tr("palette.newThreadInProject"), {
+        title: webRich(tr("search.newThreadInProject"), {
           project: <span className="font-semibold">{activeProjectTitle}</span>,
         }),
-        searchTitle: tr("palette.newThreadInProject", { project: activeProjectTitle }),
+        searchTitle: tr("search.newThreadInProject", { project: activeProjectTitle }),
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {

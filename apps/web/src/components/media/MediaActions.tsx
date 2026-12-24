@@ -24,7 +24,7 @@ import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { downloadMedia, readMediaPng } from "./mediaContent";
-import "../../i18n/groups/fileView.ts";
+import "../../i18n/groups/mediaView.ts";
 import { webT, type WebTranslationKey } from "../../i18n/index.ts";
 
 export interface MediaActionSource {
@@ -66,7 +66,7 @@ export function useMediaActions(source: MediaActionSource) {
     (fileSession.error === null && fileSession.data !== null && allowsHostMedia(fileSession.data));
   const assertCanReadMedia = () => {
     if (!canReadHostMedia(hostEnvironmentId)) {
-      throw new Error(webT("fileView.access.denied"));
+      throw new Error(webT("mediaView.access.denied"));
     }
   };
   const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
@@ -76,17 +76,17 @@ export function useMediaActions(source: MediaActionSource) {
   const actionUrl = async () => {
     assertCanReadMedia();
     if (!source.asset) {
-      if (!source.src) throw new Error(webT("fileView.media.unavailable"));
+      if (!source.src) throw new Error(webT("mediaView.media.unavailable"));
       return source.src;
     }
     const { environmentId, resource } = source.asset;
     const connection = readPreparedConnection(environmentId);
-    if (!connection) throw new Error(webT("fileView.media.reconnect"));
+    if (!connection) throw new Error(webT("mediaView.media.reconnect"));
     const result = await createAssetUrl({ environmentId, input: { resource } });
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     assertCanReadMedia();
     const url = resolveAssetUrl(connection.httpBaseUrl, result.value.relativeUrl);
-    if (!url) throw new Error(webT("fileView.media.invalidUrl"));
+    if (!url) throw new Error(webT("mediaView.media.invalidUrl"));
     return url;
   };
   const save = async () => {
@@ -96,7 +96,7 @@ export function useMediaActions(source: MediaActionSource) {
     assertCanReadMedia();
     if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
       throw new Error(
-        webT("fileView.image.copyUnavailable"),
+        webT("mediaView.image.copyUnavailable"),
       );
     }
     // Start the clipboard write in the user gesture; fetching/decoding may finish later.
@@ -110,17 +110,17 @@ export function useMediaActions(source: MediaActionSource) {
 function mediaActionFailureKey(action: MediaActionId, kind: MediaActionSource["kind"]): WebTranslationKey {
   switch (action) {
     case "copy-full-path":
-      return "fileView.media.copyFullPathFailed";
+      return "mediaView.media.copyFullPathFailed";
     case "copy-relative-path":
-      return "fileView.media.copyRelativePathFailed";
+      return "mediaView.media.copyRelativePathFailed";
     case "copy-url":
-      return "fileView.media.copyUrlFailed";
+      return "mediaView.media.copyUrlFailed";
     case "open-file":
-      return "fileView.media.openInViewerFailed";
+      return "mediaView.media.openInViewerFailed";
     case "save":
-      return kind === "image" ? "fileView.image.saveFailed" : "fileView.video.saveFailed";
+      return kind === "image" ? "mediaView.image.saveFailed" : "mediaView.video.saveFailed";
     case "copy-image":
-      return "fileView.image.copyFailed";
+      return "mediaView.image.copyFailed";
   }
 }
 
@@ -142,7 +142,7 @@ export function MediaActions({
     if (!api || menuOpen.current) return;
     menuOpen.current = true;
     setTooltipOpen(false);
-    let failureTitle = webT("fileView.media.menuFailed");
+    let failureTitle = webT("mediaView.media.menuFailed");
     let progressToast: ReturnType<typeof toastManager.add> | undefined;
     const result = await settlePromise(async () => {
       const unavailable = !canReadMedia || (source.src === null && source.asset === undefined);
@@ -159,8 +159,8 @@ export function MediaActions({
         items.push({ id: "copy-url", label: webT("fleet.remoteMcp.copyUrl") });
       }
       if (source.onOpenFile)
-        items.push({ id: "open-file", label: webT("fileView.media.openInViewer"), disabled: !canReadMedia });
-      items.push({ id: "save", label: webT(source.kind === "image" ? "fileView.image.save" : "fileView.video.save"), disabled: unavailable });
+        items.push({ id: "open-file", label: webT("mediaView.media.openInViewer"), disabled: !canReadMedia });
+      items.push({ id: "save", label: webT(source.kind === "image" ? "mediaView.image.save" : "mediaView.video.save"), disabled: unavailable });
       if (source.kind === "image") {
         items.push({
           id: "copy-image",
@@ -186,7 +186,7 @@ export function MediaActions({
         await writeTextToClipboard(clipboardText, reference?.kind === "file" ? "file path" : "URL");
         toastManager.add({
           type: "success",
-          title: action === "copy-url" ? webT("fileView.media.urlCopied") : webT("sidebar.copied.path"),
+          title: action === "copy-url" ? webT("mediaView.media.urlCopied") : webT("sidebar.copied.path"),
         });
       } else if (action === "open-file") {
         assertCanReadMedia();
@@ -196,10 +196,10 @@ export function MediaActions({
           type: "loading",
           title: webT(
             action !== "save"
-              ? "fileView.image.copying"
+              ? "mediaView.image.copying"
               : source.kind === "image"
-                ? "fileView.image.preparingDownload"
-                : "fileView.video.preparingDownload",
+                ? "mediaView.image.preparingDownload"
+                : "mediaView.video.preparingDownload",
           ),
         });
         await (action === "save" ? save() : copyImage());
@@ -214,7 +214,7 @@ export function MediaActions({
       const toast = stackedThreadToast({
         type: "error",
         title: failureTitle,
-        description: error instanceof Error ? error.message : webT("fileView.media.actionFailed"),
+        description: error instanceof Error ? error.message : webT("mediaView.media.actionFailed"),
       });
       if (progressToast) toastManager.update(progressToast, toast);
       else toastManager.add(toast);

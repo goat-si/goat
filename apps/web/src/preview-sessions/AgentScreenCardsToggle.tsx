@@ -26,7 +26,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
 import { preloadPreviewSessionStack } from "./deferredPreviewSessionStack.ts";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { deviceErrorText } from "../device/deviceErrorText.ts";
 
 // One ref function per thread, so the stage button's availability flag is set once per mount (a new ref function each
@@ -142,7 +142,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
         if (pending) {
           void Promise.resolve(pending).then((res) => {
             if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-              reportStopError(commandFailureMessage(res, webT("surfaceView.pauseDeviceFailed")));
+              reportStopError(commandFailureMessage(res, webT("drawerView.pauseDeviceFailed")));
             }
           }, reportStopError);
         }

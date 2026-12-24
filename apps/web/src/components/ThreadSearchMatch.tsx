@@ -4,7 +4,6 @@ import {
   type SearchMatchHint,
   type SearchRange,
 } from "@goat2/shared/paletteSearch";
-import "../i18n/groups/palette.ts";
 import { useWebT } from "../i18n/index.ts";
 
 /** `text` with each range in semibold foreground. */
@@ -43,7 +42,7 @@ export function ThreadSearchMatchExcerpt(props: {
   return (
     <span className="truncate text-xs text-muted-foreground/85">
       <span className={isUser ? "text-info-foreground" : "text-success-foreground"}>
-        {isUser ? t("palette.matchYou") : t("palette.matchAgent")}
+        {isUser ? t("search.matchYou") : t("search.matchAgent")}
       </span>{" "}
       <HighlightedSearchText
         text={props.match.snippet}

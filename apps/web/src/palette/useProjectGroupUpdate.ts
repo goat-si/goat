@@ -18,7 +18,6 @@ import { GOAT2_SCRATCH_PROJECT_ID } from "../newThreadDraft";
 import { installTimelineHost } from "../timeline/hostItems.ts";
 import { updateProjectOnHost } from "../state/projects";
 import { readEnvironmentScope } from "../state/session";
-import "../i18n/groups/palette.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 
 export type ProjectGroupUpdate = Partial<{
@@ -73,7 +72,7 @@ export function useProjectGroupUpdate() {
     }
     for (const member of members) {
       if (!isRealGoat2Project(member)) {
-        return failWith(failureTitle, webT("palette.projectNotUpdatable"));
+        return failWith(failureTitle, webT("search.projectNotUpdatable"));
       }
       const revoked = checkProjectAccess([member], failureTitle);
       if (revoked) return revoked;
@@ -85,7 +84,7 @@ export function useProjectGroupUpdate() {
       if (result._tag === "Failure") {
         reportProjectFailure(
           members.length > 1
-            ? webT("palette.failureOn", { failure: failureTitle, machine: member.environmentLabel ?? webT("palette.currentEnvironment") })
+            ? webT("search.failureOn", { failure: failureTitle, machine: member.environmentLabel ?? webT("search.currentEnvironment") })
             : failureTitle,
           result,
         );
@@ -119,7 +118,7 @@ export function useProjectPin() {
     void updateProjectGroup(
       group.memberProjects,
       { pinned },
-      pinned ? t("palette.pinProjectFailed") : t("palette.unpinProjectFailed"),
+      pinned ? t("search.pinProjectFailed") : t("search.unpinProjectFailed"),
     );
   };
 
@@ -141,7 +140,7 @@ export function checkProjectAccess(
   return denied
     ? failWith(
         failureTitle,
-        webT("palette.projectAccessDenied", { environment: denied.environmentLabel ?? webT("palette.thisEnvironment") }),
+        webT("search.projectAccessDenied", { environment: denied.environmentLabel ?? webT("search.thisEnvironment") }),
       )
     : null;
 }

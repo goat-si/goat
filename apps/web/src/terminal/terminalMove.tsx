@@ -18,7 +18,7 @@ import { focusTerminal } from "../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { MAX_TERMINALS_PER_GROUP } from "../types";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { useWebT } from "../i18n/index.ts";
 
 const NO_IDS: readonly string[] = [];
@@ -146,7 +146,7 @@ export function TerminalMoveAction({ root, sidebar, to, onMove }: { root: HTMLEl
   const t = useWebT();
   const group = useDrawerActionGroup(root);
   if (!group) return null;
-  const label = t(to === "panel" ? "surfaceView.moveToPanel" : "surfaceView.moveToDrawer");
+  const label = t(to === "panel" ? "drawerView.moveToPanel" : "drawerView.moveToDrawer");
   const icon = to === "panel" ? <PanelRightIcon className="size-3.25" /> : <PanelBottomIcon className="size-3.25" />;
   return createPortal(drawerActionButton(sidebar, { label, onClick: onMove, children: icon }), group);
 }

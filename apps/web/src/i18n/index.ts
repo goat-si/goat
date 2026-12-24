@@ -107,8 +107,9 @@ function ensureWebLocale(locale: WebLocale): Promise<void> {
   let load = pendingLoads.get(locale);
   const loader = loaders[locale as LoadedLocale];
   if (!load && loader) {
-    load = loader().then(
-      (module) => {
+    // The readers of finished English come with the first language that needs them (englishReaders.ts).
+    load = Promise.all([loader(), import("./otherLanguages.ts")]).then(
+      ([module]) => {
         pendingLoads.delete(locale);
         failedAttempts.delete(locale);
         catalogs[locale] = module.default as WebCatalog;

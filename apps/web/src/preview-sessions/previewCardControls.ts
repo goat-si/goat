@@ -31,6 +31,7 @@ import {
 } from "./surfaceStopControls.ts";
 import { holdDesktopThread, releaseDesktopThread, useDesktopHolds } from "./desktopHolds.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import "../i18n/groups/drawerView.ts";
 import "../i18n/groups/surfaceView.ts";
 import { deviceErrorText } from "../device/deviceErrorText.ts";
 
@@ -165,7 +166,7 @@ export function usePreviewCardControls({
         if (pending) {
           void Promise.resolve(pending).then((res) => {
             if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-              reportStopError(commandFailureMessage(res, t("surfaceView.pauseDeviceFailed")));
+              reportStopError(commandFailureMessage(res, t("drawerView.pauseDeviceFailed")));
             }
           }, reportStopError);
         }

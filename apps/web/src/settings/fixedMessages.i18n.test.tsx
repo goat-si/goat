@@ -20,7 +20,8 @@ import { upsertKeybindingRuleHostBacked } from "../keybindingsStore.ts";
 import { formatExpiryDisplay } from "./AccountSignInSheet.tsx";
 import { ActiveWebSessionsCard } from "./ActiveWebSessionsCard.tsx";
 import { startConnectorOAuthLogin } from "./connectors/connectorsStore.ts";
-import { FIXED_MESSAGE_KEYS, localizeFixedMessage } from "./fixedMessages.ts";
+import { FIXED_MESSAGE_KEYS } from "./fixedMessageReader.ts";
+import { localizeFixedMessage } from "./fixedMessages.ts";
 import { summarizeHistoryEntry } from "./memory/memoryViewModel.ts";
 import { formatRoutineTimestamp } from "./routines/types.ts";
 import { formatAllEnvironmentsToast, saveScopedHostSettings } from "./scopedHostSettings.ts";
@@ -104,9 +105,9 @@ describe("fixed messages of modules that keep English", () => {
 
 it("answers a refused action in Korean from the general, skill, connector, memory and onboarding stores", async () => {
   expect(validateThreadTitleInstructions("x".repeat(5_000))).toMatchObject({ error: ko["providerSetup.titleInstructionsTooLong"].replace("{count}", "4096") });
-  await expect(rescanGlobalSkillsFeed(null)).resolves.toMatchObject({ error: ko["providerSetup.notConnected"] });
+  await expect(rescanGlobalSkillsFeed(null)).resolves.toMatchObject({ error: ko["appError.notConnected"] });
   await expect(startConnectorOAuthLogin("remote", "gmail")).resolves.toMatchObject({ message: ko["providerSetup.connectorsReadOnly"] });
-  await expect(readWelcomeSettings({} as never)).resolves.toMatchObject({ error: ko["providerSetup.clientSettingsMissing"] });
+  await expect(readWelcomeSettings({} as never)).resolves.toMatchObject({ error: ko["appError.clientSettingsMissing"] });
   expect(summarizeHistoryEntry({ content: "", revision: 3 } as never)).toBe(ko["providerSetup.revision"].replace("{number}", "3"));
   expect(SETTINGS_SECTION_LABELS["/settings/projects-git"]).toBe(ko["settings.section.projectsGit"]);
   expect(SETTINGS_SECTION_LABELS["/settings/security-system"]).toBe(ko["settings.section.securitySystem"]);

@@ -22,6 +22,7 @@ import { revisionedQuery } from "~/state/revisionedQuery";
 import { useTimelineThreadId } from "~/state/queries";
 
 import { FileSaveSession } from "./fileSaveCoordinator";
+import "../../i18n/groups/mediaView.ts";
 import "../../i18n/groups/fileView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -295,7 +296,7 @@ export function useProjectEntriesQuery(
       ? null
       : canReadFiles
         ? errorMessage(failureCause(result), t)
-        : (fileAccess.error ?? t("fileView.access.denied")),
+        : (fileAccess.error ?? t("mediaView.access.denied")),
     isPending: fileAccess.isPending || result.waiting,
     refresh,
   };
@@ -368,7 +369,7 @@ export function useProjectFileQuery(
           ? isMissing && !optimisticFile
             ? t("fileView.missing.notFound", { path: relativePath ?? "" })
             : errorMessage(cause, t)
-          : (fileAccess.error ?? t("fileView.access.denied")),
+          : (fileAccess.error ?? t("mediaView.access.denied")),
     isPending: isQueryEnabled && (fileAccess.isPending || result.waiting),
     readError,
     isNotFile,

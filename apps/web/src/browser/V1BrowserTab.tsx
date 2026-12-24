@@ -78,7 +78,7 @@ import {
 import { useLocalMachineName } from "./localMachineName";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { RemoteBrowserLiveView, useHostBrowserThread, useRemoteBrowserThread } from "./RemoteBrowserLiveView";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -629,7 +629,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
                     (res) => {
                       if (res && typeof res === "object" && "ok" in res && res.ok === false) {
                         const err = (res as { error?: { message?: string; reason?: string; code?: string }; message?: string; code?: string });
-                        reportError(err.error?.message ?? err.error?.reason ?? err.error?.code ?? err.message ?? err.code ?? webT("surfaceView.handBackBrowserFailed"));
+                        reportError(err.error?.message ?? err.error?.reason ?? err.error?.code ?? err.message ?? err.code ?? webT("drawerView.handBackBrowserFailed"));
                       }
                     },
                     reportError,

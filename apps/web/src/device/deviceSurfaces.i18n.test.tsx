@@ -20,7 +20,8 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { loadWebLocale, setWebLocaleForTest, webT } from "../i18n/index.ts";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { EMPTY_DEVICE_STATE } from "../state/device";
-import { DEVICE_ERROR_KEYS, deviceErrorText } from "./deviceErrorText";
+import { DEVICE_ERROR_KEYS } from "./deviceErrorReader";
+import { deviceErrorText } from "./deviceErrorText";
 import { resolvePhoneUnavailableReason } from "./deviceStreamLayout";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

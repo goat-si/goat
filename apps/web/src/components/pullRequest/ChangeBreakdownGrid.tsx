@@ -1,12 +1,11 @@
 import type { PullRequestChangeBreakdown } from "@goat2/contracts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index";
-import "../../i18n/groups/prDetail";
 
 const KIND_LABEL_KEYS = {
   code: "threadPr.tab.code",
-  tests: "prDetail.kindTests",
-  mocks: "prDetail.kindMocks",
-  generated: "prDetail.kindGenerated",
+  tests: "pullRequestPanel.kindTests",
+  mocks: "pullRequestPanel.kindMocks",
+  generated: "pullRequestPanel.kindGenerated",
   docs: "providers.action.docs",
 } satisfies Record<keyof NonNullable<PullRequestChangeBreakdown>, WebTranslationKey>;
 

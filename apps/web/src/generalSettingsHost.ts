@@ -179,7 +179,7 @@ export function useHostGeneralSettings(options?: { readonly localOnly?: boolean 
     patch: HostGeneralSettingsPatch,
   ): Promise<ScopedHostSettingsSaveOutcome> => {
     if (!client) {
-      const error = webT("providerSetup.notConnected");
+      const error = webT("appError.notConnected");
       setErrors((prev) => ({ ...prev, [field]: error }));
       return { ok: false, error };
     }

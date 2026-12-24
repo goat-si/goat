@@ -10,7 +10,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";
 import { middleTruncateAttachmentName } from "../composerInlineChip";
-import "../../i18n/groups/fileView.ts";
+import "../../i18n/groups/mediaView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export const AudioPreviewUnmountContext = createContext<((audio: HTMLAudioElement) => void) | null>(
@@ -102,12 +102,12 @@ function AudioChip(props: AudioPreviewProps) {
   const name = props.name;
   const actionLabel = props.failed
     ? props.onOpen
-      ? t("fileView.audio.failedOpen", { name })
-      : t("fileView.audio.failedRetry", { name })
+      ? t("mediaView.audio.failedOpen", { name })
+      : t("mediaView.audio.failedRetry", { name })
     : loading
-      ? t("fileView.audio.loading", { name })
+      ? t("mediaView.audio.loading", { name })
       : playing
-        ? t("fileView.audio.pause", { name })
+        ? t("mediaView.audio.pause", { name })
         : t("chat.playVideo", { name });
   const Icon = props.failed
     ? TriangleAlertIcon
@@ -122,7 +122,7 @@ function AudioChip(props: AudioPreviewProps) {
       kind="file"
       {...(props.failed ? { state: "invalid" as const } : {})}
       className="relative isolate overflow-hidden has-[button:enabled]:hover:border-(--context-chip-border-hover) has-[button:enabled]:hover:bg-(--context-chip-accent)/17"
-      title={props.failed ? t("fileView.audio.failedHint") : props.name}
+      title={props.failed ? t("mediaView.audio.failedHint") : props.name}
     >
       <span
         aria-hidden
@@ -164,7 +164,7 @@ function AudioChip(props: AudioPreviewProps) {
             type="button"
             className="block max-w-full cursor-pointer truncate rounded-sm text-left focus-visible:outline-2 focus-visible:outline-foreground"
             onClick={open}
-            aria-label={t(props.failed && !props.onOpen ? "fileView.audio.retry" : "fileView.audio.preview", { name })}
+            aria-label={t(props.failed && !props.onOpen ? "mediaView.audio.retry" : "mediaView.audio.preview", { name })}
           >
             {middleTruncateAttachmentName(props.name)}
           </button>

@@ -135,7 +135,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
 
   const rescanGlobalSkills = async (): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {
-      const error = webT("providerSetup.notConnected");
+      const error = webT("appError.notConnected");
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
@@ -188,7 +188,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     name: string,
   ): Promise<HostActionOutcome<GlobalSkillsInventory>> => {
     if (!client) {
-      const error = webT("providerSetup.notConnected");
+      const error = webT("appError.notConnected");
       setDisconnectedSkillsError(error);
       return { ok: false, error };
     }
@@ -214,7 +214,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     patch: SkillsMcpSettingsPatch,
   ): Promise<HostActionOutcome> => {
     if (!client) {
-      const error = webT("providerSetup.notConnected");
+      const error = webT("appError.notConnected");
       setErrors((prev) => ({ ...prev, [field]: error }));
       return { ok: false, error };
     }
@@ -309,7 +309,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     server: McpServerInput,
   ): Promise<HostActionOutcome> => {
     if (!client) {
-      return { ok: false, error: webT("providerSetup.notConnected") };
+      return { ok: false, error: webT("appError.notConnected") };
     }
     const target = remoteTargetRef.current;
     if (isRemoteScopeRef.current && !target) {
@@ -389,7 +389,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
 
   const removeMcpServer = async (name: string): Promise<HostActionOutcome> => {
     if (!client) {
-      return { ok: false, error: webT("providerSetup.notConnected") };
+      return { ok: false, error: webT("appError.notConnected") };
     }
     const target = remoteTargetRef.current;
     if (isRemoteScopeRef.current && !target) {

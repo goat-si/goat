@@ -120,7 +120,7 @@ import {
   resolveTerminalFontSizePreference,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
 } from "../appearanceFonts";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 
 function writeSystemMessage(
   terminal: Pick<GhosttyTerminalSurface, "write">,
@@ -345,7 +345,7 @@ function terminalSelectionMenuItems(options?: {
   return [
     ...(options?.canAddToChat === false
       ? []
-      : ([{ id: "add-to-chat", label: webT("surfaceView.addToChat") }] satisfies ContextMenuItem<"add-to-chat">[])),
+      : ([{ id: "add-to-chat", label: webT("drawerView.addToChat") }] satisfies ContextMenuItem<"add-to-chat">[])),
     { id: "copy", label: webT("botHome.copy") },
   ];
 }
@@ -361,9 +361,9 @@ function terminalContextMenuItems(options: {
       ...item,
       disabled: !hasSelection,
     })),
-    { id: "paste", label: webT("surfaceView.paste"), ...(options.readOnly ? { disabled: true } : {}) },
-    { id: "select-all", label: webT("surfaceView.selectAll") },
-    { id: "scroll-to-bottom", label: webT("surfaceView.jumpToLatest") },
+    { id: "paste", label: webT("drawerView.paste"), ...(options.readOnly ? { disabled: true } : {}) },
+    { id: "select-all", label: webT("drawerView.selectAll") },
+    { id: "scroll-to-bottom", label: webT("drawerView.jumpToLatest") },
   ];
 }
 
@@ -594,7 +594,7 @@ function TerminalSessionViewport({
         shouldHandleTerminalExit(status, synchronized, hasHandledExitRef.current, version)
       ) {
         hasHandledExitRef.current = true;
-        writeSystemMessage(terminal, status === "closed" ? webT("surfaceView.terminalClosed") : webT("surfaceView.processExited"));
+        writeSystemMessage(terminal, status === "closed" ? webT("drawerView.terminalClosed") : webT("drawerView.processExited"));
         window.setTimeout(() => {
           if (hasHandledExitRef.current) {
             handleSessionExited();
@@ -718,7 +718,7 @@ function TerminalSessionViewport({
       // A surface rebuilt after an idle suspend (P14-6) keeps the status the last one saw, so an exit that happened
       // while it was suspended is handled now; an exit it already handled gets its line back in the new surface.
       if (hasHandledExitRef.current && (latestSession.status === "exited" || latestSession.status === "closed")) {
-        writeSystemMessage(terminal, latestSession.status === "closed" ? webT("surfaceView.terminalClosed") : webT("surfaceView.processExited"));
+        writeSystemMessage(terminal, latestSession.status === "closed" ? webT("drawerView.terminalClosed") : webT("drawerView.processExited"));
       }
       synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
       // Read and subscribe in one synchronous step so no output lands between them.
@@ -815,7 +815,7 @@ function TerminalSessionViewport({
         try {
           await writeTextToClipboard(text, "terminal selection");
         } catch (error) {
-          reportIfCurrent(requestId, error, webT("surfaceView.copySelectionFailed"));
+          reportIfCurrent(requestId, error, webT("drawerView.copySelectionFailed"));
         }
         focusIfCurrent(requestId);
       };
@@ -831,7 +831,7 @@ function TerminalSessionViewport({
             () => requestId === selectionActionRequestIdRef.current,
           );
         } catch (error) {
-          reportIfCurrent(requestId, error, webT("surfaceView.readClipboardFailed"));
+          reportIfCurrent(requestId, error, webT("drawerView.readClipboardFailed"));
           return;
         }
         focusIfCurrent(requestId);
@@ -855,7 +855,7 @@ function TerminalSessionViewport({
             { x: event.clientX, y: event.clientY },
           );
         } catch (error) {
-          reportIfCurrent(requestId, error, webT("surfaceView.contextMenuFailed"));
+          reportIfCurrent(requestId, error, webT("drawerView.contextMenuFailed"));
           focusIfCurrent(requestId);
           return;
         }
@@ -930,7 +930,7 @@ function TerminalSessionViewport({
         if (navigationData !== null) {
           event.preventDefault();
           event.stopPropagation();
-          void sendTerminalInput(navigationData, webT("surfaceView.moveCursorFailed"));
+          void sendTerminalInput(navigationData, webT("drawerView.moveCursorFailed"));
           return false;
         }
 
@@ -938,14 +938,14 @@ function TerminalSessionViewport({
         if (deleteData !== null) {
           event.preventDefault();
           event.stopPropagation();
-          void sendTerminalInput(deleteData, webT("surfaceView.deleteInputFailed"));
+          void sendTerminalInput(deleteData, webT("drawerView.deleteInputFailed"));
           return false;
         }
 
         if (!isTerminalClearShortcut(event)) return true;
         event.preventDefault();
         event.stopPropagation();
-        void sendTerminalInput("\u000c", webT("surfaceView.clearTerminalFailed"));
+        void sendTerminalInput("\u000c", webT("drawerView.clearTerminalFailed"));
         return false;
       }
 
@@ -960,7 +960,7 @@ function TerminalSessionViewport({
         if (!latestTerminal) return;
         if (isTerminalUrl(text)) {
           if (!localApi) {
-            writeSystemMessage(latestTerminal, webT("surfaceView.linksUnavailable"));
+            writeSystemMessage(latestTerminal, webT("drawerView.linksUnavailable"));
             return;
           }
           const fallbackToBrowser = () => {
@@ -997,13 +997,13 @@ function TerminalSessionViewport({
           const error = squashAtomCommandFailure(result);
           writeSystemMessage(
             latestTerminal,
-            error instanceof Error ? error.message : webT("surfaceView.openPathFailed"),
+            error instanceof Error ? error.message : webT("drawerView.openPathFailed"),
           );
         })();
       }
 
       function handleData(data: string): void {
-        void sendTerminalInput(data, webT("surfaceView.terminalWriteFailed"));
+        void sendTerminalInput(data, webT("drawerView.terminalWriteFailed"));
       }
 
       const themeObserver = new MutationObserver(() => {
@@ -1054,8 +1054,8 @@ function TerminalSessionViewport({
         setupTerminal = null;
         if (cancelled) return;
         const message =
-          error instanceof Error ? error.message : webT("surfaceView.terminalInitFailed");
-        mount.textContent = webT("surfaceView.terminalReopen", { message });
+          error instanceof Error ? error.message : webT("drawerView.terminalInitFailed");
+        mount.textContent = webT("drawerView.terminalReopen", { message });
       });
 
     return () => {
@@ -1300,10 +1300,10 @@ function TerminalSidebarGroup({
   const terminalCount = terminalGroup.terminalIds.length;
   const isSplitGroup = terminalCount > 1;
   const groupLabel = !isSplitGroup
-    ? t("surfaceView.groupSingle")
+    ? t("drawerView.groupSingle")
     : terminalGroup.splitDirection === "vertical"
-      ? t("surfaceView.groupStacked")
-      : t("surfaceView.groupSideBySide");
+      ? t("drawerView.groupStacked")
+      : t("drawerView.groupSideBySide");
   const GroupIcon = !isSplitGroup
     ? Square
     : terminalGroup.splitDirection === "vertical"
@@ -1334,7 +1334,7 @@ function TerminalSidebarGroup({
           const terminalLabel = terminalDisplayLabel(terminalLabelById.get(terminalId) ?? "Terminal", t);
           const closeTerminalLabel =
             isActive && closeShortcutLabel
-              ? t("surfaceView.closeNamedKey", { title: terminalLabel, shortcut: closeShortcutLabel })
+              ? t("drawerView.closeNamedKey", { title: terminalLabel, shortcut: closeShortcutLabel })
               : t("rightPanel.closeTitle", { title: terminalLabel });
           return (
             <div
@@ -1557,21 +1557,21 @@ export default function ThreadTerminalDrawer({
       ...(runtimeEnv ? { runtimeEnv } : {}),
     };
   const splitTerminalActionLabel = hasReachedSplitLimit
-    ? t("surfaceView.splitHorizontalMax", { count: MAX_TERMINALS_PER_GROUP })
+    ? t("drawerView.splitHorizontalMax", { count: MAX_TERMINALS_PER_GROUP })
     : splitShortcutLabel
-      ? t("surfaceView.splitHorizontalKey", { shortcut: splitShortcutLabel })
-      : t("surfaceView.splitHorizontal");
+      ? t("drawerView.splitHorizontalKey", { shortcut: splitShortcutLabel })
+      : t("drawerView.splitHorizontal");
   const splitTerminalVerticalActionLabel = hasReachedSplitLimit
-    ? t("surfaceView.splitVerticalMax", { count: MAX_TERMINALS_PER_GROUP })
+    ? t("drawerView.splitVerticalMax", { count: MAX_TERMINALS_PER_GROUP })
     : splitVerticalShortcutLabel
-      ? t("surfaceView.splitVerticalKey", { shortcut: splitVerticalShortcutLabel })
-      : t("surfaceView.splitVertical");
+      ? t("drawerView.splitVerticalKey", { shortcut: splitVerticalShortcutLabel })
+      : t("drawerView.splitVertical");
   const newTerminalActionLabel = newShortcutLabel
-    ? t("surfaceView.newTerminalKey", { shortcut: newShortcutLabel })
-    : t("surfaceView.newTerminal");
+    ? t("drawerView.newTerminalKey", { shortcut: newShortcutLabel })
+    : t("drawerView.newTerminal");
   const closeTerminalActionLabel = closeShortcutLabel
-    ? t("surfaceView.closeTerminalKey", { shortcut: closeShortcutLabel })
-    : t("surfaceView.closeTerminal");
+    ? t("drawerView.closeTerminalKey", { shortcut: closeShortcutLabel })
+    : t("drawerView.closeTerminal");
   const popOutTerminalActionLabel = t("popout.surface.openTerminal");
   const canPopOutTerminal = !inSurfacePopout && resolvedActiveTerminalId !== "";
   const onPopOutTerminalAction = () => {
@@ -1734,7 +1734,7 @@ export default function ThreadTerminalDrawer({
       >
         {resizeHandle}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-[max(12px,0.875rem)] text-muted-foreground">
-          <p>{t("surfaceView.noTerminals")}</p>
+          <p>{t("drawerView.noTerminals")}</p>
           <Button
             size="xs"
             variant="outline"

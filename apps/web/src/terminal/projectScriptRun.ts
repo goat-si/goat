@@ -37,7 +37,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { getResolvedKeybindings } from "../keybindingsStore";
 import { environmentProjectsOf } from "../sidebar/sidebarProjects";
 import { projectScriptTerminalInput } from "./projectScriptInput";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { webT } from "../i18n/index.ts";
 
 /** v1 useChatTerminalActions.ts:45-46. */
@@ -141,7 +141,7 @@ const runQueues = new WeakMap<ThreadTerminals, Promise<void>>();
 
 async function runNow(registry: ThreadTerminals, input: Parameters<typeof runProjectScriptInDrawer>[0]): Promise<string | null> {
   const { client, threadId, cwd, script } = input;
-  const failed = webT("surfaceView.scriptFailed", { name: script.name });
+  const failed = webT("drawerView.scriptFailed", { name: script.name });
   if (!(await registry.ready())) return registry.getState().listError ?? failed;
   const threadRef = threadRefOf(threadId);
   const terminal = await registry.launch(cwd, "drawer", ({ terminalId }) => {

@@ -6,7 +6,7 @@ import { Toggle } from "~/components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS } from "~/lib/diffRendering";
 import { cn } from "~/lib/utils";
-import "../../i18n/groups/fileView.ts";
+import "../../i18n/groups/mediaView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export const FILE_SURFACE_SUBHEADER_CLASS =
@@ -120,7 +120,7 @@ export function FileSurfaceLoading(props: { readonly className?: string; readonl
   return (
     <div
       role="status"
-      aria-label={t("fileView.preview.loadingFile")}
+      aria-label={t("mediaView.preview.loadingFile")}
       className={cn(
         "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
         props.className,

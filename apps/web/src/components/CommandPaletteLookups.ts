@@ -17,7 +17,6 @@ import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments"
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { orderItemsByPreferredIds, sortLogicalProjectsForSidebar } from "./Sidebar.logic";
-import "../i18n/groups/palette.ts";
 import { useWebT } from "../i18n/index.ts";
 
 // Each helper reads its own source hook so the compiler caches the derived value on that
@@ -37,7 +36,7 @@ export function useEnvironmentLookups() {
         environment.environmentId,
         {
           kind: isLocal ? "local" : "remote",
-          label: isPrimary ? t("palette.local") : isLocal ? t("palette.localNamed", { name: environment.label }) : environment.label,
+          label: isPrimary ? t("search.local") : isLocal ? t("search.localNamed", { name: environment.label }) : environment.label,
           machine: resolveEnvironmentMachineKind(environment.serverConfig),
         },
       ] as const;

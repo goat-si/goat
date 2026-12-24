@@ -95,8 +95,12 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/threadView.json",
     // groups/prDetail.ts
     "!./translations/en/prDetail.json",
+    // groups/mediaView.ts
+    "!./translations/en/mediaView.json",
     // groups/fileView.ts
     "!./translations/en/fileView.json",
+    // groups/drawerView.ts
+    "!./translations/en/drawerView.json",
     // groups/surfaceView.ts
     "!./translations/en/surfaceView.json",
     // groups/composerView.ts
@@ -107,6 +111,10 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/usageView.json",
     // groups/workLabels.ts
     "!./translations/en/workLabels.json",
+    // groups/goatSteps.ts
+    "!./translations/en/goatSteps.json",
+    // groups/computerSteps.ts
+    "!./translations/en/computerSteps.json",
     // groups/workerSteps.ts
     "!./translations/en/workerSteps.json",
   ],

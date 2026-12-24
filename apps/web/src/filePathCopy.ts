@@ -7,7 +7,7 @@ import {
 import { resolveDiffPathForWorkspace } from "./diffFileActions";
 import { writeTextToClipboard } from "./hooks/useCopyToClipboard";
 import { toastManager } from "./components/ui/toast";
-import "./i18n/groups/fileView.ts";
+import "./i18n/groups/mediaView.ts";
 import { webT, type WebTranslationKey } from "./i18n/index.ts";
 
 /** Copy targets use the destination environment's roots, never the browser's origin. */
@@ -40,14 +40,14 @@ export type FilePathCopyKind = "Relative path" | "Full path";
 
 const COPY_KEYS = {
   "Relative path": {
-    one: "fileView.copy.relativePathCopiedOne",
-    other: "fileView.copy.relativePathCopiedOther",
-    failed: "fileView.copy.relativePathFailed",
+    one: "mediaView.copy.relativePathCopiedOne",
+    other: "mediaView.copy.relativePathCopiedOther",
+    failed: "mediaView.copy.relativePathFailed",
   },
   "Full path": {
-    one: "fileView.copy.fullPathCopiedOne",
-    other: "fileView.copy.fullPathCopiedOther",
-    failed: "fileView.copy.fullPathFailed",
+    one: "mediaView.copy.fullPathCopiedOne",
+    other: "mediaView.copy.fullPathCopiedOther",
+    failed: "mediaView.copy.fullPathFailed",
   },
 } as const satisfies Record<FilePathCopyKind, Record<string, WebTranslationKey>>;
 

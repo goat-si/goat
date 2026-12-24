@@ -161,7 +161,7 @@ describe("pull request detail in Korean", () => {
       <PullRequestMarkdown text={"https://example.com/demo.mp4"} cwd="/repo" environmentId={"goat2" as never} />
     </>);
     expect(labels()).toEqual(expect.arrayContaining([word("prDetail.editTitle"), word("prDetail.diffScope", { scope: word("prDetail.allCommits") })]));
-    for (const key of ["threadPr.tab.code", "prDetail.kindTests", "prDetail.kindMocks", "prDetail.kindGenerated", "providers.action.docs", "usage.tokens.totalColumn"]) expect(view.textContent).toContain(word(key));
+    for (const key of ["threadPr.tab.code", "pullRequestPanel.kindTests", "pullRequestPanel.kindMocks", "pullRequestPanel.kindGenerated", "providers.action.docs", "usage.tokens.totalColumn"]) expect(view.textContent).toContain(word(key));
     expect(view.textContent).toContain("+1,200");
     expect(view.innerHTML).toContain(word("prDetail.video"));
     press(word("prDetail.editTitle"));

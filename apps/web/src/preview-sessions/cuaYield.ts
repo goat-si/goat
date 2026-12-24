@@ -8,6 +8,7 @@ import { holdDesktopThread, type DesktopHoldClient } from "./desktopHolds.ts";
 import { commandFailureMessage, stopDeviceTarget } from "./surfaceStopControls.ts";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import "../i18n/groups/drawerView.ts";
 import "../i18n/groups/surfaceView.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -75,7 +76,7 @@ export function cuaYield(
         platform: card.devicePlatform,
         physical: card.devicePhysical,
       });
-      if (pending) return granted(pending, onError, webT("surfaceView.pauseDeviceFailed"));
+      if (pending) return granted(pending, onError, webT("drawerView.pauseDeviceFailed"));
       onError(webT("surfaceView.noLiveControl"));
       return Promise.resolve(false);
     } catch (error) {

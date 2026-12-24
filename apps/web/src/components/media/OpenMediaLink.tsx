@@ -3,7 +3,7 @@ import { DownloadIcon, ExternalLinkIcon } from "~/components/solar";
 import { resolveExternalWebLinkHost } from "../chat/externalLinkContextMenu";
 import { Button } from "../ui/button";
 import { resolveProtocolRelativeMediaUrl } from "./mediaContent";
-import "../../i18n/groups/fileView.ts";
+import "../../i18n/groups/mediaView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
 export function OpenMediaLink(props: {
@@ -43,10 +43,10 @@ export function OpenMediaLink(props: {
     >
       {isBlob ? <DownloadIcon /> : <ExternalLinkIcon />}
       {originalUrl
-        ? t("fileView.media.openOriginal")
+        ? t("mediaView.media.openOriginal")
         : isBlob
-          ? t(props.kind === "image" ? "fileView.image.download" : "fileView.video.download")
-          : t("fileView.media.openInBrowser")}
+          ? t(props.kind === "image" ? "mediaView.image.download" : "mediaView.video.download")
+          : t("mediaView.media.openInBrowser")}
     </Button>
   );
 }

@@ -149,6 +149,7 @@ import {
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
+import "../../i18n/groups/mediaView.ts";
 import "../../i18n/groups/fileView.ts";
 import { useWebLocale, useWebT, webT } from "../../i18n/index.ts";
 import { webRich } from "../../i18n/webRich.tsx";
@@ -1365,7 +1366,7 @@ export default function FilePreviewPanel({
         )}
         <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-4 text-sm text-muted-foreground">
           {fileAccess.isPending ? <><Spinner className="size-4" />{t("fileView.access.checking")}</> :
-            (fileAccess.error ?? t("fileView.access.denied"))}
+            (fileAccess.error ?? t("mediaView.access.denied"))}
         </div>
       </>
     );

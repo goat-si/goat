@@ -7,7 +7,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { GOAT_MCP_TOOL_NAMES, resolveGoatMcpToolDefinition } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { botTaskPullRequestsSpokenLabel, BotTaskPullRequestChips } from "../botHome/BotTaskPullRequestChips.tsx";
-import { goatToolStepKey } from "../botHome/workerStepTools.ts";
+import { goatToolStepKey } from "../i18n/goatStepReader.ts";
 import { HostClient } from "../host/client.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";

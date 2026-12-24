@@ -25,15 +25,15 @@ import { threadTerminals, type ThreadTerminals } from "../state/threadTerminals"
 import { measureDrawerTerminalGrid } from "./drawerGrid";
 import { threadRefOf } from "./projectScriptRun";
 import { drawerActionButton, useDrawerActionGroup } from "./terminalMove";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 
 /** Keys for goat2-host's refusals (core/actor.rs open_tui), shown before asking when the card already tells. */
-export const TUI_BUSY = "surfaceView.tuiBusy";
-export const TUI_NO_SESSION = "surfaceView.tuiNoSession";
-export const TUI_UNSUPPORTED = "surfaceView.tuiUnsupported";
+export const TUI_BUSY = "drawerView.tuiBusy";
+export const TUI_NO_SESSION = "drawerView.tuiNoSession";
+export const TUI_UNSUPPORTED = "drawerView.tuiUnsupported";
 export const TUI_OFFLINE = "thread.opening.notConnected";
-const TUI_FAILED = "surfaceView.tuiFailed";
+const TUI_FAILED = "drawerView.tuiFailed";
 
 type TuiCard = Pick<ThreadCard, "status" | "engineRef">;
 
@@ -129,7 +129,7 @@ export function TuiHandoffAction({ root, sidebar, threadId }: { root: HTMLElemen
   const handoff = useThreadTuiHandoff(threadId, root);
   if (!group) return null;
   return createPortal(drawerActionButton(sidebar, {
-    label: t("surfaceView.openTui"), onClick: handoff.open, disabledReason: handoff.blocker, data: { "data-tui-handoff": "" },
+    label: t("drawerView.openTui"), onClick: handoff.open, disabledReason: handoff.blocker, data: { "data-tui-handoff": "" },
     children: <TerminalIcon className="size-3.25" />,
   }), group);
 }

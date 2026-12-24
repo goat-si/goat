@@ -5,7 +5,6 @@ import { useSyncExternalStore } from "react";
 import type { GlobalSkillEntry, GlobalSkillsInventory, HostSettings } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
 import type { ConnectionState } from "./host/transport.ts";
-import "./i18n/groups/providerSetup.ts";
 import { webT } from "./i18n/index.ts";
 
 export const DEFAULT_GLOBAL_SKILLS_TTL_MS = 30_000;
@@ -251,12 +250,12 @@ class GlobalSkillsClientStore {
         if (this.seq !== seq) {
           return result.ok && result.value?.globalSkills
             ? { ok: true, value: result.value.globalSkills }
-            : { ok: false, error: result.error?.message || webT("providerSetup.skillsScanFailed") };
+            : { ok: false, error: result.error?.message || webT("appError.skillsScanFailed") };
         }
         this.loading = false;
         if (!result.ok || !result.value?.globalSkills) {
           // Never cache a failed rescan so the next open or reconnect retries cleanly.
-          const error = result.error?.message || webT("providerSetup.skillsScanHostFailed");
+          const error = result.error?.message || webT("appError.skillsScanHostFailed");
           this.error = error;
           this.publish();
           return { ok: false, error };
@@ -277,7 +276,7 @@ class GlobalSkillsClientStore {
         const message =
           err instanceof Error && err.message
             ? err.message
-            : webT("providerSetup.skillsScanHostFailed");
+            : webT("appError.skillsScanHostFailed");
         if (this.seq === seq) {
           this.loading = false;
           this.error = message;
@@ -307,11 +306,11 @@ class GlobalSkillsClientStore {
       if (this.seq !== seq) {
         return result.ok && result.value?.globalSkills
           ? { ok: true, value: result.value.globalSkills }
-          : { ok: false, error: result.error?.message || webT("providerSetup.skillRemoveFailed") };
+          : { ok: false, error: result.error?.message || webT("appError.skillRemoveFailed") };
       }
       this.loading = false;
       if (!result.ok || !result.value?.globalSkills) {
-        const error = result.error?.message || webT("providerSetup.skillRemoveHostFailed");
+        const error = result.error?.message || webT("appError.skillRemoveHostFailed");
         this.error = error;
         this.publish();
         return { ok: false, error };
@@ -336,7 +335,7 @@ class GlobalSkillsClientStore {
       const message =
         err instanceof Error && err.message
           ? err.message
-          : webT("providerSetup.skillRemoveHostFailed");
+          : webT("appError.skillRemoveHostFailed");
       if (this.seq === seq) {
         this.loading = false;
         this.error = message;
@@ -393,7 +392,7 @@ export function rescanGlobalSkillsFeed(
   options?: { readonly force?: boolean },
 ): Promise<GlobalSkillsActionOutcome> {
   if (!client) {
-    return Promise.resolve({ ok: false, error: webT("providerSetup.notConnected") });
+    return Promise.resolve({ ok: false, error: webT("appError.notConnected") });
   }
   return getStore(client).rescan(options);
 }
@@ -411,7 +410,7 @@ export function removeGlobalSkillFromFeed(
   name: string,
 ): Promise<GlobalSkillsActionOutcome> {
   if (!client) {
-    return Promise.resolve({ ok: false, error: webT("providerSetup.notConnected") });
+    return Promise.resolve({ ok: false, error: webT("appError.notConnected") });
   }
   return getStore(client).remove(name);
 }

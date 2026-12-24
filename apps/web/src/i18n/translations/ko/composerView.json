@@ -52,7 +52,7 @@
   "composerView.pickerDisabled": "지금은 모델을 선택할 수 없어요",
   "composerView.plan": "계획",
   "composerView.planTooltip": "계획 모드예요. 클릭하면 일반 구현 모드로 돌아가요",
-  "composerView.preCompactForkFailed": "압축 전 포크를 만들지 못했어요.",
+  "composerView.preCompactForkFailed": "압축 전 분기를 만들지 못했어요.",
   "composerView.providerDisabled": "{provider}: 설정에서 꺼져 있어요.",
   "composerView.providerLimited": "{provider}: 일부 기능만 쓸 수 있어요.",
   "composerView.providerLimitedDetail": "{provider}: 일부 기능만 쓸 수 있어요. {message}",

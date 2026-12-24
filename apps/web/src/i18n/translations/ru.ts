@@ -29,6 +29,7 @@ import ns_codexHooks from "./ru/codexHooks.json";
 import ns_composer from "./ru/composer.json";
 import ns_composerTasks from "./ru/composerTasks.json";
 import ns_composerView from "./ru/composerView.json";
+import ns_computerSteps from "./ru/computerSteps.json";
 import ns_computerUse from "./ru/computerUse.json";
 import ns_confirm from "./ru/confirm.json";
 import ns_confirmDialog from "./ru/confirmDialog.json";
@@ -42,6 +43,7 @@ import ns_deviceAuth from "./ru/deviceAuth.json";
 import ns_deviceUi from "./ru/deviceUi.json";
 import ns_diskWarning from "./ru/diskWarning.json";
 import ns_dock from "./ru/dock.json";
+import ns_drawerView from "./ru/drawerView.json";
 import ns_editFromHere from "./ru/editFromHere.json";
 import ns_featureSlots from "./ru/featureSlots.json";
 import ns_fileView from "./ru/fileView.json";
@@ -51,6 +53,7 @@ import ns_fleetUpdates from "./ru/fleetUpdates.json";
 import ns_forge from "./ru/forge.json";
 import ns_fork from "./ru/fork.json";
 import ns_genui from "./ru/genui.json";
+import ns_goatSteps from "./ru/goatSteps.json";
 import ns_handoff from "./ru/handoff.json";
 import ns_help from "./ru/help.json";
 import ns_hostError from "./ru/hostError.json";
@@ -61,6 +64,7 @@ import ns_liveVoiceOrb from "./ru/liveVoiceOrb.json";
 import ns_marks from "./ru/marks.json";
 import ns_mcpApp from "./ru/mcpApp.json";
 import ns_mediaGen from "./ru/mediaGen.json";
+import ns_mediaView from "./ru/mediaView.json";
 import ns_modelChip from "./ru/modelChip.json";
 import ns_mux from "./ru/mux.json";
 import ns_nav from "./ru/nav.json";
@@ -210,6 +214,7 @@ const catalog = {
   ...ns_composer,
   ...ns_composerTasks,
   ...ns_composerView,
+  ...ns_computerSteps,
   ...ns_computerUse,
   ...ns_confirm,
   ...ns_confirmDialog,
@@ -223,6 +228,7 @@ const catalog = {
   ...ns_deviceUi,
   ...ns_diskWarning,
   ...ns_dock,
+  ...ns_drawerView,
   ...ns_editFromHere,
   ...ns_featureSlots,
   ...ns_fileView,
@@ -232,6 +238,7 @@ const catalog = {
   ...ns_forge,
   ...ns_fork,
   ...ns_genui,
+  ...ns_goatSteps,
   ...ns_handoff,
   ...ns_help,
   ...ns_hostError,
@@ -242,6 +249,7 @@ const catalog = {
   ...ns_marks,
   ...ns_mcpApp,
   ...ns_mediaGen,
+  ...ns_mediaView,
   ...ns_modelChip,
   ...ns_mux,
   ...ns_nav,

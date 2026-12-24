@@ -16,7 +16,7 @@ import {
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
 import { displayBrowserTarget } from "./useComputerUseSessions.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { webT } from "../i18n/index.ts";
 
 const CARD_TAKEOVER_PREFIX = "card:";
@@ -103,7 +103,7 @@ export function stopDesktopComputerUse(
     void Promise.resolve(client.command(frame)).then(
       (res) => {
         if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-          onError(commandFailureMessage(res, webT("surfaceView.stopComputerUseFailed")));
+          onError(commandFailureMessage(res, webT("drawerView.stopComputerUseFailed")));
         }
       },
       onError,
@@ -114,7 +114,7 @@ export function stopDesktopComputerUse(
   void Promise.resolve(client.stopComputerUse(reason)).then(
     (res) => {
       if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-        onError(commandFailureMessage(res, webT("surfaceView.stopComputerUseFailed")));
+        onError(commandFailureMessage(res, webT("drawerView.stopComputerUseFailed")));
       }
     },
     onError,
@@ -148,7 +148,7 @@ export function stopBrowserCard(
       ).then(
         (res) => {
           if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-            onError(commandFailureMessage(res, webT("surfaceView.takeOverBrowserFailed")));
+            onError(commandFailureMessage(res, webT("drawerView.takeOverBrowserFailed")));
           }
         },
         onError,
@@ -185,7 +185,7 @@ export function resumeBrowserCard(
       ).then(
         (res) => {
           if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-            onError(commandFailureMessage(res, webT("surfaceView.handBackBrowserFailed")));
+            onError(commandFailureMessage(res, webT("drawerView.handBackBrowserFailed")));
           }
         },
         onError,

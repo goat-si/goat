@@ -2,7 +2,8 @@
 // canonical GOAT MCP presentation (including Universal Code Mode) and shell command unwrapper.
 import { commandDisplayText } from "@goat2/client/work-log";
 import { resolveGoatMcpItemCall } from "@goat2/client/runtime/shared/goatMcpToolPresentation";
-import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { englishReaders } from "../i18n/englishReaders.ts";
+import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 import "../i18n/groups/workerSteps.ts";
 
 export interface PresentedWorkerToolCall {
@@ -72,15 +73,6 @@ function classifySimpleReadCommand(
 }
 
 /**
- * The catalog key of a registered GOAT tool's step, from the tool table's English action and detail
- * (["Read", …, "a GOAT thread"] is workerSteps.goat.read-a-goat-thread.active / .done).
- */
-export function goatToolStepKey(labels: readonly [string, string, string, string], active: boolean): WebTranslationKey {
-  const slug = `${labels[0]} ${labels[3]}`.toLowerCase().replace(/[^a-z0-9]+/gu, "-");
-  return `workerSteps.goat.${slug}.${active ? "active" : "done"}` as WebTranslationKey;
-}
-
-/**
  * Resolves a GOAT MCP tool call (including `goat-direct.goat_call { path, args }`, `goat_run`,
  * `goat_screen_run`, etc.) to a clean human-readable label. Returns null for non-GOAT tools.
  */
@@ -94,7 +86,10 @@ export function presentWorkerMcpToolCall(input: {
   const resolved = resolveGoatMcpItemCall({ toolName: input.toolName, input: input.input });
   const def = resolved.definition;
   if (!def) return null;
-  const label = webT(goatToolStepKey(def.labels, input.active), undefined, input.locale);
+  const [, runningVerb, completedVerb, detail] = def.labels;
+  const locale = input.locale ?? getWebLocale();
+  const english = (input.active ? runningVerb : completedVerb) + " " + detail;
+  const label = locale === "en" ? english : (englishReaders()?.goatStep(def.labels, input.active, locale) ?? english);
   const isRead =
     def.summaryAction.startsWith("read-") ||
     def.summaryAction.endsWith("-read") ||

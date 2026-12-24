@@ -10,7 +10,7 @@ import {
   BrowserPreviewUnavailableError,
   openUrlInPreview,
 } from "../browser/openFileInPreview";
-import "../i18n/groups/surfaceView.ts";
+import "../i18n/groups/drawerView.ts";
 import { webT } from "../i18n/index.ts";
 
 interface PreviewOpenPayload {
@@ -62,7 +62,7 @@ export const previewEnvironment: {
         return AsyncResult.failure(
           Cause.fail(
             new BrowserPreviewUnavailableError({
-              message: webT("surfaceView.browserNeedsUrl"),
+              message: webT("drawerView.browserNeedsUrl"),
             }),
           ),
         );
