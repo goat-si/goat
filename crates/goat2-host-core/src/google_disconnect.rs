@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use goat2_contracts::*;
 use goat2_host_memory::MemoryService;
 use goat2_host_ports::connectors::ConnectorService;
-use goat2_host_ports::connectors::google_purge::{EngineSession, PurgeJournals};
+use goat2_host_ports::connectors::google_purge::EngineSession;
 use goat2_host_ports::google_disconnect::{GoogleDisconnect, GoogleDisconnectApi, PurgeHost};
 
 use crate::api::Refusal;
@@ -27,27 +27,22 @@ mod tests;
 const RESUME_EVERY: Duration = Duration::from_secs(15 * 60);
 
 impl Host {
-    /// Whether an unfinished disconnect holds this thread, or the one it is a side chat of, whose log each
-    /// of its turns reads. When the connector service did not open, its
-    /// journals cannot be asked, so every thread is held while one is there.
+    /// Whether an unfinished disconnect holds this thread, or the one it is a side chat of.
     pub(crate) fn purge_fences(&self, id: &ThreadId) -> bool {
-        match self.inner.mcp.connectors() {
-            Some(svc) if svc.google_purges.all().is_empty() => false,
-            Some(svc) => {
-                let main = self.inner.store.card(id).and_then(|card| card.side_chat_of);
-                svc.google_purges.fences(id)
-                    || main.is_some_and(|main| svc.google_purges.fences(&main))
-            }
-            None => PurgeJournals::left_in(&self.options().data_dir),
-        }
+        goat2_host_ports::google_disconnect::purge_fences(
+            self.inner.mcp.connectors().map(Arc::as_ref),
+            self.inner.store.as_ref(),
+            &self.options().data_dir,
+            id,
+        )
     }
 
     /// Whether any disconnect is unfinished: a restored thread could bring its data back.
     pub(crate) fn purge_unfinished(&self) -> bool {
-        match self.inner.mcp.connectors() {
-            Some(svc) => !svc.google_purges.all().is_empty(),
-            None => PurgeJournals::left_in(&self.options().data_dir),
-        }
+        goat2_host_ports::google_disconnect::purge_unfinished(
+            self.inner.mcp.connectors().map(Arc::as_ref),
+            &self.options().data_dir,
+        )
     }
 
     /// Held while a thread is forked or restored ([PurgeJournals::changes]). Ask for the fence after it.

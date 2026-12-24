@@ -21,33 +21,15 @@ impl Actor {
     /// Take what a Google Workspace connector returned out of a row before it is stored or sent to
     /// a client. In a run that called one, that includes rows whose server the engine did not name.
     pub(super) fn strip_google_data(&self, run_id: &RunId, item: &mut TurnItem) {
-        if goat2_contracts::strip_google_tool_data(item) {
-            return;
-        }
-        let Some(connectors) = self.host.inner.mcp.connectors() else {
-            return;
-        };
-        // Claude reads a long result back from the file it saved it in, also in a later run.
-        if goat2_contracts::strip_saved_result_data(
-            item,
-            &connectors.google_access.called_by(&self.id),
-        ) {
-            return;
-        }
         let session = self.session.as_ref();
-        // These engines always name the server of an MCP call.
-        if session.is_some_and(|s| {
-            matches!(
-                s.engine_ref.driver,
-                goat2_contracts::EngineDriver::Codex | goat2_contracts::EngineDriver::ClaudeAgent
-            )
-        }) {
-            return;
-        }
-        let called = connectors
-            .google_access
-            .called_in(&self.id, run_id, session.map(|s| s.pgen));
-        goat2_contracts::strip_unnamed_tool_data(item, &called);
+        goat2_host_ports::google_disconnect::strip_google_tool_item(
+            item,
+            self.host.inner.mcp.connectors().map(Arc::as_ref),
+            &self.id,
+            run_id,
+            session.map(|s| &s.engine_ref.driver),
+            session.map(|s| s.pgen),
+        );
     }
 
     /// Why `msg` is refused while a confirmed disconnect clears this thread. A person's messages wait
@@ -61,7 +43,12 @@ impl Actor {
             Msg::Input(input, _)
             | Msg::InputWithCeiling(input, ..)
             | Msg::TracedInput(input, ..)
-            | Msg::UiInput(input, ..) => !typed_by_person(input),
+            | Msg::UiInput(input, ..) => !goat2_host_ports::google_disconnect::is_typed_by_person(
+                &input.from,
+                input.sender_thread_id.as_ref(),
+                input.created_by.as_ref(),
+                input.creation_source.as_ref(),
+            ),
             Msg::FreshSessionInput(..)
             | Msg::ApprovedInput(..)
             | Msg::Wake(..)
@@ -81,12 +68,8 @@ impl Actor {
             | Msg::SwitchBranch { .. } => true,
             _ => false,
         };
-        (refused && self.host.purge_fences(&self.id)).then(|| {
-            Refusal::passing(
-                Reason::NotAllowed,
-                "This conversation is being cleared after a disconnect. Try again in a moment.",
-            )
-        })
+        (refused && self.host.purge_fences(&self.id))
+            .then(goat2_host_ports::google_disconnect::purge_fence_refusal)
     }
 
     /// A child that is being cleared reports without its words, which can repeat the removed data.
@@ -129,16 +112,6 @@ impl Actor {
         }
         Ok(())
     }
-}
-
-fn typed_by_person(input: &NewInput) -> bool {
-    input.from.is_human()
-        && input.sender_thread_id.is_none()
-        && !matches!(
-            input.created_by,
-            Some(goat2_contracts::Actor::Agent | goat2_contracts::Actor::System)
-        )
-        && !matches!(input.creation_source, Some(CreationSource::Mcp))
 }
 
 #[cfg(test)]
