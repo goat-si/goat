@@ -521,12 +521,13 @@ public struct GoatAppRootView: View {
         )
     }
 
-    /// A paired computer is connected, the app is in front, and bot alerts on this device are on.
+    /// A paired computer is connected, the app is in front, bot alerts on this device are on, and no first pairing is running.
     private var mayAskForNotifications: Bool {
         scenePhase == .active && SettingsPreferences.app.isHydrated
             && SettingsPreferences.app.document.resolvedGoatBotLocalAlerts
             && workspaceViewModel.client is any LiveReconnectLifecycleClient
             && workspaceViewModel.machines.contains { $0.status == .online }
+            && !FirstPairingGreeting.shared.isRunning
     }
 
     @ViewBuilder

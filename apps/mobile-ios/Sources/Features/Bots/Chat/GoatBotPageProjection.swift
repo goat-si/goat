@@ -40,6 +40,7 @@ enum GoatBotPageProjection {
         var finishedRunIDs: Set<String> = []
         var activeRunID: String?
         var sawRunLifecycle = false
+        var lastRunEnd: GoatBotRunEnd?
         var hiddenCompletedIndices: Set<Int> = []
         let approvalCardsByItemID = approvalCards(in: rawEntries)
         let agentSenders = agentSenders(in: rawEntries)
@@ -133,6 +134,7 @@ enum GoatBotPageProjection {
                 }
             case "run.finished":
                 sawRunLifecycle = true
+                lastRunEnd = GoatBotRunEnd(outcome: nonEmpty(entry["outcome"]), at: resolvedDates[index])
                 if let rid = nonEmpty(entry["runId"]) {
                     finishedRunIDs.insert(rid)
                     if activeRunID == rid { activeRunID = nil }
@@ -589,7 +591,8 @@ enum GoatBotPageProjection {
             liveStatus: derivedLiveStatus, turnRunning: turnRunning,
             hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq,
             activeWork: activeWork, activityPlacement: activityPlacement, personRequests: personRequests.open,
-            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports
+            hidesLiveReply: isRunAnswered(activeRunID), workReports: workResults.knownReports,
+            lastRunEnd: turnRunning ? nil : lastRunEnd
         )
     }
 }
