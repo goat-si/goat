@@ -41,7 +41,7 @@ export function FleetDevicesTab() {
     <div data-fleet-devices-tab="" style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}>
       {/* Section 1: Physical iOS & Android Devices + Simulators + Agent Device Access */}
       <section aria-label={tr("fleet.devices.physicalSectionTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <V1Boundary style={{ backgroundColor: "var(--background)", display: "flex", flexDirection: "column", width: "100%" }}>
+        <V1Boundary style={{ display: "flex", flexDirection: "column", width: "100%" }}>
           {/* Its own boundary and marker: the Fleet route's marker commits before this lazy screen (DevicesSettingsPage.tsx). */}
           <LazyRouteBoundary route="fleet-devices-screen">
             <Suspense
