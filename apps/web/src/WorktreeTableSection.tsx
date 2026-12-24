@@ -9,7 +9,7 @@ import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { storageRelativeTime } from "./components/settings/DiskUsageSettings.logic";
 import { formatBytes } from "./lib/formatBytes";
-import { Badge } from "./components/ui/badge";
+import { StatusPill } from "./settings/projects/styles.tsx";
 import { Button } from "./components/ui/button";
 import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter } from "./components/ui/alert-dialog";
 import { useWorktreeInventory, type WorktreeRefusal } from "./worktreeInventory";
@@ -199,7 +199,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
                   </span>
                 </span>
               ))}
-              {dsymWarning && <Badge variant="warning" data-dsym-warning>{t("settings.storage.worktrees.badgeDsym", { count: artifacts.dsymCount })}</Badge>}
+              {dsymWarning && <StatusPill dot tone="warn" data-dsym-warning="" label={t("settings.storage.worktrees.badgeDsym", { count: artifacts.dsymCount })} />}
             </div>
           )}
           {dsymWarning && <p>{t("settings.storage.worktrees.dsymWarning", { threshold: DSYM_WARNING_THRESHOLD })}</p>}
