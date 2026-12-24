@@ -102,7 +102,7 @@ fixes the review findings.
 | `cargo test -p goat2-client-core -p goat2-client-ffi`, final | 1,533 passed |
 | Clippy with warnings denied, client core, FFI and cache, first commit | clean |
 | `@goat2/client` tests, first commit | 4,096 passed |
-| `apps/web` unit and performance tests, first commit | 11,456 passed, 5 files failed under load, all 5 passed when run again |
+| `apps/web` unit and performance tests, first commit | 11,456 passed, 5 files failed on a loaded Mac. Alone, 4 passed at once and `notifications.perf.test.ts` on the second try |
 | `apps/web` browser tests of `src/bot-home` and `src/app`, first commit | 83 passed |
 | `apps/web` unit tests of the changed areas and typecheck, final | 895 passed, clean |
 | Android `testPreviewDebugUnitTest`, first commit | passed |
