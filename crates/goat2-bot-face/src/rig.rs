@@ -49,6 +49,12 @@ impl Numbers {
         let (groups, _) = self.0.of(&NUMBERS).as_chunks::<N>();
         groups.iter().map(|group| group.map(number))
     }
+
+    /// Point i of a list of points.
+    pub(crate) fn point(self, i: usize) -> [f64; 2] {
+        let (points, _) = self.0.of(&NUMBERS).as_chunks::<2>();
+        points[i].map(number)
+    }
 }
 
 /// `[time, value]` keys, eased between and held before and after.

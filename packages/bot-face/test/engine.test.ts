@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Face } from "../src/engine/engine.ts";
+import { RIM } from "../src/engine/eyes.ts";
 import { createFaceEngine, FACE_RIG, FACE_STATES, faceSizeRule } from "../src/engine/index.ts";
 import { hashSeed, Random } from "../src/engine/math.ts";
 import type { FaceMove, FaceRigId, FaceState } from "../src/engine/types.ts";
@@ -45,23 +46,54 @@ describe("eyes", () => {
     }
   });
 
-  it.each(RIGS)("never lie outside the head during a spin or a flip: %s", (rig) => {
-    let folded = 0;
-    for (const move of ["spin", "flip"] as const) {
-      const face = make("idle", rig);
-      face.play(move);
-      run(face, 1.4, () => {
-        const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
-        const body = contours(frame, ["body"])[0]!;
-        for (const point of contours(frame, ["eyes"]).flat()) {
-          const inside = distanceInside(body, point);
-          if (Math.abs(inside) < 0.001) folded++;
-          expect(inside, move).toBeGreaterThan(-0.05);
-        }
-      });
+  it.each(RIGS)("keep the head's colour around them in every move and every full turn: %s", (rig) => {
+    let atRim = 0;
+    let least = Infinity;
+    let mostTurns = 0;
+    for (const move of MOVES) {
+      // Tall eyes, then wide eyes with a mouth.
+      for (const state of ["idle", "finished"] as const) {
+        const face = make(state, rig);
+        face.play(move);
+        run(face, 1.4, () => {
+          const frame = { ...face.frame(), transform: [1, 0, 0, 1, 0, 0] as const };
+          const body = contours(frame, ["body"])[0]!;
+          for (const eye of contours(frame, ["eyes"])) {
+            const rim = eye.map((point) => distanceInside(body, point) < RIM + 0.001);
+            let turns = 0;
+            eye.forEach((a, i) => {
+              const [p, q] = [eye[i - 2], eye[i - 1]];
+              if (p && q && rim[i] && rim[i - 1] && rim[i - 2]) {
+                if ((q[0] - p[0]) * (a[0] - q[0]) + (q[1] - p[1]) * (a[1] - q[1]) < -1e-6) turns++;
+              }
+              // The line between two points must keep its distance too.
+              const b = eye[(i + 1) % eye.length]!;
+              for (const point of [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] as const]) {
+                const inside = distanceInside(body, point);
+                least = Math.min(least, inside);
+                if (inside < RIM + 0.001) atRim++;
+              }
+            });
+            mostTurns = Math.max(mostTurns, turns);
+          }
+        });
+      }
     }
-    // The check is worth something only when eyes do reach the edge.
-    expect(folded).toBeGreaterThan(50);
+    expect(least).toBeGreaterThan(0.25);
+    // An outline that goes back and forth along the rim shows as a dotted line. One may start or end with a short stub.
+    expect(mostTurns).toBeLessThan(3);
+    // The check is worth something only when eyes do reach the rim.
+    expect(atRim).toBeGreaterThan(50);
+  });
+
+  it("lie further inside the head than the rim is wide in every rest picture", () => {
+    for (const rig of RIGS) {
+      for (const state of STATES) {
+        const frame = { ...make(state, rig).rest(), transform: [1, 0, 0, 1, 0, 0] as const };
+        const body = contours(frame, ["body"])[0]!;
+        for (const point of contours(frame, ["eyes"]).flat()) expect(distanceInside(body, point), rig + " " + state).toBeGreaterThan(RIM);
+      }
+    }
   });
 
   it("are gone while the head shows its back", () => {
