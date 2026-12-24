@@ -90,8 +90,9 @@ for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
     await shot(page, "bot-pr-link-before-click-" + scheme);
     await link(chat, PR).click();
-    await shot(page, "bot-pr-link-after-click-" + scheme);
     await expect(selectedTab(page)).toHaveAttribute("aria-label", /7712/);
+    await expect(page.getByText("Keeps per-account provider model lists")).toBeVisible();
+    await shot(page, "bot-pr-link-after-click-" + scheme);
     // Back returns to the bot's overview, and the same link opens the panel again.
     await page.getByRole("button", { name: "Back to Overview" }).click();
     await expect(page.locator('[data-task="t-worker-links"]')).toBeVisible();

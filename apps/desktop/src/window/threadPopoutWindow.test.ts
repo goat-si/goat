@@ -14,6 +14,7 @@ import {
 import {
   createThreadPopoutManager,
   MAX_THREAD_POPOUTS,
+  parseThreadPopoutRef,
   parseThreadPopoutRequest,
   THREAD_POPOUT_CASCADE,
   THREAD_POPOUT_MIN_SIZE,
