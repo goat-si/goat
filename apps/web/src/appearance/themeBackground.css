@@ -12,6 +12,21 @@ html[data-theme-background] [data-main-well] {
   background-size: cover;
 }
 
+/* The page layers that repeat the canvas color over the whole well. Cards, messages and the composer stay opaque. */
+html[data-theme-background] [data-main-well] > div,
+html[data-theme-background]
+  [data-main-well]
+  :is(
+    [style*="background-color: var(--goat2-canvas"],
+    [data-settings-page],
+    [data-settings-tab-panel],
+    [data-goat2-timeline-root],
+    [data-bot-empty-state],
+    .bg-background.flex-1.flex-col
+  ) {
+  background-color: transparent !important;
+}
+
 @media (forced-colors: active), (prefers-reduced-transparency: reduce) {
   html[data-theme-background] [data-main-well] {
     background-image: none;

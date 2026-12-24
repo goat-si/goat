@@ -16,6 +16,14 @@
   color: var(--fg-primary);
 }
 
+.theme-studio-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: var(--hairline-width, 1px) solid var(--border-subtle);
+  padding: 10px 12px 12px;
+}
+
 .theme-studio-tab {
   border-radius: 6px;
   padding: 4px 8px;
@@ -115,7 +123,8 @@
 
 .theme-studio-outline {
   position: fixed;
-  z-index: 2147483000;
+  /* Under the panel, which it never outlines. */
+  z-index: 39;
   top: 0;
   left: 0;
   border-radius: 4px;

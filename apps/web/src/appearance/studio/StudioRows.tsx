@@ -67,7 +67,7 @@ export function StudioRows() {
                   {options.length > 0 && place !== "hidden" ? (
                     <StudioChoice
                       quiet
-                      className="w-28"
+                      className="w-28 min-w-0"
                       label={webT("themeStudio.rows.styleOf", { item: name })}
                       value={item.option ?? options[0] ?? ""}
                       options={options.map((value) => ({ value, label: webT(`themeStudio.rows.option.${value}` as WebTranslationKey) }))}
@@ -87,7 +87,7 @@ export function StudioRows() {
                   ) : (
                     <StudioChoice
                       quiet
-                      className="w-28"
+                      className="w-28 min-w-0"
                       label={webT("themeStudio.rows.lineOf", { item: name })}
                       value={place}
                       options={places.map((value) => ({ value, label: webT(`themeStudio.rows.${value}` as WebTranslationKey) }))}

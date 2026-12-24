@@ -297,7 +297,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         {tab === "rows" ? <StudioRows /> : null}
       </div>
 
-      <footer className="flex flex-col gap-2 p-3 pt-0">
+      <footer className="theme-studio-footer">
         <p id={`${id}-status`} role={alarming ? "alert" : "status"} data-studio-status="" className={alarming ? "m-0 text-xs text-destructive" : "theme-studio-hint"}>
           {status}
         </p>
