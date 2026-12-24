@@ -50,12 +50,27 @@ public final class WorkspaceKeyboardState {
 
     public init() {}
 
-    public func handle(_ event: Event) {
+    /// `endFrame` is where a show says the keyboard ends up, and `screen` the bounds of that screen. Once the keyboard has
+    /// been used, UIKit posts a show on every turn of the phone even while the keyboard is down, with no hide after it, so a
+    /// show counts only when its frame is on the screen. Without a frame a show counts.
+    public func handle(_ event: Event, endFrame: CGRect? = nil, screen: CGRect? = nil) {
+        let next: Bool
         switch event {
         case .willShow, .didShow:
-            isVisible = true
+            if let endFrame, let screen {
+                next = Self.isDocked(endFrame, on: screen)
+            } else {
+                next = true
+            }
         case .didHide, .enteredBackground:
-            isVisible = false
+            next = false
         }
+        if next != isVisible { isVisible = next }
+    }
+
+    /// An iPhone keyboard on the screen reaches its bottom edge. The shows without a keyboard have an empty frame at that
+    /// edge, or the frame from before the turn, which can lie in the middle of the screen.
+    static func isDocked(_ frame: CGRect, on screen: CGRect) -> Bool {
+        !frame.isEmpty && frame.intersects(screen) && frame.maxY >= screen.maxY - 1
     }
 }
