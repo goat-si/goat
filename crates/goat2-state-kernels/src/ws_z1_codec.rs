@@ -149,12 +149,17 @@ impl DecodeBudget {
     }
 
     /// The decoder is done. The output must have exactly the declared size.
-    pub const fn finish(&self) -> Result<(), DecodeError> {
+    pub const fn finish(&mut self) -> Result<(), DecodeError> {
         if self.failed || self.produced != self.declared {
-            Err(DecodeError::BadCompression)
-        } else {
-            Ok(())
+            self.failed = true;
+            return Err(DecodeError::BadCompression);
         }
+        Ok(())
+    }
+
+    /// Whether a chunk or the end was refused.
+    pub const fn failed(&self) -> bool {
+        self.failed
     }
 
     pub const fn produced(&self) -> usize {

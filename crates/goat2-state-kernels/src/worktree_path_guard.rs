@@ -1,7 +1,8 @@
 //! Which path text may name something inside a repository, and which absolute path is a managed worktree.
 //!
 //! Only the text is judged. The caller resolves symlinks before [managed_location], and opens a relative path below the
-//! repository root. The answer is the same on every OS, so a spelling that only Windows reads as `..` or `.git` is refused everywhere.
+//! repository root. [check_relative] gives the same answer on every OS, so a spelling that only Windows reads as `..` or
+//! `.git` is refused everywhere. [managed_location] judges a path that is already real, so it refuses only `..` itself.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathRefusal {

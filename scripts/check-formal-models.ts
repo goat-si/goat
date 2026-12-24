@@ -24,6 +24,12 @@ if (jar === undefined || !NodeFS.existsSync(jar)) {
   process.exit(2);
 }
 const jarPath = NodePath.resolve(jar);
+const known = Object.values(KERNELS).map(({ model }) => model);
+const unknown = only.filter((model) => !known.includes(model));
+if (unknown.length > 0) {
+  console.error(`unknown model ${unknown.join(", ")}; known: ${known.join(", ")}`);
+  process.exit(2);
+}
 const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-tlc-"));
 let failed = false;
 
@@ -47,14 +53,20 @@ function lastLine(output: string): number {
   return Math.max(0, ...[...output.matchAll(/^(?:\/\\ )?line = (\d+)$/gm)].map((match) => Number(match[1])));
 }
 
-function replay(kernel: string, model: string, kind: "positive" | "negative"): ReturnType<typeof tlc> {
+/** How many distinct states a finished run found. */
+function distinctStates(output: string): number {
+  return Number(/(\d+) distinct states found, 0 states left/.exec(output)?.[1] ?? 0);
+}
+
+function replay(kernel: string, model: string, kind: "positive" | "negative"): ReturnType<typeof tlc> & { readonly lines: number } {
   const folder = NodeFS.mkdtempSync(NodePath.join(scratch, `${kind}-`));
   for (const file of [`${model}.tla`, `${model}Trace.tla`, `${model}Trace.cfg`]) {
     NodeFS.copyFileSync(NodePath.join(MODELS, file), NodePath.join(folder, file));
   }
   const text = NodeFS.readFileSync(NodePath.join(TRACES, kind, `${kernel}.ndjson`), "utf8");
-  NodeFS.writeFileSync(NodePath.join(folder, "TraceData.tla"), toTlaModule(parseTrace(text)));
-  return tlc(folder, `${model}Trace`);
+  const events = parseTrace(text);
+  NodeFS.writeFileSync(NodePath.join(folder, "TraceData.tla"), toTlaModule(events));
+  return { ...tlc(folder, `${model}Trace`), lines: events.length };
 }
 
 try {
@@ -69,11 +81,14 @@ try {
       NodeFS.copyFileSync(NodePath.join(MODELS, file), NodePath.join(folder, file));
     }
     const checked = tlc(folder, model);
-    const states = /(\d+) distinct states found, 0 states left/.exec(checked.output)?.[1];
-    report(checked.status === 0 && Number(states ?? 0) > 1, `${model}: ${states ?? "no"} distinct states`, checked.output);
+    const states = distinctStates(checked.output);
+    report(checked.status === 0 && states > 1, `${model}: ${states} distinct states`, checked.output);
 
     const positive = replay(kernel, model, "positive");
-    report(positive.status === 0, `${model}: positive trace replayed`, positive.output);
+    // One state per line. TLC also exits 0 when the first line fits no state at all, and then it finds none.
+    const replayed = distinctStates(positive.output);
+    const whole = positive.status === 0 && replayed === positive.lines;
+    report(whole, `${model}: positive trace, ${replayed} of ${positive.lines} lines replayed`, positive.output);
 
     const line = expected[kernel]?.line ?? 0;
     const negative = replay(kernel, model, "negative");

@@ -500,6 +500,9 @@ fn mode_name(mode: Mode) -> &'static str {
 
 impl Codec {
     fn line(&mut self, action: &str, args: &str, out: &str) {
+        if self.budget.failed() {
+            self.phase = "failed";
+        }
         let post = format!(
             "{{\"phase\":\"{}\",\"declared\":{},\"produced\":{}}}",
             self.phase,
@@ -562,10 +565,7 @@ impl Codec {
     fn chunk(&mut self, n: usize) {
         let out = match self.budget.accept(n) {
             Ok(()) => "accepted",
-            Err(why) => {
-                self.phase = "failed";
-                codec_code(why)
-            }
+            Err(why) => codec_code(why),
         };
         self.line("chunk", &format!("{{\"n\":{n}}}"), out);
     }
@@ -576,10 +576,7 @@ impl Codec {
                 self.phase = "idle";
                 "complete"
             }
-            Err(why) => {
-                self.phase = "failed";
-                codec_code(why)
-            }
+            Err(why) => codec_code(why),
         };
         self.line("finish", "{}", out);
     }
@@ -620,6 +617,7 @@ fn codec() -> String {
     c.parse(b"Z1\x01\x00\x00\x00\x00\x0a..", Mode::Raw, FRAME_CAP);
     c.chunk(9);
     c.finish();
+    c.chunk(1);
     c.parse(b"Z1\x00\x00\x00\x00\x00\x02ok", Mode::Raw, FRAME_CAP);
     c.parse(b"Z1\x00\x00\x00\x00\x00\x03ok", Mode::Raw, FRAME_CAP);
     c.parse(b"Z1\x02\x00\x00\x00\x00\x02ok", Mode::Raw, FRAME_CAP);

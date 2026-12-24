@@ -84,6 +84,11 @@ fn a_grant_needs_a_lapsed_lease_a_full_wait_and_a_higher_fence() {
         assert!(new.hand_back_to.is_none() && new.pending.is_none());
         if let Some(old) = &before.lease {
             assert!(!old.live_at(clock));
+            // After a hand-back only the primary machine is served until the reserve ran out.
+            if old.hand_back_to.is_some_and(|to| to != ask.machine) {
+                assert!(clock >= old.expires_at_ms.saturating_add(2 * old.takeover_wait_ms));
+                kani::cover!(true);
+            }
             assert!(new.fence > old.fence && new.seq == old.seq + 1);
             if old.holder == ask.machine {
                 assert!(new.takeover_wait_ms >= old.takeover_wait_ms);

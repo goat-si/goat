@@ -82,6 +82,9 @@ fn decoded_output_stops_at_the_declared_size() {
     let mut short = DecodeBudget::new(10);
     assert_eq!(short.accept(9), Ok(()));
     assert_eq!(short.finish(), Err(DecodeError::BadCompression));
+    // A refused end is final too: the missing byte comes too late.
+    assert_eq!(short.accept(1), Err(DecodeError::BadCompression));
+    assert!(short.failed());
     assert_eq!(
         DecodeBudget::new(10).accept(usize::MAX),
         Err(DecodeError::BadCompression)

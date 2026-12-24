@@ -129,7 +129,7 @@ fn an_upgrade_is_admitted_only_with_every_commitment_that_applies() {
     kani::cover!(out == Err(RouteRefusal::WrongPreimage) && presented.is_some());
 }
 
-/// Every token up to 20 bytes: the length limits and the alphabet, without a panic.
+/// Every token up to 20 bytes: the prefix, the shortest length and the alphabet. A unit test checks the longest length.
 #[kani::proof]
 #[kani::unwind(22)]
 fn an_accepted_token_has_the_prefix_and_the_alphabet() {

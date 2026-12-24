@@ -74,11 +74,11 @@ const LIES: readonly (readonly [kernel: string, line: number, invariant: string,
   ["worktree_path_guard", 22, "ManagedIsTwoLevels", { out: "managed", post: { names: 2 } }],
   ["worktree_path_guard", 7, "ParsedFieldsMatch", { args: { kinds: ["name", "name", "name", "name"] } }],
   ["ws_z1_codec", 10, "OutputWithinDeclared", { out: "accepted", post: { phase: "decoding", produced: 1_001 } }],
-  ["ws_z1_codec", 24, "DeclaredWithinCap", { out: "ok", post: { phase: "decoding", declared: 8_388_609 } }],
-  ["ws_z1_codec", 23, "DeclaredWithinCap", { out: "ok", post: { phase: "decoding", declared: 101 } }],
+  ["ws_z1_codec", 25, "DeclaredWithinCap", { out: "ok", post: { phase: "decoding", declared: 8_388_609 } }],
+  ["ws_z1_codec", 24, "DeclaredWithinCap", { out: "ok", post: { phase: "decoding", declared: 101 } }],
   ["ws_z1_codec", 14, "CompleteIsExact", { out: "complete", post: { phase: "idle" } }],
-  ["ws_z1_codec", 28, "NoForbiddenCompression", { out: "zstd_dict" }],
-  ["ws_z1_codec", 23, "ParsedFieldsMatch", { args: { declared: 1 } }],
+  ["ws_z1_codec", 29, "NoForbiddenCompression", { out: "zstd_dict" }],
+  ["ws_z1_codec", 24, "ParsedFieldsMatch", { args: { declared: 1 } }],
   ["ws_z1_codec", 2, "ParsedFieldsMatch", { args: { header: "5a310100000003e9" } }],
   ["replay_ring", 7, "WithinBounds", { post: { bytes: 53, costs: [12, 13, 14, 14] } }],
   ["replay_ring", 9, "NoSilentGap", { out: "resumed", post: { sent: [3, 4, 5] } }],
@@ -123,18 +123,26 @@ NodeTest.test("a dropped or repeated step is caught", () => {
   NodeAssert.equal(checkTrace(renumber(events.toSpliced(4, 0, ...events.slice(4, 5))))?.invariant, "SequenceIsConsecutive");
 });
 
-NodeTest.test("the TLA+ model of each kernel checks the same invariants", () => {
+/** What TLC checks in each model beyond the invariants above. TLC says nothing about a check it was not given. */
+const MODEL_ONLY: Readonly<Record<string, readonly string[]>> = {
+  PenLivenessPreimage: ["CountIsRealTime"],
+  HubLease: ["OneActsAtATime"],
+  WorktreePathGuard: [],
+  WsZ1Codec: ["FailureIsFinal"],
+  ReplayRing: ["RunEndsAtLast"],
+};
+
+NodeTest.test("the TLA+ model of each kernel checks the same invariants and its own", () => {
   for (const { model, invariants } of Object.values(KERNELS)) {
     const text = read(NodePath.join(ROOT, "formal", "tla", `${model}.tla`));
     const checked = read(NodePath.join(ROOT, "formal", "tla", `${model}.cfg`))
       .split("\n")
       .flatMap((line) => (/^(?:INVARIANTS|PROPERTIES) /.test(line) ? line.split(" ").slice(1) : []));
-    for (const name of Object.keys(invariants)) {
-      // The models take parsed fields; only the trace has the text they came from.
-      if (name === "ParsedFieldsMatch") continue;
-      NodeAssert.ok(text.includes(`\n${name} ==`), `${model} defines ${name}`);
-      NodeAssert.ok(checked.includes(name), `${model}.cfg checks ${name}`);
-    }
+    // The models take parsed fields; only the trace has the text they came from.
+    const shared = Object.keys(invariants).filter((name) => name !== "ParsedFieldsMatch");
+    const wanted = [...shared, ...(MODEL_ONLY[model] ?? [])].sort();
+    NodeAssert.deepEqual(checked.sort(), wanted, `${model}.cfg`);
+    for (const name of wanted) NodeAssert.ok(text.includes(`\n${name} ==`), `${model} defines ${name}`);
   }
 });
 

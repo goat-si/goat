@@ -85,11 +85,14 @@ fn output_never_passes_the_declared_size() {
         // Final: the frame can no longer finish.
         Err(_) => assert!(b.finish().is_err() && b.accept(kani::any()).is_err()),
     }
-    if b.finish().is_ok() {
-        assert!(b.produced == b.declared && !b.failed);
+    let done = b.finish();
+    assert_eq!(done.is_ok(), out.is_ok() && b.produced == b.declared);
+    if done.is_err() {
+        assert!(b.failed && b.accept(kani::any()).is_err() && b.finish().is_err());
     }
-    kani::cover!(out.is_ok() && b.finish().is_ok() && n > 0);
+    kani::cover!(out.is_ok() && done.is_ok() && n > 0);
     kani::cover!(out.is_err() && !before.failed);
+    kani::cover!(out.is_ok() && done.is_err());
 }
 
 #[kani::proof]

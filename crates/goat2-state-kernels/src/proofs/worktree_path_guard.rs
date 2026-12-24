@@ -31,15 +31,26 @@ fn an_accepted_path_never_leaves_its_root() {
         k += 1;
     }
     assert!(at(k) != b':' && (at(k) != b'/' || k == 0 || (k == 1 && at(0) == b'.')));
+    // Neither `.git` nor `git~1` before a slash, a colon, the end, or dots and spaces up to one of them.
     let git = at(0) == b'.' && at(1) | 32 == b'g' && at(2) | 32 == b'i' && at(3) | 32 == b't';
-    assert!(
-        !(git && matches!(at(4), b'/' | b'.' | b' ' | b':') && matches!(at(5), b'/' | b'.' | b' '))
-    );
+    let short = at(0) | 32 == b'g'
+        && at(1) | 32 == b'i'
+        && at(2) | 32 == b't'
+        && at(3) == b'~'
+        && at(4) == b'1';
+    if git || short {
+        let mut k = if git { 4 } else { 5 };
+        while matches!(at(k), b'.' | b' ') {
+            k += 1;
+        }
+        assert!(at(k) != b'/' && at(k) != b':');
+    }
     let j: usize = kani::any();
     kani::assume(j < path.len());
     assert!(path[j] != 0 && path[j] != b'\\');
     kani::cover!(names == 3);
     kani::cover!(git);
+    kani::cover!(short);
 }
 
 #[kani::proof]

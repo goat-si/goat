@@ -1,8 +1,8 @@
 # State kernels and formal verification
 
 ## Goal
-The rules that decide five safety-critical questions live in one small crate that cannot do IO, and every rule is checked
-three ways: a bounded or inductive proof on the Rust code (Kani), a model of the protocol (TLA+), and a recorded trace of the
+The rules that decide five safety-critical questions live in one small crate that cannot do IO, and its safety
+rules are checked three ways: a bounded or inductive proof on the Rust code (Kani), a model of the protocol (TLA+), and a recorded trace of the
 Rust code replayed against that model. A pull request that breaks a rule fails `.github/workflows/formal-verify.yml`.
 
 Work item: `P1-09` in [P1.md](../../prd/2026-12-25-roadmap/P1.md). Class C3.
@@ -102,7 +102,8 @@ machines never both hold an unexpired confirmation, with lost answers and stale 
 ### Workflow
 `formal-verify.yml`: pull requests that touch the crate, `formal/`, the scripts or the workflow (not `Cargo.lock`: the crate has no
 dependencies), with the draft and Dependabot conditions of `wire-budget.yml`, a weekly schedule and manual runs. `contents: read`, hosted runners,
-actions pinned by SHA, tools pinned by version and SHA-256. Jobs: `traces` (crate tests, checker tests, positive traces exit 0, each
+actions pinned by SHA, the TLC file and the Kani bundle pinned by version and SHA-256 (`kani-verifier` by version and lockfile; the
+toolchain its setup adds has no checksum here). Jobs: `traces` (crate tests, checker tests, positive traces exit 0, each
 negative trace exits 1 with its file, line and invariant), `tla` (models, positive and negative replay), `kani` (all harnesses). It is not in `ci.yml`, so
 it is no release gate. Bypass: a maintainer can merge with it red, or change a rule and its spec together. Final layer: review.
 
@@ -148,20 +149,21 @@ The main agent judged the round a near-pass and went on to Build. The repair of 
 | `goat2_w2-l3-state-kernels` | W2-L3 | all of the above | see the pull request |
 
 ## Verification Proofs
-Before: 0 Kani harnesses, 0 TLA+ models, 0 traces. After: 25 harnesses with 49 cover lines, 5 models, 5 positive traces (126 lines) and
+Before: 0 Kani harnesses, 0 TLA+ models, 0 traces. After: 25 harnesses with 52 cover lines, 5 models, 5 positive traces (127 lines) and
 5 negative ones. All observed on 2026-12-24 on a 4-core Linux machine.
 
 - Tests first: the five test files failed to build against the empty crate, and the fixture test failed without committed traces.
 - `cargo test -p goat2-state-kernels`: 31 passed. Clippy with `-D warnings` and the format check: clean.
-- `cargo kani` 0.69.0 with 2 jobs: 25 verified, 0 failures, 49 of 49 cover lines, 5 min 16 s. Slowest harness 221 s.
+- `cargo kani` 0.69.0 with 2 jobs: 25 verified, 0 failures, 52 of 52 cover lines, 4 min 58 s. Slowest harness 226 s.
 - `check-formal-traces.test.ts`: 10 passed. One test changes every answer and every state field of every line, one at a time, and each
   change is caught at its line.
-- `check-formal-models.ts` with TLC 1.7.4: all 15 checks pass in 2 min 28 s. Distinct states:
+- `check-formal-models.ts` with TLC 1.7.4: all 15 checks pass in 3 min 42 s beside the Kani run. Distinct states:
   PenLivenessPreimage 23,296, HubLease 1,835,058, WorktreePathGuard 18,795, WsZ1Codec 7,370, ReplayRing 19,809. HubLease with
   `MaxClock = 7` also passed (3,227,068 states).
-- The proofs can fail. Seven defects, each put into a copy of the crate, and each refuted by the expected harness: a wall-clock jump that is no
+- The proofs can fail. Eleven defects, each put into a copy of the crate, and each refuted by the expected harness: a wall-clock jump that is no
   pause, a shorter renewal that shortens the wait, a wait not tied to a fence, a part of dots and spaces taken as a name, unlimited
-  output, a cursor one event too old, an index that does not wrap.
+  output, a cursor one event too old, an index that does not wrap, `.git:x` accepted, `git~1` accepted, no hand-back reserve, a refused end
+  that is not final. The last four slipped through before the code review.
 - The lease model can fail. With each rule below, TLC finds two machines that both hold a confirmation:
 
 | Changed rule | Steps |
@@ -176,6 +178,14 @@ Before: 0 Kani harnesses, 0 TLA+ models, 0 traces. After: 25 harnesses with 49 c
 
 NOT RUN: the workflow itself on GitHub, any `ci:*` job, macOS and Windows, the whole workspace build.
 `scripts/disk-preflight.sh` exits 1 on this machine (no kache, no libssl-dev). The owner allowed scoped builds.
+
+## Code review
+Independent review by Opus 5.6 (high) of `d04f56cf17`, 2026-12-24: PASS, 0 P0, 0 P1, 5 P2, 3 P3. All eight are fixed:
+- `DecodeBudget::finish` did not make a refusal final, and the trace writer hid it. Now it does, and the trace has the step.
+- The path proof missed two `.git` spellings, and the lease proof missed the hand-back reserve. Both assert them now.
+- A positive replay could pass without a single line replayed. Now TLC must find one state per line.
+- A model could lose an invariant unnoticed. The test now pins the full list of each model.
+- An unknown model name passed. Now it exits 2. Three comments or devlog lines claimed too much and are corrected.
 
 ## Open Gaps
 1. Production does not call the kernels (P1-09 asks for it). Next: one change per crate that swaps the rule in and keeps its tests, starting
