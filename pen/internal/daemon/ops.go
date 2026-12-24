@@ -186,49 +186,95 @@ func removeNodeFiles(st *state.Store) error {
 	return nil
 }
 
-// join replaces a solo mesh with the one tok invites to.
-func (d *Daemon) join(ctx context.Context, token, name string) error {
+// join replaces a solo mesh with the one tok invites to. A sign-in that was still trying to join the account's mesh ends
+// with it; when that sign-in is for the account of the joined mesh it is finished here, and needsSignIn is false.
+func (d *Daemon) join(ctx context.Context, token, name string) (needsSignIn bool, err error) {
+	gen, held, err := d.joinInvite(ctx, token, name)
+	defer held.zero()
+	if err != nil {
+		return false, err
+	}
+	// The locks and the outgoing-join mark are gone here: what follows talks to the login service.
+	v := d.view()
+	// The account may have another fleet by now (a reset), while this mesh still carries its binding: the service would not
+	// register this machine here.
+	if held != nil && !held.isReset() && (held.tok.Mesh == nil || held.tok.Mesh.MeshID == v.MeshID) {
+		if b, ok := binding(v); ok && held.tok.Assertion.Check(b, d.now()) == nil {
+			fctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if d.ownAccountJoin(gen, cancel) {
+				err := d.finalizeJoinedAccount(fctx, gen, login.New(held.loginURL), held.tok, held.prov, held.loginURL, d.mesh())
+				if err == nil {
+					return false, nil
+				}
+				d.opt.Logf("invite join: the waiting sign-in could not be finished: %v", err)
+			}
+		}
+	}
+	// Signed in to the joined mesh's account already: nothing is left to do.
+	st := d.AccountStatus()
+	return !(st.SignedIn && v.Account != nil && st.AccountID == boundAccountIDFromView(v)), nil
+}
+
+// ownAccountJoin lets a step that goes on after takeAccountJoin be cancelled like a join worker. False when generation gen
+// is over.
+func (d *Daemon) ownAccountJoin(gen uint64, cancel context.CancelFunc) bool {
+	d.acctJoinMu.Lock()
+	defer d.acctJoinMu.Unlock()
+	if d.acctJoin.gen != gen {
+		return false
+	}
+	d.acctJoin.cancel = cancel
+	return true
+}
+
+// joinInvite is join up to the adopted mesh. It hands over the sign-in the account join held (the caller zeroes it, also on
+// an error) and the join generation that ended that account join.
+func (d *Daemon) joinInvite(ctx context.Context, token, name string) (gen uint64, held *heldSignIn, _ error) {
 	if d.isAccountDeleting() {
-		return errors.New("account deletion is in progress")
+		return 0, nil, errors.New("account deletion is in progress")
 	}
 	tok, err := mesh.ParseToken(token)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	v := d.view()
 	if len(v.Members) > 1 {
-		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(v.Members))
+		return 0, nil, fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(v.Members))
 	}
 	if name == "" {
 		name = v.Members[d.selfKey()].Name
 	}
 	if !ident.ValidName(name) {
-		return fmt.Errorf("invalid name %q", name)
+		return 0, nil, fmt.Errorf("invalid name %q", name)
 	}
 	end, err := d.beginOutgoingJoin(ctx)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	defer end()
 	// After the barrier nothing commits into this mesh until end: it is still the one-member mesh checked above, or the
 	// join stops here before its card goes out.
 	now := d.view()
 	if len(now.Members) > 1 || now.MeshID != v.MeshID {
-		return fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(now.Members))
+		return 0, nil, fmt.Errorf("this node is already in a mesh with %d members; goat2-pen leave first", len(now.Members))
 	}
 	startMesh := now.MeshID
 	store, err := Join(ctx, d.st, d.id, tok, name)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	// The adoption is local and short, under admitMu; admitMu is never held while waiting on a peer here.
 	d.admitMu.Lock()
 	defer d.admitMu.Unlock()
 	if now := d.view(); now.MeshID != startMesh || len(now.Members) > 1 {
 		// Another join or adoption changed this node's mesh while this one ran: replacing it would orphan that one.
-		return errors.New("this node's mesh changed while it was joining; the invite's mesh was not adopted")
+		return 0, nil, errors.New("this node's mesh changed while it was joining; the invite's mesh was not adopted")
 	}
-	return d.replaceMesh(store, tok.Relays, name)
+	// Ended in the same step that publishes the mesh: the account join's worker never sees the new one and calls it a
+	// conflict, and a mesh that could not be saved leaves it running.
+	err = d.replaceMeshWith(store, tok.Relays, name, func() { gen, held = d.takeAccountJoin() })
+	return gen, held, err
 }
 
 // JoinedFile is where goat2-pen login leaves a mesh it joined for a running daemon to adopt.
@@ -278,6 +324,11 @@ func (d *Daemon) adopt(ctx context.Context) error {
 
 // replaceMesh makes store this node's mesh; relays (when set) replace the relay list.
 func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) error {
+	return d.replaceMeshWith(store, relays, name, nil)
+}
+
+// replaceMeshWith is replaceMesh with onSwap (when set) run under acctSave right before the saved mesh is published.
+func (d *Daemon) replaceMeshWith(store *mesh.Store, relays []string, name string, onSwap func()) error {
 	store.Adopt()
 	if err := store.Save(); err != nil {
 		return err
@@ -305,6 +356,12 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	// mesh's room key or epoch.
 	// Lock order: admitMu -> acctSave -> meshMu -> mu, and acctSave -> tempWeb.mu / roomKeys.mu.
 	d.acctSave.Lock()
+	if onSwap != nil {
+		onSwap()
+		d.removeFleetResetPending() // it is about the mesh that goes
+	} else {
+		d.dropFleetResetForSwap()
+	}
 	d.meshMu.Lock()
 	d.store = store
 	d.invites = invites

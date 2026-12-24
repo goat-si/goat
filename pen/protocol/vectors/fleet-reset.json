@@ -1,0 +1,20 @@
+{
+  "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+  "assertionBody": "eyJ2IjoxLCJhY2NvdW50SWQiOiJhY2N0X3ZlY3RvciIsIm5vdGUiOiJhbnkgYnl0ZXM6IHRoZSBwcm9vZiBoYXNoZXMgdGhlbSBhcyB0aGV5IGFyZSJ9",
+  "accountId": "acct_vector",
+  "ts": 1798051224123,
+  "cases": [
+    {
+      "oldMeshId": "",
+      "newMeshId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "message": "cGVuLWxvZ2luLzEgZmxlZXQtcmVzZXTUxkXqVWbPTLZHpBQSgZmmCrzHSyaRkqOF7CMdUD_Jm2FjY3RfdmVjdG9yAABncjJxN2dmNWxoNnB6ZmRudXJua3ZwdXRobQAAAaKkNFo7",
+      "proof": "lyE-QxX9hld0nK-8G7B-TZ5uDquUmYu41LCRJ7FZRrJMDIDc6kGjBy9666J7iRbFqEOVYTmotY1hTNqbL3nvCw"
+    },
+    {
+      "oldMeshId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "newMeshId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "message": "cGVuLWxvZ2luLzEgZmxlZXQtcmVzZXTUxkXqVWbPTLZHpBQSgZmmCrzHSyaRkqOF7CMdUD_Jm2FjY3RfdmVjdG9yAGFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhAGdyMnE3Z2Y1bGg2cHpmZG51cm5rdnB1dGhtAAABoqQ0Wjs",
+      "proof": "S9wyLn5RLbT4x9kA7B4vvf_rbQ16aWsL2zAdAMlz2GKXi6EQ8R8tKjoWMGSlc201nLtnkF4dvxG0NXka-xgnBA"
+    }
+  ]
+}

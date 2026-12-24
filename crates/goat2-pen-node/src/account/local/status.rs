@@ -267,6 +267,7 @@ impl Account {
         out.uplink = self.core.relays().uplink_state();
         out.mesh_join = self.mesh_join_status();
         out.mesh_vouch = self.mesh_vouch_status(&out.account_id, &v);
+        out.fleet_reset_displaced = self.fleet_displaced(&out.account_id, &v.mesh_id);
         out
     }
 
@@ -306,10 +307,12 @@ impl Account {
             self.set_entitlement_token(&ent);
         } else if res.relay_allowed || res.redeemed {
             let now = (self.core.settings().now)();
-            match client
+            let mark = self.refresh_mark();
+            let refreshed = client
                 .refresh_entitlement(ctx, Some(&self.id), &acct_id, now)
-                .await
-            {
+                .await;
+            self.note_refresh(&mark, &acct_id, refreshed.as_ref().err());
+            match refreshed {
                 Ok(r) if !r.entitlement.trim().is_empty() => {
                     self.cache_entitlement_counts(&acct_id, r.active_hosts, r.active_phones);
                     self.set_entitlement_token(&r.entitlement);

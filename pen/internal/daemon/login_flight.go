@@ -66,7 +66,9 @@ type deviceLoginFlights struct {
 	// by loginStartKey, with their expiry; st (nil in tests without state) persists them in loginStartsFile.
 	fence   uint64
 	started map[[32]byte]time.Time
-	st      *state.Store
+	// resets marks the started codes whose sign-in is a fleet reset (login.IntentFleetReset); the others are ordinary.
+	resets map[[32]byte]bool
+	st     *state.Store
 }
 
 // deviceLoginKey names one device code of one login service and provider; the code itself is never kept.
@@ -87,6 +89,8 @@ type loginStartsWire struct {
 type loginStartWire struct {
 	Key       string `json:"key"`
 	ExpiresAt int64  `json:"expiresAtMs"`
+	// Intent is login.IntentFleetReset, or absent for an ordinary sign-in.
+	Intent string `json:"intent,omitempty"`
 }
 
 // loadStarts reads the codes started before this process (a restart in the middle of a sign-in). A missing file means
@@ -96,6 +100,7 @@ func (fs *deviceLoginFlights) loadStarts(st *state.Store, now time.Time, logf fu
 	defer fs.mu.Unlock()
 	fs.st = st
 	fs.started = map[[32]byte]time.Time{}
+	fs.resets = map[[32]byte]bool{}
 	if st == nil {
 		return
 	}
@@ -111,6 +116,9 @@ func (fs *deviceLoginFlights) loadStarts(st *state.Store, now time.Time, logf fu
 		}
 		if at := time.UnixMilli(c.ExpiresAt); now.Before(at) && len(fs.started) < loginStartCap {
 			fs.started[[32]byte(raw)] = at
+			if c.Intent == login.IntentFleetReset {
+				fs.resets[[32]byte(raw)] = true
+			}
 		}
 	}
 }
@@ -126,6 +134,24 @@ func (fs *deviceLoginFlights) fenceNow() uint64 {
 // expires. A fence since then ends the sign-in: errLoginFlightForgotten, nothing recorded. A failed write is returned
 // with the code recorded in memory: it completes in this process, and after a restart it fails closed.
 func (fs *deviceLoginFlights) noteStart(code string, fence uint64, expires, now time.Time) error {
+	return fs.noteStartFor(code, login.IntentLogin, fence, expires, now)
+}
+
+// intentOf is what the started code start signs in for, "" when it was not started here since the last fence.
+func (fs *deviceLoginFlights) intentOf(start [32]byte) string {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	switch _, ok := fs.started[start]; {
+	case !ok:
+		return ""
+	case fs.resets[start]:
+		return login.IntentFleetReset
+	}
+	return login.IntentLogin
+}
+
+// noteStartFor is noteStart for a sign-in with intent.
+func (fs *deviceLoginFlights) noteStartFor(code, intent string, fence uint64, expires, now time.Time) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if fence != fs.fence {
@@ -137,6 +163,7 @@ func (fs *deviceLoginFlights) noteStart(code string, fence uint64, expires, now 
 	for k, at := range fs.started {
 		if !now.Before(at) {
 			delete(fs.started, k)
+			delete(fs.resets, k)
 		}
 	}
 	for len(fs.started) >= loginStartCap {
@@ -148,6 +175,14 @@ func (fs *deviceLoginFlights) noteStart(code string, fence uint64, expires, now 
 			}
 		}
 		delete(fs.started, first)
+		delete(fs.resets, first)
+	}
+	if fs.resets == nil {
+		fs.resets = map[[32]byte]bool{}
+	}
+	delete(fs.resets, loginStartKey(code))
+	if intent == login.IntentFleetReset {
+		fs.resets[loginStartKey(code)] = true
 	}
 	fs.started[loginStartKey(code)] = expires
 	return fs.persistStartsLocked()
@@ -159,7 +194,11 @@ func (fs *deviceLoginFlights) persistStartsLocked() error {
 	}
 	w := loginStartsWire{Codes: make([]loginStartWire, 0, len(fs.started))}
 	for k, at := range fs.started {
-		w.Codes = append(w.Codes, loginStartWire{Key: hex.EncodeToString(k[:]), ExpiresAt: at.UnixMilli()})
+		c := loginStartWire{Key: hex.EncodeToString(k[:]), ExpiresAt: at.UnixMilli()}
+		if fs.resets[k] {
+			c.Intent = login.IntentFleetReset
+		}
+		w.Codes = append(w.Codes, c)
 	}
 	slices.SortFunc(w.Codes, func(a, b loginStartWire) int { return cmp.Compare(a.ExpiresAt, b.ExpiresAt) })
 	return fs.st.WriteJSON(loginStartsFile, w, 0o600)
@@ -256,6 +295,7 @@ func (fs *deviceLoginFlights) forget() error {
 	fs.mu.Lock()
 	fs.fence++
 	clear(fs.started)
+	clear(fs.resets)
 	var persistErr error
 	if fs.st != nil {
 		if err := fs.persistStartsLocked(); err != nil {

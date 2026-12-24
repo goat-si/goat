@@ -61,8 +61,9 @@ pub use goat2_pen_store::mesh_file::JOINED_FILE;
 pub use joiner::{
     AccountDialer, AccountLoginResult, AccountMeshJoinStatus, DELETE_ACCOUNT_CONFIRM_PHRASE,
     DeleteAccountOptions, DeleteAccountResult, DeleteAccountStep, DialCtx, ERR_NO_MEMBER_ONLINE,
-    ERR_NOT_APPROVED, JoinCtx, JoinFail, LoginErr, NetAccountDialer, Options as JoinerOptions,
-    Reach as JoinReach, Seams, check_joined, solo_mesh_blocker_message,
+    ERR_NOT_APPROVED, FleetResetRequest, JoinCtx, JoinFail, LoginErr, NetAccountDialer,
+    Options as JoinerOptions, Reach as JoinReach, Seams, account_join_error, check_joined,
+    solo_mesh_blocker_message,
 };
 pub use local::{
     ACCOUNT_DELETED_HOLD_FILE, ACCOUNT_SIGNED_OUT_FILE, ACCOUNT_STATE_FILE, DELETE_INTENT_FILE,

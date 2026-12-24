@@ -32,6 +32,7 @@ type device struct {
 	Device
 	code     string
 	created  time.Time
+	intent   string
 	lastPoll time.Time
 	state    string // pending, approved, denied, done
 	acct     login.Account
@@ -62,6 +63,16 @@ type Server struct {
 	// already has a registered mesh (modeling the race where another machine registers between token
 	// issuance and /v1/mesh/register).
 	OmitOfferedMesh bool
+	// FleetReset makes the service offer POST /v1/account/fleet/reset (and name the capability in its token answers).
+	FleetReset bool
+	// RecoveryCode, when set, is what a fleet reset must carry.
+	RecoveryCode string
+	// OnFleetReset, when set, runs while a valid fleet reset waits for its answer, before the service acts on it.
+	OnFleetReset func()
+	// FleetResetUnregistered makes a fleet reset stop before it registers the machine (409 reset_applied_sign_in_again).
+	FleetResetUnregistered atomic.Bool
+	// LoseFleetResetAnswer makes the service act on a fleet reset and then answer 502.
+	LoseFleetResetAnswer atomic.Bool
 	// AllowLoopbackWebQROrigin permits http://127.0.0.1 / http://localhost origins in /v1/web/qr/start.
 	AllowLoopbackWebQROrigin bool
 
@@ -77,7 +88,11 @@ type Server struct {
 	forgotAt            map[string]int64
 	maxHosts            map[string]int
 	used                map[string]bool
-	names               map[string]string // assertion hash -> device name
+	resetFor            map[string]bool                 // assertion hashes of fleet_reset sign-ins
+	displaced           map[string]login.DisplacedError // node ids a reset took off their account
+	fleetResets         atomic.Int64
+	resetAt             map[string]time.Time // account id -> its last fleet reset
+	names               map[string]string    // assertion hash -> device name
 	appleTokens         map[string]login.Account
 	deletedAccts        map[string]bool
 	deletingAccts       map[string]bool
@@ -99,7 +114,7 @@ func New() *Server {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	return &Server{MinPoll: 2 * time.Second, keys: []ed25519.PrivateKey{priv},
 		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{}, forgotAt: map[string]int64{}, maxHosts: map[string]int{},
-		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
+		used: map[string]bool{}, resetFor: map[string]bool{}, resetAt: map[string]time.Time{}, displaced: map[string]login.DisplacedError{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
 		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
 		eaTokens: map[string]string{}, webQR: map[string]*webQRChallenge{}, webRevoked: map[string]bool{},
@@ -330,6 +345,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.token(w, body)
 	case "/v1/apple/signin":
 		s.appleSignIn(w, body)
+	case "/v1/account/fleet/reset":
+		s.fleetReset(w, body)
 	case "/v1/mesh/register":
 		s.register(w, body)
 	case "/v1/mesh/vouch":
@@ -391,8 +408,9 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 		Name     string `json:"name"`
 		Proof    string `json:"proof"`
 		Provider string `json:"provider,omitempty"`
+		Intent   string `json:"intent,omitempty"`
 	}
-	if !decode(r, &in) {
+	if !decode(r, &in) || (in.Intent != "" && (in.Intent != login.IntentFleetReset || !s.FleetReset)) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
@@ -412,7 +430,7 @@ func (s *Server) start(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 	rand.Read(raw)
 	user := randCode(8)
 	d := &device{Device: Device{UserCode: user[:4] + "-" + user[4:], Name: in.Name, Provider: in.Provider, SignPub: sp, NoisePub: np},
-		code: ident.B64.EncodeToString(raw), created: s.now(), state: "pending"}
+		code: ident.B64.EncodeToString(raw), created: s.now(), state: "pending", intent: in.Intent}
 	s.mu.Lock()
 	s.devices[d.code] = d
 	s.byUser[d.UserCode] = d
@@ -481,6 +499,10 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 		reply(w, http.StatusForbidden, map[string]string{"status": "denied"})
 		return
 	}
+	if at, ok := s.resetAt[d.acct.AccountID]; ok && !d.created.After(at) {
+		reply(w, http.StatusGone, map[string]string{"status": "expired", "error": "fleet_reset_superseded"})
+		return
+	}
 	d.state = "done"
 	priv := s.keys[len(s.keys)-1]
 	provider := d.acct.Provider
@@ -493,6 +515,9 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 		return
 	}
 	s.names[a.Hash()] = d.Name
+	if d.intent == login.IntentFleetReset {
+		s.resetFor[a.Hash()] = true
+	}
 	var m *login.OfferedMesh
 	if !s.OmitOfferedMesh {
 		if e := s.registry[d.acct.CanonicalAccountID()]; e != nil {
@@ -501,7 +526,8 @@ func (s *Server) token(w http.ResponseWriter, r interface{ Read([]byte) (int, er
 			m = &login.OfferedMesh{MeshID: e.meshID, Members: offered(e)}
 		}
 	}
-	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m, Entitlement: s.entitlement})
+	reply(w, http.StatusOK, login.Token{Assertion: a, Account: d.acct, LoginKey: keyOf(priv), Mesh: m, Entitlement: s.entitlement,
+		Capabilities: login.Capabilities{FleetReset: s.FleetReset}})
 }
 
 func (s *Server) appleSignIn(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
@@ -633,6 +659,10 @@ func (s *Server) register(w http.ResponseWriter, r interface{ Read([]byte) (int,
 	}
 	if !now.Before(time.Unix(a.A.Exp, 0)) {
 		reply(w, http.StatusBadRequest, map[string]string{"error": "expired"})
+		return
+	}
+	if s.resetFor[a.Hash()] {
+		reply(w, http.StatusForbidden, map[string]string{"error": "login_intent_required"})
 		return
 	}
 	if s.used[a.Hash()] {
@@ -775,6 +805,7 @@ func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Reques
 	if registered {
 		_, registered = e.nodes[byID]
 	}
+	gone, displaced := s.displaced[byID]
 	fn := s.refreshEntitlement
 	activeHosts := 0
 	if e != nil {
@@ -785,6 +816,10 @@ func (s *Server) refreshEntitlementHandler(w http.ResponseWriter, r *http.Reques
 		fallbackTok = s.entitlement
 	}
 	s.mu.Unlock()
+	if displaced && !registered {
+		reply(w, http.StatusForbidden, map[string]any{"error": "fleet_reset_displaced", "displacedAtMs": gone.DisplacedAtMs, "actorNodeName": gone.ActorNodeName})
+		return
+	}
 	if !registered {
 		reply(w, http.StatusForbidden, map[string]string{"error": "node_not_registered"})
 		return
@@ -864,8 +899,9 @@ func (s *Server) forget(w http.ResponseWriter, r interface{ Read([]byte) (int, e
 
 // SplitAccount parses "sub,email" (the command's --approve flag).
 func SplitAccount(s string) (login.Account, bool) {
-	sub, email, ok := strings.Cut(s, ",")
-	return login.Account{Sub: sub, Email: email}, ok && sub != ""
+	sub, rest, ok := strings.Cut(s, ",")
+	email, account, _ := strings.Cut(rest, ",")
+	return login.Account{Sub: sub, Email: email, AccountID: account}, ok && sub != ""
 }
 
 func (s *Server) attempt(code int) {

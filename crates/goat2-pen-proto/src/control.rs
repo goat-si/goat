@@ -75,6 +75,17 @@ pub fn error_line(message: &str) -> Vec<u8> {
     goencode::encoder_line(&error)
 }
 
+/// A control error with a code beside its text (Go's `codedError`); no code encodes as [`error_line`].
+pub fn coded_error_line(message: &str, code: &str) -> Vec<u8> {
+    if code.is_empty() {
+        return error_line(message);
+    }
+    let mut error = std::collections::BTreeMap::new();
+    error.insert("error", message);
+    error.insert("code", code);
+    goencode::encoder_line(&error)
+}
+
 /// The error message of an op nobody serves: `fmt.Errorf("unknown op %q", op)` (control.go:588).
 pub fn unknown_op_message(op: &str) -> String {
     format!("unknown op {}", go_quote(op.as_bytes()))
@@ -124,6 +135,8 @@ pub const GO_OPS: &[&str] = &[
     "account.approve",
     "deny",
     "account.deny",
+    "account.denied",
+    "account.undeny",
     "account.join.cancel",
     "account.join.qr.refresh",
     "account.qr.inspect",
@@ -141,6 +154,7 @@ pub const GO_OPS: &[&str] = &[
     "account.status",
     "account.login",
     "account.login.complete",
+    "account.fleet.reset.complete",
     "account.logout",
     "entitlement.set",
     "account.early_access.redeem",

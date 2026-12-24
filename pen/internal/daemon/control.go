@@ -60,6 +60,10 @@ type Request struct {
 	ExpiresIn       int    `json:"expiresIn,omitempty"`
 	// HasHostPhones carries the host's live <data_dir>/mesh/phones.json check on op "account.login.complete".
 	HasHostPhones bool `json:"hasHostPhones,omitempty"`
+	// Intent is op "account.login"'s: "login" (default) or "fleet_reset". RecoveryCode goes with op
+	// "account.fleet.reset.complete" to the login service and is kept nowhere.
+	Intent       string `json:"intent,omitempty"`
+	RecoveryCode string `json:"recoveryCode,omitempty"`
 	// Confirm and ConfirmPhrase allow top-level confirmation on op "account.delete".
 	Confirm       bool   `json:"confirm,omitempty"`
 	ConfirmPhrase string `json:"confirmPhrase,omitempty"`
@@ -277,7 +281,13 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	}
 	enc := json.NewEncoder(c)
 	reply := func(v any) { enc.Encode(v) }
-	fail := func(err error) { reply(map[string]string{"error": err.Error()}) }
+	fail := func(err error) {
+		out := map[string]string{"error": err.Error()}
+		if code := errorCode(err); code != "" {
+			out["code"] = code
+		}
+		reply(out)
+	}
 	// Control socket only, like the ops below: the dashboard reaches do, never handleControl.
 	if boundOp(line) {
 		d.controlBound(ctx, c, line, reply, fail)
@@ -384,6 +394,11 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		if !d.leaving.CompareAndSwap(false, true) {
 			return nil, errors.New("this node is already leaving its mesh; run goat2-pen leave again once that has finished")
 		}
+		// After the mark, which a fleet reset looks at after its own: they never both go on.
+		if d.fleetResets.running.Load() {
+			d.leaving.Store(false)
+			return nil, errors.New("the account's fleet is being reset to this mesh; leave after that ends")
+		}
 		res, err := d.leave(ctx)
 		if err != nil {
 			d.leaving.Store(false)
@@ -391,10 +406,14 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		}
 		return map[string]any{"results": res}, nil
 	case "join":
-		if err := d.join(ctx, req.Token, req.Name); err != nil {
+		needsSignIn, err := d.join(ctx, req.Token, req.Name)
+		if err != nil {
 			return nil, err
 		}
-		return d.ls(), nil
+		return struct {
+			LsReply
+			RequiresPostJoinSignIn bool `json:"requiresPostJoinSignIn,omitempty"`
+		}{d.ls(), needsSignIn}, nil
 	case "name":
 		if err := d.rename(ctx, req.Name); err != nil {
 			return nil, err
@@ -488,6 +507,24 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
+	case "account.denied":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
+		return map[string]any{"denied": d.pending.deniedViews(d.now())}, nil
+	case "account.undeny":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
+		subject := req.Subject
+		if subject == "" {
+			subject = req.ID
+		}
+		cleared, err := d.pending.undeny(subject, d.now())
+		if err != nil {
+			return nil, err
+		}
+		return map[string]bool{"cleared": cleared}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
 	case "account.join.qr.refresh":
@@ -525,10 +562,20 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		if err := rejectRemoteSelfLockout(req); err != nil {
 			return nil, err
 		}
-		if req.Wait {
+		if req.Wait && req.Intent != login.IntentFleetReset {
 			return d.AccountLoginComplete(ctx, req.Provider, req.LoginURL)
 		}
-		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
+		if req.Wait {
+			return nil, errors.New("a fleet reset sign-in cannot be waited for; finish it with account.fleet.reset.complete")
+		}
+		return d.AccountLoginFor(ctx, req.Provider, req.LoginURL, req.Intent)
+	case "account.fleet.reset.complete":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
+		return d.FleetResetComplete(ctx, FleetResetRequest{Provider: req.Provider, LoginURL: req.LoginURL,
+			Start:         login.Start{DeviceCode: req.DeviceCode, Provider: req.Provider, Interval: req.Interval, ExpiresIn: req.ExpiresIn},
+			ConfirmPhrase: req.ConfirmPhrase, RecoveryCode: req.RecoveryCode})
 	case "account.login.complete":
 		if err := rejectRemoteSelfLockout(req); err != nil {
 			return nil, err
