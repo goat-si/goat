@@ -72,7 +72,7 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
 /// Where a program starts that must not reach a project.
 pub(super) struct Away<'a> {
     pub(super) dir: &'a Path,
-    /// Left out of its PATH, with every folder in it.
+    /// Left out of its PATH, with every folder in it. A link the person made elsewhere to a program in it still counts.
     pub(super) untrusted: Option<&'a Path>,
 }
 

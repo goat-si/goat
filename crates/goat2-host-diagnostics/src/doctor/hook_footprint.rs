@@ -203,22 +203,35 @@ pub fn codex_key(file: &str, event: &str, group: usize, handler: usize) -> Strin
 
 /// The first program of a shell command, as written. None when only a shell could tell.
 fn program_word(command: &str) -> Option<String> {
-    let mut rest = command.trim_start();
+    let mut rest = after_space(command);
     loop {
         let (word, after) = first_word(rest)?;
         let assignment = word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            // Quoted, it is the program's name.
+            let bare = rest
+                .strip_prefix(name)
+                .is_some_and(|value| value.starts_with('='));
+            bare && !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         });
         if assignment {
             // Its value ends somewhere only a shell knows, and the next word could be a part of it.
             if word.contains(|c| "`(){}[];|&<>".contains(c)) {
                 return None;
             }
-            rest = after.trim_start();
+            rest = after_space(after);
             continue;
         }
-        if matches!(base_name(&word), "env" | "exec" | "command" | "nohup") {
-            rest = after.trim_start();
+        // Only the system's own. A script of that name takes arguments.
+        let system = ["/usr/bin/", "/bin/"];
+        let tool = system.iter().find_map(|dir| word.strip_prefix(dir));
+        let starts_another = match tool {
+            Some(tool) => matches!(tool, "env" | "nohup"),
+            None => matches!(word.as_str(), "env" | "exec" | "command" | "nohup"),
+        };
+        if starts_another {
+            rest = after_space(after);
             continue;
         }
         let name = base_name(&word);
@@ -253,6 +266,10 @@ fn is_plain_path(word: &str) -> bool {
         }
     }
     true
+}
+
+fn after_space(text: &str) -> &str {
+    text.trim_start_matches([' ', '\t', '\n'])
 }
 
 /// A shell word with its quotes removed, and what follows. None at the end or for an unclosed quote.
@@ -314,7 +331,7 @@ impl HookFootprint {
     /// The hooks that run when a session of `tool` starts.
     fn at_start(&self, tool: Tool) -> impl Iterator<Item = &Hook> {
         let sources = self.sources.iter().filter(move |s| s.tool == tool);
-        sources.flat_map(|source| start_hooks(source))
+        sources.flat_map(start_hooks)
     }
 
     /// The least the start hooks of `tool` add in processor time: one interpreter start each.
@@ -504,7 +521,9 @@ mod tests {
 
     const ON: &dyn Fn(&str, usize, usize) -> State = &|_, _, _| State::On;
 
-    fn brief(hooks: &[Hook]) -> Vec<(&str, When, &str, Option<&str>, Option<u64>)> {
+    type Brief<'a> = (&'a str, When, &'a str, Option<&'a str>, Option<u64>);
+
+    fn brief(hooks: &[Hook]) -> Vec<Brief<'_>> {
         let mut rows = Vec::new();
         for hook in hooks {
             let program = hook.program.as_deref();
@@ -615,6 +634,13 @@ mod tests {
             ("exec \"$HOME/bin/my hook\" x", Some("my hook")),
             ("~/bin/hook", Some("hook")),
             ("/usr/bin/env node x", Some("node")),
+            ("~/hooks/env hunter2 x", Some("env")),
+            ("./command hunter2", Some("command")),
+            ("/opt/x/exec hunter2 --a", Some("exec")),
+            ("'KEY=a' hunter2", None),
+            ("1A=x hunter2", None),
+            ("\u{a0}x hunter2", None),
+            ("\r hunter2", None),
             ("API_KEY=hunter2", None),
             ("KEY=$(echo hunter2 | base64 -d) node x.js", None),
             ("KEY=\"$(echo hunter2)\" node x.js", None),
