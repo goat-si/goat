@@ -254,15 +254,33 @@ fn read(stdout: &str, stderr: &str, task: &str, over: bool) -> Word {
 }
 
 /// The program's own words that nothing was started, when they are the last it said: it can say that it is not signed in, renew its
-/// sign-in and go on. Words the task contains too may only be the task.
+/// sign-in and go on. An answer in JSON has to say the same. Words the task contains too may only be the task.
 fn nothing_started(stdout: &str, stderr: &str, task: &str) -> Option<DriverError> {
-    let last = |text: &'_ str| -> Option<String> {
-        let line = text.lines().rfind(|line| !line.trim().is_empty())?;
-        Some(line.to_owned())
-    };
-    let said = last(stderr).or_else(|| last(stdout))?;
+    fn lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
+        text.lines().filter(|line| !line.trim().is_empty())
+    }
+    // Arguments are read before anything else happens, and advice follows the error.
+    let arguments = lines(stderr).next().filter(|line| {
+        [
+            "error: unexpected argument",
+            "error: unrecognized subcommand",
+        ]
+        .iter()
+        .any(|error| line.starts_with(error))
+    });
+    let answer = lines(stdout).next_back();
+    let said = arguments.or_else(|| lines(stderr).next_back()).or(answer)?;
+    let told = refusal_in(said, task)?;
+    let is_json = |line: &&str| line.trim_start().starts_with('{');
+    match answer.filter(is_json) {
+        Some(answer) if arguments.is_none() && refusal_in(answer, task).is_none() => None,
+        _ => Some(told),
+    }
+}
+
+fn refusal_in(said: &str, task: &str) -> Option<DriverError> {
     let has = |text: &str| said.contains(text) && !task.contains(text);
-    if let Some(known) = known_refusal(&said).filter(|_| known_refusal(task).is_none()) {
+    if let Some(known) = known_refusal(said).filter(|_| known_refusal(task).is_none()) {
         return Some(known);
     }
     let told = if has("push it first or pass --push")
@@ -594,6 +612,21 @@ mod tests {
             assert_eq!(nothing_started("", &on, "Fix it"), None);
         }
         assert_eq!(nothing_started("", "error sending request", "Fix it"), None);
+        // An answer that says something else, although the errors end with a refusal.
+        let signed_out = "Error: Not logged in. Run `grok login`.";
+        let lost = r#"{"error":"request failed"}"#;
+        assert_eq!(nothing_started(lost, signed_out, ""), None);
+        let same = format!(r#"{{"error":"{signed_out}"}}"#);
+        assert!(nothing_started(&same, signed_out, "").is_some());
+        assert!(nothing_started("Checking git status\n", signed_out, "").is_some());
+        // Advice follows an argument the program does not know.
+        let usage =
+            "error: unexpected argument '--format' found\n\nFor more information, try '--help'.\n";
+        assert!(nothing_started("", usage, "").is_some());
+        assert_eq!(
+            nothing_started("", &format!("Creating cloud agent\n{usage}"), ""),
+            None
+        );
     }
 
     #[test]
