@@ -131,17 +131,20 @@ interface Tab extends TargetBase { status(): Promise<object>; claim(): Promise<o
   unroute(pattern?: string): Promise<object> }
 // App Condition: { role?, name?, value?, enabled?, selected? } | { window: "exists" | "gone" | "hidden" }. "gone" requires driver proof.
 // waitFor({gone: true, role?, name?}) needs complete check; else { met: false, reason: "still_present" | "incomplete_read" } (never complete on Windows). Narrow with { role, value } or { name, value }.
-// Batch decided steps in one app window with Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure; check nothingSent on each.
+// Batch decided steps in one app window with app.batch([...]) or Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure; check nothingSent on each.
 // Bind newly opened windows from otherWindows: screen.app({ bundle_id, window_id }).
 // Large windows: observe({ after: n }) paginates; observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements; observe({ mode: "diff", deltaOnly: true }) returns { unchanged, added, changed, removed, basis, axRevision?, treeAgeMs? }; observe({ depth: 1..10 }) maps to depth with "(+K)", observe({ within: n }) expands [n] from same read.
 interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; verify?: boolean; throwOnRefusal?: boolean; waitForSettle?: SettleWait }): Promise<Done | RefusedResult>; launch(): Promise<Done>; // macOS: background closed-menu press; menu_item_disabled = off now (do not bringToFront). Win non-HMENU may refuse background_unavailable: use observe()/shortcuts/bringToFront()
   bringToFront(): Promise<Done | RefusedResult>; endForeground(): Promise<Done | RefusedResult>; // while held, pre-dispatch background_unavailable inputs auto-escalate once per call to foreground until endForeground() (never with send: true); yield on user_interacting/foreground_user_active
   selectText(t: Target, text: string, o?: { occurrence?: number; prefix?: string; suffix?: string; selection?: "text" | "cursor_before" | "cursor_after" }): Promise<Done | RefusedResult>;
+  batch(steps: { method: string; target?: Target; [arg: string]: unknown }[], o?: { settle?: boolean; observeDiff?: boolean }): Promise<AppBatch>; // 1..25 element steps (click, rightClick, type, setValue, press, scroll, menu, selectText); no points
   selectOption(t: Target, title: string, o?: { match?: "exact" | "prefix"; throwOnRefusal?: boolean }): Promise<Done | RefusedResult>; // macOS pop-up/menu/combo by option title
   findText(text: string, o?: { accuracy?: "fast" | "accurate"; languages?: string[]; caseSensitive?: boolean; timeoutMs?: number }): Promise<object | RefusedResult>; // macOS 14+: { unique, total, matches: [{ text, line, exact, bounds, target }], timedOut, warming }
   hover(t: Target, o?: { throwOnRefusal?: boolean }): Promise<(Done & { hovered: true | "unknown"; hoverRoute?: string; helpText?: string }) | RefusedResult>; // never moves cursor; hover_not_delivered if app didn't see it
   fillSecret(t: Target, secretRef: string): Promise<object>; fillLogin(secretRef: string, usernameTarget?: Target, passwordTarget?: Target): Promise<object>; // observed elements only, never points; never echoed
   windowId?: number; launched: boolean }
+type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: Settle; observation?: Observation; observationError?: object };
+// batch checks all steps before sending, stops on first failure, throws unsent on secrets/copy/paste/password/foreground/quit keys (local only). Repeated labels: { name, rowAnchor } or { name, nearLabel }; else ambiguous_target.
 declare const screen: {
   // Native apps & browser dialogs only; web pages go through tab()/openTab().
   // app() without window_id binds sole running window (never launches second); closed app launches in background (5s wait); minimized/hidden needs window_id from discover(); path picks macOS copy.
@@ -202,9 +205,9 @@ type Shot={imageRef:string;pixelWidth:number;pixelHeight:number};
 // Tier 2/unknown: RefusedResult ({throwOnRefusal:true} throws); Tier 1: ScreenError
 interface TargetBase{kind:"app"|"tab";identity:string;capabilities:string[];note?:string;observe(o?);screenshot(o?):Promise<Shot>;click(t,o?);hover(t,o?);type(s,t?,o?);press(k,t?,o?);scroll(t,d,n?);setValue(t,v);drag(a,b,o?);waitFor(c,o?);verify(c);fillSecret(t,r);fillLogin(r,t?,p?)}
 interface Tab extends TargetBase{status();claim();keep(r?);goto(u);back();forward();reload();close();select(t,v);read():Promise<object>;fetch(u,o?);fillCard(r,t?);fillOneTimeCode(r,t?);upload(t,f);dialog(a,p?);evaluate(e);logs(o?);emulate(o);network(o?);wsFrames(o?);analyze();waitForFunction(e,o?);pdf(o?);route(p,s);unroute(p?)}
-interface App extends TargetBase{menu(path:string[],o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched:boolean}
-interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);listApps(o?);openApp(a);openUrl(u,o?);clipboard(o);assert(c);batch(steps,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
-declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<any>;contactSheet(s);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
+interface App extends TargetBase{menu(path:string[],o?);batch(s,o?);launch();bringToFront();endForeground();selectText(t,s,o?);selectOption(t,s,o?);findText(s,o?);windowId?;launched}
+interface Phone{kind:"phone";deviceId?;describe();observe(o?);tap(t,o?);type(t,text);swipe(a,b,o?);scrollUntilVisible(o);pinch(c,s,o?);rotate(c,a,o?);press(b);pressKey(k);listApps(o?);openApp(a);openUrl(u,o?);clipboard(o);assert(c);batch(s,o?);fillSecret(h,m?,t?);waitFor(s,o?);waitGone(s,o?);waitStable(o?);waitAuth(r,o?);claimControl();releaseControl();releaseHid();emergencyStop(o?)}
+declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launch(q:any);menuBarExtras(o?);tab(q:any):Promise<Tab>;openTab(q:any):Promise<Tab>;listTabs();discover():Promise<{}>;contactSheet(s);state:object;values:object;debug:boolean;cursor:{state();setEnabled(b)}};
 // Traps: tab/app.type(text,target), phone.type(target,text)
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}"#;
 
@@ -240,7 +243,7 @@ pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract scr
 // indexedText marks: switches/checkboxes/toggles end with [on]/[off], selected rows/tabs/radios with [selected]; none = mixed/unreported.
 // waitFor({ gone: true, role?, name? }) needs complete check; else { met: false, reason: "still_present" | "incomplete_read" }. Narrow with { role, value } or { name, value }.
 // Large windows: observe() before numeric indices; observe({ depth: 1..10 }) shows "(+K)" omitted counts; observe({ within: n }) expands [n] from same read; observe({ after: n }) paginates; observe({ mode: "diff", deltaOnly: true }) returns only changes; observe({ query: { role?, name?, text?, id? } }) searches up to 4,096 elements.
-// Batch decided steps in one window with Promise.all([...]); awaiting in a loop sends each alone. With strict guards, later members skip after a failure.
+// app.batch([{ method, target, ... }], { settle?, observeDiff? }): 1..25 element steps (click/rightClick/type/setValue/press/scroll/menu/selectText), all checked before sending; stops on first failure (no secrets/copy/paste/foreground/quit keys). Repeated labels: { name, rowAnchor } or { name, nearLabel }. Promise.all([...]) also sends steps as one ordered group.
 // Bind newly opened windows from res.note, cell windowsOpened, or next observe().otherWindows (Done has NO windows property): screen.app({ bundleId, windowId }).
 // Foreground: ONLY App.press takes delivery_mode/deliveryMode: "foreground" (never with send: true); click/type/setValue/drag/menu reject it unsent. For other actions or covered Chromium/Electron webviews, call await app.bringToFront(), act, then await app.endForeground(). Under an active bringToFront() lease, supported single-window inputs (click/rightClick/drag/scroll/type/press, non-macOS setValue; excluding moveCursor, macOS setValue, send:true, batched steps) returning pre-dispatch background_unavailable auto-escalate once per call to foreground until endForeground(). Yield on user_interacting/foreground_user_active (wait retryAfterMs or ~3s, re-observe).
 // Modifiers: cmd/option (macOS), ctrl/alt (Win/Linux). macOS pop-ups: use setValue. Win pixel clicks need proven geometry (stale_basis/stale_reference -> re-screenshot); non-HMENU Win apps (WinUI 3/UWP/WPF/Ribbon/Chromium) and Linux Wayland can refuse with background_unavailable (use UIA observe()/shortcuts/bringToFront()).
@@ -294,6 +297,7 @@ pub const SCREEN_TARGET_API_ERRORS: &str = r#"// screen.run topic=errors (contra
 // - Tier 1 hard-blocks (accessibility_denied, screen_recording_denied, automation_denied, stopped_by_person/user_in_control/Esc, app_excluded/private/secret, explicit confirmation/plan-mode guard, Windows UAC/UIPI/Session 0, Linux Wayland portal consent, OS lock screen) and malformed calls throw ScreenError { code, message, nothingSent, effectStarted?, nextStep?, safety?, refused?, detail?, rawCode?, recoveryAction?, retryAfterMs? }.
 // - Phone taint_abort: an unverifiable/unknown phone mutation aborts the cell with uncatchable taint_abort (piercing try/catch); re-observe with phone.observe() before retrying.
 // - Browser tab errors: evaluation_failed (JS exception in tab.evaluate, NOT unknown_outcome), redaction_refused (document.cookie / cookieStore or sensitive content, nothingSent: true), stale_generation, field_mismatch, params_not_allowed.
+// - ambiguous_target: more than one app control fits, or rowAnchor / nearLabel proves none; nothing sent. Read with app.observe({ diff: false }) and use the number or id.
 // after nothingSent the cell continues; an unknown key in options/query/condition is refused unsent (invalid_argument).
 // Cooperative yield on user_interacting / foreground_user_active (physical keyboard/pointer activity): await sleep(3000) (or retryAfterMs) until physical input is idle, re-observe, and preserve the person's edits.
 // Strict input guards (Settings > Computer use): a failed write that may have landed stops later input; chat sends without { send: true }, chat point clicks, paste (unless copied by this cell), and table name cells are refused unsent.
@@ -884,5 +888,4 @@ mod tests {
 /// shape (e.g. a sibling `maximum` beside a `$ref`, which draft 2020-12 applies together with the
 /// definition's) must change the compaction first; this test stops it.
 #[cfg(test)]
-#[path = "listed_schema_tests.rs"]
 mod listed_contract_schema_shape_tests;
