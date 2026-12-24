@@ -22,6 +22,8 @@ import { revisionedQuery } from "~/state/revisionedQuery";
 import { useTimelineThreadId } from "~/state/queries";
 
 import { FileSaveSession } from "./fileSaveCoordinator";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const EMPTY_PROJECT_FILE_PATH = "";
 const EMPTY_PROJECT_ENTRIES_QUERY_ATOM = Atom.make(
@@ -263,9 +265,9 @@ function failureCause<A>(result: AsyncResult.AsyncResult<A, unknown>): unknown {
   return result._tag === "Failure" ? Cause.squash(result.cause) : null;
 }
 
-function errorMessage(cause: unknown): string | null {
+function errorMessage(cause: unknown, t: ReturnType<typeof useWebT>): string | null {
   if (cause === null) return null;
-  return cause instanceof Error ? cause.message : "Workspace query failed.";
+  return cause instanceof Error ? cause.message : t("fileView.preview.queryFailed");
 }
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
@@ -277,6 +279,7 @@ export function useProjectEntriesQuery(
   directoryPath?: string,
   revision?: string | null,
 ): ProjectQueryState<ProjectListEntriesResult> {
+  const t = useWebT();
   const threadId = useTimelineThreadId();
   const fileAccess = useFilesystemReadAccess(environmentId);
   const { canReadFiles } = fileAccess;
@@ -291,8 +294,8 @@ export function useProjectEntriesQuery(
     error: fileAccess.isPending
       ? null
       : canReadFiles
-        ? errorMessage(failureCause(result))
-        : (fileAccess.error ?? "This connection cannot read host files."),
+        ? errorMessage(failureCause(result), t)
+        : (fileAccess.error ?? t("fileView.access.denied")),
     isPending: fileAccess.isPending || result.waiting,
     refresh,
   };
@@ -332,6 +335,7 @@ export function useProjectFileQuery(
   relativePath: string | null,
   enabled = true,
 ): ProjectFileQueryState {
+  const t = useWebT();
   const threadId = useTimelineThreadId();
   // Read media-like paths too; a failed read is how folders with those names are detected.
   const fileAccess = useFilesystemReadAccess(environmentId);
@@ -362,9 +366,9 @@ export function useProjectFileQuery(
         ? null
         : canReadFiles
           ? isMissing && !optimisticFile
-            ? `'${relativePath}' does not exist.`
-            : errorMessage(cause)
-          : (fileAccess.error ?? "This connection cannot read host files."),
+            ? t("fileView.missing.notFound", { path: relativePath ?? "" })
+            : errorMessage(cause, t)
+          : (fileAccess.error ?? t("fileView.access.denied")),
     isPending: isQueryEnabled && (fileAccess.isPending || result.waiting),
     readError,
     isNotFile,

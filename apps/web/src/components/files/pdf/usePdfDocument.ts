@@ -28,6 +28,8 @@ import { useEffect, useState } from "react";
 
 import { loadPdfDocument, type PDFDocumentProxy } from "./pdfEngine";
 import type { PdfSize } from "./pdfLayout";
+import "../../../i18n/groups/fileView.ts";
+import { webT } from "../../../i18n/index.ts";
 
 export type PdfDocumentStatus = "loading" | "ready" | "error";
 
@@ -120,7 +122,7 @@ async function loadPdfIntoState(
   try {
     const response = await fetch(url, { signal: abortController.signal, cache: "no-store" });
     if (!response.ok) {
-      throw new Error(`Failed to load PDF (${response.status})`);
+      throw new Error(webT("fileView.pdf.loadFailedStatus", { status: response.status }));
     }
     const bytes = await response.arrayBuffer();
     if (session.cancelled) {
@@ -155,7 +157,7 @@ async function loadPdfIntoState(
       document: null,
       numPages: 0,
       firstPageSize: null,
-      error: error instanceof Error ? error.message : "Could not open this PDF.",
+      error: error instanceof Error ? error.message : webT("fileView.pdf.openFailed"),
     });
   }
 }

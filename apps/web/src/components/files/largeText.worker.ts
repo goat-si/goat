@@ -7,6 +7,7 @@ import {
   type TextPreviewRequest,
   type TextPreviewResult,
 } from "./largeTextProtocol";
+import type { LargeTextErrorMessage } from "./largeTextErrors.ts";
 
 const chunks: { start: number; blob: Blob }[] = [];
 const offsets: Uint32Array[] = [new Uint32Array(65536)];
@@ -15,6 +16,9 @@ let size = 0;
 let delimiter: "," | "\t" | null = null;
 let complete = false;
 let columns = 1;
+function previewError(message: LargeTextErrorMessage) {
+  return new Error(message);
+}
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
@@ -84,13 +88,13 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
     response = new Response(new Blob([]));
   }
   if (!response.ok || !response.body)
-    throw new Error("The file could not be loaded. Close it and try again.");
+    throw previewError("The file could not be loaded. Close it and try again.");
   const total = Number(
     response.headers.get("content-range")?.split("/")[1] ?? response.headers.get("content-length"),
   );
   if (total > LARGE_TEXT_MAX_BYTES) {
     await response.body.cancel();
-    throw new Error("Text previews support files up to 256 MB.");
+    throw previewError("Text previews support files up to 256 MB.");
   }
   const reader = response.body.getReader();
   let state = 0;
@@ -103,7 +107,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       const { value, done } = await reader.read();
       if (done) break;
       if (size + value.length > LARGE_TEXT_MAX_BYTES)
-        throw new Error("Text previews support files up to 256 MB.");
+        throw previewError("Text previews support files up to 256 MB.");
       chunks.push({ start: size, blob: new Blob([value]) });
       for (let i = 0; i < value.length; i++) {
         const byte = value[i]!;
@@ -114,9 +118,9 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
           (pos === 2 && byte === 191)
         )
           continue;
-        if (byte === 0) throw new Error("This file contains binary data.");
+        if (byte === 0) throw previewError("This file contains binary data.");
         if (pos - at(entries - 1) > 1024 * 1024)
-          throw new Error("A line or record exceeds the 1 MB preview limit.");
+          throw previewError("A line or record exceeds the 1 MB preview limit.");
         if (cr) {
           cr = false;
           if (byte === 10) {
@@ -149,7 +153,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
         }
         if (byte === 10 || byte === 13) {
           if (entries > LARGE_TEXT_MAX_ROWS)
-            throw new Error("Text previews support up to 5 million rows.");
+            throw previewError("Text previews support up to 5 million rows.");
           set(entries++, pos + 1);
           columns = Math.max(columns, rowColumns);
           rowColumns = 1;
@@ -165,10 +169,10 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       }
     }
     if (total > 0 && size !== total)
-      throw new Error("The file download was incomplete. Close it and try again.");
+      throw previewError("The file download was incomplete. Close it and try again.");
     if (size > at(entries - 1)) {
       if (entries > LARGE_TEXT_MAX_ROWS)
-        throw new Error("Text previews support up to 5 million rows.");
+        throw previewError("Text previews support up to 5 million rows.");
       set(entries++, size);
       columns = Math.max(columns, rowColumns);
     }
@@ -188,12 +192,12 @@ self.addEventListener("message", (event: MessageEvent<TextPreviewRequest>) => {
         ? page(input.index)
         : complete
           ? read(0, size).then((text) => reply({ type: "copy", text }))
-          : Promise.reject(new Error("Wait for the file to finish loading before copying."))
+          : Promise.reject(previewError("Wait for the file to finish loading before copying."))
   ).catch((cause: unknown) =>
     reply({
       type: "error",
       operation: input.type,
-      message: cause instanceof Error ? cause.message : "Could not read this file.",
+      message: (cause instanceof Error ? cause : previewError("Could not read this file.")).message,
     }),
   );
 });
