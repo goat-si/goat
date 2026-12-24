@@ -205,7 +205,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
             availability?.canCreate == false && effectiveTargetId == roster.environmentId -> localizedNewBotUnavailable(roster)
             else -> availability?.reason
         }
-        BotsNewBotSheet(initialName = generatedBotName(roster.entries.map { it.name }),
+        BotsNewBotSheet(initialName = generatedBotName(roster.entries.map { it.name }, stringResource(R.string.b31_bot_new_name)),
             machineName = target?.label ?: roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer),
             busy = state.creating, error = state.sheetError, onClose = { state.newBotOn = null }, onCreate = state::create,
             machines = selectableMachines, onSelectMachine = { state.newBotOn = it }, canSubmit = availability?.canCreate == true,

@@ -13,6 +13,7 @@ describe("Windows NSIS login-item uninstall cleanup", () => {
         exeName,
         version: "0.2.0",
         channel,
+        arch: "x64",
         stageDir: "C:\\stage\\app",
         outputExePath: "C:\\out\\setup.exe",
         uninstallInventory: { files: [exeName], dirs: [] },

@@ -40,9 +40,9 @@ import { RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
-import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
+import { markThreadsRead } from "./markThreadsRead.ts";
+import { ReadVisits, type ReadPosition } from "./readState.ts";
 import {
-  clearThreadManualUnread,
   getManualUnreadThreadIds,
   isThreadManuallyUnread,
   markThreadUnread,
@@ -98,8 +98,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
-/** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
-const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
 const MAIN_COMPOSER_SELECTORS = [
   '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
@@ -172,56 +170,27 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const client = useClient();
   const boardCapable = useBoardCapability(client, Boolean(selected?.machine));
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
-  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
-  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
+  // Reading threads (markThreadsRead.ts): this client's read positions and the host's (mark_read), in one update however
+  // many threads are read. A host without read state refuses as unavailable / not_available and the local position stands;
+  // any other refusal restores the last confirmed position (only the newest visit's refusal does, ReadVisits) and names
+  // the thread as failed, so v1's markPriorityRead brings its row back.
   const uiRef = useLatestRef(ui);
-  const setPosition = (id: string, position: ReadPosition | undefined) =>
-    setUi((s) => {
-      const readPositions = { ...s.readPositions };
-      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
-      return { readPositions };
-    });
   const markUnread = (id: string) => {
     if (!id) return;
     markThreadUnread(id);
-    setPosition(id, undefined);
+    setUi((s) => {
+      const readPositions = { ...s.readPositions };
+      delete readPositions[id];
+      return { readPositions };
+    });
   };
   const markUnreadRef = useLatestRef(markUnread);
   useWindowListener("goat2-open-find-thread", (event) => setUi({ threadId: (event as CustomEvent<string>).detail }));
   useWindowListener("goat2-mark-thread-unread", (event) => markUnreadRef.current((event as CustomEvent<string>).detail));
   // Cmd+F / Ctrl+F: find in the open thread, keyed like its timeline (a remote thread's key carries its machine).
   useThreadFindShortcut(selectedKey);
-  const markRead = async (id: string): Promise<boolean> => {
-    const wasManuallyUnread = isThreadManuallyUnread(id);
-    clearThreadManualUnread(id);
-    const card = client.getSnapshot().state.cards[id];
-    // No card: a local id is nothing to mark; a remote key whose card is gone (machine offline) is not a confirmed read.
-    if (!card) return threadKeyParts(id) === null;
-    const position: ReadPosition = { seq: card.appliedSeq, excerpt: excerptKey(card.latestAnswerExcerpt) };
-    if (card.machine) {
-      // A remote thread's read mark goes to the machine that owns it, so every client of the person sees it. It reads
-      // as read here at once; the remote read pass below sends it (and again later if that machine cannot take it now).
-      setPosition(id, position);
-      if (uiRef.current.firstSeenAnswers?.[id] !== undefined)
-        setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
-      return true;
-    }
-    const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
-    setPosition(id, position);
-    const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
-    if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
-    // Only the host saying it does not serve read state lets the local position stand; offline (the client's
-    // not_connected) and any other failure is a failed read, so the previous position comes back.
-    const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
-    const next = visits.settle(id, gen, confirmed, position);
-    if (next.restore) setPosition(id, next.position);
-    if (!confirmed && wasManuallyUnread) markThreadUnread(id);
-    // A confirmed read keeps a position for this thread from now on (ReadVisits), so its first-seen answer is not needed.
-    if (confirmed && uiRef.current.firstSeenAnswers?.[id] !== undefined)
-      setUi((s) => { const firstSeenAnswers = { ...s.firstSeenAnswers }; delete firstSeenAnswers[id]; return { firstSeenAnswers }; });
-    return confirmed;
-  };
+  const markRead = (ids: readonly string[]) =>
+    markThreadsRead({ client, visits, readPositions: uiRef.current.readPositions, setUi }, ids);
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
@@ -245,9 +214,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
-    void markReadRef.current(id);
+    void markReadRef.current([id]);
     return () => {
-      if (!isThreadManuallyUnread(id)) void markReadRef.current(id);
+      if (!isThreadManuallyUnread(id)) void markReadRef.current([id]);
     };
   }, [ui.threadId, selectedLoaded]);
   const parentColumn = useRef<HTMLDivElement>(null);
@@ -604,7 +573,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onError={setSidebarError}
-          onMarkRead={markRead} />
+          onMarkThreadsRead={markRead} />
         </SidebarOrganizeProvider>
       </V1Boundary>
       {mux.terminalsDock}

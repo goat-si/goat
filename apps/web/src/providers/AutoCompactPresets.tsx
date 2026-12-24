@@ -37,11 +37,12 @@ export function AutoCompactPresets({ value, disabled, label, onPick }: {
 }) {
   const t = useWebT();
   return (
-    <div role="group" aria-label={label} data-auto-compact-presets="" data-disabled={disabled ? "" : undefined}>
+    <div role="group" aria-label={label} className="goat2-segmented" data-fill="" data-auto-compact-presets="" data-disabled={disabled ? "" : undefined}>
       {AUTO_COMPACT_PRESETS.map((tokens) => (
         <button
           key={tokens ?? "auto"}
           type="button"
+          className="goat2-segment"
           aria-pressed={value === tokens}
           aria-disabled={disabled || undefined}
           data-auto-compact-preset={tokens ?? "auto"}

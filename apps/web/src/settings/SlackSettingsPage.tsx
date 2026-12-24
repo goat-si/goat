@@ -43,7 +43,7 @@ export type {
 
 const SCOPED_STYLES = `
 [data-settings-page="slack"] :is(button, input, select, a, pre, [role="switch"], [role="radio"]):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs, #0169CC)) !important; outline-offset: 2px !important;
+  outline: 2px solid var(--goat2-focus-ring) !important; outline-offset: 2px !important;
 }
 [data-settings-page="slack"] button:hover:not(:disabled):not([data-danger-button]) {
   background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
@@ -629,18 +629,14 @@ export function SlackSettingsPage({
                 <div style={colGap(8)}>
                   <div style={text(13, INK, 500)}>{t("settings.slack.scope.title")}</div>
                   <div style={text(12, MUTED)}>{t("settings.slack.scope.description")}</div>
-                  <div role="radiogroup" aria-label={t("settings.slack.scope.aria")} style={rowCenter}>
+                  <div role="radiogroup" aria-label={t("settings.slack.scope.aria")} className="goat2-segmented" style={{ alignSelf: "flex-start", flexWrap: "wrap" }}>
                     {SCOPE_OPTIONS.map((option) => {
                       const selected = draft.channelScope === option.value;
                       return (
                         <button
                           key={option.value} type="button" role="radio" aria-checked={selected} disabled={busy}
                           data-channel-scope={option.value} onClick={() => updateDraft({ channelScope: option.value })}
-                          style={{
-                            boxSizing: "border-box", padding: "7px 12px", borderRadius: 8,
-                            border: `1px solid ${selected ? INK : BORDER_STRONG}`, backgroundColor: selected ? SURFACE_MUTED : SURFACE,
-                            cursor: busy ? "default" : "pointer", ...text(13, INK, selected ? 600 : 500),
-                          }}
+                          className="goat2-segment"
                         >
                           {t(option.labelKey)}
                         </button>
@@ -765,7 +761,7 @@ export function SlackSettingsPage({
                       </div>
                       <ErrorLine error={bindingError} />
                       {draft.botBindings.length > 0 ? (
-                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
+                        <div role="list" aria-label={t("settings.slack.bindings.listAria")} style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
                           {draft.botBindings.map((binding, index) => (
                             <div key={binding.channelId} role="listitem" style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < draft.botBindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
                               <div style={{ ...rowCenter, minWidth: 0 }}>
@@ -823,7 +819,7 @@ export function SlackSettingsPage({
             )}
 
             {showWizard ? null : (
-            <Section title={t("settings.slack.section.save")} last>
+            <Section title={t("settings.slack.section.save")}>
               <div data-slack-save-bar="" style={rowBetween}>
                 <div style={{ ...colGap(4), minWidth: 0 }}>
                   {saveError ? (
@@ -849,7 +845,7 @@ export function SlackSettingsPage({
   );
 
   return (
-    <div data-settings-page="slack" data-channel-settings-surface="" style={{ backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="slack" data-channel-settings-surface="" style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>

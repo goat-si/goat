@@ -4,6 +4,7 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { tarOwnerProblems } from "./linux-tar-owner.ts";
 import * as rt from "./release-types.ts";
 import type {
   AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
@@ -477,6 +478,7 @@ export async function verifyPlatformArtifacts(
       } else {
         const entries = listRes.stdout.split(/\r?\n/u).filter((l) => l.length > 0);
         safeDesktopExtract = validateLinuxDesktopTarEntries(entries, desktopName, desktopStem, problems);
+        problems.push(...(await tarOwnerProblems(desktopPath, desktopName, runner)));
       }
       if (safeDesktopExtract) {
         const tempDesktop = await mkdtemp(join(tmpdir(), "goat2-verify-linux-app-"));
@@ -558,7 +560,7 @@ export async function verifyPlatformArtifacts(
     let validatedByNodeZip = false;
     if (platform === "linux") {
       const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
-      problems.push(...structure.problems);
+      problems.push(...structure.problems, ...(await tarOwnerProblems(cliPath, cliName, runner)));
       safeToExtract = structure.ok;
       if (structure.ok) checks.push(`${cliName}: tar entry types and paths`);
     } else {

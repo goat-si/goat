@@ -81,8 +81,11 @@ describe("Recessed Precision Phase 16 & 17 invariants", () => {
 
     const gc = host.querySelector<HTMLElement>('[data-testid="gc"]');
     const sg = host.querySelector<HTMLElement>('[data-testid="sg"]');
-    expect(gc?.className).toContain("bg-[var(--surface-code-well)]!");
-    expect(sg?.className).toContain("bg-[var(--surface-code-well)]!");
+    for (const card of [gc, sg]) {
+      expect(card?.className).toContain("bg-(--surface-card)");
+      expect(card?.className).toContain("rounded-(--radius-card)");
+      expect(card?.className).not.toMatch(/(?:^|\s)(?:border|shadow)(?:-|\s|$)/);
+    }
     expect(sg?.getAttribute("data-slot")).toBe("settings-group");
 
     // EmptyMedia has zero decorative rotated ghost tiles

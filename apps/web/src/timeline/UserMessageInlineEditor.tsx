@@ -114,7 +114,7 @@ export function UserMessageInlineEditor({
   return (
     <div
       data-user-message-editor=""
-      className="flex w-full max-w-[80%] flex-col gap-2 rounded-2xl border border-border bg-background px-3 pt-2.5 pb-2 transition-colors duration-[90ms] ease-out focus-within:border-foreground/25 motion-reduce:transition-none"
+      className="flex w-full max-w-[80%] flex-col gap-2 rounded-(--radius-bubble) border border-border bg-background px-3 pt-2.5 pb-2 transition-colors duration-[90ms] ease-out focus-within:border-foreground/25 motion-reduce:transition-none"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || isImeComposingEvent(event.nativeEvent)) return;
         event.preventDefault();

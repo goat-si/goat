@@ -380,7 +380,7 @@ export function RightPanelTab(
     panelId: string;
     /** GOAT 2: tooltip text instead of the title (side chat tabs). */
     tooltip?: string | undefined;
-    /** GOAT 2: an answer not seen yet (a hidden Side tab): the blue #0169CC dot on the icon (PRD part3/side-chat.md section 3). */
+    /** GOAT 2: an answer not seen yet (a hidden Side tab): the --signal-unread dot on the icon (PRD part3/side-chat.md section 3). */
     unread?: boolean | undefined;
     /** GOAT 2: a count drawn after the title (the Board tab's needs-you count); it carries its own text under badgeId,
      * which the tab names in aria-describedby. */
@@ -435,7 +435,7 @@ export function RightPanelTab(
           <span
             data-unread-dot=""
             className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full"
-            style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+            style={{ backgroundColor: "var(--signal-unread)" }}
             aria-hidden
           />
         ) : null}

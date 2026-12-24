@@ -46,10 +46,10 @@ function Section({ name, label, count, children }: { readonly name: string; read
   );
 }
 
-const TILE = "flex min-w-0 flex-col gap-1 rounded-lg bg-(--surface-code-well) p-3";
+const TILE = "flex min-w-0 flex-col gap-1 rounded-(--radius-card) bg-(--surface-code-well) p-3";
 /** The open answer is a raised card itself, so what holds it is not one. */
 const ANSWERING = "flex min-w-0 flex-col gap-1";
-const LINK = "cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const LINK = "cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function Place({ card }: { readonly card: ThreadCard }) {
   const t = useWebT();
@@ -94,7 +94,7 @@ function RunningTile({ card, onOpen }: { readonly card: ThreadCard; readonly onO
   );
 }
 
-const CHIP = LINK + " inline-flex h-7 max-w-full items-center gap-1.5 rounded-md bg-(--surface-code-well) px-2 text-foreground text-xs hover:bg-accent";
+const CHIP = LINK + " inline-flex h-7 max-w-full items-center gap-1.5 rounded-(--radius-control) bg-(--surface-code-well) px-2 text-foreground text-xs hover:bg-accent";
 
 function Outputs({ jobId, pullRequests, artifacts }: { readonly jobId: string; readonly pullRequests: ReadonlyArray<JobPullRequest>; readonly artifacts: ReadonlyArray<JobArtifact> }) {
   const t = useWebT();
@@ -209,8 +209,10 @@ export function JobMissionControl({ client, jobId, projectName, onOpenThread, on
             <ul className="-mx-2 flex flex-col gap-px">
               {at.completed.map((card) => (
                 <li key={keyOf(card)} className="list-none">
-                  <button type="button" data-job-completed={keyOf(card)} onClick={() => onOpenThread(keyOf(card))} className={LINK + " flex h-8 w-full min-w-0 items-center gap-3 rounded-md px-2 text-left hover:bg-accent"}>
-                    <span dir="auto" className={"min-w-0 flex-1 truncate text-foreground text-sm" + (card.unread ? " font-semibold" : "")}>{card.title}</span>
+                  <button type="button" data-job-completed={keyOf(card)} onClick={() => onOpenThread(keyOf(card))} className={LINK + " flex h-8 w-full min-w-0 items-center gap-3 rounded-(--radius-control) px-2 text-left hover:bg-accent"}>
+                    <span dir="auto" className="min-w-0 truncate text-foreground text-sm">{card.title}</span>
+                    {card.unread ? <span data-job-unread="" role="img" aria-label={t("sidebar.sections.status.done")} className="size-1.5 shrink-0 rounded-full bg-(--signal-unread)" /> : null}
+                    <span className="flex-1" />
                     {card.status === "failed" ? <span data-job-failed="" className="shrink-0 text-error-foreground text-xs">{t("sidebar.sections.status.failed")}</span> : null}
                     {card.machine ? <span className="max-w-[30%] shrink-0 truncate text-muted-foreground text-xs">{card.machine.name}</span> : null}
                     <span className="shrink-0 text-muted-foreground text-xs tabular-nums"><RelativeTimeLabel timestamp={card.lastActivityAt ?? card.updatedAt} /></span>

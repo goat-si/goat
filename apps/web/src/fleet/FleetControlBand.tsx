@@ -3,8 +3,8 @@
 import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
-import { StatusPill } from "../settings/projects/styles.tsx";
 import { useFleetRuntimeStatus, type FleetRuntimeStoreSnapshot } from "./fleetRuntimeClient.ts";
+import { STRIP_SURFACE } from "../cardSurface.ts";
 
 export interface FleetControlBandProps {
   readonly onOpenAccount: () => void;
@@ -14,11 +14,8 @@ export interface FleetControlBandProps {
 }
 
 const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const READY_DOT = "var(--goat2-status-ready, #1F9D55)";
 const WARN_DOT = "var(--goat2-status-warn, #C27A0E)";
 
@@ -29,9 +26,7 @@ const STRIP_STYLE: CSSProperties = {
   flexWrap: "wrap",
   gap: 12,
   padding: "10px 14px",
-  borderTop: `1px solid ${BORDER}`,
-  borderBottom: `1px solid ${BORDER}`,
-  backgroundColor: SURFACE_SUBTLE,
+  ...STRIP_SURFACE,
   boxSizing: "border-box",
   width: "100%",
 };
@@ -57,6 +52,18 @@ const LINK_BTN: CSSProperties = {
   cursor: "pointer",
 };
 
+/** A state of the strip, as quiet text with a dot when there is one to show. */
+function StateText({ label, dot }: { readonly label: string; readonly dot: string | null }) {
+  return (
+    <span style={{ alignItems: "center", color: MUTED, display: "inline-flex", fontFamily: FONT, fontSize: 12, fontVariantNumeric: "tabular-nums", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>
+      {dot !== null ? (
+        <span aria-hidden="true" style={{ backgroundColor: dot, borderRadius: 999, flexShrink: 0, height: 6, width: 6 }} />
+      ) : null}
+      {label}
+    </span>
+  );
+}
+
 export function FleetControlBand({
   onOpenAccount,
   onOpenRouting,
@@ -81,7 +88,7 @@ export function FleetControlBand({
           : tier === "free"
             ? tr("settings.account.earlyAccessTierFree")
             : tr("settings.account.earlyAccessWaitlistBadge");
-  const tierTone = !isSignedIn ? "muted" : tier === "waitlist" ? "warn" : "ready";
+  const tierDot = !isSignedIn ? null : tier === "waitlist" ? WARN_DOT : READY_DOT;
 
   const ts = runtime.data?.tailscale;
   const tsText =
@@ -90,12 +97,7 @@ export function FleetControlBand({
         ? tr("fleet.controlBand.tailscaleOn", { ip: ts.tailnetIpv4 ?? "tailnet" })
         : tr("fleet.controlBand.tailscaleOff")
       : tr("fleet.controlBand.tailscaleUnavailable");
-  const tsTone =
-    ts && ts.proxyRoutingEnabled && ts.state !== "running"
-      ? "warn"
-      : ts && ts.state === "running" && ts.proxyRoutingEnabled
-        ? "ready"
-        : "muted";
+  const tsDot = !ts?.proxyRoutingEnabled ? null : ts.state === "running" ? READY_DOT : WARN_DOT;
 
   const ocHealthy = runtime.data?.openCodex.healthy !== false;
   const cliEnabled = runtime.data?.cliProxy.enabled === true;
@@ -107,7 +109,7 @@ export function FleetControlBand({
         <span style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK, overflowWrap: "anywhere" }}>
           {isSignedIn && accountData.account ? accountData.account.email : tr("fleet.controlBand.localAccount")}
         </span>
-        <StatusPill label={tierLabel} tone={tierTone} dot={isSignedIn} />
+        <StateText label={tierLabel} dot={tierDot} />
         <button type="button" data-control-band-account-btn="" onClick={onOpenAccount} style={LINK_BTN}>
           {!isSignedIn
             ? tr("fleet.controlBand.signInAction")
@@ -119,9 +121,7 @@ export function FleetControlBand({
 
       {/* Group 2: Tailscale Proxy */}
       <div data-control-band-tailscale="" style={GROUP_STYLE}>
-        <span style={{ fontFamily: MONO, fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
-          <StatusPill label={tsText} tone={tsTone} dot={tsTone !== "muted"} />
-        </span>
+        <StateText label={tsText} dot={tsDot} />
         <button type="button" data-control-band-routing-btn="" onClick={onOpenRouting} style={LINK_BTN}>
           {tr("fleet.tabs.routing")}
         </button>
@@ -146,10 +146,9 @@ export function FleetControlBand({
           />
           <span>{tr("fleet.runtime.openCodexBadge")}</span>
         </span>
-        <StatusPill
+        <StateText
           label={cliEnabled ? tr("fleet.runtime.cliProxyActiveBadge") : tr("fleet.runtime.cliProxyBadge")}
-          tone={cliEnabled ? "ready" : "muted"}
-          dot={cliEnabled}
+          dot={cliEnabled ? READY_DOT : null}
         />
       </div>
     </div>

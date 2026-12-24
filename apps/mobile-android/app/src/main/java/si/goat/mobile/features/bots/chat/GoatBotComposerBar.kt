@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import android.net.Uri
@@ -82,7 +83,6 @@ import si.goat.mobile.designsystem.components.GoatComposerFieldText
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ComposerModelPickerSheet
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -171,7 +171,7 @@ private fun localizedComposerPlaceholder(placeholder: String): String = stringRe
  * - Attachment strip above the editor row
  * - `+` menu (Photo Library, Take Photo, Choose Files, New routine, Reset session, destructive Reset bot memory)
  * - Borderless editor inside the 27dp capsule
- * - Reused lane A3 `ComposerModelChip` + `ComposerModelPickerSheet` when models are available
+ * - Reused lane A3 `ComposerCompactModelTrigger` + `ComposerModelPickerSheet` when models are available
  * - Dictation mic hidden on Android (`apps/mobile/src/native/voiceTranscription.ts:3-12` returns null)
  * - Circular danger Stop replacing circular primary Send while a turn is active and the draft is empty
  */
@@ -323,11 +323,8 @@ private fun GoatBotComposerBarContent(
     val showModelChip = selectedModel != null
     val showPlusButton = !slice.editsQueued &&
         (slice.composerMenuActions.isNotEmpty() || (!canSend && slice.attachmentsSupported))
-    val stopLabel = if (slice.isStoppingRun) {
-        "Stopping ${slice.botName}'s current turn"
-    } else {
-        "Stop ${slice.botName}'s current turn"
-    }
+    val copy = threadCopy()
+    val stopLabel = copy(if (slice.isStoppingRun) "Stopping ${slice.botName}'s current turn" else "Stop ${slice.botName}'s current turn")
 
     Column(
         modifier = modifier
@@ -463,22 +460,12 @@ private fun GoatBotComposerBarContent(
                     if (showModelChip && !dictationActive) {
                         val activeSelection = selectedModel!!
                         val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
-                        if (expanded) {
-                            ComposerModelChip(
-                                selection = activeSelection,
-                                model = modelOption,
-                                onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        } else {
-                            ComposerCompactModelTrigger(
-                                selection = activeSelection,
-                                model = modelOption,
-                                enabled = hasModelPicker && canSend,
-                                onClick = viewModel::openModelPicker,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
+                        ComposerCompactModelTrigger(
+                            selection = activeSelection,
+                            model = modelOption,
+                            enabled = hasModelPicker && canSend,
+                            onClick = viewModel::openModelPicker,
+                        )
                     }
                     if (voiceTranscriber != null) {
                         GoatBotDictationControl(
@@ -509,7 +496,7 @@ private fun GoatBotComposerBarContent(
                         onSend = { typedApproval.send(slice.composerText, hasExtras, triggers.onDispatchSend) },
                         onStop = viewModel::stopActiveRun,
                         stopPending = slice.isStoppingRun,
-                        sendContentDescription = "Send message",
+                        sendContentDescription = copy("Send message"),
                         stopContentDescription = stopLabel,
                     )
                 }
@@ -537,7 +524,7 @@ private fun GoatBotComposerPlusMenu(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Add,
-                contentDescription = "Add to message",
+                contentDescription = threadCopy()("Add to message"),
                 tint = colors.foreground,
                 modifier = Modifier.size(22.dp),
             )

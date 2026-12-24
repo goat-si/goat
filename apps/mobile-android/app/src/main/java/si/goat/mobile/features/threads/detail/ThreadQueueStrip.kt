@@ -3,6 +3,7 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.composer.ComposerMentionLinks
 import si.goat.mobile.features.threads.composer.rememberMentionLabels
 import androidx.compose.foundation.BorderStroke
@@ -81,7 +82,7 @@ import si.goat.mobile.features.threads.OutboxStatus
  * composer for server-queued messages and held turns:
  * - Inline **Edit** (`edit_queued`)
  * - **Reorder Up / Down** (`reorder_queued`)
- * - **Promote to Steer** (`promote_to_steer`)
+ * - **Promote to Steer** (`promote_to_steer`), while a turn runs that takes it
  * - **Hold** and release the whole queue (`hold_queue`)
  * - **Resume queue** (`resume_queue`) & **Stop held turn** (`stop_held_turn`)
  * - **Remove** (`cancel_queued`)
@@ -103,6 +104,7 @@ fun ThreadQueueStrip(
     onResumeQueue: (() -> Unit)? = null,
     onStopHeldTurn: ((nativeTurnId: String) -> Unit)? = null,
     isRunning: Boolean = false,
+    canSteer: Boolean = true,
     isHeld: Boolean = false,
     holdBusy: Boolean = false,
     onSetHeld: ((Boolean) -> Unit)? = null,
@@ -110,6 +112,7 @@ fun ThreadQueueStrip(
 ) {
     if (queuedItems.isEmpty() && heldTurnId.isNullOrBlank()) return
     val colors = GoatTheme.colors
+    val copy = threadCopy()
     var expanded by remember(queuedItems.isEmpty(), heldTurnId) { mutableStateOf(initialExpanded) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var editDraft by remember { mutableStateOf(TextFieldValue()) }
@@ -139,8 +142,8 @@ fun ThreadQueueStrip(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val summary = when {
-                    queuedItems.isNotEmpty() -> ComposerCopy.queueCountSummary(queuedItems.size)
-                    else -> ComposerCopy.heldTurnSummary(heldTurnReason)
+                    queuedItems.isNotEmpty() -> copy(ComposerCopy.queueCountSummary(queuedItems.size, ko = false))
+                    else -> copy(ComposerCopy.heldTurnSummary(heldTurnReason, ko = false))
                 }
                 Text(
                     text = summary,
@@ -150,12 +153,12 @@ fun ThreadQueueStrip(
                 )
                 val canRelease = isHeld && onSetHeld != null
                 if (queuedItems.isNotEmpty() && isHeld) {
-                    Text(text = ThreadQueueHoldCopy.held(), style = PendingBodyStyle, color = colors.foregroundMuted)
+                    Text(text = copy(ThreadQueueHoldCopy.held(ko = false)), style = PendingBodyStyle, color = colors.foregroundMuted)
                 }
                 // While a run is active the queue already continues by itself, so Resume would do nothing.
                 if (queuedItems.isNotEmpty() && (canRelease || (onResumeQueue != null && !isRunning))) {
                     GoatPillButton(
-                        text = ComposerCopy.resumeLabel(),
+                        text = copy(ComposerCopy.resumeLabel(ko = false)),
                         icon = Icons.Rounded.PlayArrow,
                         enabled = canOperateThread && !holdBusy,
                         onClick = { if (canRelease) onSetHeld?.invoke(false) else onResumeQueue?.invoke() },
@@ -163,7 +166,7 @@ fun ThreadQueueStrip(
                 }
                 if (queuedItems.isNotEmpty() && !isHeld && onSetHeld != null) {
                     GoatPillButton(
-                        text = ThreadQueueHoldCopy.hold(),
+                        text = copy(ThreadQueueHoldCopy.hold(ko = false)),
                         icon = Icons.Rounded.Pause,
                         enabled = canOperateThread && !holdBusy,
                         onClick = { onSetHeld(true) },
@@ -171,7 +174,7 @@ fun ThreadQueueStrip(
                 }
                 if (!heldTurnId.isNullOrBlank() && onStopHeldTurn != null) {
                     GoatPillButton(
-                        text = ComposerCopy.stopHeldTurnLabel(),
+                        text = copy(ComposerCopy.stopHeldTurnLabel(ko = false)),
                         icon = Icons.Rounded.Stop,
                         destructive = true,
                         enabled = canOperateThread,
@@ -215,7 +218,7 @@ fun ThreadQueueStrip(
                                         editSecrets = names
                                     },
                                     visualTransformation = rememberMentionLabels(),
-                                    placeholder = ComposerCopy.editQueuedPlaceholder(),
+                                    placeholder = copy(ComposerCopy.editQueuedPlaceholder(ko = false)),
                                     enabled = isMutable,
                                     singleLine = false,
                                     minLines = 2,
@@ -223,7 +226,7 @@ fun ThreadQueueStrip(
                                 SentSecretChips(editSecrets)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GoatPrimaryButton(
-                                        text = ComposerCopy.saveLabel(),
+                                        text = copy(ComposerCopy.saveLabel(ko = false)),
                                         enabled = isMutable && (editDraft.text.isNotBlank() || editSecrets.isNotEmpty()),
                                         onClick = {
                                             val updated = ComposerSecretReferences.outgoingText(editDraft.text.trim(), editSecrets)
@@ -233,7 +236,7 @@ fun ThreadQueueStrip(
                                         },
                                     )
                                     GoatPillButton(
-                                        text = ComposerCopy.cancelLabel(),
+                                        text = copy(ComposerCopy.cancelLabel(ko = false)),
                                         onClick = {
                                             editingId = null
                                             editDraft = TextFieldValue()
@@ -249,7 +252,7 @@ fun ThreadQueueStrip(
                             ) {
                                 Text(
                                     text = remember(item.text) { ComposerSecretReferences.readable(ComposerContextDisplay.forReading(item.text)) }.ifBlank {
-                                        if (item.attachments.isNotEmpty()) "Attachments" else "Queued message"
+                                        copy(if (item.attachments.isNotEmpty()) "Attachments" else "Queued message")
                                     },
                                     style = PendingBodyStyle,
                                     color = colors.foreground,
@@ -257,17 +260,17 @@ fun ThreadQueueStrip(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (!item.intent.isSteer) {
+                                if (canSteer && item.canSteerNow) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.Bolt,
-                                        label = ComposerCopy.steerNowA11y(),
+                                        label = copy(ComposerCopy.steerNowA11y(ko = false)),
                                         enabled = isMutable,
                                         onClick = { onPromoteToSteer(item.id) },
                                     )
                                 }
                                 QueueStripIconAction(
                                     icon = Icons.Outlined.Edit,
-                                    label = ComposerCopy.editQueuedPlaceholder(),
+                                    label = copy(ComposerCopy.editQueuedPlaceholder(ko = false)),
                                     enabled = isMutable,
                                     onClick = {
                                         editingId = item.id
@@ -279,7 +282,7 @@ fun ThreadQueueStrip(
                                 if (index > 0) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.KeyboardArrowUp,
-                                        label = ComposerCopy.moveUpA11y(),
+                                        label = copy(ComposerCopy.moveUpA11y(ko = false)),
                                         enabled = isMutable,
                                         onClick = { onMoveUp(item.id) },
                                     )
@@ -287,14 +290,14 @@ fun ThreadQueueStrip(
                                 if (index < queuedItems.lastIndex) {
                                     QueueStripIconAction(
                                         icon = Icons.Rounded.KeyboardArrowDown,
-                                        label = ComposerCopy.moveDownA11y(),
+                                        label = copy(ComposerCopy.moveDownA11y(ko = false)),
                                         enabled = isMutable,
                                         onClick = { onMoveDown(item.id) },
                                     )
                                 }
                                 QueueStripIconAction(
                                     icon = Icons.Outlined.Close,
-                                    label = ComposerCopy.removeQueuedA11y(),
+                                    label = copy(ComposerCopy.removeQueuedA11y(ko = false)),
                                     enabled = isMutable,
                                     onClick = { onCancel(item.id) },
                                 )
@@ -394,6 +397,7 @@ internal fun ThreadQueueStripSlot(
     coreClient: GoatCoreClient,
     isRunning: Boolean,
     onFeedback: (String) -> Unit,
+    canSteer: Boolean = true,
 ) {
     val liveServerState by remember(controlCoordinator.resolvedThreadKey) {
         si.goat.mobile.features.threads.ServerQueueAndHoldStore.observe(controlCoordinator.resolvedThreadKey)
@@ -445,6 +449,7 @@ internal fun ThreadQueueStripSlot(
         onResumeQueue = { controlCoordinator.resumeQueue(queueRevision) },
         onStopHeldTurn = { nativeId -> controlCoordinator.stopHeldTurn(nativeId) },
         isRunning = isRunning,
+        canSteer = isRunning && canSteer,
         isHeld = hold.held == true,
         holdBusy = hold.busy,
         onSetHeld = if (holdController.isAvailable) holdController::setHeld else null,
@@ -521,7 +526,7 @@ internal fun JumpToBottomPill(
 ) {
     GoatHeaderCircleButton(
         icon = Icons.Rounded.KeyboardArrowDown,
-        contentDescription = "Scroll to end",
+        contentDescription = threadCopy()("Scroll to end"),
         onClick = onClick,
         modifier = modifier,
     )

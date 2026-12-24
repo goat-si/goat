@@ -250,7 +250,7 @@ function LimitGroup({
 }) {
   const origin = ORIGIN_BADGE[group.kind];
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-card">
+    <div className="overflow-hidden rounded-(--radius-card) bg-(--surface-card)">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1">
         <Badge variant={origin.variant} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{origin.label}</Badge>
         <h3 className="text-sm font-semibold text-foreground">{group.title}</h3>
@@ -300,7 +300,7 @@ function LimitSection({
           <ProviderInstanceIcon
             driverKind={section.driver}
             displayName={label}
-            indicatorBackground="var(--background)"
+            indicatorBackground="var(--surface-card)"
             className="size-5"
             iconClassName="size-4 text-foreground/80"
           />
@@ -351,7 +351,7 @@ export function UsageLimitsPooled({
       {externalLinks.map((link) => (
         <section
           key={link.url}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-card) bg-(--surface-card) p-4"
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {link.url === CHATGPT_USAGE_URL ? (

@@ -1,7 +1,7 @@
 /* W3-Chat S2g + Neon Bot Chat UX & SVG Chips:
    Shared monochrome SVG chips, empty-state starter cards, table copy, message actions,
    unread pill & divider, document card & viewer, reply chip, and confirmed execution micro-chips.
-   Neutral ink controls on canvas tokens; color only on bot face, Needs-You dot, and #0169CC focus ring
+   Neutral ink controls on canvas tokens; color only on bot face, Needs-You dot (--signal-needs), and the focus ring
    (FE-COLOR-RESTRAINT-01); full 1px perimeters, never a one-sided bar (FE-SIDE-ACCENT-01);
    zero gradients (FE-GRADIENT-02); WCAG 2.2 AA contrast and prefers-reduced-motion support. */
 
@@ -334,7 +334,7 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text] {
   background: var(--goat2-bot-bubble-bot);
   border: 1px solid var(--goat2-bot-bubble-bot-border);
-  border-radius: 18px;
+  border-radius: var(--radius-bubble);
   box-sizing: border-box;
   grid-column: 1;
   grid-row: 1;
@@ -415,13 +415,13 @@
   }
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="first"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: 18px 18px 18px 6px;
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-mark);
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="middle"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: 6px 18px 18px 6px;
+  border-radius: var(--radius-mark) var(--radius-bubble) var(--radius-bubble) var(--radius-mark);
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"][data-bot-group="last"] > :not([data-bot-slot]) > [data-thread-find-text] {
-  border-radius: 6px 18px 18px 18px;
+  border-radius: var(--radius-mark) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble);
 }
 /* Hide v1's bottom meta row (Copy + time) now that hover actions attach right of the bubble; preserve any
    AssistantStatusBadge (e.g. Interrupted) when present in the meta container. */
@@ -553,7 +553,7 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > * {
   grid-column: 1 / -1;
 }
-[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > .rounded-2xl {
+[data-bot-polish] [data-bot-calm-timeline] [data-message-role="user"] > .group:not([data-user-message-attribution]) > :is([data-user-message-bubble], [data-user-message-editor]) {
   grid-column: 2;
   max-width: 100%;
   padding: 8px 14px;

@@ -54,13 +54,17 @@ test("no thread nests under a job or a job under a thread, and a job's thread ca
 });
 
 test("a job's row reaches no thread command", async () => {
-  const props = Object.fromEntries(["onOpenThread", "onOpenJob", "onMarkRead", "onMarkUnread", "onPin", "onUnpin", "onReorderPinned", "onRename", "onSettle", "onUnsettle", "onSnooze", "onUnsnooze", "onSetAutoSettle", "onArchive", "onRegenerateTitle", "onDelete"].map((name) => [name, vi.fn()]));
-  const command = vi.fn(async () => ({ ok: true, value: { externalJobAction: { jobId: "j1", affected: 2 } } }));
-  const calls = jobCallbacks({ command } as never, props as never) as unknown as Record<string, (id: string) => unknown>;
-  for (const name of Object.keys(calls)) await calls[name]?.(jobCardId("j1"));
+  const props = Object.fromEntries(["onOpenThread", "onOpenJob", "onMarkThreadsRead", "onMarkUnread", "onPin", "onUnpin", "onReorderPinned", "onRename", "onSettle", "onUnsettle", "onSnooze", "onUnsnooze", "onSetAutoSettle", "onArchive", "onRegenerateTitle", "onDelete"].map((name) => [name, vi.fn()]));
+  const command = vi.fn(async (_frame: object) => ({ ok: true, value: { externalJobAction: { jobId: "j1", affected: 2 } } }));
+  const calls = jobCallbacks({ command } as never, props as never) as unknown as Record<string, (id: string | string[]) => unknown>;
+  props["onMarkThreadsRead"]!.mockResolvedValue(new Set(["t9"]));
+  for (const name of Object.keys(calls)) if (name !== "onMarkThreadsRead") await calls[name]?.(jobCardId("j1"));
+  expect(command).not.toHaveBeenCalled();
+  expect(await calls["onMarkThreadsRead"]?.(["t1", jobCardId("j1"), "t9"])).toEqual(new Set(["t9"]));
+  expect(props["onMarkThreadsRead"]).toHaveBeenCalledWith(["t1", "t9"]);
   expect(props["onOpenJob"]).toHaveBeenCalledWith("j1");
-  expect(command.mock.calls).toHaveLength(1);
-  expect(Object.keys(props).filter((name) => props[name]!.mock.calls.length > 0)).toEqual(["onOpenJob"]);
+  expect(command.mock.calls.map(([frame]) => frame)).toEqual([{ type: "external_job_mark_read", jobId: "j1" }]);
+  expect(Object.keys(props).filter((name) => props[name]!.mock.calls.length > 0)).toEqual(["onOpenJob", "onMarkThreadsRead"]);
   calls["onPin"]?.("t1");
   expect(props["onPin"]).toHaveBeenCalledTimes(1);
 });

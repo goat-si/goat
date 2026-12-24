@@ -25,7 +25,7 @@ import { bindUiHistory } from "../ui-state/history.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
-import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
+import { useWorkspacePanelHost } from "./useWorkspacePanelHost.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
@@ -235,20 +235,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  // Shows the bot thread's own right panel in place of the inspector (its Back control returns to the inspector).
-  const showBotThreadPanel = useStableCallback(() => {
-    if (!bot?.threadId) return;
-    setBotDiffThreadId(bot.threadId);
-    setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true });
-    responsiveRightPanel.openOverlay();
-  });
-  // A file or folder link in the bot's chat opens that thread's Files surface (ChatMarkdown -> rightPanelStore.openFile);
-  // the bot layout shows it, as the thread view's own panel does.
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the right-panel store for the shown bot thread's file opens.
-  useEffect(
-    () => (botPanelThreadId === null ? undefined : subscribeBotPanelFileOpens(botPanelThreadId, showBotThreadPanel)),
-    [botPanelThreadId, showBotThreadPanel],
-  );
+  const { showBotThreadPanel, installPanelHost, botAgentsSurface } = useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, botDiffThreadId, setBotDiffThreadId, openOverlay: responsiveRightPanel.openOverlay });
   const splitThreadId = ui.splitThreadId;
   // Switching the thread of an open split keeps the message the split was first opened from: Close returns there.
   const openSplitDialog = useStableCallback(() => {
@@ -620,6 +607,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
                 container={botPanelRow}
                 siblingMinWidth={BOT_CHAT_MIN_WIDTH}
                 ownsDesktopTitleBar={false}
+                agentsSurface={botAgentsSurface}
                 back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
               />
             </V1Boundary>
@@ -752,7 +740,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   let showsDisconnected = false;
   if (ui.mode === "routines") {
     screen = (
-      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
+      <LazyRouteBoundary route="routines-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><RoutinesMode
         top={renderTopBar(<TopBarTitle>{webT("nav.routines")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={wrapFrameSidebar}
@@ -795,7 +783,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "fleet") {
     screen = (
-      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
+      <LazyRouteBoundary route="fleet-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.fleet")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><FleetMode ui={ui} setUi={setUi} rail={rail}
         returnBanner={returnBot ? {
           targetId: returnBot.botId,
           label: returnBot.name,
@@ -831,12 +819,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     );
   } else if (ui.mode === "usage") {
     screen = (
-      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
+      <LazyRouteBoundary route="usage-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><WithHostCards render={(cards) => <UsageMode setUi={setUi} rail={rail} wrapSidebar={wrapFrameSidebar} cards={cards} bots={rows}
         top={renderTopBar(<TopBarTitle>{webT("nav.usage")}</TopBarTitle>)} />} /><LazyRouteLoaded route="usage-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "inbox") {
     screen = (
-      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
+      <LazyRouteBoundary route="inbox-content"><Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><InboxMode
         top={renderTopBar(<TopBarTitle>{webT("nav.inbox")}</TopBarTitle>, stamp)}
         rail={rail}
         wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
@@ -852,7 +840,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       /><LazyRouteLoaded route="inbox-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "settings") {
-    screen = <Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
+    screen = <Suspense fallback={<P.Frame floor="page" top={renderTopBar(<TopBarTitle>{webT("nav.settings")}</TopBarTitle>)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}>
       <WithHostCards render={(cards) => <SettingsRouteContent ui={ui} setUi={setUi} rail={rail} renderTopBar={renderTopBar} responsiveSidebar={responsiveSidebar}
         wrapFrameSidebar={wrapFrameSidebar} settingsHash={settingsHash} setSettingsHash={setSettingsHash} railCustomized={railCustomized}
         rows={rows} cards={cards} memoryReviewPending={dreamReview.proposal !== null} recoveryRoute={recoveryRoute} />} />
@@ -942,6 +930,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     <div
       data-desktop={desktop ? "" : undefined}
       data-shell-root=""
+      ref={installPanelHost}
       data-shell-sidebar-open={expandedWithSidebar ? "true" : "false"}
       data-sidebar-state={expandedWithSidebar ? "expanded" : "collapsed"}
       data-shell-narrow={responsiveSidebar.isNarrow ? "true" : "false"}

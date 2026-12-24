@@ -1,6 +1,6 @@
 import { observeSidebarSpinner } from "./sidebarSpinner";
 import { useSidebarBranch, withoutRemovedCheckout } from "./useSidebarBranch";
-import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "../../sidebar/sidebarRowFrame.ts";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_CARD_RADIUS, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, ROW_SLIM_RADIUS, rowCardHeight } from "../../sidebar/sidebarRowFrame.ts";
 import { JumpHintBadge } from "./SidebarJumpHintBadge";
 import { sidebarWorkingLabel } from "./sidebarWorkingLabel";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -860,33 +860,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     }
   };
 
-  // GOAT 2 PERF-P0-04 (docs/parity/sidebar-row-recede.md): v1 dims a receding working row with one opacity on the whole
-  // row. Its spinner is a composited animation, so that opacity made the compositor draw every such row through an
-  // offscreen surface each frame (5 rows: 20 of the threads screen's 83 GPU IOSurfaces on macOS). A card row whose
-  // drawn parts are only its text lines and status icons dims those parts instead (the first line's leading cluster,
-  // the spinner, the worktree mark, the second line), which draws the same pixels on its transparent surface. Rows that
-  // also draw something else (draft tint, file drop ring, jump hint, drag badges, a regenerating title, a snoozed row's
-  // wake label in the status slot) keep v1's.
-  const recedesWorking = shouldRecede && status === "working";
-  const recedeByParts =
-    recedesWorking &&
-    variant === "card" &&
-    variantAction !== "unsnooze" &&
-    !hasUnsentDraft &&
-    !isFileDragOver &&
-    !isRegeneratingTitle &&
-    !props.jumpLabel &&
-    props.sweepAction === null &&
-    !props.sortable?.isDragging;
-  const recedePartClassName = recedeByParts
-    ? "opacity-(--sidebar-row-recede) transition-opacity motion-reduce:transition-none"
-    : undefined;
+  // A running row steps back in ink and weight (400, muted), never in opacity: every line stays readable, and no group
+  // opacity sits over its turning spinner (PERF-P0-04, docs/parity/sidebar-row-recede.md).
   const isRowSelected = isSelected || props.sweepAction !== null;
   const rowSurfaceClassName = cn(
     ROW_FRAME,
-    variantAction === "unsettle" &&
-      !props.isActive &&
-      "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70",
+    variant === "card" ? ROW_CARD_RADIUS : ROW_SLIM_RADIUS,
     props.isActive
       ? ROW_ACTIVE
       : isRowSelected
@@ -894,13 +873,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : shouldRecede
-            ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            ? "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : ROW_IDLE,
-    recedesWorking &&
-      !recedeByParts &&
-      "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
-    recedeByParts &&
-      "[--sidebar-row-recede:0.7] hover:[--sidebar-row-recede:1] focus-within:[--sidebar-row-recede:1]",
     "data-[thread-parent-over]:outline-2 data-[thread-parent-over]:-outline-offset-2 data-[thread-parent-over]:outline-(--fg-primary) data-[thread-parent-over]:bg-sidebar-row-selected",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
@@ -959,28 +933,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <span
       className={cn(
         "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
-        isUnread ? "font-semibold" : shouldRecede ? "font-normal" : "font-medium",
-        variant === "card"
-          ? cn(
-              "truncate",
-              shouldRecede
-                ? "text-secondary-label"
-                : isUnread || isWoke || status === "input" || status === "request"
-                  ? "text-foreground"
-                  : status === "failed"
-                    ? "text-foreground/95"
-                    : "text-foreground/90",
-            )
-          : cn(
-              "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",
-              shouldRecede
-                ? "text-secondary-label/70"
-                : props.isActive || isWoke || status === "input" || status === "request"
-                  ? "text-foreground"
-                  : isUnread
-                    ? "text-muted-foreground"
-                    : "text-secondary-label/70",
-            ),
+        // Every title is 600. A running one is 400 and muted, and a settled one keeps the weight in muted ink; both
+        // return to full ink under the pointer. Unread is the dot in the status slot (sidebar.css).
+        "truncate",
+        isRunning ? "font-normal" : "font-semibold",
+        (isRunning || variantAction === "unsettle") && !props.isActive && !isRowSelected
+          ? "text-muted-foreground group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground"
+          : "text-foreground",
         isRegeneratingTitle && "opacity-55",
       )}
       dir={textDirection(thread.title)}
@@ -1150,6 +1109,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               dragDestination
             ) : (
               <span
+                data-sidebar-status-slot=""
                 className={cn(
                   "relative ml-auto flex h-6 min-w-8 shrink-0 items-center justify-end",
                   props.sweepAction !== null && "hidden",
@@ -1328,12 +1288,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           dragDestination
         ) : (
           <span
+            data-sidebar-status-slot=""
             className={cn(
               "group/sidebar-status-slot ml-auto flex h-5 shrink-0 items-center justify-end gap-1.5 text-xs",
               props.sweepAction !== null && "hidden",
-              // GOAT 2 PERF-P0-04: the worktree mark dims as its own part (the spinner beside it does too).
-              recedeByParts &&
-                "[&>[data-testid^=thread-worktree-]]:opacity-(--sidebar-row-recede) [&>[data-testid^=thread-worktree-]]:transition-opacity motion-reduce:[&>[data-testid^=thread-worktree-]]:transition-none",
             )}
           >
             {/* Stays put through hover so its path tooltip remains reachable. */}
@@ -1386,9 +1344,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         className={cn(
                           "inline-flex items-center gap-1 font-medium",
                           topStatus.className,
-                          // GOAT 2 PERF-P0-04: the spinner's paint stays in this box (it never leaves it: a
-                          // circle), so the dimmed second line painted after it needs no layer of its own.
-                          recedeByParts && "contain-paint",
                         )}
                       />
                     }
@@ -1403,24 +1358,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         className="block size-3.5 shrink-0 [contain:layout_paint]"
                         fill="none"
                       >
-                        {/* GOAT 2 PERF-P0-04: dimmed inside the spinner's own drawing (raster once, then only
-                          rotated), not on the rotating element. */}
-                        <g className={recedePartClassName}>
-                          <circle
-                            cx="8"
-                            cy="8"
-                            r="6"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            opacity="0.25"
-                          />
-                          <path
-                            d="M8 2a6 6 0 0 1 6 6"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                          />
-                        </g>
+                        <circle
+                          cx="8"
+                          cy="8"
+                          r="6"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          opacity="0.25"
+                        />
+                        <path
+                          d="M8 2a6 6 0 0 1 6 6"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                        />
                       </svg>
                     ) : topStatus.icon === "waiting" ? (
                       <CircleDotIcon aria-hidden className="size-3.5 shrink-0" />
@@ -1545,9 +1496,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const rowLines = (
     <>
       <div className={ROW_LINE_1}>
-        {/* GOAT 2 PERF-P0-04: the leading cluster in one box (same flex layout: it grows like the title did),
-          so a receding row dims it as one part without the status slot's spinner. */}
-        <div className={cn("flex min-w-0 flex-1 items-center gap-1.5", recedePartClassName)}>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {providerIcon}
           {draftIndicator}
           {persistenceIndicator}
@@ -1563,12 +1512,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         </div>
         {statusCluster}
       </div>
-      <div
-        className={cn(
-          ROW_LINE_2,
-          recedePartClassName,
-        )}
-      >
+      <div className={ROW_LINE_2}>
         <span className="min-w-0 flex-1 truncate">
           {projectLabel}
         </span>
@@ -1605,10 +1549,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       {props.detailLine ? (
         <div
           data-sidebar-row-detail=""
-          className={cn(
-            ROW_DETAIL_LINE,
-            recedePartClassName,
-          )}
+          className={ROW_DETAIL_LINE}
         >
           {thread.branch ? (
             <>
@@ -1674,7 +1615,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 <SidebarRowSlotLines
                   slots={props.rowSlots}
                   status={statusCluster}
-                  className={recedePartClassName}
                   fallback={rowLines}
                   values={{
                     projectIcon: () => props.project && <ProjectFavicon project={props.project} className="size-3.5" />,
@@ -1852,10 +1792,10 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                 props.onContextMenu(threadRef, { x: event.clientX, y: event.clientY });
               }}
               className={cn(
-                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm outline-none",
+                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-(--radius-control) px-2.5 py-1 text-left text-sm outline-none",
                 props.isHighlighted || props.isRouteActive
                   ? "bg-sidebar-row-active text-sidebar-foreground"
-                  : "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                 isFileDragOver && "ring-1 ring-inset ring-primary/70",
                 isFileDragOver && !props.isRouteActive && "bg-sidebar-row-hover",
               )}
@@ -1878,10 +1818,10 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             <span className="flex min-w-0 items-center gap-2.5">
               <span
                 className={cn(
-                  "min-w-0 flex-1 truncate",
+                  "min-w-0 flex-1 truncate font-semibold",
                   props.isSettled
-                    ? "font-normal text-secondary-label/70 group-hover/sidebar-row:text-foreground"
-                    : "font-medium text-foreground",
+                    ? "text-muted-foreground group-hover/sidebar-row:text-foreground"
+                    : "text-foreground",
                   (props.isHighlighted || props.isRouteActive) && "text-foreground",
                   thread.titleRegeneration != null && "opacity-55",
                 )}
@@ -1896,7 +1836,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                   settled={props.isSettled}
                 />
               </span>
-              <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 dark:text-muted-foreground/70 tabular-nums">
+              <span className="min-w-8 shrink-0 text-right text-xs text-secondary-label tabular-nums">
                 <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
               </span>
             </span>

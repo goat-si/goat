@@ -5,7 +5,7 @@ import type { JobsHost } from "./jobsStore.ts";
 import { jobIdOfCard } from "./model.ts";
 
 type Callbacks = Pick<ThreadSidebarListProps,
-  "onOpenThread" | "onOpenJob" | "onMarkRead" | "onMarkUnread" | "onPin" | "onUnpin" | "onReorderPinned" | "onRename" | "onSettle" | "onUnsettle" | "onSnooze" | "onUnsnooze" |
+  "onOpenThread" | "onOpenJob" | "onMarkThreadsRead" | "onMarkUnread" | "onPin" | "onUnpin" | "onReorderPinned" | "onRename" | "onSettle" | "onUnsettle" | "onSnooze" | "onUnsnooze" |
   "onSetAutoSettle" | "onArchive" | "onRegenerateTitle" | "onDelete">;
 
 export function jobCallbacks(client: JobsHost, props: Callbacks): Omit<Callbacks, "onOpenJob"> {
@@ -18,9 +18,17 @@ export function jobCallbacks(client: JobsHost, props: Callbacks): Omit<Callbacks
       if (jobId === null) props.onOpenThread(threadId);
       else props.onOpenJob?.(jobId);
     },
-    onMarkRead: async (threadId) => {
-      const jobId = jobIdOfCard(threadId);
-      return jobId === null ? props.onMarkRead(threadId) : (await import("./jobActions.ts")).markJobRead(client, jobId);
+    // Mark all read names every row at once: the threads go on together, and each job is one call. Answers with what was not marked.
+    onMarkThreadsRead: async (keys) => {
+      const jobKeys = keys.filter((key) => jobIdOfCard(key) !== null);
+      if (jobKeys.length === 0) return props.onMarkThreadsRead(keys);
+      const failed = new Set<string>();
+      const readJobs = async () => {
+        const { markJobRead } = await import("./jobActions.ts");
+        await Promise.all(jobKeys.map(async (key) => { if (!(await markJobRead(client, jobIdOfCard(key) ?? ""))) failed.add(key); }));
+      };
+      const [threads] = await Promise.all([props.onMarkThreadsRead(keys.filter((key) => jobIdOfCard(key) === null)), readJobs()]);
+      return new Set([...threads, ...failed]);
     },
     onReorderPinned: async (threadId, orderKey) => jobIdOfCard(threadId) === null && props.onReorderPinned(threadId, orderKey),
     onMarkUnread: props.onMarkUnread && threadOnly(props.onMarkUnread),

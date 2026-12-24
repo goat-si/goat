@@ -2,6 +2,7 @@
 // in Chromium: Chrome-style widths (v1 usePanelTabLayout.ts:5-7, 45-55), scroll arrows only on overflow, middle-click close,
 // drag-free keyboard rule (arrows move focus, Enter opens; v1 RightPanelTab.tsx panelTabKeyAction), and a top row that holds
 // only the tabs, "+", collapse and full view.
+import "../app.css";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -177,7 +178,7 @@ it("stays inline and full width as a full pane below 980px, where a side panel b
 it("offers live launcher surfaces (including Device, excluding pull requests until forge is active)", async () => {
   useRightPanelStore.getState().toggleVisibility(ref);
   const row = await mount(1100);
-  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open a surface"]');
+  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open beside the chat"]');
   await expect.poll(launcher).not.toBeNull();
   const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
   expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
@@ -273,7 +274,7 @@ it("shows side chat tabs as Side N with the parent in the tooltip, opens one as 
   await userEvent.click(newSideChat()!);
   await expect.poll(() => added).toBe(1);
 });
-it("puts the blue unread dot on a hidden Side tab when its answer lands, never on the shown one, and clears it when shown (PRD part3/side-chat.md section 3)", async () => {
+it("puts the unread dot on a hidden Side tab when its answer lands, never on the shown one, and clears it when shown (PRD part3/side-chat.md section 3)", async () => {
   await page.viewport(1280, 800);
   const store = useRightPanelStore.getState();
   store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
@@ -301,7 +302,8 @@ it("puts the blue unread dot on a hidden Side tab when its answer lands, never o
   render("new answer", "answer on screen");
   await expect.poll(dots).toEqual([true, false]);
   const dot = tabs(row)[0]!.querySelector<HTMLElement>("[data-unread-dot]")!;
-  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(1, 105, 204)");
+  // --signal-unread of app.css in light.
+  expect(getComputedStyle(dot).backgroundColor).toBe("rgb(17, 94, 166)");
   expect(tabs(row)[0]!.getAttribute("aria-description")).toBe("New answer");
   // Showing Side 1 clears it, and it stays clear after going back to Side 2.
   await userEvent.click(tabs(row)[0]!);

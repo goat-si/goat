@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { GitBranchIcon } from "../components/solar/index.tsx";
-import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, rowCardHeight } from "../sidebar/sidebarRowFrame.ts";
+import { ROW_ACTIVE, ROW_CARD_BODY, ROW_DETAIL_LINE, ROW_FRAME, ROW_IDLE, ROW_LINE_1, ROW_LINE_2, ROW_SLIM, ROW_SLIM_RADIUS, ROW_CARD_RADIUS, rowCardHeight } from "../sidebar/sidebarRowFrame.ts";
 import "../i18n/groups/externalJobs.ts";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils.ts";
@@ -41,7 +41,7 @@ function FirstThreads({ client, jobId }: { readonly client: JobsHost; readonly j
   const line = "px-3 py-1 pl-7 text-left text-sidebar-muted-foreground text-xs";
   if (error === null) return <p role="status" data-job-threads="loading" className={line}>{t("externalJobs.loading")}</p>;
   return (
-    <button type="button" data-job-threads="failed" onClick={() => void loadJob(client, jobId)} className={line + " w-full cursor-pointer rounded-md outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"}>
+    <button type="button" data-job-threads="failed" onClick={() => void loadJob(client, jobId)} className={line + " w-full cursor-pointer rounded-(--radius-control) outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"}>
       {error} {t("externalJobs.retry")}
     </button>
   );
@@ -51,7 +51,12 @@ export function ExternalJobRow(props: Props) {
   const t = useWebT();
   const { job, active, slim } = props;
   const origin = [props.projectName, job.client.label].filter(Boolean).join(" · ");
-  const title = <span dir={textDirection(job.title)} className={cn("min-w-0 flex-1 truncate text-start font-medium text-sm", slim ? "text-secondary-label/70 group-hover/sidebar-row:text-foreground" : "text-foreground/90")}>{job.title}</span>;
+  // As a thread's title: 600, and 400 in muted ink while it runs and asks nothing.
+  const quiet = job.counts.needsYou === 0;
+  const title = (
+    <span dir={textDirection(job.title)} className={cn("min-w-0 flex-1 truncate text-start text-sm", quiet ? "font-normal" : "font-semibold",
+      quiet && !active ? "text-muted-foreground group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground" : "text-foreground")}>{job.title}</span>
+  );
   const badge = <span data-job-badge="" className="shrink-0 text-muted-foreground text-xs">{t("externalJobs.badge")}</span>;
   const status = <TopSectionRowStatus thread={props.thread} card={props.card} threadKey={props.rowKey} childAttention={props.childAttention} />;
   return (
@@ -65,7 +70,7 @@ export function ExternalJobRow(props: Props) {
           props.onOpen();
         }}
         onContextMenu={(event) => { event.preventDefault(); props.onMenu({ x: event.clientX, y: event.clientY }); }}
-        className={cn(ROW_FRAME, active ? ROW_ACTIVE : ROW_IDLE, slim && ROW_SLIM)}
+        className={cn(ROW_FRAME, active ? ROW_ACTIVE : ROW_IDLE, slim ? ROW_SLIM : null, slim ? ROW_SLIM_RADIUS : ROW_CARD_RADIUS)}
       >
         {slim ? <><JobClientIcon client={job.client} className="size-4 shrink-0 opacity-60" />{title}{badge}{status}</> : (
           <div className={cn(ROW_CARD_BODY, rowCardHeight(props.detailLine))}>

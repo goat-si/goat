@@ -23,6 +23,7 @@ import {
 } from "../settingsScope.tsx";
 import { emitSettingsScopeToast } from "../settingsScopeToast.ts";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type ScopedMemorySettingsPatch = Pick<
   HostSettingsUpdatePatch,
@@ -121,9 +122,7 @@ const RETENTION_OPTIONS: ReadonlyArray<{
 ];
 
 const CARD_STYLE = {
-  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "16px 18px",
   display: "flex",
   flexDirection: "column" as const,
@@ -230,7 +229,6 @@ export function MemoryRemoteScopeView() {
     <V1Boundary
       data-settings-page="memory"
       style={{
-        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

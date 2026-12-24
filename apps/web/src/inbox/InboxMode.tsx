@@ -74,6 +74,7 @@ export function InboxMode({
 
   return (
     <P.Frame
+      floor="page"
       top={top}
       rail={rail}
       sidebar={sidebar}

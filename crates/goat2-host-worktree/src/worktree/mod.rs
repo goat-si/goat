@@ -60,6 +60,7 @@ pub mod setup_script;
 pub mod snapshot;
 pub mod space;
 pub mod storage;
+pub mod stored_launch;
 pub mod symlinks;
 pub mod thread_cwd;
 pub mod work_tree_check;

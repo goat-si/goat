@@ -2,7 +2,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import type {
   Project,
   PullRequestDetail,
@@ -149,13 +149,15 @@ describe("Pull requests list, All of GitHub scope (Chromium browser)", () => {
       // The Pull Requests route is lazy: its first visit waits for the chunk, which a loaded CI Chromium served after
       // expect.poll's 1 s default (ci:full 49013330795).
       await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]'), { timeout: 15_000 }).not.toBeNull();
-      const scope = mount.querySelector('[data-pulls-scope]');
-      expect(scope?.textContent).toBe("WorkspaceAll of GitHub");
-      mount.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')!.click();
+      await page.getByRole("button", { name: "View options" }).click();
+      const scope = page.getByRole("group", { name: "Where to look" });
+      await expect.poll(() => scope.getByRole("menuitemradio").elements().map((item) => item.textContent)).toEqual(["Workspace", "All of GitHub"]);
+      await scope.getByRole("menuitemradio", { name: "All of GitHub" }).click();
       await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/tools/cli#88"]')).not.toBeNull();
       expect(searches).toHaveLength(1);
       expect(mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).toBeNull();
-      expect(mount.querySelector('[data-pulls-scope-option="github"]')?.getAttribute("aria-selected")).toBe("true");
+      expect(scope.getByRole("menuitemradio", { name: "All of GitHub" }).element().getAttribute("aria-checked")).toBe("true");
+      await userEvent.keyboard("{Escape}");
       const headings = [...mount.querySelectorAll("[data-pulls-group] h2")].map((node) => node.textContent ?? "");
       expect(headings.join("|")).toContain("acme/web");
       expect(headings.join("|")).toContain("tools/cli");

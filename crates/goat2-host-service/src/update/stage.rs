@@ -369,7 +369,7 @@ fn run_fresh_program_once(
     }
 }
 
-pub(super) fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version != "."
         && version != ".."

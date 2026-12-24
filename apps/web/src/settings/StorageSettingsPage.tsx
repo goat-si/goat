@@ -18,7 +18,6 @@ export function StorageSettingsMain({ hash }: { readonly hash?: string | undefin
     <V1Boundary
       data-settings-page="storage"
       style={{
-        backgroundColor: "var(--background)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

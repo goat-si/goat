@@ -1,5 +1,5 @@
 // Neutral-chrome Computer Use status pill covering all 7 live states with EN/KO i18n.
-// Color appears only in semantic status dots (#0169CC waiting blue, ready green, warn amber).
+// Color appears only in semantic status dots (--signal-needs waiting, ready green, warn amber).
 import type { CSSProperties } from "react";
 import {
   useCuaCopy,
@@ -151,7 +151,7 @@ function StatusGlyph({ status }: { readonly status: ComputerUseSessionStatus }) 
     case "user_controlling":
       return <HandControlGlyph size={12} />;
     case "waiting_for_you":
-      return <StatusDot color="var(--goat2-accent-blue, #0169CC)" />;
+      return <StatusDot color="var(--signal-needs)" />;
     case "private_paused":
       return <PauseGlyph size={11} />;
     case "screen_locked":
