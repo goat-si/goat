@@ -420,7 +420,7 @@
         },
         {
           "const": "band",
-          "description": "A fill as high as the line, and a bar in the margin of its block.",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
           "type": "string"
         },
         {
