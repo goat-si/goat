@@ -496,7 +496,7 @@ function LocalGitActionsControl({
       toastManager.add({
         type: "error",
         title: t("forge.actionFailed"),
-        description: error instanceof Error ? error.message : t("forge.actionFailedDescription"),
+        description: error instanceof Error ? localizeHostError(error.message) : t("forge.actionFailedDescription"),
       });
     } }, () => {
       setActionProgress((prev) => (prev?.scope === actionScope ? null : prev));

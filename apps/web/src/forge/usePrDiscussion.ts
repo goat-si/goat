@@ -6,6 +6,7 @@ import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 import type { PullRequestActionWireInput, PullRequestCommentUpdateWireInput, PullRequestReactionWireInput, PullRequestReviewerRequestWireInput, PullRequestSubmitReviewWireInput, PullRequestThreadReplyWireInput, PullRequestThreadResolutionWireInput } from "@goat2/contracts-rs";
 import { discussionStore, withoutSubmittedDraft } from "./prDiscussionStore.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 
 type DiscussionStore = ReturnType<typeof discussionStore>;
 type DiscussionState = ReturnType<DiscussionStore["get"]>;
@@ -67,7 +68,7 @@ export function usePrDiscussion(port: ForgePort, scope: PrActionScope, scopeKey:
     if (detail.code === "unknown_outcome" || detail.reason === "unknown_outcome") {
       update((current) => ({ ...current, uncertain: true, message: webT("pullRequestPanel.actionUncertain") }));
     } else {
-      const message = error instanceof Error ? error.message : webT("pullRequestPanel.actionFailed");
+      const message = error instanceof Error ? localizeForgeError(error.message) : webT("pullRequestPanel.actionFailed");
       update((current) => ({ ...current, unavailable: detail.reason === "owner_unavailable" ? [...current.unavailable, method] : current.unavailable, message: detail.reason && detail.reason !== "owner_unavailable" ? `${message} (${detail.reason})` : message }));
     }
   };
