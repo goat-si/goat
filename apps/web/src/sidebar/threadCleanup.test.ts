@@ -118,4 +118,6 @@ it("offers the cleanup only on a thread that owns others on its machine", () => 
   expect(has({ launchedBy: { threadId: "top", environmentId: "mini" } })).toBe(false);
   expect(has({ parent: { threadId: "top" }, machine: { nodeId: "mini" } })).toBe(false);
   expect(has({ parent: { threadId: "top" }, machine: { nodeId: "mini" } }, { ...top, machine: { nodeId: "mini" } })).toBe(true);
+  // Archived threads are not loaded: the host's own count says they are there.
+  expect(has({}, { ...top, children: { running: 0, total: 2 } })).toBe(true);
 });

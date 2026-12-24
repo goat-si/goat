@@ -25,10 +25,13 @@ interface Card {
   readonly machine?: { readonly nodeId: string } | null | undefined;
   readonly parent: { readonly threadId: string } | null;
   readonly launchedBy?: { readonly threadId: string; readonly environmentId?: string | null | undefined } | null | undefined;
+  readonly children?: { readonly total: number } | undefined;
 }
 
-/** Whether a worker or launched thread of the same machine belongs to this one. */
+/** Whether a worker or launched thread of the same machine belongs to this one. Archived ones are not loaded here, so the
+ * host's own count answers first. */
 export function hasThreadsBelow(card: Card, cards: Readonly<Record<string, Card>>): boolean {
+  if (card.children && card.children.total > 0) return true;
   const node = card.machine?.nodeId;
   return Object.values(cards).some((other) => {
     if (other.machine?.nodeId !== node) return false;
