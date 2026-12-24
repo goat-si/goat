@@ -3,7 +3,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import "../i18n/groups/stage.ts";
 import { ListIcon, PresentationIcon, SquareIcon } from "../components/solar/index.tsx";
 import { toastManager } from "../components/ui/toast";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { isSessionDeviceGone } from "./deviceSessionPresence.ts";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
@@ -26,6 +26,8 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
 import { preloadPreviewSessionStack } from "./deferredPreviewSessionStack.ts";
+import "../i18n/groups/surfaceView.ts";
+import { deviceErrorText } from "../device/deviceErrorText.ts";
 
 // One ref function per thread, so the stage button's availability flag is set once per mount (a new ref function each
 // render would clear and set it again on every commit). Counted, so a thread shown in two panes stays available until
@@ -118,7 +120,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
     toastManager.add({
       type: "error",
       title: t("previewSessions.stop"),
-      description: detail,
+      description: deviceErrorText(detail),
     });
   };
   const handleStopAll = () => {
@@ -140,7 +142,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
         if (pending) {
           void Promise.resolve(pending).then((res) => {
             if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-              reportStopError(commandFailureMessage(res, "Failed to pause device."));
+              reportStopError(commandFailureMessage(res, webT("surfaceView.pauseDeviceFailed")));
             }
           }, reportStopError);
         }

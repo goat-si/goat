@@ -31,6 +31,8 @@ import {
 } from "./surfaceStopControls.ts";
 import { holdDesktopThread, releaseDesktopThread, useDesktopHolds } from "./desktopHolds.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import "../i18n/groups/surfaceView.ts";
+import { deviceErrorText } from "../device/deviceErrorText.ts";
 
 export function resumePhysicalDevice(
   card: PreviewCard,
@@ -80,7 +82,7 @@ export function usePreviewCardControls({
     toastManager.add({
       type: "error",
       title,
-      description: detail,
+      description: deviceErrorText(detail),
     });
   };
   const reportTakeOverError = (error: unknown) => reportActionError(t("handoff.action.takeOver"), error);
@@ -129,7 +131,7 @@ export function usePreviewCardControls({
       ).then(
         (res) => {
           if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-            reportTakeOverError(commandFailureMessage(res, "Failed to take over desktop handoff."));
+            reportTakeOverError(commandFailureMessage(res, t("surfaceView.takeOverDesktopFailed")));
           }
         },
         reportTakeOverError,
@@ -163,7 +165,7 @@ export function usePreviewCardControls({
         if (pending) {
           void Promise.resolve(pending).then((res) => {
             if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-              reportStopError(commandFailureMessage(res, "Failed to pause device."));
+              reportStopError(commandFailureMessage(res, t("surfaceView.pauseDeviceFailed")));
             }
           }, reportStopError);
         }
@@ -192,7 +194,7 @@ export function usePreviewCardControls({
         if (pending) {
           void Promise.resolve(pending).then((res) => {
             if (res && typeof res === "object" && "ok" in res && res.ok === false) {
-              reportResumeError(commandFailureMessage(res, "Failed to resume device."));
+              reportResumeError(commandFailureMessage(res, t("surfaceView.resumeDeviceFailed")));
             }
           }, reportResumeError);
         }
@@ -219,7 +221,7 @@ export function usePreviewCardControls({
     if (card?.machine && typeof client.command === "function") {
       void Promise.resolve(client.command({ type: "resume_computer_use", machine: card.machine } as never))
         .then((res) => {
-          if (res && !res.ok) reportResumeError(new Error(res.error?.message ?? "Failed to resume Computer Use."));
+          if (res && !res.ok) reportResumeError(new Error(res.error?.message ?? t("surfaceView.resumeComputerUseFailed")));
         })
         .catch(reportResumeError);
       return;

@@ -28,6 +28,7 @@ import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, Sc
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
+import { shownCardTarget } from "./shownCardTarget.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
@@ -461,7 +462,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       className="pointer-events-auto flex min-h-0 flex-col items-end gap-2 overflow-y-auto"
     >
       {visible.map((card) => {
-        const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : card.target;
+        const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : shownCardTarget(card, t);
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);

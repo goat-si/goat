@@ -97,6 +97,7 @@ export function SpacesChip(props: SpacesChipProps) {
     privateByKey,
     cards,
     nowMs: clock,
+    untitledThread: t("composer.thread"),
   };
   const spaces = collectActiveSpaces(selection);
   const manageable = collectManageableSpaces(selection);
