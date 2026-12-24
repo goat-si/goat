@@ -79,6 +79,16 @@ chat. The fourth was the sentence about the place above. No review round ran on 
 
 ## Checks
 
-- The twelve first tests were written before the fix and run on the old code. Eight behaviours failed there, 25 assertions in all.
-- Full `swift test`: 6,788 XCTest tests, 92 skipped, 0 failures, and 904 Swift Testing tests, 0 failures. The three known hanging AppKit link
-  tests of `Build26NewTaskListInboxTests` were left out.
+- The twelve first tests were written before the fix and run on the old code. Eight behaviours failed there, 25 assertions in all. The tests
+  for the review findings failed before their fixes too.
+- On `7bc2435bac`, the last commit with code: `swift build --build-tests` has 0 warnings. `swift test` ran 6,795 XCTest tests with 92 skipped
+  and 0 failures, and 904 Swift Testing tests with 0 failures. The three known hanging AppKit link tests of
+  `Build26NewTaskListInboxTests` were left out.
+- Simulator (`GOAT Dev iPhone`) on the same commit: `Build31Bot*` and `Build30Streaming*`, 109 tests, 0 failures. The wider run of bot,
+  composer, Build 30 and Build 31 classes had 552 tests, 6 skipped, and 1 failure.
+- That failure is `Build20ComposerQueueOutboxTests.testS2_P0_2_NativeDispatchHonorsBackoffReconcilesStaleInFlightAndRequeuesAbortedBatch`.
+  It also failed in 1 of 20 repeats on a quiet machine. The likely reason is that the queue run after a connection overlaps the one the test
+  starts. Neither the test nor `LiveGoatCoreClient+PendingOutbox.swift` changed here.
+- `check-native-mobile-ratchets.ts --ios` and `check-discipline.ts`: 0 findings.
+- NOT RUN: the app on a real iPhone, a Simulator paired to a live Dev host, a spoken VoiceOver pass, the intermittent test on the base commit,
+  and TestFlight.
