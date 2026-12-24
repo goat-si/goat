@@ -1,0 +1,126 @@
+import Foundation
+
+/// How the window changes while the feed is on screen: a few rows in each display frame, so that no frame has to lay out or take
+/// away many at once.
+extension ThreadFeedWindow {
+    /// Rows that come or go in one frame when nothing is urgent.
+    static let rowsPerFrame = 3
+    /// Steps begin when fewer visible heights than this are laid out beyond the screen, and end at the second number. The first has to
+    /// be more than what is urgent in a fast fling, or everything would come at once again.
+    static let growsAt: CGFloat = 2
+    static let growsTo: CGFloat = 3
+    /// Rows this many visible heights beyond the screen come at once, however many they are.
+    static let urgent: CGFloat = 0.5
+    /// While the reader moves the feed, rows go only when there are more than this many too many, or they are higher than this. Each
+    /// row that stays makes all further steps slower.
+    static let mostSpare = 24
+    static let mostSpareHeight: CGFloat = 16
+    /// Display frames between two steps when nothing is urgent. A step costs more the more rows there are.
+    static let framesBetween = 2
+
+    /// What the window still wants to do in the next frames.
+    struct Work: Equatable {
+        var growsUp = false
+        var growsDown = false
+        var trimsAbove = false
+        var trimsBelow = false
+
+        var isDone: Bool { self == Work() }
+        var grows: Bool { growsUp || growsDown }
+    }
+
+    /// What the reader sees, and how they move.
+    struct Look {
+        /// The visible part of the feed.
+        let top: CGFloat
+        let bottom: CGFloat
+        /// Where the laid out rows begin and end in it.
+        var edges: ClosedRange<CGFloat>
+        /// How far the feed goes in one frame. Negative towards older rows.
+        var speed: CGFloat = 0
+        var isMoving = false
+
+        var screen: CGFloat { bottom - top }
+
+        /// How far beyond the screen rows have to be there now. Four frames of the movement come on top, at most one screen.
+        var urgentAbove: CGFloat { screen * ThreadFeedWindow.urgent + min(screen, max(0, -speed) * 4) }
+        var urgentBelow: CGFloat { screen * ThreadFeedWindow.urgent + min(screen, max(0, speed) * 4) }
+    }
+
+    /// Whether a row is missing that could show in the next frames.
+    func isUrgent(_ look: Look) -> Bool {
+        (hasRowsAbove && look.edges.lowerBound > look.top - look.urgentAbove) || (!reachesEnd && look.edges.upperBound < look.bottom + look.urgentBelow)
+    }
+
+    /// The next step for what the reader sees now. Returns whether other rows are to be laid out.
+    mutating func advance(_ look: Look, in rows: [ThreadFeedRow]) -> Bool {
+        guard let range = known(in: rows), !range.isEmpty, look.screen > 0 else { return false }
+        // None of the laid out rows is on screen: somebody jumped. What is there now is of no use, so all of it changes at once.
+        if look.edges.upperBound <= look.top || look.edges.lowerBound >= look.bottom {
+            work = Work()
+            return cover(top: look.top, bottom: look.bottom, edges: look.edges, in: rows)
+        }
+        let (next, edges) = grown(range, look, in: rows)
+        var wider = look
+        wider.edges = edges
+        let result = trimmed(next, wider, added: next.count - range.count, in: rows)
+        guard result != range else { return false }
+        hold(result, in: rows)
+        return true
+    }
+
+    private mutating func grown(_ range: Range<Int>, _ look: Look, in rows: [ThreadFeedRow]) -> (range: Range<Int>, edges: ClosedRange<CGFloat>) {
+        var lower = range.lowerBound, upper = range.upperBound, start = look.edges.lowerBound, end = look.edges.upperBound
+        var left = Self.rowsPerFrame
+        if start > look.top - look.screen * Self.growsAt { work.growsUp = true }
+        if end < look.bottom + look.screen * Self.growsAt { work.growsDown = true }
+        func up() { lower -= 1; start -= height(of: rows[lower]); left -= 1 }
+        func down() { end += height(of: rows[upper]); upper += 1; left -= 1 }
+        while lower > 0, start > look.top - look.urgentAbove { up() }
+        while upper < rows.count, end < look.bottom + look.urgentBelow { down() }
+        while work.growsUp, left > 0, lower > 0, start > look.top - look.screen * Self.growsTo { up() }
+        while work.growsDown, left > 0, upper < rows.count, end < look.bottom + look.screen * Self.growsTo { down() }
+        if lower == 0 || start <= look.top - look.screen * Self.growsTo { work.growsUp = false }
+        if upper == rows.count || end >= look.bottom + look.screen * Self.growsTo { work.growsDown = false }
+        return (lower..<upper, start...max(start, end))
+    }
+
+    /// Takes away rows that are far from the screen. It begins where `cover` does and goes on until none is left there. A frame
+    /// that added rows takes none away, unless there are too many. Then as many go as came.
+    private mutating func trimmed(_ range: Range<Int>, _ look: Look, added: Int, in rows: [ThreadFeedRow]) -> Range<Int> {
+        var first = range.lowerBound, last = range.upperBound, above: CGFloat = 0, below: CGFloat = 0
+        let start = look.edges.lowerBound, end = look.edges.upperBound
+        while first < range.upperBound - 1, start + above + height(of: rows[first]) < look.top - look.screen * Self.keep {
+            above += height(of: rows[first])
+            first += 1
+        }
+        while last > first + 1, end - below - height(of: rows[last - 1]) > look.bottom + look.screen * Self.keep {
+            last -= 1
+            below += height(of: rows[last])
+        }
+        let spareAbove = first - range.lowerBound, spareBelow = range.upperBound - last
+        let isTooMuch = spareAbove + spareBelow > Self.mostSpare || above + below > look.screen * Self.mostSpareHeight
+        let isLate = isTooMuch && look.isMoving
+        if spareAbove >= Self.spare || above >= look.screen * Self.spareHeight || isLate { work.trimsAbove = true }
+        if spareBelow >= Self.spare || below >= look.screen * Self.spareHeight || isLate { work.trimsBelow = true }
+        if spareAbove == 0 { work.trimsAbove = false }
+        if spareBelow == 0 { work.trimsBelow = false }
+        // Going together with rows that come costs no step of its own.
+        guard look.isMoving ? isTooMuch && added > 0 : added == 0 else { return range }
+        let most = max(Self.rowsPerFrame, added)
+        let fromAbove = work.trimsAbove ? min(spareAbove, most) : 0
+        let fromBelow = work.trimsBelow ? min(spareBelow, most - fromAbove) : 0
+        if fromAbove == spareAbove { work.trimsAbove = false }
+        if fromBelow == spareBelow { work.trimsBelow = false }
+        return range.lowerBound + fromAbove..<range.upperBound - fromBelow
+    }
+
+    /// The tops of the visible area at which nothing has to be done: enough rows are there on both sides. While rows still come,
+    /// only an urgent one counts, because the others come with the display frames.
+    func calmTops(_ look: Look) -> ClosedRange<CGFloat>? {
+        let room = look.screen * (work.grows ? Self.urgent : Self.growsAt)
+        let from = hasRowsAbove ? look.edges.lowerBound + room : -.greatestFiniteMagnitude
+        let to = reachesEnd ? .greatestFiniteMagnitude : look.edges.upperBound - room - look.screen
+        return from <= to ? from...to : nil
+    }
+}

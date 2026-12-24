@@ -26,6 +26,7 @@ final class ThreadFeedOffsetKeeper {
     /// rows below. A turn that is opened or folded now is not one of them: its header is what the reader touched.
     @ObservationIgnored private var headers: Set<String> = []
     @ObservationIgnored private var openTurns: Set<String> = []
+    @ObservationIgnored private var workingTurns: Set<String> = []
     /// The open turns when the feed was last laid out.
     @ObservationIgnored private var laidOutOpenTurns: Set<String> = []
     /// Whether the feed is to stay at its end.
@@ -33,22 +34,32 @@ final class ThreadFeedOffsetKeeper {
 
     /// Rows changed, also when none of them is laid out.
     @ObservationIgnored var onRows: (@MainActor () -> Void)?
+    /// Gets the rows ready that come next.
+    @ObservationIgnored let preparer = ThreadFeedPreparer()
 
     /// The rows to lay out, and the height of what is above and below them.
     func layout(_ rows: [ThreadFeedRow], all: Bool) -> (range: Range<Int>, above: CGFloat, below: CGFloat) {
         _ = windowRevision
-        let ids = Set(rows.map(\.id))
-        if ids != rowIDs {
-            arrived = rowIDs.isEmpty ? [] : Set(rows.lazy.filter(\.isReply).map(\.id)).subtracting(rowIDs)
-            rowIDs = ids
+        // The window changes many times during a fling, and the rows do not.
+        let areSame = Self.areSame(rows, self.rows)
+        if !areSame {
+            let ids = Set(rows.map(\.id))
+            if ids != rowIDs {
+                arrived = rowIDs.isEmpty ? [] : Set(rows.lazy.filter(\.isReply).map(\.id)).subtracting(rowIDs)
+                rowIDs = ids
+            }
+            openTurns = Set(rows.lazy.filter(\.isOpenTurnHeader).map(\.id))
+            workingTurns = Set(rows.lazy.filter(\.isWorkingHeader).map(\.id))
+            self.rows = rows
         }
-        openTurns = Set(rows.lazy.filter(\.isOpenTurnHeader).map(\.id))
-        headers = openTurns.intersection(laidOutOpenTurns).union(rows.lazy.filter(\.isWorkingHeader).map(\.id))
-        self.rows = rows
-        onRows?()
+        // The turns that were laid out open change without any change of the rows.
+        headers = openTurns.intersection(laidOutOpenTurns).union(workingTurns)
+        if !areSame || !isStep { onRows?() }
+        isStep = false
         #if canImport(UIKit)
         guard !all else { return (0..<rows.count, 0, 0) }
-        var range = window.resolve(rows, following: follows(), viewport: viewport, reading: topRow)
+        calm = nil
+        var range = window.resolve(rows, following: follows(), viewport: viewport, reading: topRow, areSame: areSame)
         if let wanted = target {
             if let index = rows.firstIndex(where: { $0.id == wanted.rowID }) {
                 if !range.contains(index) {
@@ -60,11 +71,21 @@ final class ThreadFeedOffsetKeeper {
                 target = nil
             }
         }
+        preparer.prepare(rows, around: range, screen: viewport, goesDown: speed > 0, height: window.height(of:))
         return (range, window.height(of: rows[..<range.lowerBound]), window.height(of: rows[range.upperBound...]))
         #else
         return (0..<rows.count, 0, 0)
         #endif
     }
+
+    /// Whether both are one array, which is so while the feed does not change. Arrays with the same rows in another place count as
+    /// different, and are only looked at again.
+    private static func areSame(_ rows: [ThreadFeedRow], _ others: [ThreadFeedRow]) -> Bool {
+        rows.count == others.count && rows.withUnsafeBufferPointer { a in others.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress } }
+    }
+
+    /// The window took one of its small steps, and nothing else changed.
+    @ObservationIgnored private var isStep = false
 
     #if canImport(UIKit)
     @ObservationIgnored private weak var scroll: UIScrollView?
@@ -87,6 +108,33 @@ final class ThreadFeedOffsetKeeper {
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var isLayingOut = false
     @ObservationIgnored private var coverLater = false
+    /// The offsets between which enough rows are laid out. Nil when that has to be found out again.
+    @ObservationIgnored private var calm: ClosedRange<CGFloat>?
+    /// How far the last scroll went.
+    @ObservationIgnored private var speed: CGFloat = 0
+    /// The offset in the display frame before.
+    @ObservationIgnored private var tickOffset: CGFloat = 0
+    /// Long replies that are laid out in parts, by row.
+    @ObservationIgnored private var builds: [String: ThreadFeedRowBuild] = [:]
+    /// Display frames until the next step.
+    @ObservationIgnored private var pause = 0
+    /// Frames in which rows that were asked for had not been laid out.
+    @ObservationIgnored private var waits = 0
+    /// Lays out and takes away rows, a few in each display frame.
+    @ObservationIgnored private lazy var ticker: ThreadFeedTicker = {
+        let ticker = ThreadFeedTicker()
+        ticker.onTick = { [weak self] in self?.tick() }
+        return ticker
+    }()
+    #if DEBUG
+    /// Tests cannot put a finger on the screen.
+    @ObservationIgnored var readerMovesForTesting: Bool?
+    @ObservationIgnored private(set) var coverCount = 0
+    var isStepping: Bool { ticker.isRunning }
+    var unfinishedRows: Set<String> { Set(builds.filter { !$1.isComplete }.keys) }
+    /// The empty part of a reply is on screen.
+    var showsGap: Bool { look().map { look in missing(in: builds, look).contains { $2 } } ?? false }
+    #endif
 
     private var viewport: CGFloat {
         guard let scroll else { return 852 }
@@ -94,9 +142,17 @@ final class ThreadFeedOffsetKeeper {
     }
 
     /// A finger, a fling or a bounce owns the offset.
-    private var readerMoves: Bool { scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false }
+    private var readerMoves: Bool {
+        #if DEBUG
+        if let readerMovesForTesting { return readerMovesForTesting }
+        #endif
+        return scroll.map { $0.isTracking || $0.isDragging || $0.isDecelerating } ?? false
+    }
 
     var isAttached: Bool { scroll != nil }
+
+    /// How a row is laid out in parts, when it is.
+    func build(of rowID: String) -> ThreadFeedRowBuild? { builds[rowID] }
 
     /// The row at the top of the screen.
     private var topRow: String? {
@@ -119,6 +175,7 @@ final class ThreadFeedOffsetKeeper {
         guard scroll !== self.scroll else { return }
         self.scroll = scroll
         frames = []
+        calm = nil
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
         observations = [
@@ -142,10 +199,17 @@ final class ThreadFeedOffsetKeeper {
         guard let scroll, let places, scroll.window != nil, !isLayingOut else { return }
         isLayingOut = true
         defer { isLayingOut = false }
-        let old = frames
+        var old = frames
         window.note(width: scroll.bounds.width)
         frames = places.frames(in: scroll)
-        for frame in frames { window.note(height: frame.maxY - frame.minY, of: frame.rowID) }
+        for (index, frame) in old.enumerated() {
+            guard let build = builds[frame.rowID], build.isAbove, !build.isSettled, let now = frames.first(where: { $0.rowID == frame.rowID }) else { continue }
+            // Its parts come above the reader, so its end is what stays, and not its beginning.
+            old[index] = ThreadFeedRowFrame(rowID: frame.rowID, minY: frame.maxY - now.height, maxY: frame.maxY)
+        }
+        for build in builds.values where build.isComplete { build.isSettled = true }
+        // A row with some of its parts only takes the space it is likely to need.
+        for frame in frames where builds[frame.rowID]?.isComplete != false { window.note(height: frame.maxY - frame.minY, of: frame.rowID) }
         if let target, let frame = frames.first(where: { $0.rowID == target.rowID }) {
             self.target = nil
             move(to: offset(for: frame, target.edge))
@@ -157,6 +221,7 @@ final class ThreadFeedOffsetKeeper {
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
         laidOutOpenTurns = openTurns
+        calm = nil
         cover()
     }
 
@@ -177,9 +242,19 @@ final class ThreadFeedOffsetKeeper {
 
     /// Puts a feed that follows at its end, and one that stands past its end back on it. A finger or a fling is left alone.
     func settle() {
-        guard let scroll, scroll.window != nil, !readerMoves else { return }
+        guard let scroll, scroll.window != nil else { return }
+        calm = nil
+        guard !readerMoves else { return }
         let end = end
         if follows() || scroll.contentOffset.y > end { move(to: end) }
+        // Rows that are no longer needed go now that nothing moves. This can be inside a layout pass, so not at once.
+        if isAttached { ticker.start() }
+    }
+
+    /// The feed is covered or closed.
+    func rest() {
+        ticker.stop()
+        preparer.cancel()
     }
 
     /// Latest, a send, or the thread that opens.
@@ -188,6 +263,7 @@ final class ThreadFeedOffsetKeeper {
         stopFling()
         lost = nil
         readerWentUp = false
+        finishBuilds()
         if window.showEnd(of: rows, viewport: viewport) {
             windowRevision += 1
         } else {
@@ -209,6 +285,7 @@ final class ThreadFeedOffsetKeeper {
     func show(_ rowID: String, at edge: Edge) {
         stopFling()
         lost = nil
+        finishBuilds()
         if let frame = frames.first(where: { $0.rowID == rowID }), window.ids.contains(rowID) {
             target = nil
             move(to: offset(for: frame, edge))
@@ -249,39 +326,126 @@ final class ThreadFeedOffsetKeeper {
             readerWentUp = true
         }
         lowest = max(lowest, min(offset, end))
+        speed = offset - lastOffset
         lastOffset = offset
         if scroll.isTracking { target = nil }
+        // Nearly every frame of a scroll ends here. The second look is at where the feed is in four frames.
+        if let calm, calm.contains(offset), calm.contains(offset + speed * 4) { return }
         cover()
+    }
+
+    /// One display frame while rows are to come or go.
+    private func tick() {
+        guard let scroll, scroll.window != nil else { return ticker.stop() }
+        if scroll.contentOffset.y == tickOffset { speed = 0 }
+        tickOffset = scroll.contentOffset.y
+        cover(isTick: true)
     }
 
     private var framesAreCurrent: Bool { frames.first?.rowID == window.ids.first && frames.last?.rowID == window.ids.last }
 
-    /// Asks for more rows before the reader gets to the end of those laid out.
-    private func cover() {
-        guard let scroll, let places, target == nil else { return }
+    /// What the reader sees and which rows are there for it. Nil while rows that were asked for are still to be laid out. Their
+    /// layout asks again.
+    private func look() -> ThreadFeedWindow.Look? {
+        guard let scroll, let places else { return nil }
         // Rows that only went away leave the others where they were, and no layout tells of it.
         if !framesAreCurrent { frames = places.frames(in: scroll) }
-        // The rows asked for last are still to be laid out. Their layout asks again.
-        guard framesAreCurrent, let first = frames.first, let last = frames.last else { return }
+        guard framesAreCurrent, let first = frames.first, let last = frames.last else { return nil }
         let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        var next = window
-        guard next.cover(top: top, bottom: top + viewport, edges: first.minY...max(first.minY, last.maxY), in: rows) else { return }
-        // A view cannot be asked for a new layout inside a layout pass.
-        guard !isLayingOut else {
-            guard !coverLater else { return }
-            coverLater = true
-            DispatchQueue.main.async { [weak self] in
-                self?.coverLater = false
-                self?.cover()
-            }
+        return .init(top: top, bottom: top + viewport, edges: first.minY...max(first.minY, last.maxY), speed: speed, isMoving: readerMoves)
+    }
+
+    /// Asks for more rows before the reader gets to the end of those laid out, and lets go of those far away. What can show in the
+    /// next frames comes at once. Everything else waits for the display frames, and each of them does one thing.
+    private func cover(isTick: Bool = false) {
+        guard target == nil else { return ticker.stop() }
+        #if DEBUG
+        coverCount += 1
+        #endif
+        guard let look = look() else {
+            waits += 1
+            if waits > 8 { ticker.stop() }
             return
         }
-        window = next
+        waits = 0
+        let unfinished = builds.filter { !$1.isComplete }
+        let near = missing(in: unfinished, look)
+        if window.isUrgent(look) || !near.isEmpty {
+            // A view cannot be asked for a new layout inside a layout pass.
+            guard !isLayingOut else { return coverAfterLayout() }
+            for (build, height, isSeen) in near { if isSeen { build.finish() } else { build.addParts(filling: height) } }
+            if window.isUrgent(look) { step(look) }
+            return ticker.start()
+        }
+        if isTick, let next = unfinished.values.first { return next.addParts() }
+        if isTick, pause > 0 {
+            pause -= 1
+            return
+        }
+        var next = window
+        let changes = next.advance(look, in: rows)
+        if isTick, changes {
+            pause = ThreadFeedWindow.framesBetween
+            return step(look)
+        }
+        window.work = next.work
+        let inset = look.top - (scroll?.contentOffset.y ?? 0)
+        calm = unfinished.isEmpty ? window.calmTops(look).map { $0.lowerBound - inset...$0.upperBound - inset } : nil
+        if changes || !unfinished.isEmpty { ticker.start() } else { ticker.stop() }
+    }
+
+    /// The replies whose empty part could show in the next frames, and how much of it. One that shows already is completed.
+    private func missing(in builds: [String: ThreadFeedRowBuild], _ look: ThreadFeedWindow.Look) -> [(ThreadFeedRowBuild, CGFloat, Bool)] {
+        let from = look.top - look.urgentAbove, to = look.bottom + look.urgentBelow
+        return frames.compactMap { frame in
+            guard let build = builds[frame.rowID], let gap = build.gap(from: frame.minY, to: frame.maxY), gap.upperBound > from, gap.lowerBound < to else { return nil }
+            return (build, build.isAbove ? gap.upperBound - from : to - gap.lowerBound, gap.upperBound > look.top && gap.lowerBound < look.bottom)
+        }
+    }
+
+    private func coverAfterLayout() {
+        guard !coverLater else { return }
+        coverLater = true
+        DispatchQueue.main.async { [weak self] in
+            self?.coverLater = false
+            self?.cover()
+        }
+    }
+
+    private func step(_ look: ThreadFeedWindow.Look) {
+        let old = window.ids, isJump = look.edges.upperBound <= look.top || look.edges.lowerBound >= look.bottom
+        guard window.advance(look, in: rows) else { return }
+        let mounted = Set(window.ids)
+        builds = builds.filter { mounted.contains($0.key) }
+        if isJump { finishBuilds() } else { beginBuilds(besides: Set(old), look) }
+        calm = nil
+        isStep = true
         windowRevision += 1
     }
+
+    /// Long replies that came just now and cannot show yet are laid out in parts.
+    private func beginBuilds(besides old: Set<String>, _ look: ThreadFeedWindow.Look) {
+        let shown = rows.isEmpty ? 0..<0 : window.known(in: rows) ?? 0..<0
+        var bottom = look.edges.lowerBound, top = look.edges.upperBound
+        func begin(_ row: ThreadFeedRow, isFar: Bool, isAbove: Bool) {
+            if isFar, row.isLongReply { builds[row.id] = ThreadFeedRowBuild(height: window.height(of: row), isAbove: isAbove) }
+        }
+        for row in rows[shown].prefix(while: { !old.contains($0.id) }).reversed() {
+            begin(row, isFar: bottom < look.top - look.urgentAbove, isAbove: true)
+            bottom -= window.height(of: row)
+        }
+        for row in rows[shown].reversed().prefix(while: { !old.contains($0.id) }).reversed() {
+            begin(row, isFar: top > look.bottom + look.urgentBelow, isAbove: false)
+            top += window.height(of: row)
+        }
+    }
+
+    private func finishBuilds() { builds.values.forEach { $0.finish() } }
     #else
     let isAttached = false
     let readerWentUp = false
+    func rest() {}
+    func build(of rowID: String) -> ThreadFeedRowBuild? { nil }
     func settle() {}
     func showEnd() {}
     func show(_ rowID: String, at edge: Edge) {}
