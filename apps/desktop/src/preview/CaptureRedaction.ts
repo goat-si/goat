@@ -612,12 +612,6 @@ export const prepareCaptureRedaction = async (input: {
       frame.hiddenOwners = result.hiddenOwners ?? 0;
       frame.state = "verified";
     }
-    // A frame could show what another one hides, and no rule finds a password or a short code. A frame of this process that
-    // could not be read counts as hiding something.
-    const hiding = [...frames.values()].find((frame) => frame.hides && (frame.state === "verified" || frame.sessionId === undefined));
-    if (hiding && [...frames.values()].some((frame) => frame.changed)) {
-      throw refuse("verification-mismatch", new Error(`the page changed while frame ${hiding.frameId} hides something`), { subreason: "mask-broken" });
-    }
     // A page that moved shows no secret as long as nothing is masked in it, nor in any frame it carries along.
     const masksInside = (frame: FrameRecord): boolean =>
       frame.masked || [...frames.values()].some((child) => child.parentId === frame.frameId && child.ownerShown && masksInside(child));
@@ -629,6 +623,18 @@ export const prepareCaptureRedaction = async (input: {
         { subreason: "mask-broken" },
       );
     }
+  };
+
+  /**
+   * A frame could show what another one hides, and no rule finds a password or a short code. So once text changed, every
+   * frame must have been read, shown and still, and hide nothing. Checked when the iframes that can be shown are.
+   */
+  const refuseChangesWhileHiding = (): void => {
+    const all = [...frames.values()];
+    if (!all.some((frame) => frame.changed)) return;
+    const hiding = all.find((frame) => frame.hides || frame.hiddenOwners > 0 || frame.state !== "verified" || (!frame.isTop && !frame.ownerShown));
+    if (hiding || navigatedFrames.size > 0)
+      throw refuse("verification-mismatch", new Error(`the page changed while frame ${hiding?.frameId ?? "?"} hides something`), { subreason: "mask-broken" });
   };
 
   const cleanup = async (): Promise<void> => {
@@ -895,6 +901,7 @@ export const prepareCaptureRedaction = async (input: {
     verify: async () => {
       try {
         await verifyFrames();
+        refuseChangesWhileHiding();
         await waitForPaint();
       } catch (error) {
         throw error instanceof PreviewCaptureRedactionError ? error : refuse("verification-mismatch", error);

@@ -54,17 +54,14 @@ export function captureRedactionPage(
   const ownerByFrameId = new Map<string, Element>();
   const maskedTextNodes = new Set<Text>();
   const maskedElements = new Set<Element>();
-  let changedFields = new WeakSet<Element>();
+  const changedFields = new WeakSet<Element>();
   let maskAllTextFlag = false;
   let fields: Element[] = [];
   let fieldValues: string[] = [], fieldSnapshots: string[] = [];
   let fieldHiddenEmpty: boolean[] = [];
   let texts: Text[] = [];
-  let liveFields: Element[] = [];
-  let liveFieldSnapshots: string[] = [];
-  let liveFieldHiddenEmpty: boolean[] = [];
-  let liveTexts: Element[] = [];
-  let liveTextSnapshots: string[] = [];
+  let liveFields: Element[] = [], liveFieldSnapshots: string[] = [], liveFieldHiddenEmpty: boolean[] = [];
+  let liveTexts: Element[] = [], liveTextSnapshots: string[] = [];
   /** Candidates main kept masked, by their snapshot then: offered again only once they change. */
   let declined = new WeakMap<Element, string>();
   let holdFrame = 0;
@@ -298,6 +295,7 @@ export function captureRedactionPage(
   };
   const unshow = (element: Element) => {
     shownElements.delete(element); shownValues.delete(element); hiddenEmptyShown.delete(element); changedFields.add(element);
+    if (!isLive) notes?.setHides();
   };
   const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
   const isSkippedElement = (element: Element): boolean => {
@@ -384,15 +382,15 @@ export function captureRedactionPage(
   const isRestyle = (record: MutationRecord): boolean =>
     record.target === overlayHost || isNodeInsideSkipped(record.target) ||
     (record.type === "attributes" && ["style", "class"].includes(record.attributeName ?? "") && !shownElements.has(record.target as Element));
-  const judges = (): boolean => notes !== undefined && !(phase === "decided" && notes.hides());
   const onMutations = (records: ReadonlyArray<MutationRecord>): void => {
-    const frozen = captureFrozen !== null;
-    if (isLive || (!frozen && !(notes && phase !== "installed"))) { maskChanges(records); return; }
+    const frozen = captureFrozen !== null, decided = phase === "decided";
+    if (isLive || (!notes && !frozen)) { maskChanges(records); return; }
+    if (decided) revalidateShownFields();
     // What is not judged is masked. While the page is frozen it may be in the pixels already: they are not used.
-    if (!(judges() ? notes?.note(records, phase === "decided") : records.every(isRestyle))) {
-      if (frozen) domMutatedSinceFreeze = true;
-      maskChanges(records);
-    }
+    const judged = notes && !(decided && notes.hides()) ? notes.note(records, decided) : records.every(isRestyle);
+    if (!judged) { notes?.setHides(); if (frozen) domMutatedSinceFreeze = true; }
+    // Until main has decided, a change is masked and noted: which of the two counts depends on what the page hides (apply).
+    if (!judged || !decided) maskChanges(records);
     if (!frozen || domMutatedSinceFreeze) return;
     try { if (!sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true; } catch { domMutatedSinceFreeze = true; }
   };
@@ -424,7 +422,9 @@ export function captureRedactionPage(
     root.addEventListener("change", onInput, true);
     if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
-      if (!judges() || !notes?.noteRoot(root)) eachText(root, (text) => maskText(text));
+      const judged = notes !== undefined && !(phase === "decided" && notes.hides()) && notes.noteRoot(root);
+      if (!judged) notes?.setHides();
+      if (!judged || phase !== "decided") eachText(root, (text) => maskText(text));
       if (captureFrozen !== null) domMutatedSinceFreeze = true;
     }
     return true;
@@ -843,12 +843,7 @@ export function captureRedactionPage(
       fieldValues = fields.map(valueOf); fieldSnapshots = isLive ? [] : fields.map(fieldSnapshot);
       fieldHiddenEmpty = fields.map((el, i) => isHiddenEmptyField(el, fieldValues[i] ?? ""));
       texts = [];
-      if (!isLive) {
-        // Everything is read now: what the page changed before needs no masks of its own.
-        observer.takeRecords?.();
-        maskedTextNodes.clear(); maskedElements.clear(); changedFields = new WeakSet();
-        phase = "collected";
-      }
+      if (!isLive) { onMutations(observer.takeRecords?.() ?? []); phase = "collected"; }
       const collected: CollectedText[] = [];
       const encoder = new TextEncoder();
       let used = 0;
@@ -880,6 +875,8 @@ export function captureRedactionPage(
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
       captureFrozen = null; domMutatedSinceFreeze = false; phase = "decided";
+      const early = [...maskedTextNodes];
+      if (notes) { maskedTextNodes.clear(); maskedElements.clear(); }
       const plain = new Set(decision.plain ?? []);
       if (remask) {
         const showSet = new Set(decision.show);
@@ -906,7 +903,11 @@ export function captureRedactionPage(
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
-      notes?.hides();
+      if (notes?.hides()) {
+        // What changed before the decision may show what is hidden: it stays masked, as it is not judged.
+        for (const text of early) maskText(text);
+        notes.forget();
+      }
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },

@@ -153,10 +153,16 @@ const KEY = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4P5q6R7s8T9u0";
 const SECRET_ENDINGS = [KEY, "A1B2C3D4E5F6G7H8", ...['"', "'", "." + KEY].map((end) => KEY + end), "." + KEY, "." + KEY + "." + KEY];
 const PASSWORD_IN_URL_ENDING = KEY + "@h.co";
 /** Words looked at up to the place a secret may stop: enough for its name, separators and groups of digits. */
-const SECRET_WORDS = 6;
+const SECRET_WORDS = 12;
 /** The most text looked at for one check of one frame. Past it the change is not judged. */
 const MAX_SECRET_CHARS = 400_000;
-const TRAILING_PUNCTUATION = /[^\p{L}\p{N}_=+/~-]+$/u;
+const SECRET_CHARACTER = /[\p{L}\p{N}_=+/~-]/u;
+/** Where a text ends without its trailing punctuation. */
+const endOfWord = (text: string): number => {
+  let end = text.length;
+  while (end > 0 && !SECRET_CHARACTER.test(text.charAt(end - 1))) end -= 1;
+  return end;
+};
 
 /** The text up to each place a secret could stop: the end, and in and after each word that is not plain prose. */
 const secretStarts = (text: string): ReadonlyArray<string> => {
@@ -172,18 +178,18 @@ const secretStarts = (text: string): ReadonlyArray<string> => {
       /^(?:bearer|basic|--?.*|.*[:=]["']?)$/i.test(before) || (/^[0-9]/.test(word) && /^[0-9]{4,6}$/.test(before))
     ) {
       add(index + word.length);
-      add(index + word.replace(TRAILING_PUNCTUATION, "").length);
+      add(index + endOfWord(word));
       for (const { index: at } of word.matchAll(/["'`,;()[\]{}<>]/g)) add(index + at);
     }
     before = word;
   }
   add(text.length);
-  add(text.replace(TRAILING_PUNCTUATION, "").length);
+  add(endOfWord(text));
   return found;
 };
 
 /** Whether `typed` ends inside a secret: a page that types one out shows most of it before any rule matches. */
-const endsInsideSecret = (typed: string, filledSecrets: ReadonlyArray<string>): boolean => {
+const endsInsideSecret = (typed: string): boolean => {
   const reachesInto = (whole: string): boolean => {
     const redacted = redactText(whole);
     return redacted !== whole && !redacted.startsWith(typed);
@@ -194,21 +200,17 @@ const endsInsideSecret = (typed: string, filledSecrets: ReadonlyArray<string>): 
   // An address that ends in a port could go on into a password as well.
   if (!prose && !/:\/\/[^\s@:]*:[0-9]{1,5}$/.test(typed) && reachesInto(typed + PASSWORD_IN_URL_ENDING)) return true;
   // Most of a card number, in groups of four, as 4-6-5 or without groups: complete it with every possible check digit.
-  const card = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4}){2}(?:[ -][0-9]{0,3})?|[0-9]{4}[ -][0-9]{6}[ -][0-9]{2,4}|[0-9]{12,15})$/.exec(typed)?.[1];
+  const card = /(?:^-?|[^0-9-]|[^0-9]-)([0-9]{4}(?:[ -][0-9]{4}){2}(?:[ -][0-9]{0,3})?|[0-9]{4}[ -][0-9]{6}[ -][0-9]{2,4}|[0-9]{12,18})$/.exec(typed)?.[1];
   if (card !== undefined) {
     const separator = /[ -]/.exec(card)?.[0] ?? "", digits = card.replace(/[ -]/g, ""), before = typed.slice(0, typed.length - card.length);
-    for (const length of digits.length < 15 ? [15, 16] : [16])
+    for (let length = Math.max(15, digits.length + 1); length <= (separator ? 16 : 19); length += 1)
       for (let check = 0; check < 10; check += 1) {
         const whole = digits.padEnd(length - 1, "0") + String(check);
         const groups = length === 15 ? /^(.{4})(.{6})(.{5})$/ : /^(.{4})(.{4})(.{4})(.{4})$/;
         if (reachesInto(before + (groups.exec(whole)?.slice(1).join(separator) ?? whole))) return true;
       }
   }
-  return filledSecrets.some((secret) => {
-    for (let length = Math.min(secret.length - 1, typed.length); length >= 4; length -= 1)
-      if (typed.endsWith(secret.slice(0, length))) return true;
-    return false;
-  });
+  return false;
 };
 
 /**
@@ -227,10 +229,12 @@ export const changesAreHarmless = (
   let looked = 0;
   for (const text of [...changed.texts.map((item) => item.text), ...runs.values(), ...changed.fields.map((field) => field.value)]) {
     if (cleared.has(text)) continue;
+    // The start of a filled secret, wherever it stands: a page may be typing it.
+    if (filledSecrets.some((secret) => secret.length >= 4 && text.includes(secret.slice(0, 4)))) return false;
     for (const typed of secretStarts(text)) {
       if (cleared.has(typed)) continue;
       looked += typed.length;
-      if (looked > MAX_SECRET_CHARS || endsInsideSecret(typed, filledSecrets)) return false;
+      if (looked > MAX_SECRET_CHARS || endsInsideSecret(typed)) return false;
       cleared.add(typed);
     }
     cleared.add(text);

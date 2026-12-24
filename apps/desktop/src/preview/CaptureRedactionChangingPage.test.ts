@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
 import { prepareCaptureRedaction, type CaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { changesAreHarmless } from "./captureRedactionDecide.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { decodePngRgba } from "./pngRedaction.ts";
 
@@ -28,6 +29,10 @@ interface Case {
   readonly secretAt?: string;
   /** Runs after the shadow roots were found and before the page is read. */
   readonly beforeRead?: string;
+  /** Runs after the frames were listed and before the helper is installed. */
+  readonly beforeInstall?: string;
+  /** Iframes stay masked, as on the retry after one of them navigated. */
+  readonly keepFramesHidden?: boolean;
 }
 
 const PUBLIC: ReadonlyArray<Case> = [
@@ -107,7 +112,7 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a form whose field hides a DOM method", html: "<form id=f><input name=getRootNode></form>", change: ["f.append('" + KEY + "')"] },
   { name: "a form whose field hides a DOM method, in a batch with other text", html: "<form id=f>Results: <output id=n>3</output><input name=contains></form><p id=t>1</p>", change: ["n.textContent = '4'; f.append(' found')", "t.className = 'x'; t.textContent = '" + KEY + "'", "t.textContent = '1'"] },
   { name: "an element that comes from an iframe", html: "<main id=m></main><iframe id=f srcdoc='<div id=d><p>hello</p></div>'></iframe>", change: ["window.d = f.contentDocument.getElementById('d'); d.remove()", "d.firstChild.textContent = '" + KEY + "'", "m.append(d)", "d.remove()"] },
-  { name: "disguised text is shown plain before the decision", html: "<p id=t style='-webkit-text-security:disc'>hunter2hunter2</p>", beforeDecision: "t.style = ''; t.textContent = 'hunter2hunter2'", change: ["void 0"] },
+  { name: "disguised text is shown plain before the decision", html: "<p id=t style='-webkit-text-security:disc'>hunter2hunter2</p>", beforeDecision: "t.style = ''; t.textContent = 'hunter2hunter2'", change: ["void 0"], secretAt: "t" },
   { name: "disguised text is replaced by plain text while an iframe is set up", html: "<div id=w><p style='-webkit-text-security:disc'>hunter2hunter2</p></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.innerHTML = '<p>hunter2hunter2</p>'", change: ["void 0"], secretAt: "w.firstChild" },
   { name: "a password field is replaced by its value while an iframe is set up", html: "<div id=w><input type=password value=hunter2hunter2></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.replaceChildren(); requestAnimationFrame(() => { w.innerHTML = '<span>hunter2hunter2</span>'; })", change: ["void 0"], secretAt: "w.firstChild" },
   { name: "the value of a password field is copied into text", html: "<input id=p type=password value=hunter2hunter2><p id=t>1</p>", change: ["t.textContent = p.value", "t.textContent = '1'"] },
@@ -122,6 +127,21 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "an editable element that stops being one while an iframe is set up", html: "<div id=c contenteditable aria-label=Password>hunter2hunter2</div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "c.removeAttribute('contenteditable')", change: ["void 0"], secretAt: "c" },
   { name: "a shadow root whose host leaves before the page is read and comes back", html: "<main id=m><div id=h></div></main><script>window.k = h; h.attachShadow({ mode: 'closed' }).innerHTML = '<p>" + KEY + "</p>'</script>", beforeRead: "k.remove()", change: ["m.append(k)", "k.remove()"] },
   { name: "a card code is copied into text", html: "<input id=c name=cvc autocomplete=cc-csc value=482><p id=t>1</p>", change: ["t.textContent = 'Code ' + c.value", "t.textContent = '1'"] },
+  { name: "a password was copied into text before the page is read", html: "<input id=p type=password value=zebra-lamp-orbit><p id=t>1</p>", beforeRead: "t.textContent = p.value", change: ["void 0"], secretAt: "t" },
+  { name: "a card code was copied into text before the page is read", html: "<input id=p name=cvc value=482><p id=t>1</p>", beforeRead: "t.textContent = 'Code ' + p.value", change: ["void 0"], secretAt: "t" },
+  { name: "a password field was replaced by its value before the page is read", html: "<main id=m><input type=password value=zebra-lamp-orbit></main>", beforeRead: "m.innerHTML = '<p>zebra-lamp-orbit</p>'", change: ["void 0"], secretAt: "m.firstChild" },
+  { name: "a key is typed before the page is read", html: "<p id=t>1</p>", beforeRead: "t.textContent = 'sk-proj-A1b2C3d'", change: ["void 0"], secretAt: "t" },
+  { name: "a password in an iframe was copied into the page before it is read", html: "<p id=t>1</p><iframe id=f srcdoc='<input type=password value=zebra-lamp-orbit>'></iframe>", beforeRead: "t.textContent = f.contentDocument.querySelector('input').value", change: ["void 0"], secretAt: "t" },
+  { name: "a password field goes before the page is read and shows up as text", html: "<main id=m><input type=password value=zebra-lamp-orbit></main><p id=t>1</p>", beforeRead: "m.replaceChildren()", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
+  { name: "a password field comes and goes before the decision and shows up as text", html: "<main id=m></main><p id=t>1</p>", beforeDecision: "m.innerHTML = '<input type=password value=zebra-lamp-orbit>'; requestAnimationFrame(() => m.replaceChildren())", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
+  { name: "a closed dialog gets a password and goes while an iframe is set up", html: "<dialog id=d><input id=p type=password></dialog><p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "p.value = 'zebra-lamp-orbit'; p.dispatchEvent(new Event('input', { bubbles: true })); requestAnimationFrame(() => d.remove())", change: ["t.textContent = 'zebra-lamp-orbit'", "t.textContent = '1'"] },
+  { name: "a closed dialog gets a password for a moment while an iframe is set up", html: "<dialog><input id=p type=password></dialog><p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "p.value = 'zebra-lamp-orbit'; t.textContent = p.value; requestAnimationFrame(() => { p.value = ''; })", change: ["void 0"], secretAt: "t" },
+  { name: "a code from an iframe that came after the frames were listed", html: "<main id=m></main><p id=t>1</p>", beforeInstall: "m.innerHTML = '<iframe srcdoc=\"<input name=cvc value=482913>\"></iframe>'", change: ["t.textContent = 'Code 482913'", "t.textContent = '1'"] },
+  { name: "a code from an iframe that came before the decision", html: "<main id=m></main><p id=t>1</p>", beforeDecision: "m.innerHTML = '<iframe srcdoc=\"<input name=cvc value=482913>\"></iframe>'", change: ["t.textContent = 'Code 482913'", "t.textContent = '1'"] },
+  { name: "a code from an iframe that navigated while it stayed masked", html: "<iframe id=f srcdoc='<p>map</p>'></iframe><p id=t>1</p>", keepFramesHidden: true, change: ["f.srcdoc = '<input name=cvc value=482913>'", "t.textContent = 'Code 482913'", "t.textContent = '1'"] },
+  { name: "a card number typed after a dash", html: "<p id=t></p>", change: ["t.textContent = 'Visa-411111111111111'", "t.textContent = ''"] },
+  { name: "a grouped card number typed after a dash", html: "<p id=t></p>", change: ["t.textContent = 'Visa-4111 1111 1111 111'", "t.textContent = ''"] },
+  { name: "half a filled secret inside a sentence", html: "<p id=t></p>", change: ["t.textContent = 'Password zebralamporbi is being typed'", "t.textContent = ''"], filledSecrets: ["zebralamporbit"] },
   { name: "a password typed during the capture is copied into text", html: "<input id=p type=password><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "t.textContent = '1'"] },
   { name: "a password typed into a closed dialog is copied into text", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "p.value = ''; t.textContent = '1'"] },
   { name: "a code in an iframe is copied into the page", html: "<iframe id=f srcdoc='<input name=cvc autocomplete=cc-csc value=482>'></iframe><p id=t>1</p>", change: ["t.textContent = 'Code ' + f.contentDocument.querySelector('input').value", "t.textContent = '1'"] },
@@ -154,6 +174,10 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
     const reply = (await run("{ " + script + " } new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")) as { exceptionDetails?: unknown };
     assert.equal(reply.exceptionDetails, undefined, JSON.stringify(reply.exceptionDetails));
   };
+  const childFrameIds = async (): Promise<string[]> => {
+    const { frameTree } = (await page.sendCommand("Page.getFrameTree")) as { frameTree: { childFrames?: Array<{ frame: { id: string } }> } };
+    return (frameTree.childFrames ?? []).map((child) => child.frame.id);
+  };
   /** Every pixel of the secret is the grey the capture paints. */
   const assertPaintedOver = async (redaction: CaptureRedaction, secretAt: string): Promise<void> => {
     const { data } = (await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string };
@@ -176,36 +200,30 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       requestAnimationFrame(look);
     })`);
     let redaction: CaptureRedaction | undefined;
-    let { beforeFrame, beforeDecision, beforeRead } = item;
+    const hooks = new Map<string, string | undefined>([
+      ["DOM.getFrameOwner", item.beforeFrame], ["Page.createIsolatedWorld", item.beforeInstall], ["].collect(", item.beforeRead], ["].apply(", item.beforeDecision],
+    ].filter(([, script]) => script !== undefined) as Array<[string, string]>);
     const debuggee: RedactionDebuggee = {
       on: (event, listener) => page.on(event, listener as Parameters<HeadlessPage["on"]>[1]),
       off: (event, listener) => page.off(event, listener as Parameters<HeadlessPage["off"]>[1]),
       sendCommand: async (method, params, sessionId) => {
-        if (method === "DOM.getFrameOwner" && beforeFrame !== undefined) {
-          const script = beforeFrame;
-          beforeFrame = undefined;
-          await change(script);
-        }
-        if (beforeRead !== undefined && String((params as { expression?: unknown }).expression).includes("].collect(")) {
-          const script = beforeRead;
-          beforeRead = undefined;
-          await change(script);
-        }
-        if (beforeDecision !== undefined && String((params as { expression?: unknown }).expression).includes("].apply(")) {
-          const script = beforeDecision;
-          beforeDecision = undefined;
-          await change(script);
-        }
+        const expression = String((params as { expression?: unknown }).expression);
+        for (const [at, script] of [...hooks])
+          if (script !== undefined && (at === method || (method === "Runtime.evaluate" && expression.includes(at)))) {
+            hooks.delete(at);
+            await change(script);
+          }
         return page.sendCommand(method, params as Record<string, unknown>, sessionId);
       },
     };
     try {
       redaction = await prepareCaptureRedaction({
         debuggee, tabId: "t", webContentsId: 1, log: () => undefined,
+        ...(item.keepFramesHidden ? { keepHiddenFrameIds: await childFrameIds() } : {}),
         ...(item.filledSecrets ? { filledSecrets: item.filledSecrets } : {}),
       });
       await redaction.verify();
-      assert.deepEqual([beforeFrame, beforeDecision, beforeRead], [undefined, undefined, undefined], "the page changed while the capture was set up");
+      assert.equal(hooks.size, 0, "the page changed while the capture was set up");
       for (const script of item.change) await change(script);
       await redaction.verify();
       if (item.secretAt !== undefined) await assertPaintedOver(redaction, item.secretAt);
@@ -222,6 +240,12 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       const refused = await capture(item);
       assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
     });
+  it("judges a long run of punctuation in linear time", () => {
+    const started = performance.now();
+    changesAreHarmless({ fields: [], texts: [{ index: 0, text: "\u2500".repeat(50_000) + "a" }] }, []);
+    // 30 s before, a few milliseconds now.
+    assert.ok(performance.now() - started < 3_000);
+  });
   for (const item of SECRET)
     it((item.secretAt === undefined ? "refuses: " : "refuses or paints over: ") + item.name, async () => {
       const refused = await capture(item);

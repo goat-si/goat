@@ -36,13 +36,16 @@ export interface CaptureChanges {
   /** Notes the text of a shadow root found after the page was read. False when it is too much to judge. */
   readonly noteRoot: (root: Node) => boolean;
   /**
-   * Whether the page hides something it could show as plain text: masked text, or a field that is masked and may hold a
-   * value. No change is judged then, as no rule finds a password or a short code that was copied. Lasts once it is true.
+   * Whether the page hides something it could show as plain text, or did so at any time since the helper was installed:
+   * masked text, a masked field that may hold a value, or a change that could not be judged. Then nothing is judged any
+   * more and every change is treated as it was before there were notes. No rule finds a password or a short code that was
+   * copied. Lasts once it is true.
    */
   readonly hides: () => boolean;
-  /** Main masked something when it decided about the page. */
   readonly setHides: () => void;
-  /** Every text run and shown field that changed, all of them since the page was read. A thaw keeps them. */
+  /** Drops the notes: what they are about stays masked. */
+  readonly forget: () => void;
+  /** Every text run and shown field that changed since the helper was installed. A thaw keeps them. */
   readonly changed: { readonly texts: CollectedText[]; readonly fields: CollectedField[] };
   /** Elements taken out since the last call that may have shown a shadow root: main looks into them. */
   readonly takenOut: Set<Element>;
@@ -123,7 +126,7 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const noteTextAround = (node: Node, blocks: Set<Node>): boolean => {
     if (page.maskAllText()) return false;
     for (let cur = node instanceof Element ? node : node instanceof ShadowRoot ? node.host : parentAcross(node); cur; cur = parentAcross(cur)) {
-      if (maskedElements.has(cur) || isField(cur) || isContentEditableEl(cur)) return false;
+      if ((decided && maskedElements.has(cur)) || isField(cur) || isContentEditableEl(cur)) return false;
       if (cur.tagName === "LABEL") noteLabel(cur);
     }
     noteBlockOf(node, blocks);
@@ -200,12 +203,15 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
       const value = (form as unknown as Record<string, unknown>)[name];
       return value instanceof Element ? name !== "parentElement" && name !== "parentNode" || form.contains(value) : value instanceof NodeList;
     }));
+  const holdsNoText = (el: Element): boolean =>
+    el instanceof HTMLInputElement && ["range", "radio", "checkbox", "color"].includes(el.type);
   const drawsNothing = (el: Element): boolean => el instanceof HTMLInputElement && el.type === "hidden";
   return {
     changed, takenOut, valueIsNoted,
     hides: () => (hidden ||=
-      page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !valueIsNoted(el))),
+      page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 || page.allFields().some((el) => !shownElements.has(el) && !drawsNothing(el) && !holdsNoText(el))),
     setHides: () => { hidden = true; },
+    forget: () => { changed.texts.length = 0; changed.fields.length = 0; seen.clear(); used = 0; },
     note: (records, fieldsDecided) => {
       const blocks = new Set<Node>();
       judged = true;
