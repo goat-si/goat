@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error} ; causé par {cause}",
   "desktop.updateNewest": "{name} {version} est actuellement la dernière version disponible.",
   "desktop.updateNoTrustedKeys": "Aucune clé publique de confiance n’est configurée pour vérifier la signature de la mise à jour.",
+  "desktop.updateProxyUnreachable": "Impossible de joindre le serveur de mise à jour via votre proxy. Vérifiez vos paramètres de proxy, puis réessayez.",
+  "desktop.updateProxyVariableUnreachable": "Impossible de joindre le serveur de mise à jour via le proxy défini par {variable}. Corrigez {variable}, puis redémarrez GOAT.",
   "desktop.updateReadOnly": "Le programme d'installation a rencontré un système de fichiers en lecture seule. Vérifiez que l'emplacement d'installation est accessible en écriture avant de réessayer.",
   "desktop.updateReady": "Mise à jour prête",
   "desktop.updateReadyGeneric": "Une nouvelle version de {name} est prête à être installée.",

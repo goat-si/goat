@@ -628,6 +628,16 @@ describe("a Finder launch gets the login shell's credentials and proxies (#5591,
     assert.equal(started, true);
   });
 
+  it("firstAnswer settles once the shell's proxy variables are in the target, and at once before discovery", async () => {
+    const target: NodeJS.ProcessEnv = {};
+    const environment = new DesktopShellEnvironment({ PATH: "/usr/bin:/bin" }, options(answering({ PATH: "/shell/bin", HTTPS_PROXY: PROXY })));
+    await environment.firstAnswer();
+    assert.equal(target.HTTPS_PROXY, undefined);
+    environment.startDiscovery(target, { delays: [] });
+    await environment.firstAnswer();
+    assert.equal(target.HTTPS_PROXY, PROXY);
+  });
+
   it("the capture takes lowercase names and still refuses anything that is not a shell identifier", () => {
     for (const shell of ["/bin/zsh", "/bin/bash", "/usr/bin/fish", "/opt/homebrew/bin/nu"]) {
       const command = buildEnvironmentCaptureCommand(shell, ["https_proxy", "__MISE_DIFF", "ANTHROPIC_API_KEY"]);
