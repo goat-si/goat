@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "Архивировать",
   "artifacts.actions.backLatest": "К последней версии",
   "artifacts.actions.cancel": "Отмена",
   "artifacts.actions.copied": "Скопировано",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "Файлы, сохранённые в проекте, останутся.",
   "artifacts.actions.savedWorkspace": "Сохранено в {path}.",
   "artifacts.actions.star": "В избранное",
+  "artifacts.actions.unarchive": "Вернуть из архива",
   "artifacts.actions.unstar": "Убрать из избранного",
   "artifacts.actions.useLatest": "Взять последнюю",
   "artifacts.actions.viewingVersion": "Просмотр v{version} из v{latest}",

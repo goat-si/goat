@@ -127,6 +127,18 @@ export function setArtifactStarred(client: HostClient, ref: ArtifactRef, starred
     .then((r) => answer(r, (v) => v.artifactDetail, "The star could not be changed."));
 }
 
+/** Puts an artifact away or back; its versions and its updated time stay. */
+export function setArtifactArchived(client: HostClient, ref: ArtifactRef, archived: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_set_archived", artifactId: ref.artifactId, archived, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, "The artifact could not be archived."));
+}
+
+/** Says that a person opened the artifact, for the library's recently opened view. */
+export function markArtifactOpened(client: HostClient, ref: ArtifactRef): Promise<ArtifactAnswer<ArtifactDetail>> {
+  return send(client, { type: "artifact_mark_opened", artifactId: ref.artifactId, ...machineField(ref.machine) })
+    .then((r) => answer(r, (v) => v.artifactDetail, "The artifact could not be marked as opened."));
+}
+
 export function saveArtifactToWorkspace(client: HostClient, ref: ArtifactRef, input: { readonly threadId: string; readonly path: string; readonly version?: number; readonly overwrite?: boolean }, clientRequestId: string): Promise<ArtifactAnswer<ArtifactSavedValue>> {
   return send(client, { type: "artifact_save_to_workspace", artifactId: ref.artifactId, ...input, ...machineField(ref.machine) }, clientRequestId)
     .then((r) => answer(r, (v) => v.artifactSaved, "The artifact could not be saved to the workspace."));

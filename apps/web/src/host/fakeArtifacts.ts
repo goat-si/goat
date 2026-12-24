@@ -3,6 +3,7 @@
 // artifact_updated to subscribers, and opens renders at the dev server's demo render route (vite.config.ts), which sends
 // the real route's frame headers. Not a store: nothing is persisted, there is no storage bridge.
 import type { ArtifactRecord, ArtifactVersionRecord, HostFrame, MachineRef } from "@goat2/contracts-rs";
+import { fakeLibraryChange, fakeLibraryRead } from "./fakeArtifactLibrary.ts";
 
 export type FakeArtifactAnswer =
   | { readonly ok: true; readonly value: Record<string, unknown> }
@@ -43,6 +44,7 @@ export interface FakeArtifactSeed {
   readonly kind: string;
   readonly projectId?: string;
   readonly threadId?: string;
+  readonly purpose?: string;
   /** Oldest first; one version per entry. */
   readonly texts: readonly string[];
   readonly createdAtMs: number;
@@ -61,6 +63,7 @@ export class FakeArtifacts {
   private readonly scopes = new Map<string, Scope>();
   private seq = 0;
   private renders = 0;
+  private revision = 1;
   private readonly emit: (frame: HostFrame) => void;
   private readonly now: () => number;
   constructor(emit: (frame: HostFrame) => void, now: () => number) {
@@ -96,7 +99,8 @@ export class FakeArtifacts {
     stored.record = {
       artifactId, title: seed.title, kind: seed.kind, status: "active",
       ...(seed.projectId ? { projectId: seed.projectId } : {}),
-      ...(seed.threadId ? { threadId: seed.threadId } : {}),
+      ...(seed.threadId ? { threadId: seed.threadId, sourceKind: "thread", sourceId: seed.threadId } : {}),
+      purpose: seed.purpose ?? "other", purposeSource: "rule",
       latestVersion: latest.record.version, latestVersionId: latest.record.versionId,
       capabilities: { ai: false, storage: false, offlineSnapshot: false, share: false },
       origin: "local", createdAtMs: seed.createdAtMs, updatedAtMs: latest.record.createdAtMs, versionCount: stored.versions.length, pinnedCount: 0,
@@ -119,6 +123,7 @@ export class FakeArtifacts {
   }
 
   private publish(scope: Scope, artifact: ArtifactRecord, deleted = false) {
+    this.revision += 1;
     for (const subId of scope.subs) this.emit({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) });
   }
 
@@ -129,7 +134,7 @@ export class FakeArtifacts {
     this.answers.set(nodeId, { delayMs: answer.delayMs ?? 0, unreachable: answer.unreachable === true });
   }
 
-  /** One of the six artifact command frames; null when the frame is not one of them. */
+  /** One of the artifact command frames; null when the frame is not one of them. */
   command(frame: { readonly type: string; readonly clientRequestId?: string; readonly machine?: MachineRef } & Record<string, unknown>, shellOrigin: string): FakeArtifactAnswer | Promise<FakeArtifactAnswer> | null {
     const behaviour = frame.machine ? this.answers.get(frame.machine.nodeId) : undefined;
     if (!behaviour || !frame.type.startsWith("artifact_")) return this.commandNow(frame, shellOrigin);
@@ -149,7 +154,24 @@ export class FakeArtifacts {
     const scope = this.scope(frame.machine);
     const find = (id: unknown) => (typeof id === "string" ? scope.artifacts.get(id) : undefined);
     const missing: FakeArtifactAnswer = { ok: false, code: "not_found", reason: "not_found", message: "No such artifact." };
+    const read = fakeLibraryRead(frame, [...scope.artifacts.values()].map((a) => a.record), this.revision, (versionId) => {
+      for (const a of scope.artifacts.values()) {
+        const version = a.versions.find((v) => v.record.versionId === versionId);
+        if (version) return { record: a.record, text: version.text };
+      }
+      return null;
+    });
+    if (read) return read;
     switch (frame.type) {
+      case "artifact_set_archived":
+      case "artifact_set_purpose":
+      case "artifact_mark_opened": {
+        const a = find(frame.artifactId);
+        if (!a) return missing;
+        a.record = fakeLibraryChange(frame, a.record, this.now()) ?? a.record;
+        this.publish(scope, a.record);
+        return { ok: true, value: { artifactDetail: { artifact: a.record, versions: [...a.versions].reverse().map((v) => v.record) } } };
+      }
       case "artifact_list": {
         const limit = typeof frame.limit === "number" ? Math.min(Math.max(frame.limit, 1), 100) : 50;
         const all = [...scope.artifacts.values()].map((a) => a.record)

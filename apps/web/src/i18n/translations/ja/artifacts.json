@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "アーカイブ",
   "artifacts.actions.backLatest": "最新版に戻る",
   "artifacts.actions.cancel": "キャンセル",
   "artifacts.actions.copied": "コピーしました",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "プロジェクトに保存したファイルは残ります。",
   "artifacts.actions.savedWorkspace": "{path}に保存しました。",
   "artifacts.actions.star": "スターを付ける",
+  "artifacts.actions.unarchive": "アーカイブを解除",
   "artifacts.actions.unstar": "スターを外す",
   "artifacts.actions.useLatest": "最新を使う",
   "artifacts.actions.viewingVersion": "v{version} を表示中（最新は v{latest}）",

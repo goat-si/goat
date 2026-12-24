@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "Archiver",
   "artifacts.actions.backLatest": "Retour à la dernière version",
   "artifacts.actions.cancel": "Annuler",
   "artifacts.actions.copied": "Copié",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "Les fichiers enregistrés dans le projet seront conservés.",
   "artifacts.actions.savedWorkspace": "Enregistré dans {path}.",
   "artifacts.actions.star": "Ajouter aux favoris",
+  "artifacts.actions.unarchive": "Désarchiver",
   "artifacts.actions.unstar": "Retirer des favoris",
   "artifacts.actions.useLatest": "Utiliser la plus récente",
   "artifacts.actions.viewingVersion": "Affichage de v{version} sur v{latest}",

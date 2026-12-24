@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "Archivieren",
   "artifacts.actions.backLatest": "Zur neuesten Version",
   "artifacts.actions.cancel": "Abbrechen",
   "artifacts.actions.copied": "Kopiert",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "Im Projekt gespeicherte Dateien bleiben erhalten.",
   "artifacts.actions.savedWorkspace": "In {path} gespeichert.",
   "artifacts.actions.star": "Markieren",
+  "artifacts.actions.unarchive": "Aus dem Archiv holen",
   "artifacts.actions.unstar": "Markierung entfernen",
   "artifacts.actions.useLatest": "Neueste übernehmen",
   "artifacts.actions.viewingVersion": "Version v{version} von v{latest}",

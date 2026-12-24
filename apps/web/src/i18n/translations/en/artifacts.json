@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "Archive",
   "artifacts.actions.backLatest": "Back to latest",
   "artifacts.actions.cancel": "Cancel",
   "artifacts.actions.copied": "Copied",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "Files saved to the project will remain.",
   "artifacts.actions.savedWorkspace": "Saved to {path}.",
   "artifacts.actions.star": "Star",
+  "artifacts.actions.unarchive": "Restore from archive",
   "artifacts.actions.unstar": "Unstar",
   "artifacts.actions.useLatest": "Use latest",
   "artifacts.actions.viewingVersion": "Viewing v{version} of v{latest}",

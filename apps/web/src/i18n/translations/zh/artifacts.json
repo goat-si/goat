@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "归档",
   "artifacts.actions.backLatest": "返回最新版本",
   "artifacts.actions.cancel": "取消",
   "artifacts.actions.copied": "已复制",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "已保存到项目的文件将保留。",
   "artifacts.actions.savedWorkspace": "已保存到 {path}。",
   "artifacts.actions.star": "加星标",
+  "artifacts.actions.unarchive": "取消归档",
   "artifacts.actions.unstar": "取消星标",
   "artifacts.actions.useLatest": "使用最新版本",
   "artifacts.actions.viewingVersion": "正在查看 v{version}，最新为 v{latest}",

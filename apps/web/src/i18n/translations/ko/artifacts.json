@@ -1,4 +1,5 @@
 {
+  "artifacts.actions.archive": "보관",
   "artifacts.actions.backLatest": "최신 버전으로",
   "artifacts.actions.cancel": "취소",
   "artifacts.actions.copied": "복사됨",
@@ -35,6 +36,7 @@
   "artifacts.actions.savedFilesRemain": "프로젝트에 저장한 파일은 그대로 남아요.",
   "artifacts.actions.savedWorkspace": "{path}에 저장했어요.",
   "artifacts.actions.star": "즐겨찾기",
+  "artifacts.actions.unarchive": "보관 해제",
   "artifacts.actions.unstar": "즐겨찾기 해제",
   "artifacts.actions.useLatest": "최신 버전 사용",
   "artifacts.actions.viewingVersion": "v{version} 보는 중 (최신 v{latest})",
