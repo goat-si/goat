@@ -444,6 +444,12 @@ fn a_ledger_that_is_lost_while_the_host_runs_blocks_everything() {
     assert!(blocked(&host));
 }
 
+/// Lets the paused clock run on.
+async fn pass(ms: u64) {
+    // discipline-allow: test-fixed-sleep start_paused virtual clock, no real child or wall time
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
 /// No phone list and no snapshot arrives after the failed attempt. Only time passes.
 #[tokio::test(start_paused = true)]
 async fn a_failed_removal_is_tried_again() {
@@ -465,14 +471,14 @@ async fn a_failed_removal_is_tried_again() {
     assert!(blocked(&intake));
     while blocked(&intake) {
         assert!(started.elapsed().as_secs() < 600, "it was not tried again");
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        pass(500).await;
     }
     assert_eq!(attempts.load(Ordering::SeqCst), 4);
     assert!(
         started.elapsed().as_secs() >= 36,
         "after 1, 5 and 30 seconds"
     );
-    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    pass(3_600_000).await;
     assert_eq!(attempts.load(Ordering::SeqCst), 4, "nothing is left to try");
     drop(intake);
     worker.await.unwrap();
@@ -498,11 +504,11 @@ async fn a_revoke_that_could_not_be_written_down_is_tried_again() {
             intake.compare_phones(Some(&listed(&[])), NOW);
         }
         assert!(blocked(&intake));
-        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        pass(120_000).await;
         assert!(blocked(&intake));
         pragma("PRAGMA query_only=OFF");
         for _ in 0..700 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            pass(500).await;
         }
         assert!(!blocked(&intake), "of_node {of_node}");
         drop(intake);
@@ -524,7 +530,7 @@ async fn an_outdated_machine_list_is_not_compared_again() {
     intake.compare_nodes(&listed(&[]), NOW);
     intake.forget_nodes();
     pragma("PRAGMA query_only=OFF");
-    tokio::time::sleep(std::time::Duration::from_secs(900)).await;
+    pass(900_000).await;
     assert!(blocked(&intake));
     drop(intake);
     worker.await.unwrap();
@@ -538,7 +544,7 @@ async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
     let worker = tokio::spawn(retry_removals(Arc::downgrade(&intake), || NOW));
     burn(&intake, "req_1", "phone", None);
     intake.compare_phones(Some(&listed(&[])), NOW);
-    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    pass(20_000).await;
     assert!(blocked(&intake));
     drop(intake);
     worker.await.unwrap();

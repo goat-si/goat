@@ -82,6 +82,7 @@ no app sends. Two tests now send the plain frame over a phone connection, and bo
 
 The second look at that fix failed too, with one P1: GOAT web of the same account is in no phone list, so its answers were
 refused. It also found that a late answer could put the first one at risk. Both are fixed with tests that failed before.
+That was the last of the two rounds, so nobody else has read this last fix.
 
 ## Verification
 
