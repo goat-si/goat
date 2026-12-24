@@ -249,16 +249,31 @@ pub(super) fn format_app_reply_response(
     }
 }
 
-pub(super) fn extract_batch_meta(frame: &Value) -> Option<(usize, usize)> {
-    let batch = frame
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(|a| a.get("batch"))
-        .and_then(Value::as_object)?;
+/// The marker a cell puts on each member of a group it started together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BatchMeta {
+    pub(super) index: usize,
+    pub(super) size: usize,
+    /// On the last member of an app.batch that asked to wait until the window comes to rest.
+    pub(super) settle: bool,
+}
+
+pub(super) fn extract_batch_meta(frame: &Value) -> Option<BatchMeta> {
+    let args = frame.get("args").and_then(Value::as_array)?.first()?;
+    let batch = args.get("batch").and_then(Value::as_object)?;
     let index = batch.get("index")?.as_u64()? as usize;
     let size = batch.get("size")?.as_u64()? as usize;
-    ((2..=16).contains(&size) && index < size).then_some((index, size))
+    // app.batch holds up to 25 steps and is checked as a batch even when it holds one.
+    let sizes = if crate::screen::app_port::is_step_batch(args) {
+        1..=crate::screen::app_port::MAX_BATCH_STEPS
+    } else {
+        2..=16
+    };
+    (sizes.contains(&size) && index < size).then_some(BatchMeta {
+        index,
+        size,
+        settle: batch.get("settle") == Some(&Value::Bool(true)),
+    })
 }
 
 pub(super) fn not_run_response(halted_by: u64) -> Value {
