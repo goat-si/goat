@@ -62,6 +62,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -758,6 +759,29 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             val heights = (listOf(before) + late + sample(10) { room() }).distinct()
             assertEquals("One step: $heights", 2, heights.size)
             assertEquals("첫 줄\n", typed())
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aLineThatWrapsMovesTheMessagesOnce() {
+        val client = RunningClient(running())
+        screen(client) {
+            val keys = keyboard()
+            keys.commitText("One line", 1)
+            frames(6)
+            fun ends(edit: () -> Unit): List<Int> {
+                val before = feedEnd()
+                edit()
+                return (listOf(before) + sample(20) { feedEnd() }).distinct()
+            }
+            val letters = " that goes on until it no longer fits beside the buttons of the composer".iterator()
+            var tall = listOf<Int>()
+            while (tall.size < 2) tall = ends { keys.commitText(letters.next().toString(), 1) }
+            assertEquals("One row to two rows, in one step: $tall", 2, tall.size)
+            repeat(3) { assertEquals("The taller composer has room for more words", 1, ends { keys.commitText(letters.next().toString(), 1) }.size) }
+            val back = ends { keys.deleteSurroundingText(8, 0) }
+            assertEquals("Back to one row, in one step: $back", tall.reversed(), back)
         }
     }
 

@@ -80,6 +80,7 @@ import si.goat.mobile.features.threads.attach.isImageMimeOrExtension
 import si.goat.mobile.features.threads.attach.platformPickImagesMaxLimit
 import si.goat.mobile.designsystem.components.GoatComposerCapsule
 import si.goat.mobile.designsystem.components.GoatComposerFieldText
+import si.goat.mobile.designsystem.components.rememberComposerLineFit
 import si.goat.mobile.designsystem.components.GoatComposerSendButton
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
@@ -125,27 +126,6 @@ internal fun resolveBotComposerModelOption(
         modes = emptyList(),
         providerInstanceId = selection.providerInstanceId,
     )
-}
-
-/**
- * Resolves 2-row expansion for [GoatBotComposerBar] matching `ThreadComposerBar` & iOS
- * `GoatBotComposerLayoutMode`: expands cleanly for attachments, explicit newlines, or soft-wrapped
- * multiline drafts with a hysteresis latch so layout never oscillates between 1-row and 2-row modes.
- */
-internal fun resolveGoatBotComposerExpanded(
-    text: String,
-    hasAttachments: Boolean,
-    wrappedLineCount: Int,
-    latchedWrapLength: Int?,
-): Pair<Boolean, Int?> {
-    if (text.isEmpty()) return hasAttachments to null
-    val nextLatch = when {
-        wrappedLineCount > 1 -> latchedWrapLength ?: text.length
-        latchedWrapLength != null && text.length < (latchedWrapLength - 4).coerceAtLeast(1) -> null
-        else -> latchedWrapLength
-    }
-    val expanded = hasAttachments || text.contains('\n') || nextLatch != null
-    return expanded to nextLatch
 }
 
 internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
@@ -306,17 +286,9 @@ private fun GoatBotComposerBarContent(
         )
     }
 
-    var wrappedLineCount by remember(slice.conversationKey) { mutableStateOf(1) }
-    var latchedWrapLength by remember(slice.conversationKey) { mutableStateOf<Int?>(null) }
-    val (expanded, nextLatch) = resolveGoatBotComposerExpanded(
-        text = slice.composerText,
-        hasAttachments = slice.attachments.isNotEmpty(),
-        wrappedLineCount = wrappedLineCount,
-        latchedWrapLength = latchedWrapLength,
-    )
-    SideEffect {
-        if (nextLatch != latchedWrapLength) latchedWrapLength = nextLatch
-    }
+    val lineFit = rememberComposerLineFit(slice.conversationKey)
+    val mentionLabels = rememberMentionLabels()
+    val expanded = slice.attachments.isNotEmpty() || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
     val selectedModel = slice.selectedModel
     val availableModels = slice.availableModels
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
@@ -439,7 +411,7 @@ private fun GoatBotComposerBarContent(
                 BotImagePasteTarget(onImages = onPasteImages) {
                     GoatComposerFieldText(
                         value = slice.composerText,
-                        visualTransformation = rememberMentionLabels(),
+                        visualTransformation = mentionLabels,
                         reviseEdit = ComposerMentionLinks::keepWhole,
                         onValueChange = triggers.onTextEdited,
                         placeholder = localizedComposerPlaceholder(slice.placeholder),
@@ -447,9 +419,7 @@ private fun GoatBotComposerBarContent(
                         externalRevision = externalRevision + triggers.triggerRevision,
                         resetKey = slice.conversationKey,
                         onPasteImageUris = onPasteImages?.let { onDroppedImageUris },
-                        onTextLayout = { layout ->
-                            if (layout.lineCount != wrappedLineCount) wrappedLineCount = layout.lineCount
-                        },
+                        onTextLayout = { lineFit.onTextLayout(it, expanded || dictationActive) },
                     )
                 }
             },
@@ -465,6 +435,8 @@ private fun GoatBotComposerBarContent(
                             model = modelOption,
                             enabled = hasModelPicker && canSend,
                             onClick = viewModel::openModelPicker,
+                            modifier = Modifier.weight(1f, fill = false),
+                            expanded = expanded,
                         )
                     }
                     if (voiceTranscriber != null) {
