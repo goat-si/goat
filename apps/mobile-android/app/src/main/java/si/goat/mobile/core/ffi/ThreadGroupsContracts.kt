@@ -26,6 +26,9 @@ interface ThreadGroupsFfi {
     /** Reads `externalJobList` of a `command_result`. Null when it cannot be read. */
     fun parseJobListJson(listJson: String): RustJobListPage?
 
+    /** Parameters of `mark_group_read` for a group as it was on screen at the tap. Counts that were not drawn yet can hold unseen news. */
+    fun markGroupReadParamsJson(shown: RustThreadGroup, machineName: String?): String
+
     fun threadGroups(): RustThreadGroups
     fun groupSheet(): RustGroupSheet
     fun externalJobs(): RustExternalJobs
@@ -53,6 +56,9 @@ data class RustThreadGroup(
     val ownerThreadId: String,
     val ownerNodeId: String?,
     val counts: RustGroupCounts,
+    /** Where these counts end. */
+    val epoch: String,
+    val latestSeq: Long,
     /** The machine is offline and these are its last known counts. */
     val isStale: Boolean,
 )
@@ -67,9 +73,6 @@ interface RustThreadGroups {
     /** Until the machine has reported its counts, a count of zero is not known to be true. */
     fun isKnown(nodeId: String?): Boolean
     fun threadGroups(nodeId: String?): List<RustThreadGroup>
-
-    /** Parameters of `mark_group_read` for the row on screen. Call it at the tap, so later news stays unread. */
-    fun markReadParamsJson(nodeId: String?, groupKey: String, machineName: String?): String?
 }
 
 /** What orders and filters a thread in a sheet. */

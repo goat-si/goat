@@ -118,6 +118,8 @@ data class ThreadListItemMetadata(
     val isRemoteDelegatedChild: Boolean = false,
     val directParentThreadId: String? = null,
     val lineageRelationship: String? = null,
+    /** Where the card that is shown ends. Zero when it did not say. A read covers news up to here. */
+    val cardSequence: Long = 0L,
     val isWorkerKind: Boolean = false,
     val forkedFromThreadId: String? = null,
 )

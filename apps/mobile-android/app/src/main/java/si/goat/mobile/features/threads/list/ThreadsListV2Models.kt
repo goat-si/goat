@@ -13,6 +13,7 @@ import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.launched.ExternalJobItem
 import si.goat.mobile.features.threads.launched.PastJobs
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -291,14 +292,13 @@ data class ThreadListV2PagingState(
 
 /** Priority header action plans (`threadListV2PriorityRead.ts:20-69`, `threadListPriority.ts:230-287`). */
 data class PriorityReadPlan(
-    val markReadThreadIds: List<String>,
-    val releaseKeys: List<String>,
-    /** Coordinators whose computer counts unread threads this phone may not hold, with the threads it does hold. */
-    val groups: Map<String, List<String>> = emptyMap(),
+    /** The unread threads, and the coordinators whose computer counts unread threads this phone may not hold. */
+    val reads: ThreadReadPlan = ThreadReadPlan(emptyMap()),
+    val releaseKeys: List<String> = emptyList(),
     /** The Priority row each thread or coordinator above belongs to. A read that fails puts that row back. */
     val rowKeyByThreadId: Map<String, String> = emptyMap(),
 ) {
-    val hasReads: Boolean get() = markReadThreadIds.isNotEmpty() || groups.isNotEmpty()
+    val hasReads: Boolean get() = reads.threads.isNotEmpty() || reads.groups.isNotEmpty()
 }
 
 data class ThreadListV2PartitionResult(

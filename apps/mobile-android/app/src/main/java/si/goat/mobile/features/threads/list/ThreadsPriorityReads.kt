@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
-import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.launched.ThreadReadRequest
 
 /** Reads the Priority section. Its rows leave at the tap, and each row with a read that failed comes back and is reported. */
@@ -38,7 +37,7 @@ internal class ThreadsPriorityReads(
     }
 
     private fun note(plan: PriorityReadPlan): List<ThreadReadRequest> =
-        if (plan.hasReads) launched()?.noteReads(ThreadReadPlan(plan.markReadThreadIds, plan.groups)).orEmpty() else emptyList()
+        if (plan.hasReads) launched()?.noteReads(plan.reads).orEmpty() else emptyList()
 
     private fun putBack(keys: Set<String>, version: Long, before: Map<String, Long>) = local.update { state ->
         val restored = HashMap(state.priorityReleaseVersions)

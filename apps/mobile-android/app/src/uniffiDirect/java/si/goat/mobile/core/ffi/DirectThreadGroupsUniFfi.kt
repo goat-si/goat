@@ -9,6 +9,7 @@ import expo.modules.goatpenrs.core.FfiGroupSummaryPart
 import expo.modules.goatpenrs.core.FfiSheetLoad
 import expo.modules.goatpenrs.core.FfiSheetThread
 import expo.modules.goatpenrs.core.FfiSheetThreadKey
+import expo.modules.goatpenrs.core.FfiThreadGroup
 import expo.modules.goatpenrs.core.GroupSheetHandle
 import expo.modules.goatpenrs.core.JobSheetHandle
 import expo.modules.goatpenrs.core.ThreadGroupsHandle
@@ -16,6 +17,7 @@ import expo.modules.goatpenrs.core.externalJobDetailParamsJson as nativeJobDetai
 import expo.modules.goatpenrs.core.groupPageJson as nativeGroupPageJson
 import expo.modules.goatpenrs.core.groupSummaryParts as nativeGroupSummaryParts
 import expo.modules.goatpenrs.core.initialCardsPageJson as nativeInitialCardsPageJson
+import expo.modules.goatpenrs.core.markGroupReadParamsJson as nativeMarkGroupReadParamsJson
 import expo.modules.goatpenrs.core.parseJobListJson as nativeParseJobListJson
 import expo.modules.goatpenrs.core.pastJobsParamsJson as nativePastJobsParamsJson
 import expo.modules.goatpenrs.core.sheetPageSubId as nativeSheetPageSubId
@@ -23,7 +25,7 @@ import expo.modules.goatpenrs.core.sheetPageSubId as nativeSheetPageSubId
 /** thread_groups_ffi.rs and external_jobs_ffi.rs through the generated bindings. */
 internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
     override fun groupSummary(isJob: Boolean, counts: RustGroupCounts): List<RustGroupSummaryPart> = nativeGroupSummaryParts(
-        isJob, FfiGroupCounts(counts.total.toULong(), counts.running.toULong(), counts.needsYou.toULong(), counts.unread.toULong()),
+        isJob, counts(counts),
     ).map {
         when (it) {
             is FfiGroupSummaryPart.Threads -> RustGroupSummaryPart.Threads(it.count.toLong())
@@ -46,12 +48,18 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
     override fun parseJobListJson(listJson: String): RustJobListPage? =
         nativeParseJobListJson(listJson)?.let { RustJobListPage(it.jobs.map(::job), it.total.toLong(), it.nextCursor) }
 
+    override fun markGroupReadParamsJson(shown: RustThreadGroup, machineName: String?): String = nativeMarkGroupReadParamsJson(
+        FfiThreadGroup(shown.nodeId, shown.groupKey, shown.ownerThreadId, shown.ownerNodeId, counts(shown.counts), shown.epoch, shown.latestSeq.toULong(), shown.isStale),
+        machineName,
+    )
+
     override fun threadGroups(): RustThreadGroups = NativeThreadGroups(ThreadGroupsHandle())
     override fun groupSheet(): RustGroupSheet = NativeGroupSheet(GroupSheetHandle())
     override fun externalJobs(): RustExternalJobs = NativeExternalJobs(ExternalJobsHandle())
     override fun jobSheet(jobId: String): RustJobSheet = NativeJobSheet(JobSheetHandle(jobId))
 }
 
+private fun counts(from: RustGroupCounts) = FfiGroupCounts(from.total.toULong(), from.running.toULong(), from.needsYou.toULong(), from.unread.toULong())
 private fun counts(from: FfiGroupCounts) = RustGroupCounts(from.total.toLong(), from.running.toLong(), from.needsYou.toLong(), from.unread.toLong())
 private fun load(from: FfiSheetLoad?) = from?.let { RustSheetLoad(it.token.toLong(), it.cursor) }
 
@@ -66,8 +74,7 @@ private class NativeThreadGroups(private val handle: ThreadGroupsHandle) : RustT
     override fun clear() = handle.clear()
     override fun isKnown(nodeId: String?) = handle.isKnown(nodeId)
     override fun threadGroups(nodeId: String?) = handle.threadGroups(nodeId)
-        .map { RustThreadGroup(it.nodeId, it.groupKey, it.ownerThreadId, it.ownerNodeId, counts(it.counts), it.isStale) }
-    override fun markReadParamsJson(nodeId: String?, groupKey: String, machineName: String?) = handle.markReadParamsJson(nodeId, groupKey, machineName)
+        .map { RustThreadGroup(it.nodeId, it.groupKey, it.ownerThreadId, it.ownerNodeId, counts(it.counts), it.epoch, it.latestSeq.toLong(), it.isStale) }
 }
 
 private class NativeExternalJobs(private val handle: ExternalJobsHandle) : RustExternalJobs {

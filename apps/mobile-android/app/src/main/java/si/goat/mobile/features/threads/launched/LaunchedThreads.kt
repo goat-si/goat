@@ -9,6 +9,7 @@ import si.goat.mobile.core.ffi.RustExternalJob
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobThreadPlace
 import si.goat.mobile.core.ffi.RustSheetThread
+import si.goat.mobile.core.ffi.RustThreadGroup
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -51,11 +52,17 @@ data class LaunchedGroupSource(
     val parentThreadId: String,
     /** How many threads this list has, or holds back on an older host. */
     val count: Int,
-)
+) {
+    /** The same list when it only counts something else now. */
+    fun isSameList(other: LaunchedGroupSource): Boolean = copy(count = other.count) == other
+}
 
 /** A thread in a sheet, as its card describes it. */
 data class LaunchedThread(val thread: ThreadSummary, val metadata: ThreadListItemMetadata?, val sequence: Long) {
     val isUnread: Boolean get() = isThreadUnread(thread, metadata) || isThreadWoke(metadata)
+
+    /** It neither runs nor needs the person, and there is nothing new in it. */
+    val isQuiet: Boolean get() = !isUnread && childState(thread, metadata) == ThreadListV2LaunchChildState.FINISHED
 
     /** This thread as read when the person saw it up to [sequence]. Newer news stays unread. */
     fun readUpTo(sequence: Long?): LaunchedThread = if (sequence == null || this.sequence > sequence) this else copy(
@@ -74,8 +81,17 @@ data class LaunchedThread(val thread: ThreadSummary, val metadata: ThreadListIte
 
 data class LaunchedGroupPage(val threads: List<LaunchedThread>, val nextCursor: String?, val remaining: Int)
 
-/** What the person marks as read: single threads, and the coordinators on screen with the threads known of each. */
-data class ThreadReadPlan(val threadIds: List<String>, val groups: Map<String, List<String>> = emptyMap())
+/** One group of a coordinator, as the paired computer [environmentId] counted it. Its threads run on [machineId]. */
+data class CountedGroup(val environmentId: String, val machineId: String, val group: RustThreadGroup)
+
+/** The counts of a coordinator, with the groups they were added up from. Both are drawn together, so a read ends where the numbers did. */
+data class CoordinatorCounts(val counts: RustGroupCounts, val groups: List<CountedGroup> = emptyList())
+
+/** The groups on screen of one coordinator, and the threads known of it, each with the sequence on screen. */
+data class GroupRead(val groups: List<CountedGroup>, val threads: Map<String, Long> = emptyMap())
+
+/** What the person marks as read: single threads with the sequence on screen, or zero when it is not known, and groups by coordinator. */
+data class ThreadReadPlan(val threads: Map<String, Long>, val groups: Map<String, GroupRead> = emptyMap())
 
 /** One read that is ready to send. What it covers was noted at the tap, so later news stays unread. */
 class ThreadReadRequest(
@@ -88,7 +104,7 @@ class ThreadReadRequest(
 /** What the thread sheet, the job sheet and the rows that open them need from the paired computers. */
 interface LaunchedThreadsClient {
     /** The hosts' own counts by coordinator. A host that does not count its groups is missing here. */
-    val groupCounts: StateFlow<Map<String, RustGroupCounts>>
+    val groupCounts: StateFlow<Map<String, CoordinatorCounts>>
 
     val externalJobs: StateFlow<ExternalJobLists>
 
@@ -113,14 +129,12 @@ interface LaunchedThreadsClient {
     /** Reads cards that came with a job. They do not enter the thread list. */
     fun launchedThreads(environmentId: String, cards: List<String>): List<LaunchedThread>
 
-    /** The newest sequence the host sent for this thread. Null when it is not known. */
-    fun sequenceOf(threadId: String): Long?
     fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest>
 }
 
 /** Stands in while no computer can be asked, as on the saved first screen: the sheet shows the threads the list holds. */
 internal class ThreadsOnThisPhone(private val list: ThreadsListClient) : LaunchedThreadsClient {
-    override val groupCounts: StateFlow<Map<String, RustGroupCounts>> = MutableStateFlow(emptyMap())
+    override val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = MutableStateFlow(emptyMap())
     override val externalJobs: StateFlow<ExternalJobLists> = MutableStateFlow(ExternalJobLists())
     override val threadsOnScreen: StateFlow<Set<String>> = MutableStateFlow(emptySet())
     override val changedJobs: SharedFlow<ExternalJobRef> = MutableSharedFlow()
@@ -130,9 +144,8 @@ internal class ThreadsOnThisPhone(private val list: ThreadsListClient) : Launche
     override suspend fun loadPastJobs(environmentId: String, before: String?): CoreValueResult<PastJobsPage> = unavailable()
     override suspend fun markJobRead(job: ExternalJobRef): CoreActionResult = CoreActionResult.Unavailable(NOT_CONNECTED)
     override fun launchedThreads(environmentId: String, cards: List<String>): List<LaunchedThread> = emptyList()
-    override fun sequenceOf(threadId: String): Long? = null
     override fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest> =
-        if (plan.threadIds.isEmpty()) emptyList() else listOf(ThreadReadRequest(plan.threadIds) { at -> list.markThreadsRead(plan.threadIds, at) })
+        plan.threads.keys.toList().let { ids -> if (ids.isEmpty()) emptyList() else listOf(ThreadReadRequest(ids) { at -> list.markThreadsRead(ids, at) }) }
 
     private fun unavailable() = CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
 

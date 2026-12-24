@@ -32,14 +32,14 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
     /** Stays below a job that was opened from it. */
     val past: StateFlow<PastJobsModel?> = _past
 
-    /** Every projection of the list. A sheet from before the computers were reachable goes on with them. */
+    /** Every projection of the list. A sheet from before a computer was reachable starts again with it. */
     @Synchronized
     fun onList(now: ListedThreads) {
         listed = now
         val open = _threads.value ?: return
         val state = open.state.value
         val group = now.groups[state.coordinatorId]
-        if (open.client === client() || group == null) open.show(now) else show(group, state.filter)
+        if (group == null || (open.client === client() && open.hasAllSources())) open.show(now) else show(group, state.filter)
     }
 
     @Synchronized

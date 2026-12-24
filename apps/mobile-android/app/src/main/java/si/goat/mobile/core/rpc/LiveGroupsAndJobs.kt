@@ -12,10 +12,11 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobThreadPlace
-import si.goat.mobile.core.ffi.RustThreadGroup
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.launched.CoordinatorCounts
+import si.goat.mobile.features.threads.launched.CountedGroup
 import si.goat.mobile.features.threads.launched.ExternalJobItem
 import si.goat.mobile.features.threads.launched.ExternalJobLists
 import si.goat.mobile.features.threads.launched.ExternalJobRef
@@ -30,8 +31,6 @@ internal class LiveGroupsAndJobs(
     private val send: (environmentId: String, frame: JSONObject) -> Boolean,
     private val rules: ThreadGroupsFfi = DirectThreadGroupsUniFfi,
 ) {
-    /** A group with the ids this phone uses. */
-    class HeldGroup(val environmentId: String, val ownerId: String, val machineId: String, val group: RustThreadGroup)
 
     /** The answer to one page: its cards, and the entry of the `card_page` that ends it. */
     class SheetAnswer(val cards: List<JSONObject>, val page: JSONObject?)
@@ -44,6 +43,9 @@ internal class LiveGroupsAndJobs(
         val nodeIds: MutableSet<String?> = java.util.Collections.synchronizedSet(LinkedHashSet())
 
         @Volatile var jobsSocketId: String? = null
+
+        /** Its counts are from before it went away. */
+        @Volatile var isAway = false
     }
 
     private class Wait(val environmentId: String, val answer: CompletableDeferred<CoreValueResult<SheetAnswer>>) { val cards = ArrayList<JSONObject>() }
@@ -52,10 +54,9 @@ internal class LiveGroupsAndJobs(
     private val waits = ConcurrentHashMap<String, Wait>()
     private val nextId = AtomicLong(1L)
     private val sheetPrefix = rules.sheetPageSubId("")
-    @Volatile private var held: List<HeldGroup> = emptyList()
 
-    private val _groupCounts = MutableStateFlow<Map<String, RustGroupCounts>>(emptyMap())
-    val groupCounts: StateFlow<Map<String, RustGroupCounts>> = _groupCounts
+    private val _groupCounts = MutableStateFlow<Map<String, CoordinatorCounts>>(emptyMap())
+    val groupCounts: StateFlow<Map<String, CoordinatorCounts>> = _groupCounts
     private val _jobs = MutableStateFlow(ExternalJobLists())
     val jobs: StateFlow<ExternalJobLists> = _jobs
     private val _changedJobs = MutableSharedFlow<ExternalJobRef>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -74,7 +75,9 @@ internal class LiveGroupsAndJobs(
             "group_rollups" -> {
                 val host = host(environmentId)
                 host.nodeIds += root.optNullableString("nodeId")
-                if (host.groups.applyFrameJson(rawJson)) refreshGroups()
+                val wasAway = host.isAway
+                host.isAway = false
+                if (host.groups.applyFrameJson(rawJson) || wasAway) refreshGroups()
                 return true
             }
             "external_jobs" -> {
@@ -108,7 +111,8 @@ internal class LiveGroupsAndJobs(
         }
     }
 
-    private fun refreshJobs() {
+    /** Every computer has its own thread for frames. One result after the other, so an older one never replaces a newer one. */
+    private fun refreshJobs() = synchronized(_jobs) {
         val sorted = hosts.entries.sortedBy { it.key }
         _jobs.value = ExternalJobLists(
             active = sorted.flatMap { (id, host) -> host.jobs.active().map { ExternalJobItem(id, it) } },
@@ -116,29 +120,33 @@ internal class LiveGroupsAndJobs(
         ) { job, isQuiet, isPinned -> hosts[job.environmentId]?.jobs?.place(job.jobId, isQuiet, isPinned) ?: RustJobThreadPlace.OWN_ROW }
     }
 
-    /** A machine that is paired itself and also linked to another computer reports its groups twice. Its own report is used. */
-    private fun refreshGroups() {
+    /**
+     * A machine that is paired itself and also linked to another computer reports its groups twice. Its own report is used, or the other one
+     * while it is away itself.
+     */
+    private fun refreshGroups() = synchronized(_groupCounts) {
         val nodes = localNodeIds()
         val seen = HashSet<Pair<String, String>>()
-        val found = ArrayList<HeldGroup>()
-        for (isLinked in listOf(false, true)) for ((environmentId, host) in hosts.entries.sortedBy { it.key }) {
+        val found = LinkedHashMap<String, ArrayList<CountedGroup>>()
+        val sorted = hosts.entries.sortedBy { it.key }
+        for (isAway in listOf(false, true)) for (isLinked in listOf(false, true)) for ((environmentId, host) in sorted) {
+            if (host.isAway != isAway) continue
             fun named(nodeId: String?) = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(nodeId, nodes) ?: environmentId
             for (nodeId in synchronized(host.nodeIds) { host.nodeIds.filter { (it != null) == isLinked } }) for (group in host.groups.threadGroups(nodeId)) {
                 val machineId = named(group.nodeId)
                 if (!seen.add(machineId to group.groupKey)) continue
-                found += HeldGroup(environmentId, HostScopedThreadId.format(named(group.ownerNodeId ?: group.nodeId), group.ownerThreadId), machineId, group)
+                val ownerId = HostScopedThreadId.format(named(group.ownerNodeId ?: group.nodeId), group.ownerThreadId)
+                found.getOrPut(ownerId) { ArrayList(1) } += CountedGroup(environmentId, machineId, group)
             }
         }
-        held = found
-        _groupCounts.value = found.groupBy { it.ownerId }.mapValues { (_, groups) ->
-            groups.map { it.group.counts }.reduce { a, b -> RustGroupCounts(a.total + b.total, a.running + b.running, a.needsYou + b.needsYou, a.unread + b.unread) }
+        _groupCounts.value = found.mapValues { (_, groups) ->
+            val sum = groups.map { it.group.counts }
+                .reduce { a, b -> RustGroupCounts(a.total + b.total, a.running + b.running, a.needsYou + b.needsYou, a.unread + b.unread) }
+            CoordinatorCounts(sum, groups)
         }
     }
 
-    fun groupsOf(ownerId: String): List<HeldGroup> = held.filter { it.ownerId == ownerId }
-
-    fun markReadParams(group: HeldGroup, machineName: String?): JSONObject? =
-        hosts[group.environmentId]?.groups?.markReadParamsJson(group.group.nodeId, group.group.groupKey, machineName)?.let(::JSONObject)
+    fun groupsOf(ownerId: String): List<CountedGroup> = _groupCounts.value[ownerId]?.groups.orEmpty()
 
     /** Sends one page request of a sheet and waits for its answer. [cancel] ends a request nobody waits for any more. */
     suspend fun ask(environmentId: String, page: JSONObject, cancel: (subId: String) -> Unit): CoreValueResult<SheetAnswer> {
@@ -171,6 +179,8 @@ internal class LiveGroupsAndJobs(
     fun disconnect(environmentId: String) {
         hosts[environmentId]?.let { host ->
             host.jobsSocketId = null
+            host.isAway = true
+            refreshGroups()
             host.jobs.disconnected()
             // Until the jobs come again it is not certain which ones ended, so their threads get rows.
             if (host.jobs.isSupported()) refreshJobs()

@@ -199,7 +199,7 @@ internal class LiveThreadsAndFleetClients(
         visitedAtEpochMs: Long,
     ): CoreActionResult {
         // Everything is noted before the first request goes, so news that arrives in between stays unread.
-        val results = launched.noteReads(ThreadReadPlan(threadIds)).map { it.send(visitedAtEpochMs) }
+        val results = launched.noteReads(ThreadReadPlan(threadIds.associateWith { 0L })).map { it.send(visitedAtEpochMs) }
         return results.lastOrNull { it != CoreActionResult.Accepted } ?: CoreActionResult.Accepted
     }
 

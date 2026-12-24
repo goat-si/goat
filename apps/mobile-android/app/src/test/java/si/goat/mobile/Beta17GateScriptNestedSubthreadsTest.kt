@@ -450,7 +450,7 @@ class Beta17GateScriptNestedSubthreadsTest {
         assertEquals(listOf("env-1::thr_grand"), result.startedBy("env-1::thr_child"))
         assertTrue(
             "Priority Mark-All-Read plan must include depth-2 unread grandchild",
-            "env-1::thr_grand" in result.priorityMarkAllPlan.markReadThreadIds,
+            "env-1::thr_grand" in result.priorityMarkAllPlan.reads.threads,
         )
     }
 

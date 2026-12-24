@@ -36,6 +36,9 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
         .put("before", before ?: JSONObject.NULL).apply { nodeId?.let { put("nodeId", it) } }.toString()
 
     override fun sheetPageSubId(unique: String): String = "sheet:$unique"
+    override fun markGroupReadParamsJson(shown: RustThreadGroup, machineName: String?): String =
+        JSONObject().put("groupKey", shown.groupKey).put("untilSeq", shown.latestSeq).put("epoch", shown.epoch)
+            .apply { shown.nodeId?.let { put("machine", JSONObject().put("nodeId", it).put("name", machineName ?: it)) } }.toString()
 
     override fun jobDetailParamsJson(jobId: String, completedCursor: String?): String =
         JSONObject().put("jobId", jobId).apply { completedCursor?.let { put("completedCursor", it) } }.toString()

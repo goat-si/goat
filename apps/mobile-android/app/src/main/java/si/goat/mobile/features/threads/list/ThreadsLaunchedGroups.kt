@@ -13,6 +13,8 @@ import si.goat.mobile.core.ffi.RustJobThreadPlace
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.launched.CoordinatorCounts
+import si.goat.mobile.features.threads.launched.CountedGroup
 import si.goat.mobile.features.threads.launched.ExternalJobLists
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.launched.ListedThreads
@@ -20,7 +22,7 @@ import si.goat.mobile.features.threads.launched.ListedThreads
 /** What the computers count and run apart from the cards on this phone. */
 data class LaunchedSlice(
     /** The hosts' own counts by coordinator. A coordinator that is missing is counted on this phone. */
-    val groupCounts: Map<String, RustGroupCounts> = emptyMap(),
+    val groupCounts: Map<String, CoordinatorCounts> = emptyMap(),
     val jobs: ExternalJobLists = ExternalJobLists(),
     /** Threads on screen that keep the row they have. */
     val openRows: Set<String> = emptySet(),
@@ -39,7 +41,13 @@ internal fun ThreadsHeavyProjection.listedThreads() =
     ListedThreads(partition.groups, workspace.threads.associateBy { it.id }, metadataByThreadId, workspace.hosts.size)
 
 /** A coordinator with the threads it started, as its line and its sheet need them. */
-data class LaunchedGroup(val coordinator: ThreadSummary, val counts: RustGroupCounts, val childIds: List<String>)
+data class LaunchedGroup(
+    val coordinator: ThreadSummary,
+    val counts: RustGroupCounts,
+    val childIds: List<String>,
+    /** What the computers counted for [counts]. Empty when this phone counted. */
+    val counted: List<CountedGroup> = emptyList(),
+)
 
 /**
  * Counts the threads of [thread]. The computer's own count goes first. Without one the count comes from the threads this phone holds and from
@@ -49,7 +57,7 @@ internal fun launchedGroupOf(
     thread: ThreadSummary, children: List<ThreadSummary>, states: List<ThreadListV2LaunchChildState>, unfoldedCount: Int, input: ThreadListV2Input,
 ): LaunchedGroup? {
     val childIds = children.map { it.id }
-    input.launched.groupCounts[thread.id]?.let { return LaunchedGroup(thread, it, childIds) }
+    input.launched.groupCounts[thread.id]?.let { return LaunchedGroup(thread, it.counts, childIds, it.groups) }
     val unsent = maxOf(input.metadataByThreadId[thread.id]?.launchUnsentCount ?: 0, input.launchPages.unsentFor(thread) ?: 0)
     val total = resolveLauncherChildCounts(
         loadedCount = children.size,
@@ -69,7 +77,7 @@ internal fun launchedGroupOf(
 }
 
 /**
- * The rows without the threads of external jobs, which stand behind their job. What such a thread started itself, and is not of a job, gets
+ * The rows without the threads of external jobs, which stand behind their job. Where the job has no row, as in a project, they keep theirs. What such a thread started itself, and is not of a job, gets
  * its own row, because the row it was folded under is gone.
  */
 internal fun withoutJobThreads(
@@ -77,7 +85,7 @@ internal fun withoutJobThreads(
 ): List<ThreadSummary> {
     fun hasOwnRow(thread: ThreadSummary): Boolean {
         val job = thread.externalJob ?: return true
-        if (thread.id in input.launched.openRows) return true
+        if (thread.id in input.launched.openRows || !input.showsJobsOf(job.environmentId)) return true
         val isQuiet = childState(thread, input.metadataByThreadId[thread.id]) == ThreadListV2LaunchChildState.FINISHED
         return input.launched.jobs.placeOf(job, isQuiet, thread.isPinned) == RustJobThreadPlace.OWN_ROW
     }

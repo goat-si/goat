@@ -37,7 +37,8 @@ internal class LiveLaunchedThreads(
 
     override fun groupSources(coordinatorId: String): List<LaunchedGroupSource> {
         val owner = runtime.resolveScopedThreadId(coordinatorId)
-        val counted = held.groupsOf(owner.compositeId).filter { runtime.firstCards.sendsOnlyActive(it.environmentId) }
+        // While a computer is away its list stays: asking for it fails, which the sheet shows, and nothing looks complete.
+        val counted = held.groupsOf(owner.compositeId).filter { runtime.firstCards.mayCountGroups(it.environmentId) }
         if (counted.isNotEmpty()) return counted.map {
             LaunchedGroupSource(it.environmentId, it.group.nodeId, it.group.groupKey, it.group.ownerThreadId, it.group.counts.total.toInt())
         }
@@ -57,6 +58,7 @@ internal class LiveLaunchedThreads(
 
     override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?): CoreValueResult<LaunchedGroupPage> {
         val page = if (source.groupKey != null) {
+            if (!runtime.firstCards.sendsOnlyActive(source.environmentId)) return CoreValueResult.Failure(NOT_CONNECTED, isUnavailable = true)
             JSONObject(DirectThreadGroupsUniFfi.groupPageJson(source.groupKey, source.nodeId, RustGroupPageFilter.ALL, before))
         } else {
             JSONObject().put("kind", "children").put("parentThreadId", source.parentThreadId).put("before", before ?: JSONObject.NULL)
@@ -132,40 +134,45 @@ internal class LiveLaunchedThreads(
         return LaunchedThread(thread, metadata, sequence)
     }
 
-    override fun sequenceOf(threadId: String): Long? =
-        runtime.latestSeqByThread[runtime.resolveScopedThreadId(threadId).compositeId]?.takeIf { it > 0L }
+    /** The newest sequence the computer sent. For a thread whose card on screen did not say one. */
+    private fun sequenceOf(threadId: String): Long =
+        runtime.latestSeqByThread[runtime.resolveScopedThreadId(threadId).compositeId] ?: 0L
 
     override fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest> {
         val requests = ArrayList<ThreadReadRequest>()
         val covered = HashSet<String>()
-        for ((ownerId, known) in plan.groups) {
-            for (group in held.groupsOf(runtime.resolveScopedThreadId(ownerId).compositeId)) {
-                if (group.group.counts.unread <= 0L || !runtime.firstCards.sendsOnlyActive(group.environmentId)) continue
-                val name = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == group.machineId }?.name
-                val params = held.markReadParams(group, name) ?: continue
-                val threads = known.filter { runtime.resolveScopedThreadId(it).environmentId == group.machineId }
-                covered += threads
-                requests += request(threads, ownerId, group.environmentId, METHOD_MARK_GROUP_READ, params)
+        for ((ownerId, read) in plan.groups) for (shown in read.groups) {
+            if (shown.group.counts.unread <= 0L || !runtime.firstCards.mayCountGroups(shown.environmentId)) continue
+            val threads = read.threads.filterKeys { runtime.resolveScopedThreadId(it).environmentId == shown.machineId }
+            covered += threads.keys
+            val name = runtime.workspaceFlow.value.hosts.firstOrNull { it.id == shown.machineId }?.name
+            val params = JSONObject(DirectThreadGroupsUniFfi.markGroupReadParamsJson(shown.group, name))
+            requests += if (runtime.firstCards.sendsOnlyActive(shown.environmentId)) {
+                request(threads, ownerId, shown.environmentId, METHOD_MARK_GROUP_READ, params)
+            } else {
+                ThreadReadRequest(threads.keys.toList(), ownerId) { CoreActionResult.Unavailable(NOT_CONNECTED) }
             }
         }
-        return requests + plan.threadIds.filter { it !in covered }.map(::noteOne)
+        return requests + plan.threads.filterKeys { it !in covered }.map { (id, shown) -> noteOne(id, shown) }
     }
 
-    private fun noteOne(threadId: String): ThreadReadRequest {
+    private fun noteOne(threadId: String, shown: Long): ThreadReadRequest {
         val scoped = runtime.resolveScopedThreadId(threadId)
+        val sequence = if (shown > 0L) shown else sequenceOf(threadId)
         // A guess would hide news that nobody saw, or do nothing.
-        val sequence = sequenceOf(threadId) ?: return ThreadReadRequest(listOf(threadId)) { CoreActionResult.Unavailable(NOT_LOADED) }
+        if (sequence <= 0L) return ThreadReadRequest(listOf(threadId)) { CoreActionResult.Unavailable(NOT_LOADED) }
         val (transport, machine) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         val params = JSONObject().put("threadId", scoped.threadId).put("seq", sequence).apply { machine?.let { put("machine", it) } }
-        return request(listOf(threadId), null, transport, LiveGoatCoreClient.METHOD_MARK_READ, params)
+        return request(mapOf(threadId to sequence), null, transport, LiveGoatCoreClient.METHOD_MARK_READ, params)
     }
 
-    private fun request(threadIds: List<String>, ownerId: String?, environmentId: String?, method: String, params: JSONObject): ThreadReadRequest {
-        val noted = threadIds.associate { runtime.resolveScopedThreadId(it).compositeId to sequenceOf(it) }
-        return ThreadReadRequest(threadIds, ownerId) { visitedAt ->
+    /** [threads] are what the request covers, each with the sequence it is read up to. */
+    private fun request(threads: Map<String, Long>, ownerId: String?, environmentId: String?, method: String, params: JSONObject): ThreadReadRequest {
+        val noted = threads.map { (id, shown) -> runtime.resolveScopedThreadId(id).compositeId to if (shown > 0L) shown else sequenceOf(id) }
+        return ThreadReadRequest(threads.keys.toList(), ownerId) { visitedAt ->
             actions.rpcToAction(environmentId, method, params).also { result ->
                 if (result == CoreActionResult.Accepted) for ((id, sequence) in noted) {
-                    if (sequenceOf(id) == sequence) runtime.frames.markThreadVisitedLocally(id, visitedAt)
+                    if (sequenceOf(id) <= sequence) runtime.frames.markThreadVisitedLocally(id, visitedAt)
                 }
             }
         }
@@ -175,6 +182,7 @@ internal class LiveLaunchedThreads(
         const val METHOD_MARK_GROUP_READ = "mark_group_read"
         const val METHOD_MARK_JOB_READ = "external_job_mark_read"
         const val NOT_LOADED = "This thread is still loading. Try again in a moment."
+        private const val NOT_CONNECTED = "Host is not connected."
         private const val PAGE_TIMEOUT_MS = 20_000L
     }
 }

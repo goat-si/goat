@@ -48,6 +48,7 @@ import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadsIndexPageRequest
 import si.goat.mobile.features.threads.ThreadsIndexPageResult
 import si.goat.mobile.features.threads.ThreadsListClient
+import si.goat.mobile.features.threads.launched.CoordinatorCounts
 import si.goat.mobile.features.threads.launched.ExternalJobItem
 import si.goat.mobile.features.threads.launched.ExternalJobLists
 import si.goat.mobile.features.threads.launched.FakeComputers
@@ -155,7 +156,7 @@ class LaunchedThreadsRenderTest {
     }
 
     private val computers: LaunchedThreadsClient = object : LaunchedThreadsClient by FakeComputers(emptyList()) {
-        override val groupCounts = MutableStateFlow(mapOf("$STUDIO::lead" to RustGroupCounts(total = 1475, running = 13, unread = 42)))
+        override val groupCounts = MutableStateFlow(mapOf("$STUDIO::lead" to CoordinatorCounts(RustGroupCounts(total = 1475, running = 13, unread = 42))))
         override val externalJobs = MutableStateFlow(ExternalJobLists(active = listOf(job), past = listOf(PastJobs(STUDIO, 4))))
         override fun groupSources(coordinatorId: String) = listOf(LaunchedGroupSource(STUDIO, null, "g", "lead", 1475))
         override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?) = CoreValueResult.Success(LaunchedGroupPage(finished, null, 0))

@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.Beta26Computer
 import si.goat.mobile.Beta26Computer.Companion.ENV
+import si.goat.mobile.Beta26Computer.Companion.REMOTE
 
 /** What the phone asks a computer for when it connects, and what stays on screen afterwards. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -30,8 +31,12 @@ class CardsFirstRequestTest {
     private fun Beta26Computer.shown() = client.workspace.value.threads.map { it.title }.toSet()
     private fun Beta26Computer.sendCards(subId: String?, vararg cards: JSONObject) =
         emit(JSONObject().put("type", "cards_changed").put("subId", subId).put("cards", JSONArray(cards.toList())))
-    private fun Beta26Computer.caughtUp(subId: String?) = emit(
-        JSONObject().put("type", "cards_caught_up").put("subId", subId).put("cursor", JSONObject().put("epoch", "e").put("cardSeq", 9)),
+    private fun Beta26Computer.caughtUp(subId: String?, vararg remotes: String) = emit(
+        JSONObject().put("type", "cards_caught_up").put("subId", subId).put(
+            "cursor",
+            JSONObject().put("epoch", "e").put("cardSeq", 9)
+                .put("remotes", JSONArray(remotes.map { JSONObject().put("nodeId", it).put("epoch", "r").put("cardSeq", 4) })),
+        ),
     )
 
     @Test
@@ -84,6 +89,21 @@ class CardsFirstRequestTest {
         assertEquals(setOf("open", "active"), computer.shown())
         computer.sendCards(sub, card("finished"))
         assertTrue("it comes back when the computer sends it again", "finished" in computer.shown())
+    }
+
+    @Test
+    fun aLinkedMachineThatIsSlowKeepsItsThreadsUntilItsPartIsComplete() = runTest(UnconfinedTestDispatcher()) {
+        fun linked(id: String) = card(id).put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini"))
+        val computer = Beta26Computer.start(this) { can("zero_idle_bootstrap/1") }
+        computer.sendCards(computer.mainSubId(), card("finished"), linked("linked-old"), linked("linked-active"))
+        computer.caughtUp(computer.mainSubId(), REMOTE)
+        computer.client.runtime.refreshCardsAndBotsInPlace(ENV)
+        val sub = computer.mainSubId()
+        computer.caughtUp(sub)
+        assertEquals(setOf("linked-old", "linked-active"), computer.shown())
+        computer.sendCards(sub, linked("linked-active"))
+        computer.caughtUp(sub, REMOTE)
+        assertEquals(setOf("linked-active"), computer.shown())
     }
 
     @Test

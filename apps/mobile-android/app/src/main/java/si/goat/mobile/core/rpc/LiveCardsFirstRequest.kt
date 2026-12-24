@@ -19,8 +19,10 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     private val hellos = ConcurrentHashMap<String, Hello>()
     private val asked = ConcurrentHashMap<String, Asked>()
 
-    /** Threads of an answer that is still arriving, by computer. */
-    private val answers = HashMap<String, HashSet<String>>()
+    /** What a computer sent since it was asked for its whole list, and the machines whose part of it is complete. */
+    private class Answer { val ids = HashSet<String>(); val complete = HashSet<String>() }
+
+    private val answers = HashMap<String, Answer>()
 
     private fun socketOf(environmentId: String): String? = rt.attachedSockets[environmentId]?.socketId
 
@@ -34,6 +36,10 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** Whether the computer holds back finished threads and counts its groups instead. */
     fun sendsOnlyActive(environmentId: String): Boolean = isOnlyActive(page(environmentId))
 
+    /** False only when the computer said on this connection that it does not count groups. Without a hello its last counts still stand. */
+    fun mayCountGroups(environmentId: String): Boolean =
+        hellos[environmentId]?.socketId.let { it == null || it != socketOf(environmentId) } || sendsOnlyActive(environmentId)
+
     /** Null when the computer has to be asked for its whole list. */
     fun cursor(environmentId: String): String? = if (sendsOnlyActive(environmentId)) null else rt.frames.cardsCursorFor(environmentId)
 
@@ -43,7 +49,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         val params = LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(cursor, includeRemote, existingParamsJson)
         if (cursor.isNullOrBlank()) params.put("projectPage", JSONObject(page))
         asked[environmentId] = Asked(socketOf(environmentId), !cursor.isNullOrBlank(), page)
-        synchronized(answers) { if (isOnlyActive(page)) answers[environmentId] = HashSet() else answers.remove(environmentId) }
+        synchronized(answers) { if (isOnlyActive(page)) answers[environmentId] = Answer() else answers.remove(environmentId) }
         return params
     }
 
@@ -67,17 +73,28 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         for (card in cards) {
             val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { null }
             val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
-            answer += HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
+            answer.ids += HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
         }
     }
 
-    /** The threads that the whole list did not contain, once it is complete. The one on screen is not among them. */
+    /**
+     * The threads that the whole list did not contain, once it is complete. A linked machine that is slow is named in a later cursor, and its
+     * threads stay until then. The thread on screen is not among them.
+     */
     fun leftOut(environmentId: String, frame: JSONObject): List<HostScopedThreadId> {
         val current = rt.rpcCoordinator.subscriptionIdForScope(environmentId, "ws:cards:$environmentId")
         if (!frame.isNull("machine") || current == null || frame.optNonNullString("subId") != current) return emptyList()
-        val answer = synchronized(answers) { answers.remove(environmentId) } ?: return emptyList()
-        return rt.frames.cardsStore.heldCardIds(environmentId).filter { it !in answer }.map { HostScopedThreadId.parse(it, environmentId) }
-            .filter { rt.activeThreadIdsByEnv[it.environmentId] != it.threadId }
+        val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
+        val remotes = frame.optJSONObject("cursor")?.optJSONArray("remotes") ?: JSONArray()
+        val named = List(remotes.length()) { remotes.optJSONObject(it)?.optNullableString("nodeId") }
+            .mapNotNull { node -> node?.let { LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, nodes) } }
+        return synchronized(answers) {
+            val answer = answers[environmentId] ?: return emptyList()
+            val now = (named + environmentId).filterTo(HashSet()) { answer.complete.add(it) }
+            if (now.isEmpty()) return emptyList()
+            rt.frames.cardsStore.heldCardIds(environmentId).filter { it !in answer.ids }.map { HostScopedThreadId.parse(it, environmentId) }
+                .filter { it.environmentId in now && rt.activeThreadIdsByEnv[it.environmentId] != it.threadId }
+        }
     }
 
     fun clearEnvironment(environmentId: String) {

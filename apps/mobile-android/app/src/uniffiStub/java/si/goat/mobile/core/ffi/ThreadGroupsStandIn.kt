@@ -42,15 +42,7 @@ internal class ThreadGroupsStandIn : RustThreadGroups {
     override fun threadGroups(nodeId: String?): List<RustThreadGroup> {
         val machine = machines[nodeId] ?: return emptyList()
         return machine.rows.values.filter { it.isThread && it.owner != null }
-            .map { RustThreadGroup(nodeId, it.key, it.owner!!, it.ownerNode, it.counts, machine.isStale) }
-    }
-
-    @Synchronized
-    override fun markReadParamsJson(nodeId: String?, groupKey: String, machineName: String?): String? {
-        val machine = machines[nodeId] ?: return null
-        val row = machine.rows[groupKey] ?: return null
-        return JSONObject().put("groupKey", groupKey).put("untilSeq", row.latestSeq).put("epoch", machine.epoch)
-            .apply { nodeId?.let { put("machine", JSONObject().put("nodeId", it).put("name", machineName ?: it)) } }.toString()
+            .map { RustThreadGroup(nodeId, it.key, it.owner!!, it.ownerNode, it.counts, machine.epoch, it.latestSeq, machine.isStale) }
     }
 }
 

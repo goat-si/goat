@@ -612,8 +612,8 @@ private fun buildSearchPartition(
         entries = applyTrailingDividers(entries),
         visibleThreads = combined,
         priorityRootKeys = emptyMap(),
-        priorityMarkAllPlan = PriorityReadPlan(emptyList(), emptyList()),
-        priorityClearReadPlan = PriorityReadPlan(emptyList(), emptyList()),
+        priorityMarkAllPlan = PriorityReadPlan(),
+        priorityClearReadPlan = PriorityReadPlan(),
         hiddenSettledCount = 0,
         settledTotalCount = 0,
         paging = ThreadListV2PagingState(

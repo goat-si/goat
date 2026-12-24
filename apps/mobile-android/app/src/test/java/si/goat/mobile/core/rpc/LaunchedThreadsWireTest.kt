@@ -22,6 +22,7 @@ import si.goat.mobile.Beta26Computer.Companion.REMOTE
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.launched.GroupRead
 import si.goat.mobile.features.threads.launched.ThreadReadPlan
 
 /** What the thread sheet and the job sheet get from a computer, with `zero_idle_bootstrap/1` and with older ones. */
@@ -59,11 +60,11 @@ class LaunchedThreadsWireTest {
     fun theCountsOfACoordinatorAreThoseOfItsComputersAndGoWithTheReset() = runTest(UnconfinedTestDispatcher()) {
         val computer = computer("zero_idle_bootstrap/1")
         computer.rollups()
-        assertEquals(mapOf("$ENV::lead" to RustGroupCounts(1475, 13, 0, 42)), computer.launched.groupCounts.value)
+        assertEquals(mapOf("$ENV::lead" to RustGroupCounts(1475, 13, 0, 42)), computer.launched.groupCounts.value.mapValues { it.value.counts })
         computer.rollups(nodeId = REMOTE, total = 25)
-        assertEquals("threads on a linked machine count too", 1500L, computer.launched.groupCounts.value.getValue("$ENV::lead").total)
+        assertEquals("threads on a linked machine count too", 1500L, computer.launched.groupCounts.value.getValue("$ENV::lead").counts.total)
         computer.emit(JSONObject().put("type", "cards_reset").put("subId", "c").put("machine", JSONObject().put("nodeId", REMOTE).put("name", "macmini")))
-        assertEquals(1475L, computer.launched.groupCounts.value.getValue("$ENV::lead").total)
+        assertEquals(1475L, computer.launched.groupCounts.value.getValue("$ENV::lead").counts.total)
     }
 
     @Test
@@ -158,29 +159,65 @@ class LaunchedThreadsWireTest {
         assertEquals(emptyList<Any>(), computer.launched.externalJobs.value.active)
     }
 
+    /** What a list drawn now reads of the coordinator: its groups, and one thread of it whose card ended at 3. */
+    private fun Beta26Computer.drawn() = ThreadReadPlan(
+        mapOf("$ENV::child" to 3L),
+        launched.groupCounts.value.mapValues { (_, counted) -> GroupRead(counted.groups, mapOf("$ENV::child" to 3L)) },
+    )
+
     @Test
     fun readingACoordinatorSendsTheRowThatWasOnScreenAndNoCallForItsThreads() = runTest(UnconfinedTestDispatcher()) {
         val computer = computer("zero_idle_bootstrap/1")
         computer.rollups()
         computer.rollups(nodeId = REMOTE, latestSeq = 90)
         computer.emit(JSONObject().put("type", "card_changed").put("subId", "s").put("card", card("child")))
-        val reads = computer.launched.noteReads(ThreadReadPlan(listOf("$ENV::child"), mapOf("$ENV::lead" to listOf("$ENV::child"))))
+        val plan = computer.drawn()
+        // This arrives before the tap, but the list has not drawn it yet.
         computer.rollups(seq = 2, latestSeq = 900)
-        val results = reads.map { read -> async { read.send(1L) } }
+        val results = computer.launched.noteReads(plan).map { read -> async { read.send(1L) } }
         computer.pump()
         results.forEach { assertEquals(CoreActionResult.Accepted, it.await()) }
         val sent = computer.sent("mark_group_read")
-        assertEquals("what arrived after the tap stays unread", listOf(812L, 90L), sent.map { it.getLong("untilSeq") })
+        assertEquals("what was not on screen stays unread", listOf(812L, 90L), sent.map { it.getLong("untilSeq") })
         assertEquals(REMOTE, sent.last().getJSONObject("machine").getString("nodeId"))
         assertEquals(emptyList<JSONObject>(), computer.sent("mark_read"))
     }
 
     @Test
+    fun aSingleThreadIsReadUpToTheCardOnScreen() = runTest(UnconfinedTestDispatcher()) {
+        val computer = computer("launch_pages/1")
+        computer.emit(JSONObject().put("type", "card_changed").put("subId", "s").put("card", card("child") { put("unread", true) }))
+        val shown = computer.client.threadsListMetadata.value.getValue("$ENV::child").cardSequence
+        computer.emit(JSONObject().put("type", "card_changed").put("subId", "s").put("card", card("child") { put("unread", true).put("appliedSeq", 20) }))
+        val read = computer.launched.noteReads(ThreadReadPlan(mapOf("$ENV::child" to shown))).single()
+        val result = async { read.send(1L) }
+        computer.pump()
+        assertEquals(CoreActionResult.Accepted, result.await())
+        assertEquals(3L, computer.sent("mark_read").single().getLong("seq"))
+        assertEquals("The news is still unread", 1, computer.client.workspace.value.threads.single { it.title == "child" }.unreadCount)
+    }
+
+    @Test
     fun anOlderComputerReadsThreadByThread() = runTest(UnconfinedTestDispatcher()) {
         val older = computer("launch_pages/1")
+        older.rollups()
         older.emit(JSONObject().put("type", "card_changed").put("subId", "s").put("card", card("child")))
-        val reads = older.launched.noteReads(ThreadReadPlan(listOf("$ENV::child"), mapOf("$ENV::lead" to listOf("$ENV::child"))))
-        assertEquals(listOf(null), reads.map { it.groupOwnerId })
+        assertEquals(listOf(null), older.launched.noteReads(older.drawn()).map { it.groupOwnerId })
+        assertEquals(emptyList<Any>(), older.launched.groupSources("$ENV::lead"))
+    }
+
+    @Test
+    fun whileTheComputerIsAwayItsGroupCanNotBeLoadedOrReadAndLooksThatWay() = runTest(UnconfinedTestDispatcher()) {
+        val computer = computer("zero_idle_bootstrap/1")
+        computer.rollups()
+        val plan = computer.drawn()
+        computer.client.runtime.attachedSockets.remove(ENV)
+        val source = computer.launched.groupSources("$ENV::lead").single()
+        assertTrue(computer.launched.loadGroupPage(source, null) is CoreValueResult.Failure)
+        val read = computer.launched.noteReads(plan).single()
+        assertEquals("$ENV::lead", read.groupOwnerId)
+        assertTrue(read.send(1L) is CoreActionResult.Unavailable)
+        assertEquals(emptyList<JSONObject>(), computer.sent("mark_group_read") + computer.sent("mark_read"))
     }
 
     @Test
@@ -188,7 +225,7 @@ class LaunchedThreadsWireTest {
         val computer = computer("zero_idle_bootstrap/1")
         computer.rollups()
         computer.refuse("mark_group_read")
-        val read = computer.launched.noteReads(ThreadReadPlan(emptyList(), mapOf("$ENV::lead" to emptyList()))).single()
+        val read = computer.launched.noteReads(computer.drawn()).single()
         val result = async { read.send(1L) }
         computer.pump()
         assertTrue(result.await() !is CoreActionResult.Accepted)
@@ -196,5 +233,26 @@ class LaunchedThreadsWireTest {
         computer.pump()
         assertEquals(1, computer.sent("mark_group_read").size)
         assertNotNull(read.groupOwnerId)
+    }
+
+    @Test
+    fun theCopyOfALinkedMachineIsUsedOnlyWhileTheMachineItselfIsAway() {
+        val groups = LiveGroupsAndJobs({ mapOf("node_b" to "env_b") }, { _, _ -> true })
+        fun counts(from: String, node: String?, total: Int) = JSONObject().put("type", "group_rollups").put("subId", "c").put("epoch", "e").put("seq", 1)
+            .put("reset", true).put("groupCount", 1).put("totals", JSONObject()).apply { node?.let { put("nodeId", it) } }.put(
+                "rows",
+                JSONArray().put(
+                    JSONObject().put("groupKey", "g").put("kind", "thread").put("ownerThreadId", "lead").put("total", total).put("running", 0).put("needsYou", 0)
+                        .put("failedUnread", 0).put("unread", 0).put("latestSeq", 1),
+                ),
+            ).let { groups.take(from, "s", "group_rollups", it, it.toString()) }
+        fun used() = groups.groupCounts.value.getValue("env_b::lead").groups.single().let { it.environmentId to it.group.counts.total }
+        counts("env_a", "node_b", 5)
+        counts("env_b", null, 6)
+        assertEquals("env_b" to 6L, used())
+        groups.disconnect("env_b")
+        assertEquals("env_a" to 5L, used())
+        counts("env_b", null, 6)
+        assertEquals("env_b" to 6L, used())
     }
 }

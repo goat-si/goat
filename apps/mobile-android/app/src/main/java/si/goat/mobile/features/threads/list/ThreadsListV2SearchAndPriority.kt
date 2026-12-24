@@ -1,6 +1,8 @@
 package si.goat.mobile.features.threads.list
 
-import si.goat.mobile.core.ffi.RustGroupCounts
+import si.goat.mobile.features.threads.launched.CoordinatorCounts
+import si.goat.mobile.features.threads.launched.GroupRead
+import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
@@ -302,16 +304,18 @@ private fun collectFoldedDescendants(
     return out
 }
 
+private fun shownSequences(threadIds: Collection<String>, metaMap: Map<String, ThreadListItemMetadata>): Map<String, Long> =
+    threadIds.associateWith { metaMap[it]?.cardSequence ?: 0L }
+
 /** Notes the row of [root] for all its threads, and each coordinator under it whose computer counts unread threads. */
 private fun noteReads(
     root: ThreadSummary, childrenByParentId: Map<String, List<ThreadSummary>>, metaMap: Map<String, ThreadListItemMetadata>,
-    groupCounts: Map<String, RustGroupCounts>, groups: MutableMap<String, List<String>>, rows: MutableMap<String, String>,
+    groupCounts: Map<String, CoordinatorCounts>, groups: MutableMap<String, GroupRead>, rows: MutableMap<String, String>,
 ) {
     for (thread in listOf(root) + collectFoldedDescendants(root.id, childrenByParentId)) {
         rows[thread.id] = threadScopeKey(root)
-        if ((groupCounts[thread.id]?.unread ?: 0L) > 0L && metaMap[thread.id]?.canOperate != false) {
-            groups[thread.id] = childrenByParentId[thread.id].orEmpty().map { it.id }
-        }
+        val counted = groupCounts[thread.id]?.takeIf { it.counts.unread > 0L } ?: continue
+        if (metaMap[thread.id]?.canOperate != false) groups[thread.id] = GroupRead(counted.groups, shownSequences(childrenByParentId[thread.id].orEmpty().map { it.id }, metaMap))
     }
 }
 
@@ -319,12 +323,12 @@ internal fun buildMarkAllReadPlan(
     priorityRoots: List<ThreadSummary>,
     childrenByParentId: Map<String, List<ThreadSummary>>,
     metaMap: Map<String, ThreadListItemMetadata>,
-    groupCounts: Map<String, RustGroupCounts> = emptyMap(),
+    groupCounts: Map<String, CoordinatorCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
     val rows = HashMap<String, String>()
-    val groups = LinkedHashMap<String, List<String>>()
+    val groups = LinkedHashMap<String, GroupRead>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
         noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
@@ -342,7 +346,7 @@ internal fun buildMarkAllReadPlan(
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), groups, rows)
+    return PriorityReadPlan(ThreadReadPlan(shownSequences(markIds, metaMap), groups), releaseKeys.toList(), rows)
 }
 
 internal fun buildClearReadPlan(
@@ -350,12 +354,12 @@ internal fun buildClearReadPlan(
     childrenByParentId: Map<String, List<ThreadSummary>>,
     liftByThreadId: Map<String, ThreadListV2LaunchLift>,
     metaMap: Map<String, ThreadListItemMetadata>,
-    groupCounts: Map<String, RustGroupCounts> = emptyMap(),
+    groupCounts: Map<String, CoordinatorCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
     val rows = HashMap<String, String>()
-    val groups = LinkedHashMap<String, List<String>>()
+    val groups = LinkedHashMap<String, GroupRead>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
         noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
@@ -376,7 +380,7 @@ internal fun buildClearReadPlan(
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), groups, rows)
+    return PriorityReadPlan(ThreadReadPlan(shownSequences(markIds, metaMap), groups), releaseKeys.toList(), rows)
 }
 
 internal fun applyTrailingDividers(entries: List<ThreadListV2Entry>): List<ThreadListV2Entry> =

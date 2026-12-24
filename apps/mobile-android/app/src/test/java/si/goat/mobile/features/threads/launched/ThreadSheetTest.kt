@@ -143,6 +143,51 @@ class ThreadSheetTest {
     }
 
     @Test
+    fun aReadEndsWhereTheCountsAndCardsOnScreenEnd() = test {
+        val computers = FakeComputers(listOf(source(1)))
+        val group = coordinator(total = 1, unread = 1).let { it.copy(counted = listOf(countedGroup(it.counts, latestSeq = 812))) }
+        val sheet = sheet(computers, group)
+        computers.pages.last().give(launchedThread("a", unread = true, sequence = 5))
+        // The computer counts more by now, and the list has not drawn it.
+        computers.groupCounts.value = mapOf(group.coordinator.id to CoordinatorCounts(group.counts.copy(unread = 2), listOf(countedGroup(group.counts, latestSeq = 900))))
+        sheet.markAllRead()
+        val read = computers.plans.single()
+        assertEquals(listOf(812L), read.groups.getValue(group.coordinator.id).groups.map { it.group.latestSeq })
+        assertEquals(mapOf("$HOST::a" to 5L), read.threads)
+    }
+
+    @Test
+    fun aSheetOpenedBeforeTheComputerNamedItsListsStartsAgainWithThem() = test {
+        val computers = FakeComputers()
+        val sheets = LaunchedSheets({ computers }, backgroundScope) { 5L }
+        val group = coordinator(total = 30)
+        sheets.onList(listOf(group))
+        sheets.openThreads(group.coordinator.id)
+        assertFalse(sheets.threads.value!!.state.value.hasMore)
+        computers.sources = listOf(source(30))
+        sheets.onList(listOf(group))
+        computers.pages.single().give(*page(0, 25), next = "c1", remaining = 5)
+        assertEquals(25, sheets.threads.value!!.titles().size)
+        computers.sources = listOf(source(31))
+        sheets.onList(listOf(group))
+        assertEquals("Another count is no other list", 1, computers.pages.size)
+        assertEquals(25, sheets.threads.value!!.titles().size)
+        computers.sources = emptyList()
+        sheets.onList(listOf(group))
+        assertTrue("What was not loaded is still missing", sheets.threads.value!!.state.value.hasMore)
+    }
+
+    @Test
+    fun aFinishedThreadStaysInTheSheetWhenTheComputerStopsSendingItButStillCountsIt() = test {
+        val threads = listOf("quiet", "news").map { launchedThread(it, unread = it == "news") }
+        val group = coordinator(total = 2, children = threads).let { it.copy(counted = listOf(countedGroup(it.counts))) }
+        val sheet = sheet(FakeComputers(), group, *threads.toTypedArray())
+        sheet.select(RustGroupFilter.ALL)
+        sheet.show(listOf(group.copy(childIds = emptyList())))
+        assertEquals(listOf("quiet"), sheet.titles())
+    }
+
+    @Test
     fun aThreadThatLeavesTheCoordinatorLeavesTheSheet() = test {
         val a = launchedThread("a")
         val b = launchedThread("b")

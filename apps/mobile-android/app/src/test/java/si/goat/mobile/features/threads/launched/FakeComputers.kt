@@ -9,6 +9,7 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustExternalJob
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobStatus
+import si.goat.mobile.core.ffi.RustThreadGroup
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListItemMetadata
@@ -23,7 +24,7 @@ internal fun launchedThread(id: String, unread: Boolean = false, status: ThreadL
             "$HOST::$id", id, "goat", "Studio", "1m", unreadCount = if (unread) 1 else 0, isRunning = status == ThreadListStatus.WORKING,
             environmentId = HOST, updatedEpochMs = at, threadStatus = status,
         ),
-        ThreadListItemMetadata("$HOST::$id", HOST, status = status, hasUnseenCompletion = unread), sequence,
+        ThreadListItemMetadata("$HOST::$id", HOST, status = status, hasUnseenCompletion = unread, cardSequence = sequence), sequence,
     )
 
 /** Computers that answer when the test says so. */
@@ -44,7 +45,7 @@ internal class FakeComputers(var sources: List<LaunchedGroupSource> = emptyList(
     var refuseGroup = false
     var refusedThreads = emptySet<String>()
 
-    override val groupCounts = MutableStateFlow(emptyMap<String, RustGroupCounts>())
+    override val groupCounts = MutableStateFlow(emptyMap<String, CoordinatorCounts>())
     override val externalJobs = MutableStateFlow(ExternalJobLists())
     override val threadsOnScreen = MutableStateFlow(emptySet<String>())
     override val changedJobs = MutableSharedFlow<ExternalJobRef>(extraBufferCapacity = 8)
@@ -55,13 +56,12 @@ internal class FakeComputers(var sources: List<LaunchedGroupSource> = emptyList(
     override suspend fun markJobRead(job: ExternalJobRef) = jobReads.add(job).let { jobReadAnswer.await() }
     override fun launchedThreads(environmentId: String, cards: List<String>) =
         cards.map(::JSONObject).map { launchedThread(it.getString("id"), unread = it.optBoolean("unread"), sequence = it.optLong("appliedSeq", 1L)) }
-    override fun sequenceOf(threadId: String): Long? = 1L
 
     override fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest> {
         plans += plan
-        val covered = plan.groups.values.flatten().toSet()
-        return plan.groups.map { (owner, threads) -> request(threads, owner) { refuseGroup } } +
-            plan.threadIds.filter { it !in covered }.map { id -> request(listOf(id), null) { id in refusedThreads } }
+        val covered = plan.groups.values.flatMap { it.threads.keys }.toSet()
+        return plan.groups.map { (owner, read) -> request(read.threads.keys.toList(), owner) { refuseGroup } } +
+            plan.threads.keys.filter { it !in covered }.map { id -> request(listOf(id), null) { id in refusedThreads } }
     }
 
     private fun request(threads: List<String>, owner: String?, isRefused: () -> Boolean) = ThreadReadRequest(threads, owner) {
@@ -76,6 +76,10 @@ internal fun FakeComputers.Asked.give(vararg threads: LaunchedThread, next: Stri
 internal fun FakeComputers.AskedPast.give(vararg jobs: ExternalJobItem, next: String? = null) = answer.complete(CoreValueResult.Success(PastJobsPage(jobs.toList(), next)))
 
 internal fun source(count: Int, key: String = "g", node: String? = null) = LaunchedGroupSource(HOST, node, key, "lead", count)
+
+/** A group of the coordinator as [HOST] counted it when its newest event was [latestSeq]. */
+internal fun countedGroup(counts: RustGroupCounts, latestSeq: Long = 7L) =
+    CountedGroup(HOST, HOST, RustThreadGroup(null, "g", "lead", null, counts, "e", latestSeq, isStale = false))
 
 internal fun coordinator(total: Long = 0, running: Long = 0, needsYou: Long = 0, unread: Long = 0, children: List<LaunchedThread> = emptyList()) =
     LaunchedGroup(launchedThread("lead").thread, RustGroupCounts(total, running, needsYou, unread), children.map { it.thread.id })

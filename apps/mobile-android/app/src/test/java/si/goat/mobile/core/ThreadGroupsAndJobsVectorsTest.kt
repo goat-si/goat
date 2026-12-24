@@ -83,7 +83,7 @@ class ThreadGroupsAndJobsVectorsTest {
                 assertEquals("$step", step.getBoolean("taken"), held.applyFrameJson(frame.toString()))
             } else {
                 val read = step.getJSONObject("markRead")
-                assertJson("$step", step.optJSONObject("params"), held.markReadParamsJson(null, read.getString("groupKey"), read.text("machineName")))
+                assertJson("$step", step.optJSONObject("params"), held.threadGroups(null).firstOrNull { it.groupKey == read.getString("groupKey") }?.let { rust.markGroupReadParamsJson(it, read.text("machineName")) })
             }
             step.optJSONObject("totals")?.let { totals ->
                 assertEquals("$step", plain(totals), held.threadGroups(null).associate { it.groupKey to it.counts.total })

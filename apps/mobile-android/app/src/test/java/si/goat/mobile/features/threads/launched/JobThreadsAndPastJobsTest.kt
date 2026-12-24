@@ -63,6 +63,16 @@ class JobThreadsAndPastJobsTest {
     }
 
     @Test
+    fun aThreadOfAJobKeepsItsRowWhereTheJobHasNone() {
+        val asks = launchedThread("asks", status = ThreadListStatus.APPROVAL).of("active")
+        val linked = asks.copy(thread = asks.thread.copy(environmentId = "env_2"), metadata = asks.metadata!!.copy(environmentId = "env_2"))
+        fun shown(input: ThreadListV2Input) = buildThreadListV2Partition(input).entries.count { it is ThreadListV2Entry.JobRow } to rows(input)
+        assertEquals("Behind its job", 1 to emptyList<String>(), shown(input(listOf(asks))))
+        assertEquals("In its project", 0 to listOf("asks"), shown(input(listOf(asks)).copy(selectedProjectKey = "goat")))
+        assertEquals("On the machine it runs on", 0 to listOf("asks"), shown(input(listOf(linked)).copy(selectedMachineId = "env_2")))
+    }
+
+    @Test
     fun aThreadInsideAGroupStaysInItAndNothingIsLostWithAHiddenThread() {
         val threads = listOf(
             launchedThread("lead"), launchedThread("helper").of("active", by = "$HOST::lead"),

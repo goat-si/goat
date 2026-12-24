@@ -72,7 +72,7 @@ internal class ThreadSheetModel(
 ) {
     private val lock = Any()
     private val sheet = rules.groupSheet()
-    private val sources = client.groupSources(group.coordinator.id)
+    @Volatile private var sources = client.groupSources(group.coordinator.id)
     private val known = HashMap<RustSheetThreadKey, LaunchedThread>()
     private var fromList = emptySet<RustSheetThreadKey>()
 
@@ -91,14 +91,28 @@ internal class ThreadSheetModel(
         show(listed)
     }
 
+    /**
+     * False when a computer has a list now that this sheet does not ask for, as after it connected. Then the sheet has to start again.
+     * A list that is gone stays here, so asking for the rest of it fails and nothing looks complete.
+     */
+    fun hasAllSources(): Boolean {
+        val now = client.groupSources(group.coordinator.id)
+        if (now.any { new -> sources.none(new::isSameList) }) return false
+        sources = sources.map { old -> now.firstOrNull(old::isSameList) ?: old }
+        return true
+    }
+
     fun show(now: ListedThreads) = update {
         listed = now
+        val totalBefore = group.counts.total
         now.groups[group.coordinator.id]?.let { group = it }
         val live = group.childIds.mapNotNull { id ->
-            now.threads[id]?.let { LaunchedThread(it, now.metadata[id], client.sequenceOf(id) ?: 0L) }
+            now.threads[id]?.let { LaunchedThread(it, now.metadata[id], now.metadata[id]?.cardSequence ?: 0L) }
         }.associateBy { RustSheetThreadKey(it.thread.environmentId, it.thread.id) }
         // A thread that was deleted, archived or moved to another coordinator leaves the sheet too.
         for (key in fromList - live.keys) {
+            // After a new connection a computer that counts its groups sends finished threads no more. It still counts them.
+            if (group.counted.isNotEmpty() && group.counts.total >= totalBefore && key.threadId !in now.threads && known[key]?.isQuiet == true) continue
             sheet.remove(key)
             known.remove(key)
         }
@@ -183,7 +197,8 @@ internal class ThreadSheetModel(
         synchronized(lock) {
             if (isClosed) return
             val unread = known.values.filter { asRead(it).isUnread }
-            requests = client.noteReads(ThreadReadPlan(unread.map { it.thread.id }, mapOf(group.coordinator.id to known.values.map { it.thread.id })))
+            fun shown(threads: Collection<LaunchedThread>) = threads.associate { it.thread.id to it.sequence }
+            requests = client.noteReads(ThreadReadPlan(shown(unread), mapOf(group.coordinator.id to GroupRead(group.counted, shown(known.values)))))
             before = countsWhenRead
             unread.forEach { readUpTo[it.thread.id] = it.sequence }
             countsWhenRead = group.counts
