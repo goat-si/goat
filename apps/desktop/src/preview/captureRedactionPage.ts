@@ -57,7 +57,7 @@ export function captureRedactionPage(
   let changedFields = new WeakSet<Element>();
   let maskAllTextFlag = false;
   let fields: Element[] = [];
-  let fieldValues: string[] = [];
+  let fieldValues: string[] = [], fieldLabels: string[] = [];
   let fieldHiddenEmpty: boolean[] = [];
   let texts: Text[] = [];
   let liveFields: Element[] = [];
@@ -392,12 +392,11 @@ export function captureRedactionPage(
     if (isLive || (!frozen && !(notes && phase !== "installed"))) { maskChanges(records); return; }
     // What is not judged is masked. While the page is frozen it may be in the pixels already: they are not used.
     if (!(notes ? notes.note(records, phase === "decided") : records.every(isRestyle))) {
-      maskChanges(records);
       if (frozen) domMutatedSinceFreeze = true;
+      maskChanges(records);
     }
-    if (!frozen) return;
-    for (const node of [...maskedTextNodes, ...maskedElements]) if (!node.isConnected) domMutatedSinceFreeze = true;
-    if (!domMutatedSinceFreeze && !sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true;
+    if (!frozen || domMutatedSinceFreeze) return;
+    try { if (!sampleMotion(collectMaskGeometry(), true)) animDriftedSinceFreeze = true; } catch { domMutatedSinceFreeze = true; }
   };
   const observer = new MutationObserver(onMutations);
   const observed: MutationObserverInit = {
@@ -409,7 +408,7 @@ export function captureRedactionPage(
     const candidates = path.length > 0 ? path : event.target ? [event.target] : [];
     for (const node of candidates) {
       if (node instanceof Element && shownElements.has(node)) {
-        if (!isLive && notes?.holdsNoText(node)) break;
+        if (!isLive && notes?.valueIsNoted(node)) break;
         unshow(node);
         if (isLive) syncOverlay();
         else if (captureFrozen !== null) domMutatedSinceFreeze = true;
@@ -417,17 +416,16 @@ export function captureRedactionPage(
       }
     }
   };
-  const addRoot = (root: Document | ShadowRoot): boolean => {
+  const addRoot = (root: Document | ShadowRoot, noted?: boolean): boolean => {
     if (roots.has(root)) return true;
     if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return false;
     roots.add(root);
     observer.observe(root, observed);
     root.addEventListener("input", onInput, true);
     root.addEventListener("change", onInput, true);
-    if (!isLive && phase !== "installed") {
+    if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
-      if (notes) notes.noteRoot(root);
-      else eachText(root, (text) => maskText(text));
+      if (!notes?.noteRoot(root)) eachText(root, (text) => maskText(text));
       if (captureFrozen !== null) domMutatedSinceFreeze = true;
     }
     return true;
@@ -658,7 +656,7 @@ export function captureRedactionPage(
     for (const [element, value] of [...shownValues]) {
       if (!shownElements.has(element)) continue;
       const cur = valueOf(element);
-      if (cur !== value && !isLive && notes?.holdsNoText(element)) { shownValues.set(element, cur); continue; }
+      if (cur !== value && !isLive && notes?.valueIsNoted(element)) { shownValues.set(element, cur); continue; }
       if (cur !== value || (hiddenEmptyShown.has(element) && !isHiddenEmptyField(element, cur))) {
         unshow(element);
         if (!isLive && captureFrozen !== null) domMutatedSinceFreeze = true;
@@ -712,7 +710,7 @@ export function captureRedactionPage(
   });
   const notes = changes?.({
     FIELDS, OWNERS, roots, shownElements, shownOwners, hiddenEmptyShown, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
-    all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep,
+    all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); },
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
   const masksAnything = (): boolean => notes?.masksAnything() ?? true;
@@ -844,7 +842,7 @@ export function captureRedactionPage(
     },
     collect: (budget: number): CollectedFrame => {
       fields = allFields();
-      fieldValues = fields.map(valueOf);
+      fieldValues = fields.map(valueOf); fieldLabels = fields.map((el) => labelTextOf(el) ?? "");
       fieldHiddenEmpty = fields.map((el, i) => isHiddenEmptyField(el, fieldValues[i] ?? ""));
       texts = [];
       if (!isLive) {
@@ -895,6 +893,7 @@ export function captureRedactionPage(
       for (const index of decision.show) {
         const element = fields[index];
         if (!element || changedFields.has(element) || valueOf(element) !== fieldValues[index]) continue;
+        if (!isLive && (labelTextOf(element) ?? "") !== fieldLabels[index]) continue;
         if (fieldHiddenEmpty[index] === true && !plain.has(index)) {
           if (!isHiddenEmptyField(element, valueOf(element))) continue;
           hiddenEmptyShown.add(element);
@@ -902,7 +901,7 @@ export function captureRedactionPage(
         shownElements.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
-      for (const index of decision.mask) { const text = texts[index]; if (text) maskText(text); }
+      for (const index of decision.mask) { const text = texts[index]; if (text) { maskText(text); notes?.checkMasks([text]); } }
       if (decision.maskAllText) {
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
@@ -919,13 +918,13 @@ export function captureRedactionPage(
       return true;
     },
     verify: (): FrameVerification => {
-      const pending = typeof observer.takeRecords === "function" ? observer.takeRecords() : [];
+      const pending = observer.takeRecords?.() ?? [];
       if (pending.length > 0) onMutations(pending);
       pruneDisconnectedRoots();
       revalidateShownFields();
       if (!isLive && captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
-      let failures = geom.failures, drifted = false;
+      let failures = geom.failures + (notes?.lostMask() ? 1 : 0), drifted = false;
       if (!isLive) {
         if (captureFrozen === null) {
           domMutatedSinceFreeze = false;

@@ -18,6 +18,8 @@ interface Case {
   readonly filledSecrets?: ReadonlyArray<string>;
   /** Runs while the capture is being set up, just before an iframe is shown: the first freeze is about to end. */
   readonly beforeFrame?: string;
+  /** Runs after the page was read and before main's decision about it arrives. */
+  readonly beforeDecision?: string;
 }
 
 const PUBLIC: ReadonlyArray<Case> = [
@@ -48,6 +50,12 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "the name React takes from an input and puts back", html: "<input id=e type=range name=limit value=1>", change: ["e.name = ''; e.setAttribute('value', '2'); e.name = 'limit'"] },
   { name: "text that ticks beside an iframe while it is set up", html: "<p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "t.textContent = '2'", change: ["t.textContent = '3'", "t.textContent = '4'"] },
   { name: "a long number that counts", html: "<p id=t>1735000000</p>", change: ["t.textContent = '1735000001'"] },
+  { name: "a page with a hidden form token that scrolls", html: "<form><input type=hidden name=csrf_token value=Zx81kQ></form><div style='height:3000px'>top</div>", change: ["scrollTo(0, 900)"] },
+  { name: "a list that is drawn again", html: "<main id=m></main>", change: ["m.innerHTML = '<div>row</div>'.repeat(300)", "m.innerHTML = '<div>line</div>'.repeat(300)"] },
+  { name: "phone numbers and counts", html: "<p id=t></p>", change: ["t.textContent = 'Call 415-555-2671'", "t.textContent = '51234567'"] },
+  { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
+  { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
+  { name: "text that ticks after the page was read", html: "<p id=t>1</p>", beforeDecision: "t.textContent = '2'", change: ["t.textContent = '3'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
 
@@ -82,6 +90,24 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a key in an attribute a stylesheet can show", html: "<style>#t::after{content:attr(aria-label)}</style><p id=t></p>", change: ["t.setAttribute('aria-label', '" + KEY + "')", "t.removeAttribute('aria-label')"] },
   { name: "a key appears while an iframe is set up", html: "<p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "t.textContent = '" + KEY + "'", change: ["t.textContent = '3'"] },
   { name: "an empty code field further down is scrolled to", html: "<div style='height:3000px'>top</div><input id=e name=otp><div style='height:3000px'></div>", change: ["scrollTo(0, 2700); e.value = '482913'", "e.value = ''; scrollTo(0, 0)"] },
+  { name: "a known shadow root changes while its host is out of the page", html: "<main id=m><div id=h></div></main><script>window.k = h; window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<p>hello</p>'</script>", change: ["k.remove()", "r.innerHTML = '<p>" + KEY + "</p>'", "m.append(k)", "k.remove()"] },
+  { name: "a known shadow root changes out of the page before the decision", html: "<main id=m><div id=h></div></main><script>window.k = h; window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<p>hello</p>'</script>", beforeDecision: "k.remove(); setTimeout(() => { r.innerHTML = '<p>" + KEY + "</p>'; setTimeout(() => m.append(k)); })", change: ["void 0"] },
+  { name: "a form whose field hides a DOM method", html: "<form id=f><input name=getRootNode></form>", change: ["f.append('" + KEY + "')"] },
+  { name: "a form whose field hides a DOM method, in a batch with other text", html: "<form id=f>Results: <output id=n>3</output><input name=contains></form><p id=t>1</p>", change: ["n.textContent = '4'; f.append(' found')", "t.className = 'x'; t.textContent = '" + KEY + "'", "t.textContent = '1'"] },
+  { name: "an element that comes from an iframe", html: "<main id=m></main><iframe id=f srcdoc='<div id=d><p>hello</p></div>'></iframe>", change: ["window.d = f.contentDocument.getElementById('d'); d.remove()", "d.firstChild.textContent = '" + KEY + "'", "m.append(d)", "d.remove()"] },
+  { name: "disguised text is shown plain before the decision", html: "<p id=t style='-webkit-text-security:disc'>hunter2hunter2</p>", beforeDecision: "t.style = ''; t.textContent = 'hunter2hunter2'", change: ["void 0"] },
+  { name: "disguised text is replaced by plain text while an iframe is set up", html: "<div id=w><p style='-webkit-text-security:disc'>hunter2hunter2</p></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.innerHTML = '<p>hunter2hunter2</p>'", change: ["void 0"] },
+  { name: "a password field is replaced by its value while an iframe is set up", html: "<div id=w><input type=password value=hunter2hunter2></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.replaceChildren(); setTimeout(() => { w.innerHTML = '<span>hunter2hunter2</span>'; })", change: ["void 0"] },
+  { name: "the value of a password field is copied into text", html: "<input id=p type=password value=hunter2hunter2><p id=t>1</p>", change: ["t.textContent = p.value", "t.textContent = '1'"] },
+  { name: "a database address typed letter by letter", html: "<p id=t></p>", change: ["t.textContent = 'postgres://admin:S3cretPassw0rd99'", "t.textContent = ''"] },
+  { name: "a JSON password typed letter by letter", html: "<p id=t></p>", change: ["t.textContent = '{\"password\": \"S3cretPassw0rd99'", "t.textContent = ''"] },
+  { name: "a token typed up to its signature", html: "<p id=t></p>", change: ["t.textContent = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0'", "t.textContent = ''"] },
+  { name: "half a key with text after it", html: "<p id=t></p>", change: ["t.textContent = 'Your key sk-proj-A1b2C3d is ready'", "t.textContent = ''"] },
+  { name: "half a key with punctuation after it", html: "<p id=t></p>", change: ["t.textContent = '(sk-proj-A1b2C3d\u2026)'", "t.textContent = ''"] },
+  { name: "a key in a value a stylesheet can show", html: "<style>#t::after{content:attr(value)}</style><ul><li id=t></ul>", change: ["t.setAttribute('value', '" + KEY + "')", "t.removeAttribute('value')"] },
+  { name: "two halves of a key joined by hiding what was between them", html: "<p><b>sk-proj-A1b2C3d4</b><i id=m> and </i><b>E5f6G7h8I9j0K1l2</b></p>", change: ["m.hidden = true"] },
+  { name: "a label that turns into a password label before the decision", html: "<label><span id=s>Nickname</span> <input name=nick value=hunter2></label>", beforeDecision: "s.textContent = 'Password'", change: ["document.querySelector('input').style.marginLeft = '400px'"] },
+  { name: "an editable element that stops being one while an iframe is set up", html: "<div id=c contenteditable aria-label=Password>hunter2hunter2</div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "c.removeAttribute('contenteditable')", change: ["void 0"] },
   { name: "text inside an editable element", html: "<div id=c contenteditable>draft</div>", change: ["c.firstChild.data = 'hunter2'"] },
   { name: "a masked key changes", html: "<p id=t>" + KEY + "</p>", change: ["t.textContent = 'plain'"] },
   { name: "a password field moves far", html: "<input id=p type=password value=hunter2 style='position:absolute;left:0'>", change: ["p.style.left = '400px'"] },
@@ -116,7 +142,7 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       requestAnimationFrame(look);
     })`);
     let redaction: CaptureRedaction | undefined;
-    let beforeFrame = item.beforeFrame;
+    let { beforeFrame, beforeDecision } = item;
     const debuggee: RedactionDebuggee = {
       on: (event, listener) => page.on(event, listener as Parameters<HeadlessPage["on"]>[1]),
       off: (event, listener) => page.off(event, listener as Parameters<HeadlessPage["off"]>[1]),
@@ -124,6 +150,11 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         if (method === "DOM.getFrameOwner" && beforeFrame !== undefined) {
           const script = beforeFrame;
           beforeFrame = undefined;
+          await change(script);
+        }
+        if (beforeDecision !== undefined && String((params as { expression?: unknown }).expression).includes("].apply(")) {
+          const script = beforeDecision;
+          beforeDecision = undefined;
           await change(script);
         }
         return page.sendCommand(method, params as Record<string, unknown>, sessionId);
@@ -135,7 +166,7 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         ...(item.filledSecrets ? { filledSecrets: item.filledSecrets } : {}),
       });
       await redaction.verify();
-      assert.equal(beforeFrame, undefined, "the iframe was shown");
+      assert.deepEqual([beforeFrame, beforeDecision], [undefined, undefined], "the page changed while the capture was set up");
       for (const script of item.change) await change(script);
       await redaction.verify();
       return undefined;

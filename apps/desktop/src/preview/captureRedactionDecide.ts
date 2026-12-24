@@ -148,46 +148,74 @@ export const decideFrame = (
   };
 };
 
-/** Key-like endings, to see whether text that stops here would go on into a secret. */
-const KEY_ENDINGS = ["A1b2C3d4E5f6G7h8I9j0K1l2M3n4P5q6R7s8T9u0", "A1B2C3D4E5F6G7H8"];
+const KEY = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4P5q6R7s8T9u0";
+/** Ways a secret could go on, to see whether text that stops here would become one: characters, then what ends its rule. */
+const SECRET_ENDINGS = [KEY, "A1B2C3D4E5F6G7H8", ...["@h.co", '"', "'", "." + KEY].map((end) => KEY + end), "." + KEY, "." + KEY + "." + KEY];
+/** Text looked at before the place a secret may stop. */
+const SECRET_WINDOW = 512;
+/** The most places looked at in one frame. Past it the change is not judged. */
+const MAX_SECRET_STOPS = 4_000;
+const PUNCTUATION = /[\s|.,;:!?)\]}>"'\u2026\u2580-\u259F\u25AE]+$/;
 
-/** Whether `text` ends inside a secret: a page that types one out shows all but its end before any rule matches. */
-export const endsInsideSecret = (text: string, filledSecrets?: ReadonlyArray<string>): boolean => {
-  // Without the cursor such a page draws.
-  const typed = text.replace(/[\s|\u2580-\u259F\u25AE]+$/, "").slice(-4_096);
-  const reachesInto = (whole: string): boolean => {
-    const redacted = redactText(whole);
-    return redacted !== whole && !redacted.startsWith(typed);
-  };
-  if (KEY_ENDINGS.some((ending) => reachesInto(typed + ending))) return true;
-  // A card number, ungrouped or in groups of four: complete it to 16 digits with every possible check digit.
-  const card = /[0-9][0-9 -]{6,17}$/.exec(typed)?.[0];
-  const digits = card?.replace(/[ -]/g, "") ?? "";
-  if (card !== undefined && digits.length >= 8 && digits.length < 16) {
-    const separator = /[ -]/.exec(card)?.[0] ?? "";
-    const before = typed.slice(0, typed.length - card.length);
-    for (let check = 0; check < 10; check += 1) {
-      const whole = (digits.padEnd(15, "0") + String(check)).replace(/(.{4})(?=.)/g, `$1${separator}`);
-      const redacted = redactText(before + whole);
-      if (redacted !== before + whole && redacted.startsWith(before)) return true;
+/** Where a secret could stop: the end, and each word that is not plain prose, with and without its punctuation. */
+const secretStops = (text: string): ReadonlySet<number> => {
+  const stops = new Set([text.length, text.replace(PUNCTUATION, "").length]);
+  let before = "";
+  for (const { 0: word, index } of text.matchAll(/\S+/g)) {
+    // Only a filter for speed: a secret mixes letters with digits, separators or case, is a long number or one in groups of
+    // four, or follows a name for a secret.
+    if (
+      /[_\-:=@]|[A-Za-z][0-9]|[0-9][A-Za-z]|[a-z][A-Z]|[A-Z]{4}|[0-9]{12}/.test(word) ||
+      /^(?:bearer|basic|--?.*|.*[:=]["']?)$/i.test(before) || (/^[0-9]/.test(word) && /^[0-9]{4}$/.test(before))
+    ) {
+      stops.add(index + word.length);
+      stops.add(index + word.replace(PUNCTUATION, "").length);
     }
+    before = word;
   }
-  return (filledSecrets ?? []).some((secret) => {
+  stops.delete(0);
+  return stops;
+};
+
+/** Whether `typed` ends inside a secret: a page that types one out shows most of it before any rule matches. */
+const endsInsideSecret = (typed: string, secrets: ReadonlyArray<string>): boolean => {
+  const reachesInto = (whole: string, kept: string): boolean => {
+    const redacted = redactText(whole);
+    return redacted !== whole && !redacted.startsWith(kept);
+  };
+  if (SECRET_ENDINGS.some((ending) => reachesInto(typed + ending, typed))) return true;
+  // A card number in its groups, or most of one without: complete it with every possible check digit.
+  const card = /(?:^|[^0-9-])([0-9]{4}(?:[ -][0-9]{4})+(?:[ -][0-9]{0,3})?|[0-9]{12,15})$/.exec(typed)?.[1];
+  if (card !== undefined) {
+    const separator = /[ -]/.exec(card)?.[0] ?? "";
+    const digits = card.replace(/[ -]/g, "").padEnd(15, "0"), before = typed.slice(0, typed.length - card.length);
+    for (let check = 0; check < 10; check += 1)
+      if (reachesInto(before + (digits + String(check)).replace(/(.{4})(?=.)/g, `$1${separator}`), typed)) return true;
+  }
+  return secrets.some((secret) => {
     for (let length = Math.min(secret.length - 1, typed.length); length >= 4; length -= 1)
       if (typed.endsWith(secret.slice(0, length))) return true;
     return false;
   });
 };
 
+/** What a frame keeps masked that no rule would find again by itself: a page may show it elsewhere as plain text. */
+export const maskedValues = (collected: CollectedFrame, decision: FrameDecision): ReadonlyArray<string> => {
+  const show = new Set(decision.show);
+  return [
+    ...collected.fields.filter((field) => !show.has(field.index)).map((field) => field.value),
+    ...collected.texts.filter((text) => text.maskedByCss === true).map((text) => text.text.trim()),
+  ].filter((value) => value.length >= 4);
+};
+
 /** Whether everything a page changed after it was read may be shown, whichever of its states the pixels caught. */
-export const changesAreHarmless = (
-  changed: NonNullable<FrameVerification["changed"]>,
-  options?: { readonly filledSecrets?: ReadonlyArray<string> },
-): boolean => {
-  const decision = decideFrame({ ...changed, used: 0, overflow: false }, options);
+export const changesAreHarmless = (changed: NonNullable<FrameVerification["changed"]>, secrets: ReadonlyArray<string>): boolean => {
+  const decision = decideFrame({ ...changed, used: 0, overflow: false }, { filledSecrets: secrets });
   if (decision.mask.length > 0 || decision.show.length !== changed.fields.length) return false;
   const runs = new Map<number | undefined, string>();
   for (const { groupId, leadingSep, text } of changed.texts) runs.set(groupId, (runs.get(groupId) ?? "") + (leadingSep ?? "") + text);
-  const shown = [...changed.texts.map((item) => item.text), ...runs.values(), ...changed.fields.map((field) => field.value)];
-  return !shown.some((text) => endsInsideSecret(text, options?.filledSecrets));
+  const windows = new Set<string>();
+  for (const text of new Set([...changed.texts.map((item) => item.text), ...runs.values(), ...changed.fields.map((field) => field.value)]))
+    for (const stop of secretStops(text)) windows.add(text.slice(Math.max(0, stop - SECRET_WINDOW), stop));
+  return windows.size <= MAX_SECRET_STOPS && ![...windows].some((typed) => endsInsideSecret(typed, secrets));
 };

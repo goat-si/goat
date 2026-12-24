@@ -27,42 +27,72 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
 
 - **Judge a change by what it shows.** From the moment the page is read, the helper notes every changed text run and
   every shown field whose description changed (`captureRedactionChanges.ts`). It does so in the mutation callback, which
-  runs before the change can be painted. `verify()` returns the notes and main judges them with `decideFrame`, filled
-  secrets included (`changesAreHarmless`). Anything it would mask refuses the capture. The notes survive a thaw,
-  because what was noted may have been painted. They are bounded at 256 Ki characters. Past that the change is not
-  judged.
-- **The whole inline run is read**, also after something was removed or blanked, and again after a style or class write
-  that may join two noted blocks. New `title`, `placeholder` and `aria-label` values are judged as text, as a stylesheet
-  can show them.
-- **Half a secret counts.** A page that types a secret shows most of it before a rule matches. `endsInsideSecret` asks the
-  shared ruleset whether the text would go on into a secret, completes card numbers and compares starts of filled
-  secrets. There is no second list of patterns.
-- **Not judged, so masked, and refused while frozen:** an added or removed field, iframe, object or embed, a change inside
-  masked text or an editable element, an attribute other than style or class of a masked field, a changed value of a
-  field that can hold text, typing into a shown field, a replaced document.
-- **Sliders, radio buttons, checkboxes and colour fields** may change their value: they hold no text.
-- **Shadow roots.** The page cannot see a closed root. One found while frozen refuses the capture. Every element taken out
-  of the page that can have a root is looked into by main (`DOM.describeNode`), as the root stays with its element.
+  runs before the change can be painted. `verify()` returns the notes and main judges them with `decideFrame`
+  (`changesAreHarmless`). Anything it would mask refuses the capture. The notes survive a thaw, because what was noted
+  may have been painted. They are bounded at 256 Ki characters.
+- **Not judged means masked, and refused while frozen.** That covers an added or removed field, iframe, object or embed,
+  a change inside masked text or an editable element, a change in a tree that is out of the page, an attribute other than
+  style or class of a masked field, a changed value of a text field, typing into a shown field, a replaced document, a
+  node that came from another frame, a page with a form whose inputs hide DOM methods, and any exception.
+- **The whole inline run is read**, also after something was removed, blanked or hidden, once with its hidden parts and
+  once as it is seen, and again after a style or class write that may join noted blocks. New attribute values are judged
+  as text, as a stylesheet can show them.
+- **Masked values stay secret.** Main compares every change with the values of the fields it masked and with text the page
+  itself disguises. Without that a page could show a password as plain text, which no rule recognises.
+- **A lost mask lasts.** When something masked is replaced before the final freeze, the capture is refused.
+- **Partly typed secrets.** A page that types a secret shows most of it before a rule matches. At the end of a text and
+  after each word that could be part of a secret, main asks the shared ruleset whether the text would go on into one. It
+  tries a few endings, completes card numbers, and compares starts of filled and masked secrets. There is no second list
+  of patterns, but the choice of words is a filter for speed.
+- **Values that need no second look:** a slider, radio button, checkbox or colour field holds no text, and the value of a
+  button is an attribute, which was noted.
+- **Shadow roots.** The page cannot see a closed root. One found while frozen refuses the capture. An open root of an added
+  element is read before its first paint. An element taken out of the page that can have a root is looked into by main
+  (`DOM.describeNode`), as the root stays with its element, up to 2,048 of them.
 - **Motion matters only where something is masked.** The helper reports drift apart from content. Main accepts drift in a
   frame only if nothing in it, rendered or not, and nothing in a shown frame below it is masked. A hidden empty field
-  counts as masked only if it would be masked in sight.
+  counts only if it would be masked in sight. `<input type="hidden">` does not count, as it is never drawn.
 - **Ticks before the first read** need no masks: `collect` reads the page anyway and starts from nothing.
 - **Fail closed by default.** Without `captureRedactionChanges` the helper refuses every change, as before. Live recording
-  does not use it and is unchanged.
+  does not use it. It does get the new `plain` list of `decideFrame`: a hidden empty field that is harmless in sight too
+  stays shown when it comes into view, where it was masked until the next decision before.
 
-## Audit
+## Verification (Electron 45.7, Linux, 20 captures per page, accepted on the base and now)
 
-Plan audit (independent, on the first draft of this plan): 0 P0, 4 P1, 9 P2. Fixed: closed roots on elements that are
-removed (P1), notes across a thaw (P1), joined halves (P1), typed secrets (P1), and P2 5, 6, 7, 9, 10, 11 and 13. P2 12 is
-half done: a late root found before the freeze is read and judged, one found while frozen refuses. P2 8 is under known
-limits.
+| Page | Base | Now |
+|---|---|---|
+| `trygoat.ai/ko/` top, middle, lower | 18, 19, 20 | 20, 20, 20 |
+| `trygoat.ai` | 18 | 20 |
+| `linear.app` | 0 | 20 |
+| `tailwindcss.com` | 8 | 20 |
+| `vercel.com`, `developer.mozilla.org` | 20, 20 | 20, 20 |
+| `github.com/login`, its field masked every time | 20 | 20 |
+| `stripe.com` | 0 | 0 |
+
+- Ten hostile fixture pages, 40 captures each: no unmasked pixel of the secret in any accepted capture. A control page
+  shows that the detector finds one.
+- `CaptureRedactionChangingPage.test.ts` runs real headless Chrome. It also passes on the capture module bundled with the
+  minifier options of `scripts/bundle-main.ts`.
+
+NOT RUN: the packaged app, macOS, Windows, a Retina display.
+
+## Audit and review
+
+- Plan audit, on the first draft: 0 P0, 4 P1, 9 P2. The P1s are fixed.
+- Review round 1, on `2ae188975b`: 0 P0, 5 P1, 6 P2. All five P1s let a page show a secret that the base masks or refuses:
+  a known shadow root that changed out of the page, an exception in the callback, nodes from another frame, a masked item
+  replaced by its plain text, and typed secrets whose rule needs a delimiter. Each is fixed with a test that failed
+  before. One more of that kind was found while fixing them: the value of a masked field copied into text.
 
 ## Known limits
 
 - **Wider than before:** the open P2 of `2026-12-23-desktop-preview-oopif-crash-coordinates.md` (a page moves a masked
   field through a stylesheet in a second round of its own `ResizeObserver` callbacks and back before the next frame) was
   hidden by a refusal when the page also changed text. Such a page is now judged like one without the text change.
-- A page that has something masked, even off screen, and writes styles in every frame while an animation runs is still
-  refused. The Stripe home page is one.
-- A value a script writes to a text field and takes back within one frame is not seen, as on the base. It is not painted
-  either, unless a frame falls in between, and each frame is checked.
+- **Wider than before:** two noted halves of a secret that a stylesheet edit, an attribute the helper does not watch or a
+  slot puts side by side are not read again. The base refuses the text change and accepts the rest.
+- An ungrouped number of 8 to 11 digits is not taken for the start of a card number, as counters look the same.
+- Still refused: a page that has something masked, even off screen, and writes styles in every frame while an animation
+  runs (the Stripe home page, for its sample card number), a counter in the same line as something masked, changing text
+  on a page with more than 256 KiB of it, and a component that attaches a shadow root during the capture.
+- A value a script writes to a text field and takes back between two frames is not seen, as on the base. It is not painted.

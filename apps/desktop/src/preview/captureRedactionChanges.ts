@@ -25,19 +25,25 @@ export interface CaptureChangePage {
   readonly blockContainerOf: (node: Node) => Node | null;
   readonly eachTextWithSep: (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => void;
   readonly describeField: (element: Element, index: number) => CollectedField;
+  /** Reads a shadow root from now on. */
+  readonly watchRoot: (root: ShadowRoot) => void;
 }
 
 export interface CaptureChanges {
   /** Notes what the records changed. False when one of them cannot be judged. decided: which fields are shown is known. */
   readonly note: (records: ReadonlyArray<MutationRecord>, decided: boolean) => boolean;
-  /** Notes the text of a shadow root found after the page was read. */
-  readonly noteRoot: (root: Node) => void;
+  /** Notes the text of a shadow root found after the page was read. False when it is too much to judge. */
+  readonly noteRoot: (root: Node) => boolean;
+  /** Something masked was replaced before the page was frozen: what stands there now is not known. Lasts. */
+  readonly lostMask: () => boolean;
+  /** The nodes that must still be there for lostMask: called when the masks were decided. */
+  readonly checkMasks: (masked: Iterable<Node>) => void;
   /** Every text run and shown field that changed, all of them since the page was read. A thaw keeps them. */
   readonly changed: { readonly texts: CollectedText[]; readonly fields: CollectedField[] };
   /** Elements taken out since the last call that may have shown a shadow root: main looks into them. */
   readonly takenOut: Set<Element>;
-  /** A field that holds no text: a new value shows nothing that could be a secret. */
-  readonly holdsNoText: (el: Element) => boolean;
+  /** A field whose new value needs no second look: it holds no text, or it is an attribute, which was noted. */
+  readonly valueIsNoted: (el: Element) => boolean;
   /** Whether anything in this frame is masked, rendered or not: only then does it matter that the page moved. */
   readonly masksAnything: () => boolean;
 }
@@ -50,13 +56,15 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const seen = new Set<string>(), takenOut = new Set<Element>();
   /** Blocks whose text changed: a style or class write may join their runs with others. */
   const noted = new Set<Node>();
-  let used = 0, group = 0, judged = true, decided = false;
+  /** Every shadow root read so far, also those whose host is out of the page. */
+  const known = new Set<ShadowRoot>();
+  let used = 0, group = 0, judged = true, decided = false, lost = false;
   type Run = Array<Omit<CollectedText, "index" | "groupId">>;
 
   const parentAcross = (node: Node): Element | null =>
     node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
-  const holdsNoText = (el: Element): boolean =>
-    el instanceof HTMLInputElement && ["range", "radio", "checkbox", "color"].includes(el.type);
+  const valueIsNoted = (el: Element): boolean =>
+    el instanceof HTMLInputElement && ["range", "radio", "checkbox", "color", "submit", "button", "reset"].includes(el.type);
   const noteOnce = (key: string): boolean => {
     if (seen.has(key)) return false;
     used += key.length;
@@ -79,15 +87,21 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const noteLabel = (label: Element): void => {
     for (const field of [(label as HTMLLabelElement).control, ...label.querySelectorAll(page.FIELDS)]) if (field) noteField(field);
   };
-  /** Notes the inline runs under a node, or only those of one block. */
+  /** Notes the inline runs under a node, or only those of one block: with their hidden parts and as they are seen. */
   const noteRuns = (scope: Node, only: Node | null): void => {
-    let run: Run = [], runBlock: Node | null = null;
+    let run: Run = [], runBlock: Node | null = null, seenRun: Run = [], seenBlock: Node | null = null;
     page.eachTextWithSep(scope, (text, leadingSep, block) => {
+      const parent = parentAcross(text), seenText = parent?.checkVisibility() !== false;
       if (block !== runBlock) { noteRun(run); run = []; runBlock = block; }
+      // Hidden text between two others does not part them.
+      if (seenText && block !== seenBlock) { noteRun(seenRun); seenRun = []; seenBlock = block; }
       if (only !== null && block !== only) return;
-      run.push({ text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(page.hasTextSecurityMask(parentAcross(text)) ? { maskedByCss: true } : {}) });
+      const item = { text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(page.hasTextSecurityMask(parent) ? { maskedByCss: true } : {}) };
+      run.push(item);
+      if (seenText) seenRun.push(item);
     });
     noteRun(run);
+    noteRun(seenRun);
   };
   const noteBlockOf = (node: Node, blocks: Set<Node>): void => {
     const block = blockContainerOf(node) ?? node;
@@ -111,24 +125,49 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
   const FIELDS_OR_OWNERS = page.FIELDS + ", " + page.OWNERS;
   const CAN_HOST = "article, aside, blockquote, body, div, footer, h1, h2, h3, h4, h5, h6, header, main, nav, p, section, span";
   const holdsFieldOrOwner = (node: Node): boolean =>
-    node instanceof Element && (node.matches(FIELDS_OR_OWNERS) || node.querySelector(FIELDS_OR_OWNERS) !== null);
+    (node instanceof Element && (node.matches(FIELDS_OR_OWNERS) || node.querySelector(FIELDS_OR_OWNERS) !== null)) ||
+    (node instanceof ShadowRoot && node.querySelector(FIELDS_OR_OWNERS) !== null);
   const elementsIn = (node: Element | ShadowRoot): Element[] => [...(node instanceof Element ? [node] : []), ...node.querySelectorAll("*")];
+  /** A node of this page's own kind. One that came from another frame is not: the checks here would pass it over. */
+  const isOwn = (node: Node): boolean => node.nodeType !== Node.ELEMENT_NODE || node instanceof Element;
   /** Each element that can have a shadow root, one by one: the page may take them apart before main looks. */
   const noteTakenOut = (removed: Element): void => {
     const trees: Array<Element | ShadowRoot> = [removed];
     for (const tree of trees)
       for (const el of elementsIn(tree)) {
         if (el.tagName.includes("-") || el.matches(CAN_HOST)) takenOut.add(el);
-        for (const root of roots) if (root instanceof ShadowRoot && root.host === el) trees.push(root);
+        for (const root of known) if (root.host === el) trees.push(root);
       }
   };
+  /** Notes an added subtree with its open shadow roots. */
+  const noteAdded = (added: Element): boolean => {
+    const trees: Array<Element | ShadowRoot> = [added];
+    for (const tree of trees) {
+      if (holdsFieldOrOwner(tree)) return false;
+      for (const el of elementsIn(tree)) {
+        if (!isOwn(el)) return false;
+        // A root that was read may have changed while its host was out of the page.
+        if ([...known].some((root) => root.host === el)) return false;
+        if (el.tagName === "LABEL") noteLabel(el);
+        if (el.shadowRoot) { known.add(el.shadowRoot); page.watchRoot(el.shadowRoot); trees.push(el.shadowRoot); }
+      }
+      noteRuns(tree, null);
+    }
+    return true;
+  };
   const noteAttribute = (element: Element, name: string, blocks: Set<Node>): boolean => {
-    if (name === "contenteditable") return false;
-    if (["placeholder", "title", "aria-label"].includes(name)) noteRun([{ text: element.getAttribute(name) ?? "" }]);
-    if (name === "style" || name === "class") {
+    // Text that was masked as an editable element's is an ordinary element's now.
+    if (name === "contenteditable") { lost = true; return false; }
+    const restyled = name === "style" || name === "class";
+    // A stylesheet can show an attribute.
+    if (!restyled) noteRun([{ text: element.getAttribute(name) ?? "" }]);
+    // An element that is not displayed is no part of its block: the text beside it is read from its parent.
+    const beside = parentAcross(element) ?? element;
+    if (name === "hidden" || name === "open" || name === "popover") noteBlockOf(beside, blocks);
+    if (restyled) {
       if ([...noted].some((block) => block.contains(element) || element.contains(block))) {
         noteRuns(element, null);
-        noteBlockOf(element, blocks);
+        noteBlockOf(beside, blocks);
       }
     } else if (isContentEditableEl(element) || (decided && isField(element) && !shownElements.has(element))) return false;
     if (isField(element) || isContentEditableEl(element)) noteField(element);
@@ -141,28 +180,45 @@ export const captureRedactionChanges: CaptureChangeNotes = function captureRedac
     if (record.type === "attributes") return noteAttribute(target as Element, record.attributeName ?? "", blocks);
     for (const removed of record.removedNodes) if (removed instanceof Element) noteTakenOut(removed);
     // A field or a frame needs masks, which only a new capture makes.
-    if ([...record.removedNodes, ...record.addedNodes].some(holdsFieldOrOwner)) return false;
-    if (!target.isConnected) return true;
-    for (const added of record.addedNodes) {
-      if (!(added instanceof Element) || !added.isConnected || page.isSkippedElement(added)) continue;
-      for (const el of elementsIn(added)) if (el.tagName === "LABEL") noteLabel(el);
-      noteRuns(added, null);
-    }
+    if (![...record.removedNodes, ...record.addedNodes].every((node) => isOwn(node) && !holdsFieldOrOwner(node))) return false;
+    // Text that changes out of the page is not seen now, but it may be put back.
+    if (!target.isConnected) return false;
+    for (const added of record.addedNodes)
+      if (added instanceof Element && added.isConnected && !page.isSkippedElement(added) && !noteAdded(added)) return false;
     return noteTextAround(target, blocks);
   };
+  /** A form's named inputs hide its DOM methods, for this code too: nothing read through such a form can be trusted. */
+  const HIDEABLE = ["getRootNode", "contains", "matches", "closest", "querySelector", "querySelectorAll", "getAttribute", "checkVisibility", "parentElement", "parentNode", "isConnected", "tagName", "nodeType", "shadowRoot"];
+  const formHidesMethods = (): boolean =>
+    page.all("form").some((form) => HIDEABLE.some((name) => {
+      const value = (form as unknown as Record<string, unknown>)[name];
+      return value instanceof Element ? name !== "parentElement" && name !== "parentNode" || form.contains(value) : value instanceof NodeList;
+    }));
+  const checkMasks = (masked: Iterable<Node>): void => { for (const node of masked) if (!node.isConnected) lost = true; };
   return {
-    changed, takenOut, holdsNoText,
+    changed, takenOut, valueIsNoted,
+    lostMask: () => lost,
+    checkMasks,
     note: (records, fieldsDecided) => {
       const blocks = new Set<Node>();
       judged = true;
       decided = fieldsDecided;
-      for (const record of records)
-        if (!page.isNodeInsideSkipped(record.target) && !noteChange(record, blocks)) judged = false;
+      for (const root of roots) if (root instanceof ShadowRoot) known.add(root);
+      try {
+        if (decided) { checkMasks(page.maskedTextNodes); checkMasks(maskedElements); }
+        if (formHidesMethods()) return false;
+        for (const record of records)
+          if (!page.isNodeInsideSkipped(record.target) && !noteChange(record, blocks)) judged = false;
+      } catch { return false; }
       return judged;
     },
-    noteRoot: (root) => { noteRuns(root, null); },
+    noteRoot: (root) => {
+      judged = true;
+      try { noteRuns(root, null); } catch { return false; }
+      return judged;
+    },
     masksAnything: () =>
       page.maskAllText() || page.maskedTextNodes.size > 0 || maskedElements.size > 0 ||
-      page.allFields().some((el) => !shownElements.has(el) || page.hiddenEmptyShown.has(el)) || page.all(page.OWNERS).some((el) => !page.shownOwners.has(el)),
+      page.allFields().some((el) => (!shownElements.has(el) || page.hiddenEmptyShown.has(el)) && !(el instanceof HTMLInputElement && el.type === "hidden")) || page.all(page.OWNERS).some((el) => !page.shownOwners.has(el)),
   };
 };

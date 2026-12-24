@@ -22,7 +22,7 @@
 // again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
 // capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
 // shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
-import { changesAreHarmless, decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
+import { changesAreHarmless, decideFrame, maskedValues, matchesFilledSecret } from "./captureRedactionDecide.ts";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
 import { isWorkletTargetType } from "./cdpAutoAttach.ts";
 import {
@@ -264,6 +264,8 @@ export const prepareCaptureRedaction = async (input: {
   const snapshots = new Map<string | undefined, DomNode>();
   /** Shadow roots the page helper reads, as session:backendNodeId. */
   const adoptedRoots = new Set<string>();
+  /** Values masked in some frame. A page that shows one as plain text while it is captured is refused. */
+  const masked = new Set<string>();
   let domGeneration = 0;
 
   const isFrameNavigated = (frame: FrameRecord): boolean => {
@@ -459,7 +461,7 @@ export const prepareCaptureRedaction = async (input: {
   };
 
   /** The most elements taken out of a page during one check that are looked into. */
-  const MAX_TAKEN_OUT = 256;
+  const MAX_TAKEN_OUT = 2_048;
   /**
    * Refuses when an element the page took out has a shadow root this capture never read. The page cannot see a closed
    * one, and the document no longer has it, but it stays with its element.
@@ -560,8 +562,7 @@ export const prepareCaptureRedaction = async (input: {
           continue;
         }
       }
-      const harmless =
-        !result?.changed || changesAreHarmless(result.changed, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
+      const harmless = !result?.changed || changesAreHarmless(result.changed, [...(input.filledSecrets ?? []), ...masked]);
       if (!result?.ok || !harmless) {
         const error = new Error(
           harmless
@@ -743,6 +744,7 @@ export const prepareCaptureRedaction = async (input: {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
         const decision = decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
+        for (const value of maskedValues(collected, decision)) masked.add(value);
         if (decision.show.length < collected.fields.length || decision.mask.length > 0 || decision.maskAllText) hidSomething = true;
         await callHelper(frame, "apply", decision);
       } catch (cause) {
