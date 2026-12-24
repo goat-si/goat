@@ -1483,6 +1483,7 @@ async fn appearance_store_mutations_emit_ws_appearance_updated_frames() {
             ]),
             variants: None,
             css: Some(".panel { color: #ececec; }".into()),
+            marks: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
         })
         .unwrap();

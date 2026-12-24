@@ -109,9 +109,14 @@ async fn reply_posts_in_the_conversation_thread_as_the_bound_bot() {
     let off = SlackToolOptIns::default();
     let mut c = call(Some(&t), &off);
     c.bot_name = Some("Ops");
-    let out = run(&io, &c, "slack.reply", json!({"text": " On it "}))
-        .await
-        .unwrap();
+    let out = run(
+        &io,
+        &c,
+        "slack.reply",
+        json!({"text": " :mark[On it]{rank=1} "}),
+    )
+    .await
+    .unwrap();
     assert_eq!(out["ts"], "1700000001.000200");
     let sent = io.sent();
     assert_eq!(sent[0].0, "slack/tool_post");
@@ -425,7 +430,7 @@ async fn send_posts_to_a_channel_or_opens_a_direct_message_first() {
         &io,
         &owner,
         "slack.send",
-        json!({"channelId": "C0ENG00001", "text": " Deploy done ", "threadTs": "1700000000.000100", "clientRequestId": "k1"}),
+        json!({"channelId": "C0ENG00001", "text": " Deploy :mark[done]{tone=good} ", "threadTs": "1700000000.000100", "clientRequestId": "k1"}),
     )
     .await
     .unwrap();
