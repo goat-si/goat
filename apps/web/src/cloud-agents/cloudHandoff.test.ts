@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GitActionResult, GitStatusResult, WorkspaceEntry } from "@goat2/contracts-rs";
 import { FakeCloudAgents, withLocalWork } from "../host/fakeCloudAgents.ts";
-import { branchIsOnRemote, handoffBlock, handoffBranch, HandoffChangedError, HandoffMissedError, HandoffRemoteError, hasLocalWork, type HandoffPreview, HANDOFF_MAX_FILES, looksSecret, pushHandoff, readHandoffPreview, safeSelection, type HandoffPort } from "./cloudHandoff.ts";
+import { branchIsOnRemote, handoffBlock, handoffBranch, HandoffChangedError, HandoffMissedError, HandoffRemoteError, hasLocalWork, type HandoffPreview, HANDOFF_MAX_FILES, looksSecret, pushHandoff, readHandoffPreview, resumeHandoff, safeSelection, type HandoffPort } from "./cloudHandoff.ts";
 
 const statusOf = (scene: FakeCloudAgents): GitStatusResult => {
   const answer = scene.answer({ type: "git_status", reqId: "r", clientRequestId: "c", cwd: "/repo" });
@@ -128,15 +128,16 @@ describe("the push", () => {
     expect(port.commitAndPush).toHaveBeenCalledExactlyOnceWith({ branch: plan.branch, newBranch: true, paths: ["a.ts", "new/b.ts"], message: "m" });
   });
 
+  const onBranch = { ...seen, from: plan.branch, unpushed: null };
   it("goes on from the branch after a hook refused the commit", async () => {
     const port = setup({ refName: plan.branch, files: ["a.ts", "new/"] });
-    await pushHandoff(port, { ...plan, seen });
+    await pushHandoff(port, { ...plan, seen: onBranch });
     expect(port.commitAndPush).toHaveBeenCalledWith(expect.objectContaining({ newBranch: false }));
   });
 
   it("only pushes when the commit is already there", async () => {
     const port = setup({ refName: plan.branch, files: [".env"], aheadOfDefault: 1 });
-    await pushHandoff(port, { ...plan, seen });
+    await pushHandoff(port, { ...plan, paths: new Set(), seen: { ...onBranch, unpushed: 1, aheadOfDefault: 1 } });
     expect(port.commitAndPush).not.toHaveBeenCalled();
     expect(port.createBranch).not.toHaveBeenCalled();
     expect(port.push).toHaveBeenCalledOnce();
@@ -154,8 +155,7 @@ describe("the push", () => {
     ["another branch", { refName: "feature", files: ["a.ts", "new/"] }, {}],
     ["a chosen file that is gone", { refName: "main", files: ["a.ts"] }, {}],
     ["a chosen file that is a folder now", { refName: "main", files: ["a.ts", "new/"] }, { "": [{ path: "a.ts", kind: "directory" }, { path: "new", kind: "directory" }] }],
-    ["on a second try, a chosen file that is a folder now", { refName: plan.branch, files: ["a.ts", "new/"] }, { "": [{ path: "a.ts", kind: "directory" }, { path: "new", kind: "directory" }] }],
-    ["on a second try, commits of someone else", { refName: plan.branch, files: [".env"], aheadOfDefault: 3 }, {}],
+    ["a step nobody heard the end of", { refName: plan.branch, files: ["a.ts", "new/"] }, {}],
   ])("writes nothing after %s, because nobody saw that", async (_name, folder, listing) => {
     const port = setup(folder, undefined, listing);
     await expect(pushHandoff(port, { ...plan, seen })).rejects.toBeInstanceOf(HandoffChangedError);
@@ -165,7 +165,24 @@ describe("the push", () => {
   it("says so when Git left a chosen file out, as in a repository inside the folder", async () => {
     const port = setup({ refName: "main", files: ["a.ts", "new/"] });
     port.commitAndPush.mockImplementation(async () => pushed(plan.branch));
+    await expect(pushHandoff(port, { ...plan, seen })).rejects.toMatchObject({ paths: ["new/b.ts"] });
+    port.commitAndPush.mockImplementation(async () => ({ ...pushed(plan.branch), commit: { status: "skipped_no_changes" } }));
     await expect(pushHandoff(port, { ...plan, seen })).rejects.toBeInstanceOf(HandoffMissedError);
+  });
+
+  it("goes on only from a folder that holds what the failed step left", () => {
+    const row = (path: string) => ({ path, secret: false, lines: null, unlisted: false });
+    const before = { ...seen, files: [row("a.ts"), row("b.ts"), row(".env")] };
+    const at = (from: string, ...paths: string[]): HandoffPreview => ({ ...seen, from, files: paths.map(row) });
+    const chosen = { seen: before, paths: new Set(["a.ts", "b.ts"]) };
+    const next = (now: HandoffPreview) => resumeHandoff(chosen, now, plan.branch);
+    expect(next(at(plan.branch, "a.ts", "b.ts", ".env"))?.paths).toEqual(chosen.paths);
+    expect(next(at(plan.branch, ".env"))?.paths).toEqual(new Set());
+    // The branch was never made: the first look still holds.
+    expect(next(at("main", "a.ts", "b.ts", ".env"))).toBe(chosen);
+    expect(next(at(plan.branch, "a.ts", ".env"))).toBeNull();
+    expect(next(at(plan.branch))).toBeNull();
+    expect(next(at("other", "a.ts", "b.ts", ".env"))).toBeNull();
   });
 
   it("does not count a push to another remote or another branch", async () => {

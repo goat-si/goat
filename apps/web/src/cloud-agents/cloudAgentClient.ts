@@ -34,7 +34,7 @@ export function cloudFailure(error: CommandError | undefined): CloudFailure {
     ok: false,
     reason,
     message: localizeHostError(error?.message ?? "The host did not answer."),
-    judged: error !== undefined && (error.code === "failed_precondition" || error.code === "not_found") && !NEVER_RAN.has(error.reason),
+    judged: error !== undefined && (error.code === "failed_precondition" || error.code === "not_found" || error.reason === "rate_limited") && !NEVER_RAN.has(error.reason),
     outcome: error?.reason === "unknown_outcome" ? "unknown" : error && nothingHappened(error) ? "refused" : "lost",
   };
 }

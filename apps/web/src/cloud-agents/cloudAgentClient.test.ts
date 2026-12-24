@@ -65,6 +65,13 @@ describe("one start, one key", () => {
     expect(openStarts()).toEqual([]);
   });
 
+  it("ends an open start when the provider turned it down for its rate", async () => {
+    const { client } = host(error("unknown_outcome", "no_answer"), error("resource_exhausted", "rate_limited"));
+    await startCloudSession(client, input, null);
+    await startCloudSession(client, input, null);
+    expect(openStarts()).toEqual([]);
+  });
+
   it("keeps a lost message's key when the next try never left this window", async () => {
     const { client, keys } = host(error("unknown_outcome", "no_answer"), error("unavailable", "not_connected"));
     for (let turn = 0; turn < 3; turn += 1) await controlCloudSession(client, "s", { kind: "send", text: "Go on" }, null);

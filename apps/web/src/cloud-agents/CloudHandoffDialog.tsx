@@ -14,7 +14,7 @@ import { SwitchBack, type HandedOver } from "./SwitchBack.tsx";
 import { isAnotherStart } from "./cloudAgentClient.ts";
 import { askGate } from "./cloudCheck.ts";
 import { handoffStarted, openCloudDialog, type HandoffRequest } from "./cloudDialogs.ts";
-import { handoffBlock, handoffBranch, handoffId, HandoffChangedError, HandoffMissedError, HandoffRemoteError, pushHandoff, readHandoffPreview, safeSelection } from "./cloudHandoff.ts";
+import { handoffBlock, handoffBranch, handoffId, HandoffChangedError, HandoffMissedError, HandoffRemoteError, pushHandoff, readHandoffPreview, resumeHandoff, safeSelection, type HandoffChoice } from "./cloudHandoff.ts";
 import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudOverviews.ts";
 import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
@@ -38,10 +38,10 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const { checkout } = request;
   const accounts = useCloudAccounts(client);
   const [picked, setPicked] = useState<CloudTarget | null>(request.target);
-  // An account can have reached its limit since the accounts were last read. Code proposes one only after reading them now.
+  // An account can have reached its limit since the accounts were last read. Code proposes one only after reading them now, and only of this machine.
   const proposed = useCloudRead(request, "accounts", async () => {
     await loadCloudAccounts(client, null);
-    return defaultCloudTarget(readCloudAccounts(client).filter((entry) => entry.status === "ready"));
+    return defaultCloudTarget(readCloudAccounts(client).filter((entry) => entry.machine === null && entry.status === "ready"));
   });
   const target = picked ?? (proposed.done ? proposed.value : null);
   const account = target ? findAccount(accounts, target) : null;
@@ -50,6 +50,10 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const [reads, setReads] = useState(0);
   // null: the files that are safe to send, as the dialog proposes them.
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
+  /** Files Git does not take. They are not proposed again. */
+  const [refused, setRefused] = useState<ReadonlySet<string>>(NO_PATHS);
+  /** What a failed step left to do. null: the list as it is shown. */
+  const [resume, setResume] = useState<HandoffChoice | null>(null);
   const [secrets, setSecrets] = useState(false);
   const [commits, setCommits] = useState(false);
   const [step, setStep] = useState<Step>("idle");
@@ -76,7 +80,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const root = read?.root ?? checkout.cwd;
   const preview = read?.preview ?? null;
   const unread = !folder.done || read ? null : folder.error instanceof Error ? folder.error.message : t("cloudAgents.handoff.gitFailed");
-  const selected = chosen ?? (preview ? safeSelection(preview) : NO_PATHS);
+  const selected = chosen ?? (preview ? new Set([...safeSelection(preview)].filter((path) => !refused.has(path))) : NO_PATHS);
   // Whether the shown account reaches the repository, before anything can be pushed for it.
   const access = useCloudRead(target ? request : null, "access:" + targetKey + ":" + asks, async () =>
     target ? askGate(client, target, checkout.remoteUrl ? { remoteUrl: checkout.remoteUrl } : {}, false) : null);
@@ -87,7 +91,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const answered = access.done ? access.value : null;
   const known = !answered ? null : answered.ok ? { gate: answered.value.gate, visibility: answered.value.visibility, message: null } : { gate: null, visibility: null, message: answered.message };
   const reaches = known?.gate != null && known.gate.verdict !== "blocked";
-  const block = preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
+  // A later try sends only what was confirmed for the first one.
+  const block = resume ? null : preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
   const wrongPrompt = prompt.trim() === "" ? null : promptBlock(prompt);
   const overLimit = target !== null && limitLost(request.choices, capabilitiesOf(accounts, target));
   const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy;
@@ -121,32 +126,36 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
       setStep("pushing");
       if (preview.from !== branch) setHome(preview.from);
       const paths = [...new Set([...handed.paths, ...selected])];
+      const choice = resume ?? { seen: preview, paths: selected };
       try {
         const line = (prompt.trim().split("\n")[0] ?? "").slice(0, COMMIT_TITLE_MAX);
-        await pushHandoff(port, { branch, paths: selected, message: "Hand off to a cloud agent: " + line, remoteName: checkout.remoteName, seen: preview });
+        await pushHandoff(port, { ...choice, branch, message: "Hand off to a cloud agent: " + line, remoteName: checkout.remoteName });
         setHanded({ paths, kept: "remote" });
         setPushed(true);
         setMoved(true);
       } catch (error) {
         // The branch may exist although a later step failed.
-        const now = await port.status().catch(() => null);
-        setMoved(now?.refName === branch);
-        const open = now?.workingTree.files.some((file) => paths.some((path) => path === file.path || (file.path.endsWith("/") && path.startsWith(file.path)))) ?? true;
-        const landed = error instanceof HandoffMissedError || (error instanceof HandoffRemoteError && error.landed);
-        setHanded({ paths, kept: landed ? "remote" : open ? "folder" : "local" });
+        const now = await port.status().then((status) => readHandoffPreview(status, port.list, checkout.remoteName)).catch(() => null);
+        setMoved(now?.from === branch);
+        const missed = error instanceof HandoffMissedError ? error.paths : [];
+        const open = now?.files.some((file) => paths.includes(file.path)) ?? true;
+        const landed = missed.length > 0 || (error instanceof HandoffRemoteError && error.landed);
+        setHanded({ paths: paths.filter((path) => !missed.includes(path)), kept: landed ? "remote" : open ? "folder" : "local" });
         setStep("idle");
-        if (error instanceof HandoffChangedError || error instanceof HandoffMissedError) {
-          // What was chosen and confirmed was for another folder than this one.
+        const next = error instanceof HandoffChangedError || missed.length > 0 || !now ? null : resumeHandoff(choice, now, branch);
+        setResume(next);
+        if (!next) {
+          // What was chosen and confirmed was for another folder than this one, or nobody knows how the step ended.
+          setRefused(new Set([...refused, ...missed]));
           setChosen(null);
           setSecrets(false);
           setCommits(false);
           setReads(reads + 1);
-          return setTrouble({ message: t(error instanceof HandoffChangedError ? "cloudAgents.handoff.changed" : "cloudAgents.handoff.missed"), offer: "retry" });
         }
-        return setTrouble({
-          message: error instanceof HandoffRemoteError ? t("cloudAgents.handoff.otherRemote", { remote: checkout.remoteName, actual: error.message }) : error instanceof Error ? error.message : t("cloudAgents.handoff.gitFailed"),
-          offer: "retry",
-        });
+        if (missed.length > 0) return setTrouble({ message: t("cloudAgents.handoff.missed"), offer: "retry" });
+        if (error instanceof HandoffChangedError) return setTrouble({ message: t("cloudAgents.handoff.changed"), offer: "retry" });
+        const why = error instanceof HandoffRemoteError ? t("cloudAgents.handoff.otherRemote", { remote: checkout.remoteName, actual: error.message }) : error instanceof Error ? error.message : t("cloudAgents.handoff.gitFailed");
+        return setTrouble({ message: next ? why : why + " " + t("cloudAgents.handoff.lookAgain"), offer: "retry" });
       }
     }
     setStep("checking");

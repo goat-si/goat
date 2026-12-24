@@ -66,6 +66,7 @@
   "cloudAgents.handoff.gitFailed": "Git がこの手順を完了できませんでした。",
   "cloudAgents.handoff.help": "クラウドエージェントに見えるのはリモートにあるものだけです。このマシンから送られる内容を確認してください。",
   "cloudAgents.handoff.links": "フォルダーの外を指すリンクは含まれません。",
+  "cloudAgents.handoff.lookAgain": "この手順は想定どおりに完了しませんでした。続ける前に、一覧をもう一度確認してください。",
   "cloudAgents.handoff.looksSecret": "シークレットの可能性があります",
   "cloudAgents.handoff.missed": "選択したファイルの一部が Git に含まれませんでした。このフォルダー内の別のリポジトリに属している可能性があります。エージェントは開始していません。",
   "cloudAgents.handoff.moves": "フォルダーは {from} から {branch} に移ります。あとで戻せます。",

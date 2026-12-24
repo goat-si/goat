@@ -231,6 +231,23 @@ test("a push that failed says that the files are on this machine only, and going
   await done();
 });
 
+test("a commit made by hand after a refused step is shown and confirmed before anything is pushed", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  const dialog = await openHandoff(page, "Speed up the search");
+  const push = dialog.locator("[data-cloud-handoff-push]");
+  await patch(page, { refusals: { after_commit: { code: "failed_precondition", reason: "git_failed", message: "The pre-push hook refused this push.", retryable: false } } });
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("pre-push hook");
+  // The two secrets that were left out are committed in a terminal.
+  await patch(page, { files: [], unpushed: 1 });
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("The folder changed since you looked");
+  await expect(dialog.locator('[data-cloud-handoff-confirm="commits"]')).toBeVisible();
+  await expect(push).toBeDisabled();
+  expect(await writes(page)).toEqual(["commit_push"]);
+  await done();
+});
+
 test("a limit the account cannot keep stops the start", async ({ browser }) => {
   const { page, done } = await open(browser, "light");
   await pick(page, "devin-work");

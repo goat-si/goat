@@ -66,6 +66,7 @@
   "cloudAgents.handoff.gitFailed": "O Git não concluiu esta etapa.",
   "cloudAgents.handoff.help": "Um agente na nuvem só vê o que está no remoto. Confira o que sai desta máquina.",
   "cloudAgents.handoff.links": "Links que levam para fora da pasta não são incluídos.",
+  "cloudAgents.handoff.lookAgain": "Esta etapa não terminou como esperado. Confira a lista de novo antes de continuar.",
   "cloudAgents.handoff.looksSecret": "Parece um segredo",
   "cloudAgents.handoff.missed": "O Git deixou de fora alguns dos arquivos selecionados. Eles podem pertencer a outro repositório dentro desta pasta. Nenhum agente foi iniciado.",
   "cloudAgents.handoff.moves": "Sua pasta passa de {from} para {branch}. Você pode voltar depois.",

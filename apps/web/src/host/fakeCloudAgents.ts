@@ -96,6 +96,10 @@ export class FakeCloudAgents {
     return names.map((name) => ({ path: prefix + name, kind: inside.some((file) => file.path.startsWith(prefix + name + "/")) || this.folders[prefix + name] ? "directory" as const : "file" as const }));
   }
 
+  private filesIn(folder: string): string[] {
+    return (this.folders[folder] ?? []).filter((entry) => entry.ignored !== true).flatMap((entry) => (entry.kind === "directory" ? this.filesIn(entry.path) : [entry.path]));
+  }
+
   private note(frame: FakeCommandFrame, kind: string): Answer | null {
     this.seen.push(frame);
     const error = this.refusals[kind];
@@ -118,7 +122,9 @@ export class FakeCloudAgents {
     const branch = this.branch ?? "";
     const paths = frame.filePaths ?? [];
     if (frame.action === "commit_push") {
-      this.files = this.files.filter((file) => !paths.some((path) => path === file.path || (file.path.endsWith("/") && path.startsWith(file.path))));
+      // Git lists what is left of a new folder file by file once a part of it is committed.
+      this.files = this.files.flatMap((file) => file.path.endsWith("/") && paths.some((path) => path.startsWith(file.path)) ? this.filesIn(file.path.slice(0, -1)).map((path) => git(path, 0, 0)) : [file])
+        .filter((file) => !paths.includes(file.path));
     }
     const refused = this.refusals.after_commit;
     if (refused) {

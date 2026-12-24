@@ -68,13 +68,13 @@ const fold = (name: string) => name.normalize("NFC").toLowerCase();
 const LISTED_AT_ONCE = 8;
 
 /** Which changed files are folders on disk now, or may be. Git still names a file that a folder has replaced, and committing that name
- * adds everything inside the folder. A disk can ignore case, so a name counts in any case. */
+ * adds everything inside the folder. A disk can ignore case, so a name counts in any case. Each folder of a changed file is listed once. */
 async function foldersAmong(paths: ReadonlyArray<string>, list: ListFolder): Promise<ReadonlySet<string>> {
   const listings = new Map<string, Promise<ReadonlyArray<WorkspaceEntry> | null>>();
   const entriesOf = (folder: string) => {
     const known = listings.get(folder);
     if (known) return known;
-    const read = listings.size >= MAX_FOLDERS ? Promise.resolve(null) : list(folder).catch(() => null);
+    const read = list(folder).catch(() => null);
     listings.set(folder, read);
     return read;
   };
@@ -172,7 +172,13 @@ export class HandoffRemoteError extends Error {
 /** The folder is not as the person saw it. Nothing was written. */
 export class HandoffChangedError extends Error {}
 /** The branch is on the remote without some of the chosen files. */
-export class HandoffMissedError extends Error {}
+export class HandoffMissedError extends Error {
+  readonly paths: ReadonlyArray<string>;
+  constructor(paths: ReadonlyArray<string>) {
+    super();
+    this.paths = paths;
+  }
+}
 
 export interface HandoffPlan {
   readonly branch: string;
@@ -183,28 +189,40 @@ export interface HandoffPlan {
   readonly seen: HandoffPreview;
 }
 
-/** The chosen files that are still to be committed. Throws when the folder holds something the person did not see. */
-async function filesToCommit(port: HandoffPort, plan: HandoffPlan, status: GitStatusResult): Promise<string[]> {
-  const { seen } = plan;
-  const now = await readHandoffPreview(status, port.list, plan.remoteName);
-  const rows = new Map(now.files.map((file) => [file.path, file]));
-  const paths = [...plan.paths].filter((path) => rows.has(path));
-  const within = (path: string, folder: string) => path.startsWith(folder.endsWith("/") ? folder : folder + "/");
-  const turned = [...plan.paths].some((path) => now.files.some((file) => (file.path === path && file.unlisted) || within(file.path, path) || (file.unlisted && within(path, file.path))));
-  // An earlier try moved the folder and may have made its one commit.
-  const resumed = status.refName === plan.branch && seen.from !== plan.branch;
-  const same = resumed ? now.aheadOfDefault <= Math.max(seen.aheadOfDefault, seen.unpushed ?? 0) + 1
-    : status.refName === seen.from && now.unpushed === seen.unpushed && now.aheadOfDefault === seen.aheadOfDefault && paths.length === plan.paths.size;
-  if (turned || !same) throw new HandoffChangedError();
-  return paths;
+/** What a person chose, for the folder as they saw it. */
+export type HandoffChoice = Pick<HandoffPlan, "seen" | "paths">;
+
+/** After a step failed: what is left to do, for the folder as that step left it. A later try goes on only while nothing else happens to
+ * it. null: the folder holds something the failed step cannot have left, so a person has to look again. */
+export function resumeHandoff(choice: HandoffChoice, now: HandoffPreview, branch: string): HandoffChoice | null {
+  const { seen, paths } = choice;
+  if (now.from !== branch) return now.from === seen.from ? choice : null;
+  const listed = new Set(now.files.map((file) => file.path));
+  if (seen.files.some((file) => !paths.has(file.path) && !listed.has(file.path))) return null;
+  const open = [...paths].filter((path) => listed.has(path));
+  // One commit takes all of them or none.
+  return open.length === 0 || open.length === paths.size ? { seen: now, paths: new Set(open) } : null;
 }
 
-/** Commits the chosen files on the handoff branch and pushes it. It reads where the folder is first, so trying again after a failed
- * hook, a failed push or a lost answer goes on from there and commits nothing twice. */
+/** Throws when the folder is not as the person saw it: another branch, other commits, or a listed file that is gone or a folder now. A file
+ * that was left out and is gone counts too, because it may be in a commit. */
+async function checkUnchanged(port: HandoffPort, plan: HandoffPlan, status: GitStatusResult): Promise<void> {
+  const { seen, paths } = plan;
+  const now = await readHandoffPreview(status, port.list, plan.remoteName);
+  const rows = new Map(now.files.map((file) => [file.path, file]));
+  const same = now.from === seen.from && now.unpushed === seen.unpushed && now.aheadOfDefault === seen.aheadOfDefault
+    && seen.files.every((file) => rows.has(file.path)) && [...paths].every((path) => rows.get(path)?.unlisted === false);
+  if (!same) throw new HandoffChangedError();
+}
+
+/** Commits the chosen files on the handoff branch and pushes it. A later try passes what resumeHandoff made of the failed one, so it goes
+ * on from there and commits nothing twice. */
 export async function pushHandoff(port: HandoffPort, plan: HandoffPlan): Promise<void> {
   const status = await port.status();
   const onBranch = status.refName === plan.branch;
-  const paths = await filesToCommit(port, plan, status);
+  await checkUnchanged(port, plan, status);
+  // Where a file or a link took the place of a folder, its name covers the files that were in there. Git refuses names beyond a link.
+  const paths = [...plan.paths].filter((path) => !path.split("/").some((_, depth, names) => depth > 0 && plan.paths.has(names.slice(0, depth).join("/"))));
   let result: GitActionResult;
   if (paths.length > 0) result = await port.commitAndPush({ branch: plan.branch, newBranch: !onBranch, paths, message: plan.message });
   else {
@@ -215,5 +233,6 @@ export async function pushHandoff(port: HandoffPort, plan: HandoffPlan): Promise
   if (paths.length === 0) return;
   // Git skips the files of a repository inside the folder without a word, and still lists that folder.
   const left = (await port.status()).workingTree.files.filter((file) => file.path.endsWith("/"));
-  if (result.commit.status !== "created" || paths.some((path) => left.some((folder) => path.startsWith(folder.path)))) throw new HandoffMissedError();
+  const missed = result.commit.status === "created" ? paths.filter((path) => left.some((folder) => path.startsWith(folder.path))) : paths;
+  if (missed.length > 0) throw new HandoffMissedError(missed);
 }

@@ -66,6 +66,7 @@
   "cloudAgents.handoff.gitFailed": "Git 未能完成此步骤。",
   "cloudAgents.handoff.help": "云端智能体只能看到远程上的内容。请检查哪些内容会离开此设备。",
   "cloudAgents.handoff.links": "指向文件夹外部的链接不包含在内。",
+  "cloudAgents.handoff.lookAgain": "此步骤未按预期完成。继续之前，请重新检查列表。",
   "cloudAgents.handoff.looksSecret": "疑似机密文件",
   "cloudAgents.handoff.missed": "Git 遗漏了部分所选文件。它们可能属于此文件夹中的另一个仓库。未启动智能体。",
   "cloudAgents.handoff.moves": "你的文件夹会从 {from} 切换到 {branch}。之后可以切换回来。",

@@ -123,7 +123,7 @@ a choice the capabilities no longer list, an address that is not https, a `.env`
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/cloud-agents-pr4-web-desktop-ux` | Cloud-PR-4 lane | this entry | in progress, base `2634dfb3097` (2026-12-24) |
+| `feat/cloud-agents-pr4-web-desktop-ux` | Cloud-PR-4 lane | this entry | ready for the pull request, base `2634dfb3097` (2026-12-24) |
 
 ## Plan Audit
 Round 1 (independent, `claude-opus-5-6`, 2026-12-24): one P0, five P1, at least eight P2. The delivered report was cut after its eighth P2.
@@ -163,11 +163,25 @@ Round 1 (independent, claude-opus-5-6, on aace9d0a48): one P0 and six P1. All ar
 - P2, all seven are fixed too: text after a failed push, two questions in turn, repositories inside the folder, a way to ask again, what a remote start leaves out, a list that
   overwrote a newer state, and "not here any more" while still reading.
 
+Round 2 (last, same reviewer, on 05a317b8ce): the P0 and five of the six P1 were confirmed fixed. Three new P1, all in the fixes of round 1, all reproduced with real Git and fixed:
+- After a refused hook, a commit made by hand passed for the handoff's own and could carry a file that was left out. A later try now goes on only from the exact state the failed step
+  left (resumeHandoff). Anything else is shown again and needs its confirmations again.
+- A folder replaced by a file or a link was refused as "changed" on every try. Its name now covers the files that were in it, because Git refuses names beyond a link.
+- Files past 200 folders were shown as "may be a folder now", differently on each read. That limit is gone, because the changed files already bound the listings.
+- Found while testing this: a left-out file amended into the last commit kept the number of commits, so it was not noticed. Every listed file has to be there still.
+- P2, all three fixed: files Git left out are not proposed again, a start refused for its rate ends its key, and only accounts of this machine are proposed.
+cloudHandoff.git.test.ts runs these sequences against real Git with the host's staging arguments. No third round was held, because the repository allows two.
+
 What stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
 
 ## Verification Proofs
-See the pull request for the head these ran on. The final numbers are added after the code review.
+On the final code, 2026-12-24, Linux, before the commit that adds these lines:
+- Web unit project: 10499 passed, 3 skipped, 0 failed. 87 of them are in src/cloud-agents, some against real Git.
+- Playwright cloud-agents: 13 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
+- Web typecheck, check:ratchets, check:i18n (9 languages, 0 problems), check:frontend, check-web-flat, check:entry-bundle: pass. No ceiling was raised.
+- NOT RUN: Rust tests (no Rust file changed), the packaged desktop app, a screen reader, live IME input, a real cloud provider.
 
 ## Open Gaps
+- The fixes for the second review round were not reviewed again. Tests cover them.
 - No real provider has been used, because no driver works yet. Every proof here uses the demo host.
 - The planning step of the loop asks for an architect consultation as well. It was skipped, because an independent plan audit covers the same plan.

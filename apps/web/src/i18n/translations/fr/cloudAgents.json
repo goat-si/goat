@@ -66,6 +66,7 @@
   "cloudAgents.handoff.gitFailed": "Git n'a pas terminé cette étape.",
   "cloudAgents.handoff.help": "Un agent cloud ne voit que ce qui est sur le dépôt distant. Vérifiez ce qui quitte cette machine.",
   "cloudAgents.handoff.links": "Les liens qui sortent du dossier ne sont pas inclus.",
+  "cloudAgents.handoff.lookAgain": "Cette étape ne s'est pas terminée comme prévu. Vérifiez à nouveau la liste avant de continuer.",
   "cloudAgents.handoff.looksSecret": "Ressemble à un secret",
   "cloudAgents.handoff.missed": "Git a ignoré certains des fichiers sélectionnés. Ils appartiennent peut-être à un autre dépôt situé dans ce dossier. Aucun agent n'a été démarré.",
   "cloudAgents.handoff.moves": "Votre dossier passe de {from} à {branch}. Vous pourrez revenir ensuite.",

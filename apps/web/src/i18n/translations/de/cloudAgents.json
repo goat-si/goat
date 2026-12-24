@@ -66,6 +66,7 @@
   "cloudAgents.handoff.gitFailed": "Git hat diesen Schritt nicht abgeschlossen.",
   "cloudAgents.handoff.help": "Ein Cloud-Agent sieht nur, was auf dem Remote ist. Prüfe, was diesen Rechner verlässt.",
   "cloudAgents.handoff.links": "Links, die aus dem Ordner hinausführen, sind nicht dabei.",
+  "cloudAgents.handoff.lookAgain": "Dieser Schritt wurde nicht wie erwartet abgeschlossen. Prüfe die Liste noch einmal, bevor du weitermachst.",
   "cloudAgents.handoff.looksSecret": "Sieht nach einem Geheimnis aus",
   "cloudAgents.handoff.missed": "Git hat einige der ausgewählten Dateien ausgelassen. Vielleicht gehören sie zu einem anderen Repository in diesem Ordner. Es wurde kein Agent gestartet.",
   "cloudAgents.handoff.moves": "Dein Ordner wechselt von {from} zu {branch}. Du kannst danach zurückwechseln.",
