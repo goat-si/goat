@@ -88,7 +88,7 @@ When the app has a sandbox, no gate is installed and no session behaviour change
   `systemd-run --user`, and an external iframe on a local page passed the gate. Its P2s are in decisions 3, 6, 7, 9 and 10.
 - **Code review** (independent, Claude Opus 5.6 high) of `007ba2879c`: NO-GO with one P1. Electron reports documents in
   `<object>` and `<embed>` as `object`, so they passed the gate. Fixed with its P2 (a load stopped before the answer marked the page
-  that stayed) and its P3s.
+  that stayed) and its P3s. Round 2 of `e2bc703961`: GO, no P0, P1 or P2, two P3s listed under Open Gaps.
 
 ## Verification Proofs
 
@@ -121,6 +121,9 @@ Failing on the baseline too: three prepared-compile-cache tests and `split cross
 
 ## Open Gaps
 
+- Review P3: when a local page prerenders another local page while an external load waits, Cancel still refuses the page, but the tab
+  shows the plain blocked state without GOAT's explanation.
+- Review P3: a tab closed while its page waits, followed by Allow, leaves one number in the gate's map until the app quits.
 - NOT RUN: a packaged GOAT build, a real update through the updater under a systemd user session, Wayland, arm64.
 - A person who uses GOAT only from another device cannot answer the dialog there. Pages wait until someone answers at the computer.
 - An address typed into an empty tab after Cancel is refused without a new question. Its Reload button asks again.
