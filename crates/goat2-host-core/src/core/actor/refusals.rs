@@ -61,7 +61,9 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
             drop(reply.send(Err(gone())))
         }
         Msg::StopStalled { reply, .. } => drop(reply.send(Err(gone()))),
-        Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::SwitchProvider { reply, .. } | Msg::MoveAccount(_, reply) => {
+            drop(reply.send(Err(gone())))
+        }
         Msg::ReconcileBotProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..

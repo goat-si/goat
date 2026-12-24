@@ -14,6 +14,7 @@ pub(crate) use open_enum::open_enum;
 pub mod account;
 pub mod account_health;
 pub mod account_join;
+pub mod account_move;
 pub mod account_settings;
 pub mod allowed_model_providers;
 pub mod app_event;

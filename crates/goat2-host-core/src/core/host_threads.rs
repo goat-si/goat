@@ -277,7 +277,7 @@ impl Host {
     }
 
     /// Send to a thread's actor only if it is already running (never spawns one).
-    pub(crate) fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
+    pub fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
         let tx = self
             .inner
             .actors

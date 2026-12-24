@@ -748,6 +748,10 @@ struct Actor {
     /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
     /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
     last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
+    /// A run end kept back while the thread goes on with another account ([account_move]).
+    untold_end: Option<account_move::UntoldEnd>,
+    /// Set while a switch leaves the thread's usage-limit request to the retry that follows it.
+    keep_usage_limit: bool,
     /// Set by [Msg::Delete]: every later message is refused (the thread is gone).
     deleted: bool,
     /// Set by [Msg::Forget]: the host no longer routes to this actor.
@@ -841,6 +845,7 @@ type TurnModelResult = Result<
 type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 // The actor's free functions and types, by topic, re-exported at their old paths.
+mod account_move;
 mod bot_write;
 mod msg;
 mod redaction;

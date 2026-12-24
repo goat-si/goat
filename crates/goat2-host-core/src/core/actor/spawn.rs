@@ -54,6 +54,8 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::Promote(..)
         | Msg::ChildResult { .. } => 1,
         Msg::SwitchProvider { .. }
+        | Msg::MoveAccount(..)
+        | Msg::TellUntold
         | Msg::ReconcileBotProvider { .. }
         | Msg::ChangeThread(..)
         | Msg::PersistenceControl { .. }
@@ -171,6 +173,8 @@ pub(super) fn new_actor(
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,
         last_run_end: None,
+        untold_end: None,
+        keep_usage_limit: false,
         deleted: false,
         forgotten: false,
         continuations: Vec::new(),
@@ -273,6 +277,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 (None, None) => handled.await,
             }
             actor.idle_read_only = false;
+            actor.tell_untold().await;
             // A start that did not become a run (an engine start error, an unstarted run) lets its
             // workspace hold go here, whatever path set the phase back (lane E P3).
             if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {

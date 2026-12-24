@@ -95,27 +95,15 @@ impl ParentNotice {
             host.deliver_to_waiters(&outcome);
         }
         let title = store.card(&self.child).map(|c| c.title).unwrap_or_default();
+        let text = format!(
+            "[child thread {} \"{title}\" workspace preparation failed]\n{}",
+            self.child, self.summary
+        );
         let input = NewInput {
-            context_records: Vec::new(),
-            caller_run: None,
             from: InputSource::Child {
                 thread_id: self.child.clone(),
             },
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            text: format!(
-                "[child thread {} \"{title}\" workspace preparation failed]\n{}",
-                self.child, self.summary
-            ),
-            attachments: Vec::new(),
-            mode: None,
-            client_request_id: wake_key(&self.child, &self.run_id),
-            model_override: None,
+            ..NewInput::system(text, wake_key(&self.child, &self.run_id))
         };
         let (reply, _) = oneshot::channel();
         host.send(&self.parent, Msg::Wake(input, reply));

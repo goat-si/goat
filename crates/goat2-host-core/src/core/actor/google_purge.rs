@@ -55,6 +55,7 @@ impl Actor {
             | Msg::BoardWake(..)
             | Msg::OpenTui(..)
             | Msg::SwitchProvider { .. }
+            | Msg::MoveAccount(..)
             | Msg::ReconcileBotProvider { .. }
             | Msg::PersistenceControl { .. }
             | Msg::GoalControl { .. }

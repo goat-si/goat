@@ -1,6 +1,8 @@
 //! The run watcher that settles a dispatched firing once its run ends. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
+use goat2_contracts::account_move;
+
 use super::*;
 
 impl Runner {
@@ -9,7 +11,7 @@ impl Runner {
         &self,
         host: &Host,
         firing: WatchedFiring,
-        input_id: InputId,
+        mut input_id: InputId,
         initial_run_id: Option<RunId>,
         mut live_rx: broadcast::Receiver<ThreadLive>,
         mut card_rx: broadcast::Receiver<CardUpdate>,
@@ -25,9 +27,9 @@ impl Runner {
 
             // An idle card only tells us when to check. It can already describe a
             // later turn, even if we saw this firing's RunStarted.
-            let settle_from_store = async |tracked: Option<&RunId>| {
+            let settle_from_store = async |input_id: &InputId, tracked: Option<&RunId>| {
                 let log = watch_host.store().clone();
-                if check_already_settled(log.as_ref(), &thread_id, &input_id, tracked).is_none() {
+                if check_already_settled(log.as_ref(), &thread_id, input_id, tracked).is_none() {
                     return false;
                 }
                 let thread = thread_id.clone();
@@ -60,7 +62,7 @@ impl Runner {
                 .await;
                 true
             };
-            if settle_from_store(tracked_run_id.as_ref()).await {
+            if settle_from_store(&input_id, tracked_run_id.as_ref()).await {
                 return;
             }
 
@@ -118,6 +120,14 @@ impl Runner {
                                         .await;
                                         return;
                                     }
+                                    // Moved to another account: the firing ends with the run that carries it on.
+                                    LogEvent::RunFinished(finished)
+                                        if tracked_run_id.as_ref() == Some(&finished.run_id)
+                                            && account_move::ended(finished) =>
+                                    {
+                                        input_id = account_move::continue_input_id(&finished.run_id);
+                                        tracked_run_id = None;
+                                    }
                                     LogEvent::RunFinished(finished)
                                         if tracked_run_id.as_ref() == Some(&finished.run_id) =>
                                     {
@@ -138,12 +148,12 @@ impl Runner {
                             }
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
-                                if settle_from_store(tracked_run_id.as_ref()).await {
+                                if settle_from_store(&input_id, tracked_run_id.as_ref()).await {
                                     return;
                                 }
                             }
                             Err(broadcast::error::RecvError::Closed) => {
-                                settle_from_store(tracked_run_id.as_ref()).await;
+                                settle_from_store(&input_id, tracked_run_id.as_ref()).await;
                                 return;
                             }
                         }
@@ -185,7 +195,7 @@ impl Runner {
                                         ThreadStatus::Running | ThreadStatus::Queued
                                     )
                                     // A queued card update can predate the run we just saw.
-                                    && settle_from_store(tracked_run_id.as_ref()).await
+                                    && settle_from_store(&input_id, tracked_run_id.as_ref()).await
                                 {
                                     return;
                                 }
@@ -242,11 +252,22 @@ fn recover_settlement(
     // Runs on one thread do not overlap. Scanning backwards, the last finish
     // seen before the matching start must belong to that start.
     let mut finished = None;
+    let mut moved: Option<RunId> = None;
     loop {
         let (lines, more, first) = store.read_page_cursor(thread, before, RUN_READ_PAGE)?;
         for line in lines.into_iter().rev() {
             let run = match line.event {
+                LogEvent::RunFinished(end) if account_move::ended(&end) => {
+                    if tracked == Some(&end.run_id) {
+                        let next = account_move::continue_input_id(&end.run_id);
+                        return recover_settlement(store, thread, &next, None);
+                    }
+                    finished = None;
+                    moved = Some(end.run_id);
+                    continue;
+                }
                 LogEvent::RunFinished(end) => {
+                    moved = None;
                     let outcome = finish_outcome(&end);
                     if tracked == Some(&end.run_id) {
                         return Ok(Some((Some(end.run_id), outcome)));
@@ -270,6 +291,10 @@ fn recover_settlement(
                 LogEvent::InputAccepted(a) if &a.input_id == input => return Ok(None),
                 _ => continue,
             };
+            if moved.as_ref() == Some(&run) {
+                let next = account_move::continue_input_id(&run);
+                return recover_settlement(store, thread, &next, None);
+            }
             return Ok(finished
                 .filter(|(id, _)| id.as_ref() == Some(&run) && tracked.is_none_or(|r| r == &run)));
         }

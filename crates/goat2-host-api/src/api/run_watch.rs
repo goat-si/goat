@@ -8,7 +8,7 @@ use goat2_contracts::{
     AssistantDelivery, AssistantMessagePhase, DeliveryOutcome, InputId, LogEvent, LogLine,
     RequestId, RequestKind, RequestOutcome, RunFinished, RunId, RunOutcome,
     THREAD_REPLY_TEXT_MAX_CHARS, ThreadId, ThreadRepliesNeedsHuman, ThreadRepliesSnapshot,
-    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody,
+    ThreadReplyOutcome, ThreadReplyWait, TurnItemBody, account_move,
 };
 use serde_json::{Value, json};
 
@@ -32,6 +32,11 @@ impl RunWatch {
                 None
             }
             LogEvent::RunFinished(f) if self.run.as_ref().is_none_or(|r| r == &f.run_id) => {
+                // Moved to another account: its work goes on in the next run.
+                if account_move::ended(f) {
+                    self.run = None;
+                    return None;
+                }
                 Some(f.clone())
             }
             _ => None,
@@ -41,10 +46,14 @@ impl RunWatch {
     /// The awaited run's finish in a thread's log, when a run is pinned and it has finished: for a
     /// finish written before the watch began or dropped by a lagging broadcast.
     pub fn in_log(&self, lines: Vec<LogLine>) -> Option<RunFinished> {
-        let run = self.run.as_ref()?;
-        lines.into_iter().rev().find_map(|line| match line.event {
-            LogEvent::RunFinished(f) if &f.run_id == run => Some(f),
-            _ => None,
+        let mut watch = self.clone();
+        watch.run.as_ref()?;
+        let mut started = false;
+        lines.into_iter().find_map(|line| {
+            // Runs before the awaited one never stand in for it, also once a move cleared the pin.
+            started |= matches!(&line.event, LogEvent::RunStarted(s) if Some(&s.run_id) == self.run.as_ref())
+                || matches!(&line.event, LogEvent::RunFinished(f) if Some(&f.run_id) == self.run.as_ref());
+            started.then(|| watch.line(&line.event)).flatten()
         })
     }
 }
@@ -317,7 +326,13 @@ impl ReplyWatch {
                     }
                     Some(_) => false,
                 };
-                if after && awaited {
+                if awaited && account_move::ended(f) {
+                    // Moved to another account: the reply is the one of the message that carries the work on.
+                    if self.input.is_some() {
+                        self.input = Some(account_move::continue_input_id(&f.run_id));
+                        self.run = None;
+                    }
+                } else if after && awaited {
                     return Some(ReplyEnd::Finished {
                         run_id: f.run_id.clone(),
                         outcome: f.outcome.clone(),
