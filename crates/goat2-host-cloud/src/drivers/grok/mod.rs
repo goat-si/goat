@@ -1,9 +1,14 @@
-//! Grok Cloud, over the documented Cloud Agents API (version 1).
+//! Grok Cloud. An account with an API key uses the documented Cloud Agents API (version 1). An account that is signed in to Grok Build
+//! and has none uses the grok program ([program], [send]), which can start and read an agent and cannot message or stop one.
 //!
-//! An agent keeps its workspace, and every prompt is a run. The API has no call to put a machine to sleep, to keep it awake or to limit
-//! its cost, and reports no load. Reading an agent or a run does not start its machine.
+//! In the API an agent keeps its workspace, and every prompt is a run. It has no call to put a machine to sleep, to keep it awake or to
+//! limit its cost, and reports no load. Reading an agent or a run does not start its machine.
 
 mod api;
+mod program;
+#[cfg(all(test, unix))]
+mod program_tests;
+mod send;
 mod start;
 mod state;
 mod stream;
@@ -20,14 +25,17 @@ use goat2_contracts::{
     CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown,
     CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
 };
+use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 use serde_json::{Value, json};
 
 use self::api::{Api, Https, KEY};
+use self::program::Program;
 use self::state::{Seen, repository};
 use self::stream::Story;
+use super::codex::access::Tools;
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate, variable,
 };
 use crate::cloud::net::Failure;
 use crate::cloud::repos::Repository;
@@ -42,17 +50,25 @@ const STREAM_TIME: Duration = Duration::from_secs(2);
 const STOPS: usize = 3;
 const PAUSE: Duration = Duration::from_secs(1);
 const INTEGRATIONS: &str = "https://grok.com/dashboard/integrations";
+const INSTEAD: &str = "With a Grok sign-in GOAT can start and read this agent, and cannot send it a message or stop it. Do that on the session's page, or add a CURSOR_API_KEY to the account's variables.";
 
 pub struct GrokCloud {
     api: Arc<dyn Api>,
+    program: Program,
 }
 
 impl Default for GrokCloud {
     fn default() -> Self {
         Self {
             api: Arc::new(Https),
+            program: Program::default(),
         }
     }
+}
+
+/// Whether the account uses the API. Its key goes first, because the API can do everything the program can.
+fn has_key(target: &ProviderTarget) -> bool {
+    variable(target, KEY).is_some()
 }
 
 /// An id that is safe as a part of a path.
@@ -237,11 +253,19 @@ impl CloudAgentDriver for GrokCloud {
         }
     }
 
-    fn credential_variable(&self) -> Option<&'static str> {
-        Some(KEY)
+    fn asks_account(&self) -> bool {
+        true
     }
 
-    /// Windows and macOS need a saved environment on Grok's side. Any model of the API can be named.
+    fn missing(&self, target: &ProviderTarget) -> Option<&'static str> {
+        if has_key(target) {
+            None
+        } else {
+            program::missing(target)
+        }
+    }
+
+    /// What the API offers. Windows and macOS need a saved environment on Grok's side. Any model of the API can be named.
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
         Some(CloudAgentCapabilities {
             operating_systems: ["linux", "windows", "macos"].map(str::to_owned).into(),
@@ -257,7 +281,28 @@ impl CloudAgentDriver for GrokCloud {
             keep_awake: false,
             spending_limit: false,
             resource_samples: false,
+            send: None,
+            stop: None,
         })
+    }
+
+    /// The program starts an agent on Linux and reads it. A person can name any model of the account.
+    fn capabilities_of(&self, target: &ProviderTarget) -> Option<CloudAgentCapabilities> {
+        let can = self.capabilities()?;
+        if has_key(target) {
+            return Some(can);
+        }
+        Some(CloudAgentCapabilities {
+            operating_systems: vec!["linux".into()],
+            steer: false,
+            send: Some(false),
+            stop: Some(false),
+            ..can
+        })
+    }
+
+    fn instead(&self, target: &ProviderTarget) -> Option<&'static str> {
+        (!has_key(target)).then_some(INSTEAD)
     }
 
     async fn probe_repos(
@@ -265,6 +310,12 @@ impl CloudAgentDriver for GrokCloud {
         call: &DriverCall<'_>,
         repos: &[Repository],
     ) -> Result<Vec<ProbedRepo>, DriverError> {
+        if !has_key(&call.target) {
+            // The program cannot list what the account reaches.
+            return Ok(Tools::default()
+                .probe(repos, false, Some(INTEGRATIONS))
+                .await);
+        }
         let list = self.api.ask(call, "/repositories", None, call.left()).await;
         let list = list.map_err(|failed| failed.error)?;
         let reached: HashSet<String> = (list["items"].as_array().into_iter().flatten())
@@ -296,6 +347,9 @@ impl CloudAgentDriver for GrokCloud {
         input: &CloudAgentSpawnRequest,
         repos: &[Repository],
     ) -> Result<SessionUpdate, DriverError> {
+        if !has_key(&call.target) {
+            return send::start(&self.program, call, input, repos).await;
+        }
         let id = format!("bc-{}", uuid::Uuid::new_v4());
         let body = start::body(self.api.as_ref(), call, input, repos, &id).await?;
         if call.left() < SETTLE * 2 {
@@ -327,6 +381,9 @@ impl CloudAgentDriver for GrokCloud {
         known: &SessionRow,
     ) -> Result<SessionUpdate, DriverError> {
         let id = agent_id(known)?;
+        if !has_key(&call.target) {
+            return self.program.read_session(call, id, known).await;
+        }
         let seen = self.look(call, id).await.map_err(|failed| failed.error)?;
         let mut update = seen.update();
         if let Some(run) = seen
@@ -353,6 +410,9 @@ impl CloudAgentDriver for GrokCloud {
         control: &CloudAgentControl,
     ) -> Result<SessionUpdate, DriverError> {
         let id = agent_id(known)?;
+        if !has_key(&call.target) {
+            return Err(DriverError::Refused(INSTEAD.into()));
+        }
         match control {
             CloudAgentControl::Send { text, .. } => self.message(call, id, text).await,
             CloudAgentControl::Stop {} => self.stop(call, id).await,

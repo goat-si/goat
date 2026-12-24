@@ -369,6 +369,8 @@
   "desktop.updateNestedCause": "{error}; 원인: {cause}",
   "desktop.updateNewest": "{name} {version}이 현재 사용 가능한 최신 버전이에요.",
   "desktop.updateNoTrustedKeys": "업데이트 서명을 검증할 신뢰된 공개 키가 설정되지 않았어요.",
+  "desktop.updateProxyUnreachable": "프록시를 통해 업데이트 서버에 연결하지 못했어요. 프록시 설정을 확인한 뒤 다시 시도해 주세요.",
+  "desktop.updateProxyVariableUnreachable": "{variable}에 설정된 프록시를 통해 업데이트 서버에 연결하지 못했어요. {variable} 값을 고친 뒤 GOAT를 다시 시작해 주세요.",
   "desktop.updateReadOnly": "설치 프로그램이 읽기 전용 파일 시스템을 만났어요. 설치 위치에 쓸 수 있는지 확인한 뒤 다시 시도해 주세요.",
   "desktop.updateReady": "업데이트 준비 완료",
   "desktop.updateReadyGeneric": "{name}의 새 버전을 설치할 준비가 됐어요.",

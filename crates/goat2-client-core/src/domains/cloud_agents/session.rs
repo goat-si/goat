@@ -85,13 +85,17 @@ fn view(
     providers: &[CloudAgentProviderOverview],
 ) -> CloudSessionView {
     let provider = (providers.iter()).find(|provider| provider.provider_id == state.provider_id);
-    let can = provider
-        .filter(|provider| provider.available)
-        .and_then(|provider| provider.capabilities.as_ref());
     let account = provider.and_then(|provider| {
         (provider.accounts.iter())
             .find(|account| account.provider_instance_id == state.provider_instance_id)
     });
+    // An account can do less than its provider, depending on how it signs in.
+    let can = provider
+        .filter(|provider| provider.available)
+        .and_then(|provider| {
+            (account.and_then(|account| account.capabilities.as_ref()))
+                .or(provider.capabilities.as_ref())
+        });
     let ended = matches!(
         state.lifecycle,
         CloudAgentLifecycle::Expired | CloudAgentLifecycle::Failed

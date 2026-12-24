@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT は、サンドボックスヘルパーの実行を許可しないドライブにあります。GOAT のフォルダをホームフォルダなど別のドライブに移動し、そこから開いてください。",
+  "desktop.sandbox.description": "GOAT は Chromium のサンドボックスなしで動作しています。悪意のある Web ページがファイルやほかのアプリにアクセスするおそれがあります。",
+  "desktop.sandbox.lostInUpdate": "前回のアップデートで、設定済みのサンドボックスヘルパーが置き換えられました。ターミナルでこのコマンドを実行してください。その後 GOAT を終了し、もう一度開いてください。",
+  "desktop.sandbox.missing": "GOAT のフォルダにサンドボックスヘルパーがありません。GOAT をもう一度ダウンロードすると復元されます。",
+  "desktop.sandbox.notSetUp": "オンにするには、ターミナルでこのコマンドを実行してください。その後 GOAT を終了し、もう一度開いてください。",
+  "desktop.sandbox.openPages": "Web ページを開く",
+  "desktop.sandbox.pageRefused": "ブラウザのサンドボックスがオフのため開きませんでした。再読み込みするともう一度確認します。「設定 › セキュリティとシステム」でサンドボックスをオンにすることもできます",
+  "desktop.sandbox.question": "サンドボックスの保護なしで Web ページを開きますか？",
+  "desktop.sandbox.questionDetail": "GOAT は Chromium のサンドボックスなしで動作しています。悪意のある Web ページがファイルやほかのアプリにアクセスするおそれがあります。オンにする方法は「設定 › セキュリティとシステム」にあります。この確認は一度だけです。",
+  "desktop.sandbox.ready": "サンドボックスヘルパーは設定済みです。GOAT を終了してもう一度開くと、サンドボックスがオンになります。",
+  "desktop.sandbox.title": "ブラウザのサンドボックスがオフです"
+}

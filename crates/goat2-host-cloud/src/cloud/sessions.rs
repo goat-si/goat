@@ -204,7 +204,10 @@ impl Drop for Unanswered {
     fn drop(&mut self) {
         let Some(id) = self.id.take() else { return };
         self.book.change(&id, |row| {
-            row.state.lifecycle = CloudAgentLifecycle::Unconfirmed;
+            // A driver's task that outlives the request may have settled the row already.
+            if row.state.lifecycle == CloudAgentLifecycle::Submitting {
+                row.state.lifecycle = CloudAgentLifecycle::Unconfirmed;
+            }
         });
         let book = Arc::clone(&self.book);
         // A host that ends before this is written reads the row as unknown when it starts again.
@@ -260,6 +263,26 @@ mod tests {
             };
             assert_eq!(mode("cloud/sessions.json"), 0o600);
             assert_eq!(mode("cloud"), 0o700);
+        }
+    }
+
+    /// A driver's task that outlives its request may write the outcome before the request ends without an answer.
+    #[tokio::test]
+    async fn an_outcome_that_is_written_already_is_not_marked_as_unknown() {
+        use CloudAgentLifecycle as L;
+        let dir = tempfile::tempdir().unwrap();
+        let book = Arc::new(SessionBook::open(dir.path()).unwrap());
+        for (written, kept) in [
+            (L::Submitting, L::Unconfirmed),
+            (L::Booting, L::Booting),
+            (L::Failed, L::Failed),
+        ] {
+            let id = written.as_str().to_owned();
+            let unanswered = book.add(row(&id, L::Submitting)).await.unwrap();
+            let write = |row: &mut SessionRow| row.state.lifecycle = written.clone();
+            book.update(&id, write).await;
+            drop(unanswered);
+            assert_eq!(book.get(&id).unwrap().state.lifecycle, kept, "{id}");
         }
     }
 
