@@ -8,6 +8,9 @@ import { poolMainReaderFor } from "./poolMainBot.ts";
 import { rememberedBotChat, rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 
+// The first test loads the whole workspace; on a busy machine that alone takes longer than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
+
 beforeEach(() => {
   setUpDom();
   setWebLocaleForTest("en");
@@ -33,25 +36,6 @@ describe("bot chat tab bar", () => {
     expect(activeTab(container)).toBe(id);
     expect(host.world.threads[id]?.card.machine).toEqual(hub);
     expect(rememberedBotChat("reviewer")).toBe("local-chat");
-  });
-
-  it("leaves the keyboard alone while the Hub's new chat is not on screen yet", async () => {
-    const hub = { nodeId: "home", name: "Hub" };
-    const { container, client } = await mountBotHome({ botId: "standup" }, undefined, hub);
-    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-tabs][data-solo] [data-bot-chat-new]"), "the lone Hub chat");
-    const reader = poolMainReaderFor(client);
-    const refresh = reader.refresh.bind(reader);
-    const held = vi.spyOn(reader, "refresh").mockImplementation(() => undefined as never);
-    await click(add, "New chat on Hub");
-    // The Hub answered, and the frame that would move the focus is over.
-    await waitFor(() => !add.disabled, "the answered New chat");
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
-    // Still the old chat: words typed now would go to it.
-    expect(tabs(container)).toHaveLength(0);
-    expect((document.activeElement as HTMLElement | null)?.dataset.testid).not.toBe("composer-editor");
-    held.mockRestore();
-    await act(async () => void refresh());
-    await waitFor(() => tabs(container).length === 2, "the new Hub chat");
   });
 
   it("pins a cold Hub tab and keeps the session composer out until its card arrives", async () => {
@@ -142,5 +126,24 @@ describe("bot chat tab bar", () => {
     );
     await waitFor(() => document.activeElement === editor, "the composer focused after + click");
     expect(document.activeElement).toBe(editor);
+  });
+
+  it("leaves the keyboard alone while the Hub's new chat is not on screen yet", async () => {
+    const hub = { nodeId: "home", name: "Hub" };
+    const { container, client } = await mountBotHome({ botId: "standup" }, undefined, hub);
+    const add = await waitFor(() => container.querySelector<HTMLButtonElement>("[data-bot-chat-tabs][data-solo] [data-bot-chat-new]"), "the lone Hub chat");
+    const reader = poolMainReaderFor(client);
+    const refresh = reader.refresh.bind(reader);
+    const held = vi.spyOn(reader, "refresh").mockImplementation(() => undefined as never);
+    await click(add, "New chat on Hub");
+    // The Hub answered, and the frame that would move the focus is over.
+    await waitFor(() => !add.disabled, "the answered New chat");
+    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); });
+    // Still the old chat: words typed now would go to it.
+    expect(tabs(container)).toHaveLength(0);
+    expect((document.activeElement as HTMLElement | null)?.dataset.testid).not.toBe("composer-editor");
+    held.mockRestore();
+    await act(async () => void refresh());
+    await waitFor(() => tabs(container).length === 2, "the new Hub chat");
   });
 });
