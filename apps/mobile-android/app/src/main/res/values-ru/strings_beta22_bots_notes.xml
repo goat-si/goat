@@ -58,7 +58,6 @@
     <string name="b22_bot_stop_silent">%1$s не отвечает. Возможно, бот всё ещё работает.</string>
     <string name="b22_bot_stop_again">Остановить снова</string>
     <string name="b22_bot_queued_waiting">Сообщений ждут конца хода: %1$d</string>
-    <string name="b22_bot_unsent_waiting">Неотправленных сообщений: %1$d. Они уйдут, когда компьютер вернётся.</string>
     <string name="b22_bot_no_other_work">Другой работы нет.</string>
     <string name="b22_bot_suggest_hide">Скрыть подсказку: %1$s</string>
 </resources>

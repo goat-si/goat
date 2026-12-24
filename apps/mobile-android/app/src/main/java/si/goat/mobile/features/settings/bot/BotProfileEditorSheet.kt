@@ -41,6 +41,7 @@ import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFaceChoice
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
 import si.goat.mobile.features.bots.BotRosterEntry
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.features.bots.face.BotFacePlace
@@ -63,7 +64,6 @@ internal val BOT_RUNTIME_MODES = listOf(
     "full-access" to R.string.b21_bot_mode_full,
 )
 
-private const val DEFAULT_FACE_COLOR = "#64748B"
 
 /**
  * A bot's editable profile. A null [instructions], [runtimeMode] or [finalConfirm], or a false [faceKnown], means this
@@ -126,7 +126,7 @@ internal fun botProfilePatch(saved: BotProfileDraft, draft: BotProfileDraft): JS
         patch.put("instructions", draft.instructions.trim().take(LiveSettingsSuiteService.MAX_BOT_INSTRUCTIONS_CHARS))
     }
     if (saved.faceKnown && listOf(draft.avatar, draft.color, draft.imageUrl, draft.imageCrop) != listOf(saved.avatar, saved.color, saved.imageUrl, saved.imageCrop)) {
-        val face = JSONObject().put("shape", draft.avatar.ifBlank { "circle" }).put("color", draft.color ?: DEFAULT_FACE_COLOR)
+        val face = JSONObject().put("shape", draft.avatar.ifBlank { "circle" }).put("color", draft.color ?: BOT_NEUTRAL_COLOR)
             .put("goat", draft.avatar == "goat")
         draft.imageUrl?.let { face.put("imageUrl", it).put("imageCrop", draft.imageCrop ?: "circle") }
         patch.put("face", face)

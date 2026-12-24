@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">Neuer Bot</string>
+    <plurals name="b31_work_read">
+        <item quantity="one">%1$d Datei gelesen</item>
+        <item quantity="other">%1$d Dateien gelesen</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="one">Dateien %1$d-mal aufgelistet</item>
+        <item quantity="other">Dateien %1$d-mal aufgelistet</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="one">%1$d Datei geändert</item>
+        <item quantity="other">%1$d Dateien geändert</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="one">%1$d Befehl ausgeführt</item>
+        <item quantity="other">%1$d Befehle ausgeführt</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="one">%1$d Thread erstellt</item>
+        <item quantity="other">%1$d Threads erstellt</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="one">Gerät %1$d-mal bedient</item>
+        <item quantity="other">Gerät %1$d-mal bedient</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="one">Browser %1$d-mal verwendet</item>
+        <item quantity="other">Browser %1$d-mal verwendet</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="one">%1$d Websuche</item>
+        <item quantity="other">%1$d Websuchen</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="one">%1$d Codesuche</item>
+        <item quantity="other">%1$d Codesuchen</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="one">%1$d Tool verwendet</item>
+        <item quantity="other">%1$d Tools verwendet</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="one">%1$d Update erhalten</item>
+        <item quantity="other">%1$d Updates erhalten</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="one">%1$d weitere Aktion</item>
+        <item quantity="other">%1$d weitere Aktionen</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>{0} gearbeitet</item>
+        <item>Gearbeitet</item>
+        <item>Nach {0} von dir gestoppt</item>
+        <item>Du hast diese Antwort gestoppt</item>
+        <item>{0} weitergearbeitet</item>
+        <item>Weitergearbeitet</item>
+        <item>Frühere Arbeit</item>
+        <item>Arbeitet seit {0}</item>
+        <item>Arbeitet</item>
+        <item>Nach {0} gestoppt</item>
+        <item>Gestoppt</item>
+        <item>Denkt nach</item>
+        <item>Nachgedacht</item>
+        <item>Nachgedacht (×{0#})</item>
+        <item>Wartet auf einen Subagenten</item>
+        <item>Wartet auf {0#} Subagenten</item>
+        <item>{0*} · {1#} Schritt</item>
+        <item>{0*} · {1#} Schritte</item>
+        <item>Zurücksetzen</item>
+        <item>Kopiert</item>
+        <item>Ausgeklappt</item>
+        <item>Eingeklappt</item>
+        <item>{0#} Tool-Aufrufe werden angezeigt</item>
+        <item>{0#} Zeilen hinzugefügt, {1#} entfernt</item>
+        <item>Tool-Aufruf fehlgeschlagen</item>
+        <item>Sitzungsstatus</item>
+        <item>Status schließen</item>
+        <item>Modell</item>
+        <item>Rechner</item>
+        <item>Arbeitsbereich</item>
+        <item>Kontext</item>
+        <item>{0} (offline)</item>
+        <item>Offline</item>
+        <item>Verbundener Host</item>
+        <item>Standardmodell</item>
+        <item>Lokaler Arbeitsbereich</item>
+        <item>Kein Arbeitsbereich</item>
+        <item>Aktiver Durchlauf</item>
+        <item>{0#} in der Warteschlange</item>
+        <item>Noch kein Kontext verwendet</item>
+        <item>Nachricht während der Ausführung</item>
+        <item>{0*}, Nachricht während der Ausführung</item>
+        <item>Umlenken</item>
+        <item>Einreihen</item>
+        <item>Reagiert nicht auf Stopp</item>
+        <item>Stopp erzwingen</item>
+        <item>Stopp wird erzwungen…</item>
+        <item>Agent zwangsweise stoppen</item>
+        <item>Angehaltener Durchlauf aktiv</item>
+        <item>Angehaltener Durchlauf nach Neustart aktiv</item>
+        <item>Fortsetzen</item>
+        <item>Angehaltenen Durchlauf stoppen</item>
+        <item>Wartende Nachricht bearbeiten</item>
+        <item>Speichern</item>
+        <item>Abbrechen</item>
+        <item>Jetzt umlenken</item>
+        <item>Nach oben</item>
+        <item>Nach unten</item>
+        <item>Wartende Nachricht entfernen</item>
+        <item>Anhänge</item>
+        <item>Wartende Nachricht</item>
+        <item>Zum Ende scrollen</item>
+        <item>{0}, springt zur neuesten</item>
+        <item>Nachricht senden</item>
+        <item>Zur Nachricht hinzufügen</item>
+        <item>Aktuellen Durchlauf von {0} stoppen</item>
+        <item>Aktueller Durchlauf von {0} wird gestoppt</item>
+        <item>Neuer Chat</item>
+        <item>Geschlossenen Chat wieder öffnen</item>
+        <item>Öffnet die Startseite von {0}</item>
+        <item>Modell wechseln</item>
+        <item>Sitzungsstatus anzeigen</item>
+        <item>Board öffnen</item>
+        <item>In den Planmodus wechseln</item>
+        <item>In den Standardmodus wechseln</item>
+        <item>Eine Nebenfrage stellen</item>
+        <item>Wie /side</item>
+        <item>Diesen Thread abzweigen</item>
+        <item>Kontext leeren und neue Sitzung starten</item>
+        <item>Modell des Bots wechseln</item>
+        <item>Verfügbare Skills durchsuchen</item>
+        <item>Laufende App erwähnen</item>
+        <item>Dateien und Ordner in diesem Arbeitsbereich suchen</item>
+        <item>Auf einen anderen Thread verweisen</item>
+        <item>Apps auf dem verbundenen Computer in diesem Durchlauf sehen und bedienen</item>
+        <item>Integrierten Browser in diesem Durchlauf verwenden</item>
+        <item>Verbundenes Gerät oder Simulator in diesem Durchlauf sehen und bedienen</item>
+        <item>Integrierter Skill</item>
+        <item>Dieser Host unterstützt keine Computersteuerung.</item>
+        <item>Die Computersteuerung ist auf diesem Host deaktiviert.</item>
+        <item>Berechtigungen für die Computersteuerung unter Einstellungen &gt; Computer nötig.</item>
+        <item>Bot</item>
+        <item>Thread</item>
+        <item>Thread · {0}</item>
+        <item>Vorschläge schließen</item>
+        <item>Skills</item>
+        <item>Apps</item>
+        <item>Dateien</item>
+        <item>Threads</item>
+        <item>Computer</item>
+        <item>Browser</item>
+        <item>Telefon</item>
+        <item>Dateien werden gesucht…</item>
+        <item>Wird geladen…</item>
+        <item>Keine passenden Pull Requests.</item>
+        <item>Keine Pull Requests passend zu „#{0}“.</item>
+        <item>Keine passenden Erwähnungen.</item>
+        <item>Keine Erwähnungen passend zu „@{0}“.</item>
+        <item>Keine Skills gefunden.</item>
+        <item>Keine Skills passend zu „${0}“.</item>
+        <item>Keine passenden Befehle.</item>
+        <item>Kein Befehl oder Skill passend zu „/{0}“.</item>
+        <item>{0#} neue Nachricht</item>
+        <item>{0#} neue Nachrichten</item>
+        <item>Neu</item>
+        <item>Angehalten</item>
+        <item>Anhalten</item>
+        <item>{0}, springt zur ersten</item>
+        <item>Hinweis auf neue Nachrichten ausblenden</item>
+        <item>Neue Nachrichten</item>
+        <item>Startet</item>
+        <item>{0} startet</item>
+    </string-array>
+</resources>
