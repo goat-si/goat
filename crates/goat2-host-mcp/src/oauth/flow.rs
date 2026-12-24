@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use super::discovery::{self, Discovered};
 use super::fetch::{self, Body, FetchError, Fetched};
 use super::net_guard::{EndpointPolicy, GuardRefusal};
-use super::{McpOAuthBroker, RecordExt, now_ms, random_token};
+use super::{McpOAuthBroker, RecordExt, UnsavedRevocation, now_ms, random_token};
 
 /// Reports a sign-in state change when dropped, so every way out of the step that changed the
 /// state (success, refusal, error) is heard by the UI exactly once.
@@ -1045,7 +1045,7 @@ impl McpOAuthBroker {
                 attempts = pending.attempts,
                 "MCP OAuth pending revocation expired after retention window; dropping"
             );
-            let _ = self.store.remove_pending_revocation(&pending.id);
+            self.finish_pending_revocation(&pending.id);
             return true;
         }
         let policy = EndpointPolicy {
@@ -1074,11 +1074,15 @@ impl McpOAuthBroker {
         }
 
         if !pending.has_remaining_tokens() {
-            let _ = self.store.remove_pending_revocation(&pending.id);
+            self.finish_pending_revocation(&pending.id);
             return true;
         }
         if any_transient {
-            pending.attempts = pending.attempts.saturating_add(1);
+            let unsaved = self.unsaved_revocation(&pending.id);
+            pending.attempts = unsaved
+                .map_or(0, |unsaved| unsaved.attempts)
+                .max(pending.attempts)
+                .saturating_add(1);
             pending.next_retry_at_ms =
                 now_ms().saturating_add(Self::pending_revocation_backoff_ms(pending.attempts));
             if let Err(err) = self.store.save_pending_revocation(pending) {
@@ -1087,10 +1091,66 @@ impl McpOAuthBroker {
                     kind = err.kind(),
                     "failed to update pending MCP OAuth revocation backoff"
                 );
+                self.hold_revocation(
+                    &pending.id,
+                    UnsavedRevocation {
+                        until_ms: pending.next_retry_at_ms,
+                        attempts: pending.attempts,
+                        done: false,
+                    },
+                );
+            } else {
+                self.unsaved_revocations
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&pending.id);
             }
             self.revoke_wake.notify_one();
         }
         false
+    }
+
+    pub(super) fn unsaved_revocation(&self, id: &str) -> Option<UnsavedRevocation> {
+        self.unsaved_revocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .copied()
+    }
+
+    fn hold_revocation(&self, id: &str, unsaved: UnsavedRevocation) {
+        self.unsaved_revocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.to_owned(), unsaved);
+    }
+
+    /// Removes the file of a revocation with nothing left to do. When that fails, the removal alone is
+    /// tried again later: the entry is never sent again.
+    pub(super) fn finish_pending_revocation(&self, id: &str) {
+        let Err(err) = self.store.remove_pending_revocation(id) else {
+            self.unsaved_revocations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(id);
+            return;
+        };
+        tracing::warn!(
+            kind = err.kind(),
+            "finished pending MCP OAuth revocation could not be removed"
+        );
+        let attempts = self
+            .unsaved_revocation(id)
+            .map_or(0, |unsaved| unsaved.attempts)
+            .saturating_add(1);
+        self.hold_revocation(
+            id,
+            UnsavedRevocation {
+                until_ms: now_ms().saturating_add(Self::pending_revocation_backoff_ms(attempts)),
+                attempts,
+                done: true,
+            },
+        );
     }
 
     async fn send_single_revocation(

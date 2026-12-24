@@ -3525,6 +3525,7 @@ dependencies = [
  "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
+ "rand 0.9.5",
  "reqwest",
  "ring",
  "rusqlite",

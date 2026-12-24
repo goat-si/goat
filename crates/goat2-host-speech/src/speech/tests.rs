@@ -3629,24 +3629,7 @@ for line in sys.stdin:
         .expect("the stuck request ends once its engine is gone")
         .unwrap();
     assert!(result.is_err(), "a killed engine cannot answer: {result:?}");
-    let gone = |pid: i32| {
-        // SAFETY: a liveness probe, no signal is sent.
-        let missing = unsafe { libc::kill(pid, 0) != 0 };
-        missing
-            || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-                stat.rsplit(')')
-                    .next()
-                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
-            })
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !(gone(engine) && gone(grandchild)) {
-        assert!(
-            Instant::now() < deadline,
-            "engine {engine} or its child {grandchild} outlived speech shutdown"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    super::test_process::wait_ended(&[engine, grandchild], "speech shutdown").await;
     assert_eq!(service.active_session_count(), 0);
 }
 

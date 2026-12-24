@@ -692,6 +692,10 @@ mod compaction_tests;
 mod external_mcp_tests;
 #[cfg(test)]
 mod resume_fallback_tests;
+#[cfg(test)]
+mod test_actor;
+#[cfg(test)]
+mod turn_order_tests;
 
 #[cfg(test)]
 mod goal_mapping_tests {

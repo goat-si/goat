@@ -286,11 +286,27 @@ fn archived_child_subagents_are_skipped_cleanly() {
 
 #[tokio::test]
 async fn archived_child_thread_notification_cancels_subagent_and_skips_reopen() {
+    archived_child_scenario(false).await;
+}
+
+/// Codex can report the whole life of a child before GOAT has its turn/start answer. The spawn waits
+/// for the answer, so the archive behind it must wait too: handled at once it overtook the spawn,
+/// which was then refused as an archived thread, and the subagent never showed.
+#[tokio::test]
+async fn a_child_archived_before_the_turn_start_answer_still_shows_and_is_cancelled() {
+    archived_child_scenario(true).await;
+}
+
+/// `late_answer`: the turn/start answer comes only after every frame of the child.
+async fn archived_child_scenario(late_answer: bool) {
     let t = load("codex-0.167.0/basic.json");
     let thread = recorded_thread(&t);
     let template = basic_turn_start_template(&thread);
     let mut entries = entries_until(&t, |e| method_of(e) == Some("thread/started"));
     entries.extend(later_turn(&template, 60, &thread, "turn-60"));
+    // later_turn ends with the turn/start answer, then turn/started.
+    let answer = entries.remove(entries.len() - 2);
+    let answer_at = entries.len() - 1;
     // Spawn a child subagent during turn-60.
     entries.push(emit(json!({
         "method": "item/completed",
@@ -323,6 +339,19 @@ async fn archived_child_thread_notification_cancels_subagent_and_skips_reopen() 
             "turn": { "id": "child-late-turn", "status": "inProgress" }
         }
     })));
+    if late_answer {
+        let Entry::EmitInbound { label, frame, .. } = answer else {
+            panic!("later_turn answers turn/start with an inbound frame");
+        };
+        // Scripted server latency: the child's frames are applied before the answer is.
+        entries.push(Entry::EmitInbound {
+            label,
+            frame,
+            after_ms: Some(200),
+        });
+    } else {
+        entries.insert(answer_at, answer);
+    }
     entries.push(thread_idle(&thread));
     entries.push(turn_completed(&thread, "turn-60", "completed"));
     // Once quiet, only the parent thread is polled for background terminals (never the archived child).

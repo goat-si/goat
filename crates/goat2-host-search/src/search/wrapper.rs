@@ -553,6 +553,10 @@ impl ThreadStore for SearchingStore {
         self.inner.fold_checked(id)
     }
 
+    fn resend_blocked(&self, id: &ThreadId) -> bool {
+        self.inner.resend_blocked(id)
+    }
+
     fn cards(&self) -> Vec<ThreadCard> {
         self.inner.cards()
     }

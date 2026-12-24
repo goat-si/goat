@@ -1,4 +1,4 @@
-use crate::cards::collect_card_spans_in_slice;
+use crate::cards::{TextEdges, collect_card_spans_in_slice};
 use crate::markers::{FormatId, MarkerFormats};
 use crate::render::render_closing_exposed;
 use crate::rules::{
@@ -418,6 +418,7 @@ pub(crate) fn redact_snapshot(
     base: &[CompiledRule],
     replacement: &[u8],
     preserve_auth_scheme: bool,
+    edges: TextEdges,
 ) -> Vec<u8> {
     let formats = MarkerFormats::default();
     redact_snapshot_with(
@@ -427,6 +428,7 @@ pub(crate) fn redact_snapshot(
         replacement,
         preserve_auth_scheme,
         formats,
+        edges,
     )
 }
 
@@ -438,6 +440,7 @@ pub(crate) fn redact_snapshot_with(
     replacement: &[u8],
     preserve_auth_scheme: bool,
     formats: MarkerFormats,
+    edges: TextEdges,
 ) -> Vec<u8> {
     if snapshot.is_empty() {
         return Vec::new();
@@ -488,6 +491,10 @@ pub(crate) fn redact_snapshot_with(
                     seg.start,
                     compiled,
                     priority,
+                    TextEdges {
+                        start: seg.start == 0 && edges.start,
+                        end: seg.end == snapshot.len() && edges.end,
+                    },
                     &mut candidates,
                 );
             }
@@ -621,6 +628,10 @@ pub(crate) fn find_first_rule_match(
                     seg.start,
                     compiled,
                     priority,
+                    TextEdges {
+                        start: seg.start == 0,
+                        end: seg.end == snapshot.len(),
+                    },
                     &mut spans,
                 );
             }

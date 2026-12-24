@@ -403,6 +403,74 @@ async fn crash_between_pending_persist_and_live_remove_never_authenticates_stale
     assert_eq!(loaded.access_token, "brand-new-access-token");
 }
 
+/// Queues a due revocation at an endpoint answering `status`, makes the secrets folder read-only (a
+/// full disk looks the same) and lets the retry loop run. Returns the requests it sent, or None
+/// where the folder cannot be made read-only (root).
+#[cfg(unix)]
+async fn requests_with_an_unwritable_store(status: axum::http::StatusCode) -> Option<usize> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let e = env().await;
+    signed_in(&e).await;
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let app = axum::Router::new().route(
+        "/revoke",
+        axum::routing::post(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move { status }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/revoke", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let store = McpOAuthTokenStore::open(e.dir.path()).unwrap();
+    let mut rec = store.load("fake").unwrap().expect("signed in record");
+    rec.revocation_endpoint = Some(endpoint);
+    let pending = goat2_host_secrets::mcp_oauth_store::PendingMcpRevocation::from_record(
+        &rec,
+        "due-1".into(),
+        crate::oauth::now_ms(),
+    )
+    .expect("a revocation endpoint and two tokens");
+    store.save_pending_revocation(&pending).unwrap();
+    let secrets = e.dir.path().join("secrets");
+    let mode = |mode| std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    if std::fs::write(secrets.join("probe"), b"x").is_ok() {
+        return None;
+    }
+    let retries = e.broker.spawn_record_reconcile();
+    // discipline-allow: test-fixed-sleep the window in which a loop without a wait sends hundreds
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    retries.abort();
+    server.abort();
+    mode(0o700).unwrap();
+    Some(hits.load(Ordering::SeqCst))
+}
+
+/// The new backoff could not be written, so the file still said "due now" and the loop, woken by its
+/// own attempt, sent the tokens again as fast as the server answered.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revocation_whose_backoff_cannot_be_saved_still_backs_off() {
+    let sent = requests_with_an_unwritable_store(axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
+    if let Some(sent) = sent {
+        // Two tokens, in the first pass and in the forced one at startup.
+        assert!((2..=4).contains(&sent), "{sent} requests in 1.5 s");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_revocation_that_cannot_be_removed_is_not_sent_again() {
+    let sent = requests_with_an_unwritable_store(axum::http::StatusCode::OK).await;
+    if let Some(sent) = sent {
+        assert_eq!(sent, 2, "each token once");
+    }
+}
+
 #[tokio::test]
 async fn dns_resolution_failure_keeps_pending_revocation_for_retry() {
     let e = env().await;
