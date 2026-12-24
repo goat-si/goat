@@ -62,6 +62,7 @@ final class Build32VoiceOverTests: XCTestCase {
         defer { screen.close() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !screen.labels.contains(where: { $0.contains("HTTP 500") }), ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls a drawn label for at most five seconds; no child process
             try? await Task.sleep(for: .milliseconds(20))
         }
         assertReads(["출력을 불러오지 못했습니다: HTTP 500"], not: ["Couldn't load"], in: screen.settled().labels)

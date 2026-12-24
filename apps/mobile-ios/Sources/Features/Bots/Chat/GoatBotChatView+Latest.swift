@@ -44,7 +44,7 @@ struct GoatBotLatestControl: View {
                 GoatBotNewBelowPillView(count: newBelow, onPress: onPress)
             } else {
                 SubagentFloatingCapsuleView(state: state, actions: FloatingControlActions(
-                    openDevicePreview: {}, openBrowserPreview: {}, openAgents: {}, openQueue: {}, stop: {}, scrollToEnd: onPress
+                    openDevicePreview: {}, openBrowserPreview: {}, openAgents: {}, stop: {}, scrollToEnd: onPress
                 ))
                 .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
             }

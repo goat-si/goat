@@ -183,7 +183,7 @@ struct GoatBotMemberEditorSheet: View {
                 Text(chosen).tag(Optional(chosen))
             }
             ForEach(machines) { machine in
-                Text(copy.choice(machine, isThisComputer: false)).tag(Optional(machine.id))
+                Text(copy.choice(machine)).tag(Optional(machine.id))
             }
         }
     }
