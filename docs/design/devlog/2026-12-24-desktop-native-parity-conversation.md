@@ -38,6 +38,14 @@ On e5898589bd, a Mac Studio, 2026-12-24.
 - The work log stays as it was, so `ToolCallCard.tsx` is back at 10px and `ComputerUseRunCard.tsx` at `rounded-lg`.
 - In the open list of several requests, every request has 10px above and below. Bodies that bring their own space are not padded twice.
 - The dots of "Approval waiting" and "Waiting for you" are amber since lane A. The dot on the model icon is a different signal and is unchanged. It says that the provider needs setup, blue for sign in or install and red for repair (`providers/modelPickerStatus.tsx`).
-- Open: a single approval still starts right under the line below "Not now". While a question is active, the other requests in the open list sit 4px from the side edge.
 
 Proof on this state: type check, ratchets, i18n and discipline pass. 1025 of 1025 unit tests in the touched folders pass. In 77 browser test files, two tests of `AgentTimelineSection.browser.test.tsx` fail, and they fail on 649fb5b07d too. They expect the old blue dot. `composerUploads`, `pastedTextSend` and `BackgroundWorkDetails` each failed in some of the parallel runs and pass alone. `composerUploads` also fails now and then on 649fb5b07d. NOT RUN: Playwright specs, the packaged desktop app.
+
+## Third round, on 5efe99c2bf
+
+- A single approval, Computer Use or code cell request starts 10px below the line, like in the open list. Its text had 1px. Handoff, secret, sign-in and question cards already had the space and are unchanged. The space below stays.
+- In the open list the active question had 4px too much above it since the second round. That is gone.
+- While a question is active, the other requests in the open list sit 12px from the side edge, like in every other open list. Only those requests are padded, so the header does not move when the list opens.
+- The composer of a single approval grows by 10px, 203 to 213. With a command of 40 options it is 347 to 357, because the command scrolls inside its own height limit.
+
+Proof on this state: type check, ratchets and discipline pass. 1025 of 1025 unit tests in the touched folders pass. In 67 browser test files, 307 of 309 tests pass. `composerUploads` and `BranchSwitcher` failed in the parallel run and pass 3 of 3 alone. NOT RUN: Playwright specs, the packaged desktop app.

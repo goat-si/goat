@@ -122,7 +122,19 @@ const PAGER_BTN_CLASS =
 const UTILITY_BTN_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 
+// Every request starts 10px below the line above it, alone or in the open list. Approval and Computer Use bodies bring no
+// space of their own, the other bodies do.
+const BARE_KINDS: ReadonlySet<DockQueueKind> = new Set(["permission", "resume", "approval"]);
+const QUESTION_KINDS: ReadonlySet<DockQueueKind> = new Set(["decision", "resend", "question", "request"]);
+
+/** The code cell under an approval brings its own space below, and a question brings 4px of the 10px below. */
+function expandedItemPadding(kind: DockQueueKind): string | undefined {
+  if (BARE_KINDS.has(kind)) return "py-2.5 has-[>[data-code-cell-approval-drawer]]:pb-0";
+  return QUESTION_KINDS.has(kind) ? "pb-1.5" : undefined;
+}
+
 export interface DockQueueHeaderProps {
+  readonly activeKind: DockQueueKind;
   readonly activeIndex: number;
   readonly total: number;
   readonly activeTypeLabel: string;
@@ -141,6 +153,7 @@ export interface DockQueueHeaderProps {
 }
 
 export function DockQueueHeader({
+  activeKind,
   activeIndex,
   total,
   activeTypeLabel,
@@ -157,12 +170,13 @@ export function DockQueueHeader({
   onDefer,
   t,
 }: DockQueueHeaderProps) {
+  const spaceBelow = !expandedAll && BARE_KINDS.has(activeKind) && "mb-2.5";
   if (total <= 1) {
     if (!showDeferButton) return null;
     return (
       <div
         data-dock-utility-bar=""
-        className="flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground"
+        className={cn("flex h-7 items-center justify-end gap-1 border-b border-border/50 px-2.5 text-xs text-muted-foreground", spaceBelow)}
       >
         <button
           type="button"
@@ -184,7 +198,7 @@ export function DockQueueHeader({
       data-dock-pager-index={String(activeIndex + 1)}
       data-dock-pager-total={String(total)}
       onKeyDown={onKeyDown}
-      className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground"
+      className={cn("flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-xs text-muted-foreground", spaceBelow)}
     >
       <div className="flex min-w-0 items-center gap-1">
         <button
@@ -283,22 +297,6 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
   );
 }
 
-// Every request in the open list keeps 10px above and below. Secret, handoff and sign-in bodies bring their own 10px, a
-// question brings 6px above and 4px below, and the code cell under an approval brings its own space below.
-const QUESTION_PADDING = "pt-1 pb-1.5";
-const EXPANDED_ITEM_PADDING: Readonly<Record<DockQueueKind, string>> = {
-  permission: "py-2.5",
-  resume: "py-2.5",
-  approval: "py-2.5 has-[>[data-code-cell-approval-drawer]]:pb-0",
-  secret: "",
-  handoff: "",
-  signin: "",
-  decision: QUESTION_PADDING,
-  resend: QUESTION_PADDING,
-  question: QUESTION_PADDING,
-  request: QUESTION_PADDING,
-};
-
 export interface DockExpandedStackItem {
   readonly requestId: string;
   readonly kind: DockQueueKind;
@@ -318,6 +316,8 @@ export function DockExpandedStack({
   readonly onSelect: (index: number) => void;
   readonly t: Translate;
 }) {
+  // A question's drawer keeps 4px at the sides, the others 12px. The other requests get the missing 8px beside a question.
+  const besideQuestion = items.some((item) => item.active && QUESTION_KINDS.has(item.kind));
   return (
     <div
       data-dock-expanded-list=""
@@ -328,7 +328,11 @@ export function DockExpandedStack({
           key={item.requestId}
           data-dock-expanded-item={item.requestId}
           data-dock-expanded-active={item.active ? "true" : undefined}
-          className={cn("min-w-0", item.content && EXPANDED_ITEM_PADDING[item.kind])}
+          className={cn(
+            "min-w-0",
+            besideQuestion && !item.active && "px-2",
+            item.content && expandedItemPadding(item.kind),
+          )}
         >
           {item.content ? (
             item.content
