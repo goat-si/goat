@@ -145,11 +145,13 @@ On Linux x86_64, `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
 - Red first, new integration tests on the old code: 6 of 7 failed (files left behind, no recovery message, "conversation not found" for the
   foreign fork). The seventh guards existing behaviour and passed. The unit tests of the new modules came with the modules and have no
   red run, nor do the count test and the environment test. The launch path had no temp override before this change either.
-- `cargo test -p goat2-engine-acp --no-fail-fast`: exit 0, 1214 passed, 1 ignored as before.
+- `cargo test -p goat2-engine-acp --no-fail-fast`: exit 0, 1222 passed, on `df67508176`, which merges `origin/goat2`
+  `f11179d7b3` (1214 before the merge).
 - Load: the new integration tests and the unit tests of the three modules, 25 rounds with four test threads beside four busy loops on
   four cores: 0 failures.
 - `cargo clippy -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
-- `cargo check -p goat2-engine-cursor -p goat2-host-engines --tests`: exit 0 on `0b6c97e445`.
+- `cargo check -p goat2-engine-cursor -p goat2-host-engines --tests`: exit 0.
+- The checks above and below ran on `df67508176`; only this entry changed after it.
 - `cargo fmt --check`, `scripts/check-layers.py --manifests`, `check:ratchets` (no cap raised, `goat2-host-core/src` untouched), `check:parity` and
   `check-discipline.ts`: exit 0.
 - `scripts/disk-preflight.sh`: exit 1 for missing kache and OpenSSL headers with more than 190 GB free. The owner allowed scoped builds here.
