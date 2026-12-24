@@ -61,6 +61,11 @@ final class Build31BotRowsTests: XCTestCase {
         XCTAssertEqual(rows([first, one, second], [new], from: 38, isGapClosing: true), ["first", one.id, "second", two.id, "a"])
         XCTAssertEqual(rows([first, one, second, two, new], [new], from: 38, isGapClosing: true), ["first", one.id, "second", two.id, "a"])
         XCTAssertEqual(rows([first, one, second, two, new], [second, new], from: 15, isGapClosing: true), ["first", one.id, "second", "a"], "one closed")
+        let third = row("third", "Third", seq: 21), again = row("second", "Second", seq: 41), mark = GoatBotChatRow.historyGap(after: third)
+        XCTAssertEqual(
+            rows([first, one, second, third], [new, again], from: 38, isGapClosing: true), ["first", one.id, "third", mark.id, "a", "second"],
+            "the row after the hole moved into the page"
+        )
     }
 
     /// The same words can be an older message. The one that waits must not vanish because of it.

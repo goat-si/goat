@@ -67,14 +67,14 @@ extension GoatBotFullViewModel {
         let start = page.oldestSeq ?? 0, ids = Set(page.rows.map(\.id))
         let isBroken = !page.isGapClosing && (heldUpTo.map { start > $0 + 1 } ?? false)
         var before: [GoatBotChatRow] = [], covered: [GoatBotChatRow] = []
-        var marker: GoatBotChatRow?
+        var isAfterHole = false
         for row in held {
             // The hole next to the page is marked again below. One further up stays marked while the computer still closes holes.
-            if row.kind == .historyGap { marker = page.isGapClosing ? row : nil; continue }
-            defer { marker = nil }
+            if row.kind == .historyGap { isAfterHole = page.isGapClosing; continue }
             guard let seq = row.origin.seq, seq < start else { covered.append(row); continue }
             guard !isBroken, !ids.contains(row.id) else { continue }
-            if let marker, !before.isEmpty { before.append(marker) }
+            if isAfterHole, let last = before.last { before.append(.historyGap(after: last)) }
+            isAfterHole = false
             before.append(row)
         }
         var incoming = page.rows

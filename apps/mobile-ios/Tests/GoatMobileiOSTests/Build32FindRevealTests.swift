@@ -127,5 +127,22 @@ final class Build32FindRevealTests: XCTestCase {
         try await screen.settle(0.5)
         XCTAssertEqual(screen.look().offset, left.offset, accuracy: 1, "the reader went on")
     }
+
+    /// Find showed the newest message, and the reader answers it at once. The message goes up with the composer.
+    func testTheNewestMessageRisesWithTheComposerRightAfterFind() async throws {
+        let screen = try await show()
+        screen.chrome.openFind(messages: screen.vm.branchVisibleMessages)
+        try await screen.settle(0.4)
+        screen.chrome.findViewModel?.query = "천만에요"
+        try await screen.settle(0.6)
+        XCTAssertFalse(screen.vm.scrollState.isPinnedToBottom, "it does not follow")
+        let feed = try XCTUnwrap(screen.feed), root = try XCTUnwrap(screen.screen.window.rootViewController)
+        func toEnd() -> CGFloat { feed.contentSize.height + feed.adjustedContentInset.bottom - feed.bounds.height - feed.contentOffset.y }
+        let before = toEnd()
+        XCTAssertTrue((1...48).contains(before), "it stands a little before the end: \(before)")
+        root.additionalSafeAreaInsets.bottom = 300
+        try await screen.settle(0.5)
+        XCTAssertEqual(toEnd(), before, accuracy: 1)
+    }
 }
 #endif

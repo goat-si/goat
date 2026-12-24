@@ -153,12 +153,13 @@ final class ThreadFeedOffsetKeeper {
         window.note(width: scroll.bounds.width)
         frames = places.frames(in: scroll)
         for frame in frames { window.note(height: frame.maxY - frame.minY, of: frame.rowID) }
+        if readerMoves { held = nil }
         if let target, let frame = frames.first(where: { $0.rowID == target.rowID }) {
             self.target = nil
             stand(at: frame, target.edge)
         } else if follows() {
             settle()
-        } else if let held, holdsMatch, !readerMoves, let frame = frames.first(where: { $0.rowID == held.rowID }) {
+        } else if let held, holdsMatch, let frame = frames.first(where: { $0.rowID == held.rowID }) {
             if abs(frame.maxY - frame.minY - held.height) > 0.5 {
                 self.held?.height = frame.maxY - frame.minY
                 move(to: max(-scroll.adjustedContentInset.top, min(end, line(of: held.match, in: frame, of: scroll) - held.y)))
@@ -200,9 +201,11 @@ final class ThreadFeedOffsetKeeper {
         defer { lastEnd = (end, height) }
         if follows() {
             move(to: end)
-        } else if !holdsMatch, target == nil, let lastEnd, abs(lastEnd.height - height) < 0.5, abs(lastEnd.offset - end) > 0.5,
+        } else if target == nil, let lastEnd, abs(lastEnd.height - height) < 0.5, abs(lastEnd.offset - end) > 0.5,
                   (0...ChatFeedTailPlacement.slack).contains(lastEnd.offset - offset) {
             move(to: max(-scroll.adjustedContentInset.top, offset + end - lastEnd.offset))
+            // A match Find just showed goes along.
+            held?.y -= scroll.contentOffset.y - offset
         } else if offset > end {
             move(to: end)
         }
