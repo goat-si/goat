@@ -39,7 +39,7 @@ import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEm
 import { BotLiveStatusFooter, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
 import { useBotActiveWork } from "../bot-home/botActiveWork.ts";
 import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
-import { hasVisibleBotChatActivity } from "../bot-home/botChatText.ts";
+import { hasVisibleBotChatActivity, localizeAskAnswer } from "../bot-home/botChatText.ts";
 import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../surfaces.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thread-mode/computerUse.ts";
@@ -576,7 +576,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       else if (e.kind === "bot" && !(e.streaming ? couldBeSuppressedBotAssistantReplyPrefix(e.text) : isSuppressedBotAssistantReply(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={sanitizeBotAssistantText(e.text)} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
-        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ?? webTForLocale("botChat.waitingState", undefined, locale))} />);
+        items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ? localizeAskAnswer(e.answer, locale) : webTForLocale("botChat.waitingState", undefined, locale))} />);
       }
     }
     for (const o of outbox) {

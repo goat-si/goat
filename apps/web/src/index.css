@@ -2091,7 +2091,8 @@ code {
   margin: 1rem 0;
 }
 
-.chat-markdown > p[data-hangul] {
+.chat-markdown > p[data-hangul],
+.chat-markdown li[data-hangul] {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
