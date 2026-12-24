@@ -49,7 +49,7 @@ import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, NEW_THREAD_COMPOSER, useMainComposer } from "./mainComposer.ts";
 import { useAgentsSelect } from "../agents/useAgents.ts";
-import { useWebLocale, webT } from "../i18n/index.ts";
+import { useWebLocale, webT, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { agentName as agentTitleName } from "../agents/agentTitle.ts";
 import type { AgentEntry } from "../agents/model.ts";
@@ -66,6 +66,7 @@ import { PopOutThreadButton } from "../desktop/PopOutThreadButton.tsx";
 import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { LazyBoard, useBoardCapability } from "../board/lazy.ts";
 import { openThreadBoard, toggleThreadBoard, useThreadBoardShown } from "../board/boardPanel.ts";
+import "../i18n/groups/threadView.ts";
 
 export { FROM_SIDE_CHAT_PREFIX } from "./thread-mode/constants.ts";
 export { remotePendingRedirectKey, RemoteThreadPending } from "./thread-mode/remotePending.tsx";
@@ -127,6 +128,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   onToggleActivity?: (() => void) | undefined;
   activityShortcutLabel?: string | null | undefined;
 }) {
+  const t = useWebT();
   const sidebarActivity = useSidebarActivityToggle();
   const fallbackActivityShortcutLabel = useSidebarActivityShortcutLabel();
   const effectiveActivityActive = activityActiveProp ?? sidebarActivity.activityActive;
@@ -417,9 +419,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, [client]);
   // Read baselines (readState.ts) are kept by the workspace in every mode: threads/useReadBaselines.ts.
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
-  const command = (body: Parameters<typeof client.command>[0], what: string) => {
+  const refusal = (error: { readonly message?: string | undefined } | undefined): string => (error?.message ? localizeHostError(error.message) : webT("threadView.hostRefusedLower"));
+  const command = (body: Parameters<typeof client.command>[0], what: WebTranslationKey) => {
     setSidebarError(null);
-    void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); });
+    void client.command(body).then((r) => { if (!r.ok) setSidebarError(webT("threadView.withReason", { what: webT(what), reason: refusal(r.error) })); });
   };
   // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
   // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
@@ -431,7 +434,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
       if (r.ok) return;
       titleWatch.current.delete(threadId);
-      setSidebarError("Failed to regenerate thread title: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
+      setSidebarError(webT("threadView.titleFailedReason", { reason: refusal(r.error) }));
     });
   };
   // A store listener (no render): any thread's card may carry the outcome, and most card frames carry none.
@@ -444,15 +447,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       const last = card.lastTitleRegeneration;
       if (card.titleRegeneration || !last || last.requestId === before) continue;
       titleWatch.current.delete(threadId);
-      if (last.outcome === "failed") setSidebarError("Failed to regenerate thread title: " + (last.message ?? "Title generation failed."));
-      else if (last.outcome === "unchanged") setSidebarError("Title kept: the current title already fits this thread.");
+      if (last.outcome === "failed") setSidebarError(webT("threadView.titleFailedReason", { reason: last.message ?? webT("threadView.titleFailed") }));
+      else if (last.outcome === "unchanged") setSidebarError(webT("threadView.titleKept"));
     }
   }), [client]);
   // Unpin, archive, and delete honor ClientSettings confirmThreadUnpin / confirmThreadArchive / confirmThreadDelete
   // via the themed confirmDialog (v1 useThreadActions.ts:168-186, :945-974; Sidebar.tsx:2307-2312).
   const inFlightConfirmations = useRef(new Set<string>());
   const unpinThread = (threadId: string) => {
-    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? webT("threadView.thisThread");
     runWithThreadConfirmation({
       action: "unpin",
       key: threadId,
@@ -461,11 +464,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       confirm: confirmDialog,
       isDialogActive: isConfirmDialogActive,
       inFlight: inFlightConfirmations.current,
-      onConfirmed: () => command({ type: "unpin_thread", threadId }, "Could not unpin"),
+      onConfirmed: () => command({ type: "unpin_thread", threadId }, "threadView.unpinFailed"),
     });
   };
   const archiveThread = (threadId: string) => {
-    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? webT("threadView.thisThread");
     // A thread on another machine is archived there (host_status.remoteDeleteArchive, HostClient scopes it).
     const machine = client.getSnapshot().state.cards[threadId]?.machine;
     const scope = machine ? { machine } : {};
@@ -482,16 +485,16 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         setSidebarError(null);
         void client.command({ type: "archive_thread", threadId, archived: true, ...scope }).then((r) => {
           if (!r.ok) {
-            setSidebarError("Could not archive: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
+            setSidebarError(webT("threadView.withReason", { what: webT("threadView.archiveFailed"), reason: refusal(r.error) }));
             return;
           }
           pushSidebarUndo({
             kind: "archive",
-            summary: `Archived ${title}`,
+            summary: t("threadView.archivedNamed", { title }),
             onUndo: async () => {
               const restored = await client.command({ type: "archive_thread", threadId, archived: false, ...scope });
               if (!restored.ok) {
-                setSidebarError("Could not restore: " + ((restored.error?.message ? localizeHostError(restored.error.message) : null) ?? "the host did not take this."));
+                setSidebarError(webT("threadView.withReason", { what: webT("threadView.restoreFailed"), reason: refusal(restored.error) }));
               }
             },
           });
@@ -500,7 +503,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     });
   };
   const deleteThread = (threadId: string) => {
-    const title = client.getSnapshot().state.cards[threadId]?.title ?? "this thread";
+    const title = client.getSnapshot().state.cards[threadId]?.title ?? webT("threadView.thisThread");
     const machine = client.getSnapshot().state.cards[threadId]?.machine;
     const wasSelected = ui.threadId === threadId;
     runWithThreadConfirmation({
@@ -515,7 +518,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       onConfirmed: () => {
         setSidebarError(null);
         void client.deleteThread(threadId, machine).then((r) => {
-          if (!r.ok) { setSidebarError("Failed to delete thread: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this.")); return; }
+          if (!r.ok) { setSidebarError(webT("threadView.withReason", { what: webT("thread.action.deleteFailed"), reason: refusal(r.error) })); return; }
           // Decided on the view as it is when the host answers: a thread opened meanwhile stays open.
           setUi((s) => (s.threadId === threadId ? { threadId: null } : {}));
           notifyDeleteReceiptsChanged();
@@ -559,22 +562,22 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           snoozedOpen={ui.snoozedShelfOpen ?? false} onSnoozedOpenChange={(snoozedShelfOpen) => setUi({ snoozedShelfOpen })}
           onOpenThread={open}
-          onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
+          onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "threadView.pinFailed")}
           onUnpin={unpinThread}
           onReorderPinned={(threadId, orderKey) => {
             setSidebarError(null);
             // v1's toast title for a refused pinned reorder (Sidebar.tsx:1935).
             return client.command({ type: "reorder_pinned_thread", threadId, orderKey }).then((r) => {
-              if (!r.ok) setSidebarError("Failed to reorder pinned threads: " + ((r.error?.message ? localizeHostError(r.error.message) : null) ?? "the host did not take this."));
+              if (!r.ok) setSidebarError(webT("threadView.withReason", { what: webT("threadView.reorderFailed"), reason: refusal(r.error) }));
               return r.ok;
             });
           }}
-          onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
-          onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not mark done")}
-          onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not reopen")}
-          onSnooze={(threadId, snoozedUntil) => command({ type: "snooze_thread", threadId, snoozedUntil }, "Could not snooze")}
-          onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "Could not wake")}
-          onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}
+          onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "threadView.renameFailed")}
+          onSettle={(threadId) => command({ type: "settle_thread", threadId }, "threadView.doneFailed")}
+          onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "threadView.reopenFailed")}
+          onSnooze={(threadId, snoozedUntil) => command({ type: "snooze_thread", threadId, snoozedUntil }, "threadView.snoozeFailed")}
+          onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "threadView.wakeFailed")}
+          onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "threadView.autoSettleFailed")}
           onArchive={archiveThread}
           onRegenerateTitle={regenerateTitle}
           onDelete={deleteThread}
@@ -669,10 +672,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
         />
       }
-      bottom={btn("Toggle terminal drawer", terminalDrawer.toggle, {
+      bottom={btn(t("threadView.toggleTerminal"), terminalDrawer.toggle, {
         "aria-pressed": terminalDrawer.open, "aria-disabled": !terminalDrawer.available, "data-terminal-drawer-toggle": "",
       })}
-      bottomHint={terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable"}
+      bottomHint={terminalDrawer.available ? `${t("threadView.toggleTerminal")}${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : t("threadView.terminalUnavailable")}
       panel={btn(webT("nav.toggleRightPanel", undefined, modeLocale), rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", ...(boardHere && !boardShown ? { "aria-describedby": "board-panel-toggle-count" } : {}) })}
       panelHint={webT("nav.toggleRightPanel", undefined, modeLocale)}
       panelBadge={boardHere && selected && !boardShown ? <Suspense fallback={null}><LazyBoard part="count" placement="toggle" id="board-panel-toggle-count" client={client} threadId={selected.id} machine={selected.machine} /></Suspense> : null}

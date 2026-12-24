@@ -1,7 +1,7 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import "./TimelineWorkLog.css";
 import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";
-import { useWebT } from "../../i18n/index";
+import { useWebT, webT } from "../../i18n/index";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
 import { ScreenRunInlineSummary, ScreenRunRowIcon } from "./ScreenRunInline";
@@ -108,6 +108,7 @@ import {
   THOUGHT_PREVIEW_PLUGINS,
   sliceThoughtPreviewSource,
 } from "./TimelineWorkEntryRow.logic";
+import "../../i18n/groups/threadView.ts";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
   const rawThreadId = threadReadTargetId(entry);
@@ -119,7 +120,7 @@ export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: Env
 
 export function threadReadLabel(label: string, target: ReturnType<typeof useThreadReadTarget>) {
   const prefix = target && threadReadLabelPrefix(label);
-  return prefix ? { ...target, prefix, text: `${prefix} “${target.title}”` } : null;
+  return prefix ? { ...target, prefix, text: webT("threadView.quotedAfter", { label: prefix, title: target.title }) } : null;
 }
 
 export function ThreadReadLabel({
@@ -304,7 +305,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone)} (${timeZone})`
       : null;
     const label = warning
-      ? `Usage limit reached.${resetTime ? ` Retry after ${resetTime}.` : ""}`
+      ? resetTime
+        ? tr("threadView.usageLimitRetry", { time: resetTime })
+        : tr("threadView.usageLimit")
       : workEntry.label;
     const retryRunId =
       failureItem.runId !== null &&
@@ -346,7 +349,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         {failureItem.failure.log ? (
           <details className="ms-7 pb-1 text-xs text-muted-foreground">
             <summary className="w-fit cursor-pointer rounded-sm -outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              Show log
+              {tr("threadPr.showLog")}
             </summary>
             <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-2 font-mono text-xs">
               {failureItem.failure.log}
@@ -363,7 +366,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onClick={() => onRetryWorkspacePreparation(retryRunId)}
             >
               <RotateCcwIcon aria-hidden />
-              Retry
+              {tr("status.action.retry")}
             </Button>
           </div>
         ) : null}
@@ -411,8 +414,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
-        ? "Thinking"
-        : "Thought"
+        ? tr("botHome.liveThinking")
+        : tr("ux.runtime.summary.thought.one")
       : questionHeading ||
         (screenPresentation?.title ?? computerUse?.summary ??
           displayLabel ??
@@ -557,7 +560,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     .filter(Boolean)
     .join(": ");
   const accessibleDisplayText = showFailedIndicator
-    ? `${accessiblePreview}, tool call failed`
+    ? tr("threadView.toolCallFailedAfter", { label: accessiblePreview })
     : accessiblePreview;
   const rowToggleProps = canExpandProjectedItem
     ? {
@@ -590,8 +593,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           aria-label={
             showFailedIndicator
               ? computerUseApp === null
-                ? "Tool call failed"
-                : `${computerUseApp}: tool call failed`
+                ? tr("threadView.toolCallFailed")
+                : tr("threadView.toolCallFailedIn", { app: computerUseApp })
               : (computerUseApp ?? undefined)
           }
         >
@@ -705,26 +708,26 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             <button
               type="button"
               className="shrink-0 rounded-sm text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              aria-label={`Open ${createdThread.title ?? "created thread"}`}
+              aria-label={tr("chat.openNamed", { title: createdThread.title ?? tr("threadView.createdThread") })}
               onClick={(event) => {
                 event.stopPropagation();
                 ctx.onOpenThread(createdThread.targetThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
-              Open chat
+              {tr("chat.openChat")}
             </button>
           ) : null}
           {notifiedSubagentThreadId ? (
             <InlineButton
-              aria-label="Open subagent thread"
+              aria-label={tr("threadView.openSubagentThread")}
               onClick={(event) => {
                 event.stopPropagation();
                 ctx.onOpenThread(notifiedSubagentThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
-              Open subagent
+              {tr("threadView.openSubagent")}
             </InlineButton>
           ) : null}
           {fileChangeDiff !== null && ctx.onOpenTurnDiff ? (
@@ -739,7 +742,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               }}
               onKeyDown={stopRowToggle}
             >
-              Open diff
+              {tr("changedFiles.openDiff")}
             </InlineButton>
           ) : null}
           {showFailedIndicator &&

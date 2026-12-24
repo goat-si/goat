@@ -38,6 +38,9 @@ import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+import "../../i18n/groups/threadView.ts";
+import { webRich } from "../../i18n/webRich.tsx";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
@@ -56,6 +59,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   workspaceRoot: string | undefined;
   findActive?: boolean;
 }) {
+  const t = useWebT();
   const [expanded, setExpanded] = useState(false);
   const canWriteFiles = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState(false);
@@ -70,13 +74,13 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Could not copy plan",
-          description: error instanceof Error ? error.message : "An error occurred while copying.",
+          title: t("threadView.planCopyFailed"),
+          description: error instanceof Error ? error.message : t("threadView.copyErrorGeneric"),
         }),
       );
     },
   });
-  const title = proposedPlanTitle(planMarkdown) ?? "Proposed plan";
+  const title = proposedPlanTitle(planMarkdown) ?? t("threadView.proposedPlan");
   const lineCount = planMarkdown.split("\n").length;
   const canCollapse = planMarkdown.length > 900 || lineCount > 20;
   const displayedPlanMarkdown = stripDisplayedPlanMarkdown(planMarkdown);
@@ -104,8 +108,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: "Workspace path is unavailable",
-          description: "This thread does not have a workspace path to save into.",
+          title: t("threadView.planNoPath"),
+          description: t("threadView.planNoPathDescription"),
         }),
       );
       return;
@@ -121,7 +125,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     if (!relativePath) {
       toastManager.add({
         type: "warning",
-        title: "Enter a workspace path",
+        title: webT("threadView.planPathRequired"),
       });
       return;
     }
@@ -143,7 +147,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         setIsSaveDialogOpen(false);
         toastManager.add({
           type: "success",
-          title: "Plan saved to workspace",
+          title: webT("threadView.planSaved"),
           description: result.value.relativePath,
         });
         return;
@@ -153,8 +157,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Could not save plan",
-            description: error instanceof Error ? error.message : "An error occurred while saving.",
+            title: webT("threadView.planSaveFailed"),
+            description: error instanceof Error ? error.message : webT("threadView.saveErrorGeneric"),
           }),
         );
       }
@@ -165,7 +169,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     <div className="rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="secondary">Plan</Badge>
+          <Badge variant="secondary">{t("threadView.plan")}</Badge>
           {}
           <h3 data-thread-find-text="true" className="truncate text-sm font-semibold text-foreground">
             {title}
@@ -173,20 +177,20 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         </div>
         <Menu>
           <MenuTrigger
-            render={<Button aria-label="Plan actions" size="icon-xs" variant="secondary" className={QUIET_CARD_BUTTON} />}
+            render={<Button aria-label={t("threadView.planActions")} size="icon-xs" variant="secondary" className={QUIET_CARD_BUTTON} />}
           >
             <EllipsisIcon aria-hidden="true" className="size-4" />
           </MenuTrigger>
           <MenuPopup align="end">
             <MenuItem onClick={handleCopyPlan}>
-              {isCopied ? "Copied!" : "Copy to clipboard"}
+              {isCopied ? t("browser.copied") : t("threadView.copyToClipboard")}
             </MenuItem>
-            <MenuItem onClick={handleDownload}>Download as markdown</MenuItem>
+            <MenuItem onClick={handleDownload}>{t("threadView.downloadMarkdown")}</MenuItem>
             <MenuItem
               onClick={openSaveDialog}
               disabled={!canWriteFiles || !threadRef || !workspaceRoot || isSavingToWorkspace}
             >
-              Save to workspace
+              {t("artifacts.actions.saveWorkspace")}
             </MenuItem>
           </MenuPopup>
         </Menu>
@@ -232,7 +236,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
             >
-              {expanded ? "Collapse plan" : "Expand plan"}
+              {expanded ? t("threadView.planCollapse") : t("threadView.planExpand")}
             </Button>
           </div>
         ) : null}
@@ -279,19 +283,22 @@ function SavePlanToWorkspaceForm({
   onCancel: () => void;
   onSave: (path: string) => void;
 }) {
+  const t = useWebT();
   const [savePath, setSavePath] = useState(initialPath);
   const savePathInputId = useId();
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Save plan to workspace</DialogTitle>
+        <DialogTitle>{t("threadView.planSaveTitle")}</DialogTitle>
         <DialogDescription>
-          Enter a path relative to <code>{workspaceRoot ?? "the workspace"}</code>.
+          {webRich(t("threadView.planPathHint"), {
+            folder: <code>{workspaceRoot ?? t("threadView.theWorkspace")}</code>,
+          })}
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
         <label htmlFor={savePathInputId} className="grid gap-1.5">
-          <span className="text-xs font-medium text-foreground">Workspace path</span>
+          <span className="text-xs font-medium text-foreground">{t("threadView.workspacePath")}</span>
           <Input
             id={savePathInputId}
             value={savePath}
@@ -304,10 +311,10 @@ function SavePlanToWorkspaceForm({
       </DialogPanel>
       <DialogFooter>
         <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
-          Cancel
+          {t("thread.cancel")}
         </Button>
         <Button size="sm" onClick={() => onSave(savePath)} disabled={!canWriteFiles || saving}>
-          {saving ? "Saving..." : "Save"}
+          {saving ? t("composer.secretSavingToVault") : t("chat.mediaSave")}
         </Button>
       </DialogFooter>
     </>

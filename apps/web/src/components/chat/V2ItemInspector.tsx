@@ -46,6 +46,7 @@ import { CopyRegion, ShellCommandLine, ToolCallCard } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
 import { OutputLoadError } from "./OutputLoadError";
 import { CheckpointRollbackButton } from "./CheckpointRollbackButton";
+import "../../i18n/groups/threadView.ts";
 
 interface V2ItemInspectorProps {
   readonly onInitialOutputReady?: (() => void) | undefined;
@@ -160,6 +161,7 @@ function useFetchedTurnItem(
   source: TurnItemSource | undefined,
   skip = false,
 ) {
+  const t = useWebT();
   const wireItem = projectedItem.item;
   const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
   const detail = useTurnItemDetail(
@@ -187,7 +189,7 @@ function useFetchedTurnItem(
         item !== wireItem
           ? null
           : detail.data?.item === null
-            ? "Output is no longer available."
+            ? t("threadView.outputGone")
             : detail.error,
       empty: fetches && item !== wireItem,
     },
@@ -208,12 +210,13 @@ interface ToolOutputState {
 }
 
 function ToolOutputImages(props: ToolOutputState) {
+  const t = useWebT();
   return props.images.map((resource) => (
     <ChatMarkdownAssetImage
       key={resource.index}
       environmentId={props.environmentId}
       resource={resource}
-      alt="Tool output image"
+      alt={t("threadView.toolImage")}
       maxHeightRem={16}
       onImageExpand={props.onImageExpand}
     />
@@ -251,7 +254,7 @@ function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) 
     ) : null;
   const text = props.output ? (
     props.compact ? (
-      <CopyRegion text={props.output} label="Copy output">
+      <CopyRegion text={props.output} label={t("threadView.copyOutput")}>
         {notice}
         <div className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80">
           {display?.text}
@@ -259,7 +262,7 @@ function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) 
       </CopyRegion>
     ) : display?.truncated ? (
       // Only the tail renders, so the whole output stays reachable through Copy.
-      <CopyRegion text={props.output} label="Copy output">
+      <CopyRegion text={props.output} label={t("threadView.copyOutput")}>
         {notice}
         <div className="max-h-80 overflow-auto pe-7 text-muted-foreground">{display.text}</div>
       </CopyRegion>
@@ -267,11 +270,11 @@ function ToolOutput(props: ToolOutputState & { readonly hideImages?: boolean }) 
       <div className="max-h-80 overflow-auto text-muted-foreground">{props.output}</div>
     )
   ) : props.pending ? (
-    <div className="text-muted-foreground italic">Loading output…</div>
+    <div className="text-muted-foreground italic">{t("threadView.loadingOutput")}</div>
   ) : props.error ? (
     <OutputLoadError error={props.error} />
   ) : props.empty && props.images.length === 0 && links === null ? (
-    <div className="text-muted-foreground italic">No output.</div>
+    <div className="text-muted-foreground italic">{t("chat.noOutput")}</div>
   ) : null;
   return (
     <>
@@ -309,6 +312,7 @@ function ToolCallBody(
     readonly outputSlot?: ReactNode;
   },
 ) {
+  const t = useWebT();
   const call = toolCallLines({ command: props.command, args: props.args });
   const command = call.command;
   // Copy what the card shows: the same key/value lines or the same formatted text.
@@ -317,18 +321,18 @@ function ToolCallBody(
   const failedExit = props.exitCode !== undefined && props.exitCode !== 0;
   return (
     <ToolCallCard
-      title={command !== null ? "Shell" : (props.title ?? "Tool")}
-      footer={failedExit ? `Exit code ${props.exitCode}` : null}
+      title={command !== null ? t("threadView.shell") : (props.title ?? t("threadView.tool"))}
+      footer={failedExit ? t("threadView.exitCode", { code: props.exitCode }) : null}
     >
       <div className={cn("space-y-1.5", monoClassName)}>
         <ToolOutputImages {...props} />
         {command !== null ? (
-          <CopyRegion text={commandDisplayText(command)} label="Copy command">
+          <CopyRegion text={commandDisplayText(command)} label={t("threadView.copyCommand")}>
             <ShellCommandLine command={command} />
           </CopyRegion>
         ) : null}
         {inputText ? (
-          <CopyRegion text={inputText} label="Copy input">
+          <CopyRegion text={inputText} label={t("threadView.copyInput")}>
             <div className="pe-7">
               {call.args ? (
                 <div className="text-foreground/85">
@@ -367,6 +371,7 @@ function FileChangeDetail({
   readonly hideSummary: boolean;
   readonly onOpenTurnDiff: V2ItemInspectorProps["onOpenTurnDiff"];
 }) {
+  const t = useWebT();
   const diffTarget = fileChangeDiffTarget(projectedItem);
   const failedDiff = item.status === "failed" && item.diffStr?.trim() ? item.diffStr : null;
   const changes = item.changes ?? [];
@@ -381,7 +386,7 @@ function FileChangeDetail({
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">
-            {changes.length > 1 ? `${changes.length} files total` : path}
+            {changes.length > 1 ? t("threadView.filesTotal", { count: changes.length }) : path}
           </span>
           {item.additions !== undefined || item.deletions !== undefined ? (
             <span>
@@ -397,7 +402,7 @@ function FileChangeDetail({
                 onOpenTurnDiff?.(diffTarget.runId, diffTarget.filePath, diffTarget.sourceItem)
               }
             >
-              Open diff
+              {t("changedFiles.openDiff")}
             </Button>
           ) : null}
         </div>
@@ -452,6 +457,7 @@ function WebSearchResultLink(props: {
 }
 
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
+  const t = useWebT();
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
@@ -560,7 +566,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                   </WebSearchResultLink>
                 ) : (
                   <p className="font-medium text-foreground">
-                    {result.title ?? result.url ?? "Search result"}
+                    {result.title ?? result.url ?? t("threadView.searchResult")}
                   </p>
                 )}
                 {result.snippet ? <p className="text-muted-foreground">{result.snippet}</p> : null}
@@ -575,7 +581,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           toolName={item.toolName}
           title={
             dynamicToolTitle(item.toolName, item.input, item.title) ??
-            (item.title?.trim() || item.toolName || "Tool")
+            (item.title?.trim() || item.toolName || t("threadView.tool"))
           }
           args={computerUseDisplayInput(item.toolName, item.input)}
           {...outputState}
@@ -610,8 +616,10 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       {item.type === "checkpoint" ? (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">
-            {support.checkpoint?.status ?? item.status} ·{" "}
-            {(item.filesTotal?.count ?? item.files.length).toLocaleString()} files
+            {t("threadView.checkpointFiles", {
+              status: support.checkpoint?.status ?? item.status,
+              count: (item.filesTotal?.count ?? item.files.length).toLocaleString(locale),
+            })}
           </span>
           {props.onRollbackCheckpoint ? <CheckpointRollbackButton ready={support.checkpoint?.status === "ready"} sourceThreadId={props.projectedItem.sourceThreadId} onRollback={() => props.onRollbackCheckpoint?.({ checkpointId: item.checkpointId, scopeId: item.scopeId })} /> : null}
         </div>
@@ -620,13 +628,13 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       {item.type === "fork" ? (
         <Button size="xs" variant="outline" onClick={() => props.onOpenThread(item.targetThreadId)}>
           <GitBranchIcon className="size-3" />
-          Open fork
+          {t("fork.open")}
         </Button>
       ) : null}
 
       {item.type === "subagent" && item.childThreadId !== null ? (
         <Button size="xs" variant="outline" onClick={() => props.onOpenThread(item.childThreadId!)}>
-          Open subagent thread
+          {t("threadView.openSubagentThread")}
         </Button>
       ) : null}
 
@@ -640,8 +648,10 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
           </p>
           {support.contextTransfer ? (
             <p>
-              Transfer {support.contextTransfer.type.replaceAll("_", " ")} ·{" "}
-              {support.contextTransfer.status}
+              {t("threadView.transfer", {
+                type: support.contextTransfer.type.replaceAll("_", " "),
+                status: support.contextTransfer.status,
+              })}
             </p>
           ) : null}
         </div>

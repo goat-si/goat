@@ -1,4 +1,4 @@
-import { webT } from "~/composer/webI18n";
+import { webT, useWebT } from "~/composer/webI18n";
 import { deriveProviderExtensionStatuses } from "@goat2/client/runtime/state/threadExecution";
 import type { ThreadStructure } from "@goat2/client/runtime/state/models";
 import type {
@@ -40,6 +40,7 @@ import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
+import "../../i18n/groups/threadView.ts";
 
 export function withPiExtensionStatus(
   items: ComposerBannerStackItem[],
@@ -101,8 +102,8 @@ export function childInputBannerItem(input: {
         {first.needsSecret
           ? webT("childApprovals.openSecret")
           : first.hasPendingApprovals
-            ? "Open approval"
-            : "Open question"}
+            ? webT("threadView.openApproval")
+            : webT("threadView.openQuestion")}
       </Button>
     ),
   };
@@ -133,17 +134,17 @@ export function goalBannerItem(input: {
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => void onSendCommand("/goal resume", "Failed to resume goal.")}
+            onClick={() => void onSendCommand("/goal resume", webT("composer.goal.resumeFailed"))}
           >
-            Resume
+            {webT("composer.queued.resumeQueue")}
           </Button>
         ) : null}
         <Button
           size="xs"
           variant="ghost"
-          onClick={() => void onSendCommand("/goal clear", "Failed to clear goal.")}
+          onClick={() => void onSendCommand("/goal clear", webT("composer.goal.clearFailed"))}
         >
-          Clear
+          {webT("agents.clear")}
         </Button>
       </>
     ),
@@ -178,20 +179,21 @@ export function startHoldBannerItem(input: {
 }
 
 function StopHeldTurnAction({ stopping, onStop }: { stopping: boolean; onStop: () => void }) {
+  const t = useWebT();
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button size="xs" variant="ghost" disabled={stopping} onClick={() => setOpen(true)}>
-        {stopping ? "Stopping..." : "Stop that turn"}
+        {stopping ? t("ux.background.stopping") : t("threadView.stopHeldTurn")}
       </Button>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogPopup>
           <AlertDialogHeader>
-            <AlertDialogTitle>Stop that turn?</AlertDialogTitle>
-            <AlertDialogDescription>{HELD_TURN_STOP_NOTE}</AlertDialogDescription>
+            <AlertDialogTitle>{t("threadView.stopHeldTurnTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("threadView.stopHeldNote")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" />}>{t("thread.cancel")}</AlertDialogClose>
             <Button
               variant="destructive"
               disabled={stopping}
@@ -200,7 +202,7 @@ function StopHeldTurnAction({ stopping, onStop }: { stopping: boolean; onStop: (
                 onStop();
               }}
             >
-              Stop turn
+              {t("threadView.stopTurn")}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>
@@ -223,14 +225,14 @@ export function runStopBannerItem(input: {
     variant: unresponsive ? "warning" : "default",
     priority: unresponsive ? "urgent" : "activity",
     icon: unresponsive ? <TriangleAlertIcon /> : <SquareIcon />,
-    title: unresponsive ? "Agent not responding to Stop" : "Stopping",
+    title: unresponsive ? webT("threadView.stopUnresponsive") : webT("composer.actions.stopping"),
     description: !unresponsive
       ? undefined
       : input.stop.cloud
-        ? "The cloud provider has not confirmed the stop yet."
+        ? webT("threadView.stopCloudPending")
         : input.stop.forceStopSupported
-          ? "It may be short on memory. Force stop kills its processes."
-          : "The OpenCode server has not confirmed the stop yet.",
+          ? webT("threadView.stopLowMemory")
+          : webT("threadView.stopOpenCode"),
     actions:
       unresponsive && input.canForceStop && input.stop.forceStopSupported ? (
         <Button
@@ -239,7 +241,7 @@ export function runStopBannerItem(input: {
           disabled={input.forceStopping}
           onClick={input.onForceStop}
         >
-          {input.forceStopping ? "Force stopping..." : "Force stop"}
+          {input.forceStopping ? webT("threadView.forceStopping") : webT("threadView.forceStop")}
         </Button>
       ) : undefined,
   };
@@ -325,7 +327,7 @@ export function branchMismatchBannerItem(input: {
     icon: <GitBranchIcon />,
     title: (
       <span className="flex min-w-0 items-baseline gap-1.5">
-        <span className="shrink-0 font-normal text-muted-foreground">Branch changed from</span>
+        <span className="shrink-0 font-normal text-muted-foreground">{webT("threadView.branchChangedFrom")}</span>
         <Tooltip>
           <TooltipTrigger
             render={
@@ -335,18 +337,17 @@ export function branchMismatchBannerItem(input: {
             }
           />
           <TooltipPopup side="top">
-            This thread last ran on {mismatch.threadBranch}. Sending will continue on{" "}
-            {mismatch.currentBranch}.
+            {webT("threadView.branchChangedDetail", { before: mismatch.threadBranch, now: mismatch.currentBranch })}
           </TooltipPopup>
         </Tooltip>
       </span>
     ),
     actions: (
       <Button size="xs" variant="ghost" disabled={input.restoreDisabled} onClick={input.onRestore}>
-        {input.restoring ? "Restoring..." : "Restore branch"}
+        {input.restoring ? webT("threadView.restoring") : webT("threadView.restoreBranch")}
       </Button>
     ),
-    dismissLabel: "Dismiss branch change notice",
+    dismissLabel: webT("threadView.dismissBranchNotice"),
     onDismiss: input.onDismiss,
   };
 }
