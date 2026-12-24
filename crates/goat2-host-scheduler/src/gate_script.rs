@@ -137,19 +137,35 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
         .unwrap_or(DEFAULT_GATE_TIMEOUT_MS)
         .clamp(MIN_GATE_TIMEOUT_MS, MAX_GATE_TIMEOUT_MS);
 
-    let mut cmd = build_shell_command(script, req.cwd, req.task_id, req.firing_id);
-    // Windows: started suspended and put in a kill-on-close job before it runs, so nothing the
-    // shell starts escapes the job (goat2_engine_api::spawn_guard::OwnedChild).
-    let mut child = match goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd) {
-        Ok(child) => child,
-        Err(err) => {
-            return GateDecision::Failed {
-                error: format!(
-                    "gate_script spawn failed: {}",
-                    redact_text(&err.to_string())
-                ),
-            };
+    let failed = |err: std::io::Error| {
+        goat2_host_kit::fenced_start::log_refusal("gate_script", &err);
+        GateDecision::Failed {
+            error: format!(
+                "gate_script spawn failed: {}",
+                redact_text(&err.to_string())
+            ),
         }
+    };
+    let request = match goat2_host_kit::fenced_start::work_request(req.cwd).await {
+        Ok(request) => request,
+        Err(err) => return failed(err),
+    };
+    let (mut fenced, mut owned);
+    let child: &mut tokio::process::Child = if let Some(request) = request {
+        fenced = match spawn_fenced(request, script, &req).await {
+            Ok(child) => child,
+            Err(err) => return failed(err),
+        };
+        &mut fenced
+    } else {
+        let mut cmd = build_shell_command(script, req.cwd, req.task_id, req.firing_id);
+        // Windows: started suspended and put in a kill-on-close job before it runs, so nothing the
+        // shell starts escapes the job (goat2_engine_api::spawn_guard::OwnedChild).
+        owned = match goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd) {
+            Ok(child) => child,
+            Err(err) => return failed(err),
+        };
+        &mut owned
     };
     // The script's own process group (Unix): a timeout, a wait failure or a normal exit ends
     // every process the script started, not only the shell.
@@ -240,6 +256,20 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
     }
 }
 
+/// The script behind the Vault fence, once the launcher said that it runs. The wait is not part of the script's time.
+async fn spawn_fenced(
+    request: goat2_engine_api::vault_fence::FenceRequest,
+    script: &str,
+    req: &GateExecutionRequest<'_>,
+) -> std::io::Result<tokio::process::Child> {
+    let mut fenced =
+        goat2_engine_api::vault_fence::FencedCommand::new(request, "/bin/sh").args(["-c", script]);
+    let command = fenced.as_std_mut();
+    command.current_dir(req.cwd).env_clear();
+    command.envs(gate_env(req.task_id, req.firing_id));
+    fenced.spawn()?.confirm().await
+}
+
 fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str) -> Command {
     #[cfg(windows)]
     let mut cmd = {
@@ -275,7 +305,12 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
         .env_clear();
     #[cfg(unix)]
     cmd.process_group(0);
+    cmd.envs(gate_env(task_id, firing_id));
+    cmd
+}
 
+/// All that a gate script gets of this host's environment, and what it is run for.
+fn gate_env(task_id: &str, firing_id: &str) -> Vec<(&'static str, String)> {
     const SAFE_ENV_KEYS: &[&str] = &[
         "PATH",
         "HOME",
@@ -290,14 +325,15 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
         "PATHEXT",
         "USERPROFILE",
     ];
-    for key in SAFE_ENV_KEYS {
-        if let Ok(val) = std::env::var(key) {
-            cmd.env(key, val);
-        }
-    }
-    cmd.env("GOAT_SCHEDULE_TASK_ID", task_id);
-    cmd.env("GOAT_SCHEDULE_FIRING_ID", firing_id);
-    cmd
+    let inherited = SAFE_ENV_KEYS
+        .iter()
+        .filter_map(|key| Some((*key, std::env::var(key).ok()?)));
+    inherited
+        .chain([
+            ("GOAT_SCHEDULE_TASK_ID", task_id.to_owned()),
+            ("GOAT_SCHEDULE_FIRING_ID", firing_id.to_owned()),
+        ])
+        .collect()
 }
 
 async fn read_bounded<R>(reader: Option<R>, max_bytes: usize) -> Vec<u8>
@@ -322,6 +358,10 @@ where
     }
     buf
 }
+
+#[cfg(all(test, unix))]
+#[path = "gate_script_fenced_tests.rs"]
+mod fenced_tests;
 
 #[cfg(test)]
 mod tests {

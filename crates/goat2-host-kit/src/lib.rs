@@ -30,6 +30,7 @@ pub mod durable_fs;
 pub mod exec_concurrency;
 // The files that GOAT opens, lists or writes for a fenced agent.
 pub mod fenced_files;
+pub mod fenced_start;
 pub mod fleet_routing;
 pub mod genui_sanitize;
 pub mod heap;

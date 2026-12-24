@@ -39,12 +39,23 @@ pub(super) async fn finish_metered_probe(child: tokio::process::Child) -> Option
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The system's own `name`, None when there is none.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn probe_command(name: &'static str) -> Option<tokio::process::Command> {
+    goat2_host_kit::fenced_start::system_command_off_runtime(name)
+        .await
+        .inspect_err(|error| goat2_host_kit::fenced_start::log_refusal(name, error))
+        .ok()
+}
+
 /// Best-effort OS metered-network probe (bounded to 2s, fails open to `false` when the OS probe
 /// utility is unavailable so downloads still work in minimal containers).
 pub(super) async fn detect_os_metered_network() -> bool {
     #[cfg(target_os = "linux")]
     {
-        let mut cmd = tokio::process::Command::new("busctl");
+        let Some(mut cmd) = probe_command("busctl").await else {
+            return false;
+        };
         cmd.args([
             "get-property",
             "org.freedesktop.NetworkManager",
@@ -60,7 +71,9 @@ pub(super) async fn detect_os_metered_network() -> bool {
 
     #[cfg(target_os = "macos")]
     {
-        let mut route_cmd = tokio::process::Command::new("route");
+        let Some(mut route_cmd) = probe_command("route").await else {
+            return false;
+        };
         route_cmd.args(["-n", "get", "default"]);
         let Some(route_text) = run_metered_probe(&mut route_cmd).await else {
             return false;
@@ -71,7 +84,9 @@ pub(super) async fn detect_os_metered_network() -> bool {
         if iface.starts_with("pdp_ip") {
             return true;
         }
-        let mut if_cmd = tokio::process::Command::new("ifconfig");
+        let Some(mut if_cmd) = probe_command("ifconfig").await else {
+            return false;
+        };
         if_cmd.args(["-v", &iface]);
         let Some(if_text) = run_metered_probe(&mut if_cmd).await else {
             return false;
@@ -187,3 +202,7 @@ pub(super) fn parse_windows_netsh_metered(stdout: &str) -> bool {
     }
     false
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "metered_fenced_tests.rs"]
+mod fenced_tests;

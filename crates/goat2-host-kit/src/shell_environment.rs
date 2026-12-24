@@ -8,6 +8,13 @@ mod posix {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use goat2_engine_api::vault_fence::{
+        FENCE_START_TIMEOUT, FenceDecision, FenceRequest, FenceScope, FenceStartError,
+        FencedCommand, installed,
+    };
+
+    use crate::fenced_start::remove_code_variables;
+
     const NAMES: [&str; 4] = ["PATH", "__MISE_DIFF", "FNM_MULTISHELL_PATH", "JAVA_HOME"];
 
     const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -301,6 +308,7 @@ mod posix {
         args: &[&str],
         timeout: Duration,
         deadline: Instant,
+        start: Start,
     ) -> Result<String, RunError> {
         let program = program.to_owned();
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -315,29 +323,107 @@ mod posix {
                 cleanup_failed: true,
             });
         }
-        run_on_worker((timeout + CLEANUP_TIMEOUT).min(remaining), move |sender| {
+        // The launcher's answer is no part of the shell's own limit, only of the whole budget.
+        let answer_timeout = match start {
+            Start::Fenced(_) => FENCE_START_TIMEOUT.min(remaining),
+            Start::Plain | Start::System => Duration::ZERO,
+        };
+        let limit = (answer_timeout + timeout + CLEANUP_TIMEOUT).min(remaining);
+        run_on_worker(limit, move |sender| {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = run_with_reaper(
-                (&program, &args),
-                timeout,
-                || Ok(()),
-                CLEANUP_TIMEOUT,
-                Child::try_wait,
-                // Outside the spawn lock (goat2_engine_api::spawn_guard): an abandoned worker stuck in exec
-                // would hold it and stall every guarded spawn. Runs once in main before the runtime; the
-                // late-spawn leak window is allowlisted in scripts/lib/spawn-guard-allowlist.ts.
-                Command::spawn,
-                |child| {
-                    let _ = sender.send(Err(RunError {
-                        error: io::Error::other("probe cleanup incomplete"),
-                        cleanup_failed: true,
-                    }));
-                    // Detached worker holds no host locks and eventually reaps a stuck child.
-                    let _ = child.wait();
-                },
-            );
+            let on_abandon = |child: &mut Child| {
+                let _ = sender.send(Err(RunError {
+                    error: io::Error::other("probe cleanup incomplete"),
+                    cleanup_failed: true,
+                }));
+                // Detached worker holds no host locks and eventually reaps a stuck child.
+                let _ = child.wait();
+            };
+            let result = match start {
+                Start::Fenced(request) => start_fenced(request, &program, &args, answer_timeout)
+                    .and_then(|child| {
+                        watch(
+                            child,
+                            timeout,
+                            || Ok(()),
+                            CLEANUP_TIMEOUT,
+                            Child::try_wait,
+                            on_abandon,
+                        )
+                    }),
+                Start::Plain | Start::System => run_with_reaper(
+                    (&program, &args),
+                    timeout,
+                    || Ok(()),
+                    CLEANUP_TIMEOUT,
+                    Child::try_wait,
+                    // Outside the spawn lock (goat2_engine_api::spawn_guard): an abandoned worker stuck in exec
+                    // would hold it and stall every guarded spawn. Runs once in main before the runtime; the
+                    // late-spawn leak window is allowlisted in scripts/lib/spawn-guard-allowlist.ts.
+                    |command| {
+                        if matches!(start, Start::System) {
+                            remove_code_variables(command);
+                        }
+                        command.spawn()
+                    },
+                    on_abandon,
+                ),
+            };
             let _ = sender.send(result);
         })
+    }
+
+    /// How a program is started here.
+    enum Start {
+        /// As without a Vault fence.
+        Plain,
+        /// One of the system's own programs, without the fence that is up.
+        System,
+        Fenced(FenceRequest),
+    }
+
+    /// The log is not open yet at this time.
+    fn say_why(error: &io::Error) {
+        if let Some(refusal) = FenceStartError::of(error) {
+            eprintln!("goat2-host: Vault fence: {}", refusal.detail());
+        }
+    }
+
+    /// A shell behind the Vault fence. It leads a session of its own, as the one of [run_with_reaper] does.
+    ///
+    /// Its start files can ask for a terminal and get none, which does not stop it. What they leave in its process group
+    /// ends with it. Something that made a group of its own lives on, behind the fence.
+    fn start_fenced(
+        request: FenceRequest,
+        program: &str,
+        args: &[&str],
+        answer_timeout: Duration,
+    ) -> Result<Child, RunError> {
+        let failed = |error: io::Error| {
+            say_why(&error);
+            RunError {
+                error,
+                // Nobody else waits for it, and it was ended.
+                cleanup_failed: false,
+            }
+        };
+        if !program.starts_with('/') {
+            return Err(failed(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the Vault fence needs the full path of a shell",
+            )));
+        }
+        // Nobody reads its error output, and a full pipe would hold up a shell with a lot to say.
+        let quiet = [r#"exec "$0" "$@" 2>/dev/null"#, program];
+        let command = FencedCommand::new_session(request, "/bin/sh")
+            .answer_timeout(answer_timeout)
+            .arg("-c")
+            .args(quiet)
+            .args(args);
+        let started = command
+            .spawn_std()
+            .and_then(|child| child.confirm_blocking());
+        started.map_err(failed)
     }
 
     fn run_with_reaper(
@@ -374,6 +460,18 @@ mod posix {
             error,
             cleanup_failed: false,
         })?;
+        watch(child, timeout, started, cleanup_timeout, reap, on_abandon)
+    }
+
+    /// Read what `child`, the leader of a session, writes until it ends, and end the rest of its process group.
+    fn watch(
+        child: Child,
+        timeout: Duration,
+        started: impl FnOnce() -> io::Result<()>,
+        cleanup_timeout: Duration,
+        reap: impl FnMut(&mut Child) -> io::Result<Option<std::process::ExitStatus>>,
+        on_abandon: impl FnOnce(&mut Child),
+    ) -> Result<String, RunError> {
         let mut probe = Probe {
             child,
             killed: false,
@@ -559,6 +657,10 @@ mod posix {
             if result.as_ref().is_err_and(|e| e.cleanup_failed) {
                 return None;
             }
+            // The next shell would get the same answer.
+            let is_refused = result
+                .as_ref()
+                .is_err_and(|e| FenceStartError::of(&e.error).is_some());
             match result {
                 Ok(output) => {
                     found = parse(&output);
@@ -568,6 +670,9 @@ mod posix {
                     }
                 }
                 Err(err) => eprintln!("goat2-host: login shell {shell} failed: {}", err.error),
+            }
+            if is_refused {
+                break;
             }
         }
         Some(found)
@@ -584,6 +689,7 @@ mod posix {
             return;
         };
         let inherited = std::env::var("PATH").ok();
+        let fence = installed();
         let mut candidates = Vec::new();
         for candidate in [
             std::env::var("SHELL").ok(),
@@ -608,17 +714,40 @@ mod posix {
         let Some(found) = probe_candidates(
             candidates,
             inherited.as_deref(),
-            |shell, command, timeout| run(shell, &["-ilc", command], timeout, deadline),
+            |shell, command, timeout| {
+                // Agents can change what the start files read. Without an answer there is no shell, and the `PATH` this
+                // host has stays. That is safe, because with a fence no name on it is trusted.
+                let decision = (fence.as_ref()).map(|fence| fence.decide(FenceScope::Startup));
+                let start = match decision {
+                    None | Some(FenceDecision::Plain) => Start::Plain,
+                    Some(FenceDecision::Fenced(request)) => Start::Fenced(request),
+                    Some(FenceDecision::Refuse(error)) => {
+                        let error = error.into();
+                        say_why(&error);
+                        return Err(RunError {
+                            error,
+                            cleanup_failed: false,
+                        });
+                    }
+                };
+                run(shell, &["-ilc", command], timeout, deadline, start)
+            },
         ) else {
             return;
         };
         let shell_path = found.get("PATH");
         let fallback = if cfg!(target_os = "macos") && shell_path.is_none() {
+            // The system's own program at its full path. The fence keeps agents from launchctl, so they set nothing there.
+            let start = match fence {
+                None => Start::Plain,
+                Some(_) => Start::System,
+            };
             match run(
                 "/bin/launchctl",
                 &["getenv", "PATH"],
                 Duration::from_secs(2),
                 deadline,
+                start,
             ) {
                 Ok(value) if !value.trim().is_empty() => {
                     eprintln!("goat2-host: PATH discovered from launchctl fallback");
@@ -660,6 +789,8 @@ mod posix {
         }
     }
 
+    #[cfg(test)]
+    mod fenced_tests;
     #[cfg(test)]
     mod tests;
 }
