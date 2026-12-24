@@ -2110,6 +2110,7 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "finalConfirm",
         "enableAgentBrowserAccess",
         "showAgentCursor",
+        "vaultFenceEnabled",
         "cursorNameLabel",
         "cursorWindowBorder",
         "memoryEnabled",
@@ -2179,7 +2180,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + the eight account settings (multi-account PR 1, person only).
     // + publicWebhookBaseUrl (#6402, person only).
-    assert_eq!(descriptors.len(), 70);
+    // + vaultFenceEnabled (SV-6B, person only).
+    assert_eq!(descriptors.len(), 71);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2221,8 +2223,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         }],
         // Left out of the JSON while true (its default).
         enable_computer_screen_capture: false,
-        // Left out of the JSON while false (its default).
+        // Left out of the JSON while false (their default).
         keep_awake_display: true,
+        vault_fence_enabled: true,
         // Left out of the JSON while off and empty (their defaults).
         hub_standby_replication: true,
         hub_standby_machines: vec!["m2".to_owned()],
@@ -2282,7 +2285,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // hubStandbyReplication and hubStandbyMachines made 40.
     // The eight account settings made 48.
     // publicWebhookBaseUrl (#6402) made 49.
-    assert_eq!(person_count, 49);
+    // vaultFenceEnabled (SV-6B) made 50.
+    assert_eq!(person_count, 50);
 }
 
 #[test]
@@ -2372,6 +2376,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
     patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
+    patch.insert("vaultFenceEnabled".to_owned(), json!(true));
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2426,6 +2431,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cua_strict_input_guards,
             enable_computer_screen_capture,
             final_confirm: _,
+            vault_fence_enabled,
             default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2531,6 +2537,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
             assert_eq!(enable_computer_screen_capture, Some(false));
+            assert_eq!(vault_fence_enabled, Some(true));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
@@ -2587,6 +2594,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("runningSessionSwitchPolicy", json!(secret_payload)),
         ("codexAllowExtraCredits", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
+        ("vaultFenceEnabled", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
         ("memoryEpisodicRetention", json!(secret_payload)),
         ("memoryDreamEnabled", json!(secret_payload)),

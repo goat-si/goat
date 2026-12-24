@@ -1003,6 +1003,37 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
     host.shutdown().await;
 }
 
+/// Another machine's window never changes whether this machine's agents run behind the Vault fence, and nothing else
+/// of such a frame is applied. Its other settings changes run as before.
+#[tokio::test]
+async fn a_linked_machine_cannot_change_the_vault_fence() {
+    let (host, _codex, _dir) = open_test_host().await;
+    let update = |key: &str, fields: Value| {
+        let mut frame = json!({"type": "update_settings", "reqId": key, "clientRequestId": key});
+        for (name, value) in fields.as_object().unwrap() {
+            frame[name] = value.clone();
+        }
+        Box::new(serde_json::from_value::<ClientFrame>(frame).unwrap())
+    };
+    for on in [true, false] {
+        let fields = json!({"vaultFenceEnabled": on, "promptSuggestions": false});
+        let refused = execute_peer_settings_frame(&host, update("f1", fields), "node-a")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "not_allowed", "{refused:?}");
+    }
+    assert!(host.settings_store().get().prompt_suggestions);
+    execute_peer_settings_frame(
+        &host,
+        update("p1", json!({"promptSuggestions": false})),
+        "node-a",
+    )
+    .await
+    .unwrap();
+    assert!(!host.settings_store().get().prompt_suggestions);
+    host.shutdown().await;
+}
+
 /// A peer's settings command (a provider change: peer RPC entry, settings match, serialized command
 /// path, its execute part) runs on a 1.25 MiB thread stack. A debug build keeps every temporary of
 /// an async fn in its stack frame, and this chain once took over 1.9 MB of a 2 MB test thread

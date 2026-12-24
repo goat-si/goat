@@ -303,8 +303,9 @@ mod tests {
             memory_dream_authorized_providers: vec!["codex".to_owned()],
             // Left out of the JSON while true (its default).
             enable_computer_screen_capture: false,
-            // Left out of the JSON while false (its default).
+            // Left out of the JSON while false (their default).
             keep_awake_display: true,
+            vault_fence_enabled: true,
             // Left out of the JSON while off and empty (their defaults).
             hub_standby_replication: true,
             hub_standby_machines: vec!["m2".to_owned()],

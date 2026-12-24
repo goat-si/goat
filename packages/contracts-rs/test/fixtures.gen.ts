@@ -11227,7 +11227,8 @@ export const host_settings_file__example = {
       "instanceId": "claude",
       "model": "example"
     },
-    "threadTitleInstructions": "Keep titles short"
+    "threadTitleInstructions": "Keep titles short",
+    "vaultFenceEnabled": true
   },
   "version": 1
 } satisfies HostSettingsFile;

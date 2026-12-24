@@ -38,6 +38,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "codexAllowExtraCredits",
   "runningSessionSwitchPolicy",
   "claudeOAuthUsageChecks",
+  // Left out while off; absent reads as false.
+  "vaultFenceEnabled",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
   // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.

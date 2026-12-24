@@ -647,3 +647,50 @@
         let (status, _, _) = send_raw_http(&h.streams, &h.unlisted, "GET", &url, &[], &[]).await;
         assert_eq!(status, 403);
     }
+
+    /// A paired phone belongs to the person, so it may turn the Vault fence on. A web session of the same account is
+    /// no paired device and may not.
+    #[tokio::test]
+    async fn a_paired_phone_changes_the_vault_fence_and_a_web_session_does_not() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        let h = start_phone_harness(false).await;
+        h.host.set_machine(
+            serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
+        );
+        let web = ServiceClient {
+            id: "web-acct:0123456789abcdef".into(),
+            noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
+            account_verified: true,
+        };
+        let stored = || h.host.settings_store().get().vault_fence_enabled;
+        for (client, reason) in [(web, Some("not_authorized")), (h.paired.clone(), None)] {
+            let (client_io, server_io) = tokio::io::duplex(1 << 16);
+            h.streams
+                .send((peer_io(Vec::new(), server_io), client))
+                .await
+                .unwrap();
+            let (mut ws, _) =
+                tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                    .await
+                    .unwrap();
+            let frame = json!({"type": "update_settings", "reqId": "fence", "clientRequestId": "fence", "vaultFenceEnabled": true});
+            ws.send(WsMsg::Text(frame.to_string().into())).await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let WsMsg::Text(text) = ws.next().await.unwrap().unwrap() else {
+                        continue;
+                    };
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if v["reqId"] == "fence" {
+                        return v;
+                    }
+                }
+            })
+            .await
+            .expect("an answer");
+            assert_eq!(reply["ok"], reason.is_none(), "{reply}");
+            assert_eq!(reply["error"]["reason"].as_str(), reason, "{reply}");
+            assert_eq!(stored(), reason.is_none());
+        }
+    }

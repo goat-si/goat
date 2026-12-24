@@ -475,6 +475,16 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub final_confirm: bool,
+    /// Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the
+    /// Keychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced
+    /// agent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell
+    /// startup files and login items, and synthetic keyboard and pointer input. A session can then not
+    /// be handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and
+    /// GOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this
+    /// computer's window or on a paired phone. Left out of the JSON while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub vault_fence_enabled: bool,
     /// Whether the composer offers a predicted next prompt after a run completes (default true;
     /// persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
     /// when on, the host asks a Claude session for its native suggestion and, for a run a person
@@ -841,6 +851,7 @@ impl Default for HostSettings {
             enable_computer_screen_capture: true,
             cua_strict_input_guards: false,
             final_confirm: false,
+            vault_fence_enabled: false,
             prompt_suggestions: true,
             default_execution_machine: crate::execution_machine::default_execution_machine(),
             enable_agent_browser_access: true,
@@ -969,6 +980,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cua_strict_input_guards: bool,
         #[serde(default)]
         final_confirm: bool,
+        #[serde(default)]
+        vault_fence_enabled: bool,
         #[serde(default = "default_true")]
         prompt_suggestions: bool,
         #[serde(
@@ -1099,6 +1112,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         enable_computer_screen_capture: f.enable_computer_screen_capture,
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
+        vault_fence_enabled: f.vault_fence_enabled,
         prompt_suggestions: f.prompt_suggestions,
         default_execution_machine: f.default_execution_machine,
         enable_agent_browser_access: f.enable_agent_browser_access,

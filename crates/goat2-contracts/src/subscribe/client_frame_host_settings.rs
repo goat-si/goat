@@ -206,6 +206,17 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "bool")]
                 final_confirm: Option<bool>,
+                /// Sets [crate::HostSettings::vault_fence_enabled]. Absent leaves it; null is invalid.
+                /// A person's setting. Linked machines, web sessions and browsers that the host cannot
+                /// place are refused.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                vault_fence_enabled: Option<bool>,
                 /// Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
                 /// A person's setting: whether the composer offers a predicted next prompt.
                 #[serde(

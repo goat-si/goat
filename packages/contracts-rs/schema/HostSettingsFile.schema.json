@@ -620,6 +620,10 @@
           "maxLength": 4096,
           "type": "string"
         },
+        "vaultFenceEnabled": {
+          "description": "Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the\nKeychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced\nagent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell\nstartup files and login items, and synthetic keyboard and pointer input. A session can then not\nbe handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and\nGOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this\ncomputer's window or on a paired phone. Left out of the JSON while off.",
+          "type": "boolean"
+        },
         "worktreeCleanup": {
           "$ref": "#/$defs/WorktreeCleanup",
           "description": "Absent uses storage_cleanup rules; v1's null reads as absent."

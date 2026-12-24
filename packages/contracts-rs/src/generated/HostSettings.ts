@@ -209,6 +209,16 @@ cuaStrictInputGuards?: boolean,
  */
 finalConfirm?: boolean,
 /**
+ * Whether agents start behind the Vault fence, where they cannot read GOAT's data folders or the
+ * Keychain. Off by default, and then nothing changes. Turning it on takes these away from a fenced
+ * agent: Git sign-ins that are only in the Keychain, Docker, Podman and tmux, changes to shell
+ * startup files and login items, and synthetic keyboard and pointer input. A session can then not
+ * be handed to the provider's own terminal UI. Sessions that GOAT cannot fence run as before, and
+ * GOAT goes on asking before it uses a saved secret for them. A person's setting, changed in this
+ * computer's window or on a paired phone. Left out of the JSON while off.
+ */
+vaultFenceEnabled?: boolean,
+/**
  * Whether the composer offers a predicted next prompt after a run completes (default true;
  * persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
  * when on, the host asks a Claude session for its native suggestion and, for a run a person

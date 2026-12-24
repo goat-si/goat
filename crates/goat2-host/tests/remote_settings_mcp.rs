@@ -555,6 +555,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            vault_fence_enabled: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
@@ -1406,6 +1407,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            vault_fence_enabled: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
@@ -2126,5 +2128,47 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
         "codex-2 must be deleted on Mac B"
     );
 
+    mesh.close().await;
+}
+
+/// Only a person turns the Vault fence on or off: a full-access agent is refused, here and on another machine.
+#[tokio::test]
+async fn an_agent_never_changes_the_vault_fence() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh.start_thread("full", RuntimeMode::FullAccess).await;
+    let schema = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "keys": ["vaultFenceEnabled"] }),
+    )
+    .await;
+    assert_eq!(schema["status"], "ok", "{schema}");
+    assert_eq!(schema["value"]["settings"][0]["writableBy"], "person_only");
+
+    for (n, host) in [None, Some("device-b")].into_iter().enumerate() {
+        for on in [true, false] {
+            let mut args = json!({
+                "clientRequestId": format!("fence-{n}-{on}"),
+                "patch": { "vaultFenceEnabled": on, "promptSuggestions": false }
+            });
+            if let Some(host) = host {
+                args["host"] = json!(host);
+            }
+            let refused =
+                goat_call(&mesh.mcp_url, &token, "environment.settings_update", args).await;
+            assert_eq!(refused["status"], "error", "{refused}");
+            assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+            assert_eq!(
+                refused["error"]["reason"], "setting_not_allowed",
+                "{refused}"
+            );
+        }
+    }
+    for machine in [&mesh.a, &mesh.b] {
+        let settings = machine.host.settings_store().get();
+        assert!(!settings.vault_fence_enabled);
+        assert!(settings.prompt_suggestions, "the whole patch is refused");
+    }
     mesh.close().await;
 }

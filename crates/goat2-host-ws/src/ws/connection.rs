@@ -421,6 +421,11 @@ pub(super) async fn connection(
                             send(&tx, HostFrame::command_err(req_id.clone(), error));
                             continue;
                         }
+                        // Before a settings frame goes to another machine or to the command path.
+                        if let Some(refused) = remote_settings::vault_fence_refusal(&frame, &*app.host, own_device) {
+                            send(&tx, refused);
+                            continue;
+                        }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         // A phone's panel and settings writes run in tasks of their own: they carry the phone's live

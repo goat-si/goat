@@ -115,6 +115,7 @@ export const SETTINGS_ACCESS = {
   finalConfirm: person(
     "A person chooses whether agents pause for final confirmation before external actions.",
   ),
+  vaultFenceEnabled: person("A person chooses whether agents run behind the Vault fence."),
   promptSuggestions: agent,
   defaultExecutionMachine: person("It decides where the person's new work runs; a person chooses it."),
   projectSettingsOverrides: person(
