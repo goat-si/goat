@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { IssueListItem, IssueRef, IssueSearchInput } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { uiTimeLocale } from "../timestampFormat.ts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { RefreshIcon } from "../components/ui/refresh-icon";
@@ -21,6 +22,7 @@ type Project = { id: string; title: string; workspaceRoot: string };
 export function V1IssuesScreen({ port, projects, repositories, version, onBack }: { port: ForgePort; projects: readonly Project[]; repositories: readonly IssueRepository[]; version: number; onBack: () => void }) {
   const imeForm = useImeSafeFormProps();
   const t = useWebT();
+  const locale = useWebLocale();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
   const [query, setQuery] = useState("");
@@ -104,7 +106,7 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
         {loading ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.working")}</p> : null}
         {incomplete ? <p role="status" className="text-xs text-muted-foreground">{t("pullRequestPanel.issuesIncomplete")}</p> : null}
         {!loading && !error && items.length === 0 ? <p className="text-xs text-muted-foreground">{t("pullRequestPanel.issuesEmpty")}</p> : null}
-        <div className="divide-y divide-border rounded border border-border">{items.map((item) => <button type="button" key={`${item.host}/${item.repository}#${item.number}`} onClick={() => setSelected({ host: item.host, repository: item.repository, number: item.number })} className="block w-full space-y-1 p-3 text-left hover:bg-muted/50"><span className="text-sm">#{item.number} {item.title}</span><div className="text-xs text-muted-foreground">{t(item.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")} · {item.commentCount} · {new Date(item.updatedAt).toLocaleDateString()}{item.assignees.length ? ` · ${item.assignees.map((actor) => `@${actor.login}`).join(", ")}` : ""}</div><div className="flex flex-wrap gap-1">{item.labels.map((label) => <PullRequestLabelChip key={label.name} label={label} />)}</div></button>)}</div>
+        <div className="divide-y divide-border rounded-sm border border-border">{items.map((item) => <button type="button" key={`${item.host}/${item.repository}#${item.number}`} onClick={() => setSelected({ host: item.host, repository: item.repository, number: item.number })} className="block w-full space-y-1 p-3 text-left hover:bg-muted/50"><span className="text-sm">#{item.number} {item.title}</span><div className="text-xs text-muted-foreground">{t(item.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")} · {item.commentCount} · {new Date(item.updatedAt).toLocaleDateString(uiTimeLocale(locale))}{item.assignees.length ? ` · ${item.assignees.map((actor) => `@${actor.login}`).join(", ")}` : ""}</div><div className="flex flex-wrap gap-1">{item.labels.map((label) => <PullRequestLabelChip key={label.name} label={label} />)}</div></button>)}</div>
         {next ? <Button size="sm" variant="outline" disabled={loading} onClick={() => setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: next.page, ...(next.offset === undefined ? {} : { offset: next.offset }) }; })}>{t("pullRequestPanel.issuesLoadMore")}</Button> : null}
       </>}
     </WorkspacePageContainer>

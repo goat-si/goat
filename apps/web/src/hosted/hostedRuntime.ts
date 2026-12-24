@@ -1,5 +1,6 @@
 // M6 Hosted Browser Workspace runtime profile, #fragment pairing-secret hygiene,
 // 5-step Host-First fallback state machine, and deterministic preview store (#363, #364).
+import type { useWebT } from "../i18n/index.ts";
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 
 export type RuntimeSurfaceProfile = "desktop-electron" | "web-desktop" | "web-mobile-lite";
@@ -197,6 +198,11 @@ export function buildNativeAppDeepLink(nodeId: string | null, threadId?: string 
   if (threadId) params.set("thread", threadId);
   const query = params.toString();
   return query ? `${base}?${query}` : base;
+}
+
+/** A host's or thread's time label as shown: the two words this store writes itself follow the interface language. */
+export function hostedTimeText(label: string, t: ReturnType<typeof useWebT>): string {
+  return label === "Now" ? t("botHome.nowLabel") : label === "Offline" ? t("hosted.pathOffline") : label;
 }
 
 export function sortHostsOnlineFirst(hosts: ReadonlyArray<HostedHostEntry>): ReadonlyArray<HostedHostEntry> {

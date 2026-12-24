@@ -4,6 +4,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useSideChatStore } from "./sideChatStore";
+import type { WebTranslationKey } from "../../i18n/index.ts";
 
 export { parseSideChatCommand } from "@goat2/client/unsent-question-answers";
 
@@ -78,3 +79,15 @@ export function sideChatParentStatus(
       return { label: "Idle", tone: "idle" };
   }
 }
+
+/** sideChatParentStatus's labels in the interface language. */
+export const PARENT_STATUS_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Needs approval": "sideChat.parentNeedsApproval",
+  "Needs input": "sideChat.parentNeedsInput",
+  Starting: "sideChat.parentStarting",
+  Working: "previewSessions.working",
+  "Goal paused": "sideChat.parentGoalPaused",
+  Interrupted: "sideChat.parentInterrupted",
+  Failed: "botHome.tasks.statusFailed",
+  Idle: "agents.row.status.idle",
+};

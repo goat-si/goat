@@ -5,6 +5,7 @@ import { formatDuration } from "../../session-logic";
 import { useWebLocale, useWebT, type WebTranslationKey } from "~/i18n/index.ts";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "./ComposerBanner";
+import { localizeDurationText } from "../../durationText.ts";
 
 export interface ComposerTasksProgress {
   readonly step: string;
@@ -237,7 +238,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                     data-composer-task-duration="true"
                   >
                     {step.durationMs !== undefined
-                      ? formatDuration(step.durationMs)
+                      ? localizeDurationText(formatDuration(step.durationMs), locale)
                       : step.status === "inProgress" && progress.live
                         ? t("botHome.nowLabel").toLocaleLowerCase(locale)
                         : null}

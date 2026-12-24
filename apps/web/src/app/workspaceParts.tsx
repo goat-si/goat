@@ -91,7 +91,7 @@ function readDesktopBusyPort(): number | null {
   return endpoint?.status === "down" && endpoint.reasonKind === "port_busy" && endpoint.port !== undefined ? endpoint.port : null;
 }
 
-const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
+const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: "calc(var(--radius-control) - 2px)", border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
 /** Shell-level H-41 reconnect & disk-full fallback banner for screens without ThreadColumn or BotChat. */
@@ -129,8 +129,6 @@ export function WorkspaceStatusBannerFallback() {
       <div style={{ pointerEvents: "auto" }}>
         <StatusBanners
           items={items}
-          maxWidth={720}
-          paddingInline={20}
           onReconnect={() => client.reconnectNow()}
           onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
         />

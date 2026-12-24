@@ -537,6 +537,7 @@ internal object ServerQueueAndHoldStore {
             intent = mapWireIntent(input.optNonNull("mode")),
             isInternalDelivery = !byPerson,
             delivery = if (byPerson) null else queuedDelivery(input, id),
+            hasModelOverride = input.optJSONObject("modelOverride") != null,
         )
     }
 

@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, type CSSProperties, useContext, useEffect, useState } from "react";
 import { type PanelAnimationDurationMs } from "@goat2/contracts/settings";
 
-import { useMediaQuery } from "./hooks/useMediaQuery";
+import { usePrefersReducedMotion } from "./hooks/usePrefersReducedMotion.ts";
 import { useClientSettings } from "./hooks/useSettings";
 
 const PanelAnimationSuppressionContext = createContext(false);
@@ -33,7 +33,7 @@ export function usePanelAnimationSettings(): {
   durationMs: PanelAnimationDurationMs;
 } {
   const durationMs = useClientSettings((settings) => settings.panelAnimationDurationMs);
-  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const prefersReducedMotion = usePrefersReducedMotion();
   const suppressed = useContext(PanelAnimationSuppressionContext);
   return { active: durationMs > 0 && !prefersReducedMotion && !suppressed, durationMs };
 }
@@ -66,4 +66,18 @@ export function usePanelPresence<T>(
   const retainedValue = retained?.scopeKey === scopeKey ? retained.value : null;
   const visible = open || (animated && present && retained?.scopeKey === scopeKey);
   return { present: visible, value: open ? value : visible ? retainedValue : null };
+}
+
+/**
+ * For the row that holds the chat and its docked right panel (v1 AppSidebarLayout). The panel's width transition reads both
+ * (PreviewPanelShell.tsx), and the chat measures where that transition ends (ChatCanvas.tsx). A panel that is already open
+ * when the person moves to another chat stands there at once, so a new navigationKey switches the motion off until it painted.
+ */
+export function usePanelAnimationRow(navigationKey: string): { attributes: { "data-panel-animations": boolean }; style: CSSProperties } {
+  const { active, durationMs } = usePanelAnimationSettings();
+  const navigating = usePanelNavigationSuppression(navigationKey);
+  return {
+    attributes: { "data-panel-animations": active && !navigating },
+    style: { "--panel-animation-duration": durationMs + "ms" } as CSSProperties,
+  };
 }

@@ -126,7 +126,7 @@ export function RatioOptions({
   const t = useWebT();
   if (ratios.length === 0) return <UnavailableOption label={t("mediaGen.studio.ratio")} />;
   return (
-    <div className="ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.ratio")} data-media-ratio-picker="">
+    <div className="goat2-segmented ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.ratio")} data-media-ratio-picker="">
       {ratios.map((r) => (
         <button
           key={r}
@@ -134,7 +134,7 @@ export function RatioOptions({
           role="radio"
           aria-checked={value === r}
           aria-label={formatMediaRatioLabel(r, t)}
-          className="ms-ratio"
+          className="goat2-segment ms-ratio"
           data-media-ratio={r}
           onClick={() => onPick(r)}
         >
@@ -161,9 +161,9 @@ export function ChoiceChips<T extends string | number>({
 }) {
   if (options.length === 0) return <UnavailableOption label={label} />;
   return (
-    <div className="ms-chips" role="radiogroup" aria-label={label}>
+    <div className="goat2-segmented ms-choice" data-fill="auto" role="radiogroup" aria-label={label}>
       {options.map((o) => (
-        <button key={String(o)} type="button" role="radio" aria-checked={value === o} className="ms-pill" onClick={() => onPick(o)}>
+        <button key={String(o)} type="button" role="radio" aria-checked={value === o} className="goat2-segment" onClick={() => onPick(o)}>
           {format ? format(o) : String(o)}
         </button>
       ))}
@@ -174,17 +174,16 @@ export function ChoiceChips<T extends string | number>({
 export const COUNT_OPTIONS: ReadonlyArray<number> = Array.from({ length: MEDIA_STUDIO_MAX_COUNT }, (_, i) => i + 1);
 
 /**
- * A picker the chosen model offers no choices for keeps its place: one dimmed Auto value and a note that the model
- * sets it, so the options column does not jump when the model changes.
+ * A picker the chosen model offers no choices for keeps its place: the words "Auto" and who sets it as plain
+ * text, so the options column does not jump when the model changes.
  */
 export function UnavailableOption({ label }: { readonly label: string }) {
   const t = useWebT();
   return (
-    <div className="ms-chips" role="group" aria-label={label} data-media-option-unavailable="">
-      <span className="ms-pill" aria-disabled="true">
-        {t("mediaGen.studio.auto")}
-      </span>
-      <span className="ms-option-note">{t("mediaGen.studio.setByModel")}</span>
+    <div className="ms-option-fact" role="group" aria-label={label} data-media-option-unavailable="">
+      <span>{t("mediaGen.studio.auto")}</span>
+      <span aria-hidden="true">·</span>
+      <span>{t("mediaGen.studio.setByModel")}</span>
     </div>
   );
 }

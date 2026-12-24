@@ -115,3 +115,13 @@ impl std::fmt::Display for PeerFenceRefusal {
         }
     }
 }
+
+/// The refusal of a write that comes after its call's brain deadline.
+pub fn deadline_refusal() -> crate::api::SurfaceResult {
+    crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::FailedPrecondition,
+        "brain_fenced",
+        BrainRefusal::Expired.to_string(),
+        false,
+    )
+}

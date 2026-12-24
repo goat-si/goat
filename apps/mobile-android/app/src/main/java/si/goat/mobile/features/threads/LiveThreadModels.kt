@@ -89,8 +89,8 @@ internal class LiveThreadModels(
     }
 
     @Synchronized
-    fun card(key: String, card: JSONObject) {
-        ThreadCardStateStore.recordCard(key, card)
+    fun card(key: String, card: JSONObject, isSaved: Boolean = false) {
+        ThreadCardStateStore.recordCard(key, card, isSaved)
         val queueState = ServerQueueAndHoldStore.recordCard(key, card)
         if (queueState.queuedInputs.isNotEmpty() || card.has("queuedInputs")) {
             syncServerQueueToThreadFlow(key, queueState.queuedInputs)

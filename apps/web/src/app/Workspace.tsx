@@ -9,6 +9,7 @@ import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
 import * as P from "../paper/parts.tsx";
+import { RailBadge } from "../shell/RailBadge.tsx";
 import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `P.Rail` held P in a local, keeping every part in the entry.
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
@@ -25,7 +26,7 @@ import { bindUiHistory } from "../ui-state/history.ts";
 import { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } from "../ui-state/v1ShortcutsDispatch.ts";
 import { mayMatchDailyShortcutEvent, modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { resolveV1Navigation } from "../ui-state/v1Navigation.ts";
-import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
+import { useWorkspacePanelHost } from "./useWorkspacePanelHost.tsx";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
@@ -235,20 +236,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel, () => setUi({ panelOpen: true }), { query: botPanelQuery, sheetSelector: BOT_PANEL_SHEET_SELECTOR });
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
-  // Shows the bot thread's own right panel in place of the inspector (its Back control returns to the inspector).
-  const showBotThreadPanel = useStableCallback(() => {
-    if (!bot?.threadId) return;
-    setBotDiffThreadId(bot.threadId);
-    setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true });
-    responsiveRightPanel.openOverlay();
-  });
-  // A file or folder link in the bot's chat opens that thread's Files surface (ChatMarkdown -> rightPanelStore.openFile);
-  // the bot layout shows it, as the thread view's own panel does.
-  // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to the right-panel store for the shown bot thread's file opens.
-  useEffect(
-    () => (botPanelThreadId === null ? undefined : subscribeBotPanelFileOpens(botPanelThreadId, showBotThreadPanel)),
-    [botPanelThreadId, showBotThreadPanel],
-  );
+  const { showBotThreadPanel, installPanelHost, botAgentsSurface } = useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, client, botDiffThreadId, setBotDiffThreadId, openOverlay: responsiveRightPanel.openOverlay });
   const splitThreadId = ui.splitThreadId;
   // Switching the thread of an open split keeps the message the split was first opened from: Close returns there.
   const openSplitDialog = useStableCallback(() => {
@@ -331,7 +319,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </span>
     </HintTooltip>
   ) : demo ? (
-    <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
+    <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
   ) : null;
   // The workspace reads only the hosted gate fields; host lists, paths and lite threads re-render the hosted parts that show them.
   const hostedSnap = useHostedWorkspaceStore(useShallow((snapshot) => ({ active: snapshot.active, gate: snapshot.gate, mobileView: snapshot.mobileView })));
@@ -418,7 +406,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   if (main) {
     railIcons.set(
       MAIN_RAIL_ICON,
-      <RailDestinationTooltip label={main.name} slot={railSlot(MAIN_RAIL_ICON, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : mainProactive ? <span style={{ position: "absolute", right: 1, top: 1 }}><ProactiveDot /></span> : null}
+      <RailDestinationTooltip label={main.name} slot={railSlot(MAIN_RAIL_ICON, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <RailBadge count={needsCount} /> : mainProactive ? <span style={{ position: "absolute", right: 1, top: 1 }}><ProactiveDot /></span> : null}
         button={railTrigger(btn(mainProactive ? main.name + ", " + webT("botSidebar.proactiveUnread") : main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip>,
     );
   }
@@ -426,7 +414,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     const iconId = botRailIcon(r.botId);
     railIcons.set(
       iconId,
-      <RailDestinationTooltip label={r.name} slot={railSlot(iconId, r.name)}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
+      <RailDestinationTooltip label={r.name} slot={railSlot(iconId, r.name)}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <RailBadge count={railCount(r)} /> : null}
         button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>,
     );
   }
@@ -612,6 +600,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
                 container={botPanelRow}
                 siblingMinWidth={BOT_CHAT_MIN_WIDTH}
                 ownsDesktopTitleBar={false}
+                agentsSurface={botAgentsSurface}
                 back={{ label: webTForLocale("botHome.peekBack", undefined, locale), onClick: () => setBotDiffThreadId(null) }}
               />
             </V1Boundary>
@@ -672,7 +661,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const mainArea = pendingChat
     ? <P.Main chat={<>{chatTabs}{pendingChat}</>} panel={null} />
     : bot
-    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} title={splitTitle} onSwitch={openSplitDialog} onOpenFull={splitThreadId && splitTitle !== null ? () => openSplitThreadFull(splitThreadId) : undefined} onClose={closeSplitPane} rowRef={setBotPanelRow} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: inspectorBot, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
+    ? <SplitThreadLayout split={Boolean(ui.splitThreadId && botRightPanelContent)} title={splitTitle} onSwitch={openSplitDialog} onOpenFull={splitThreadId && splitTitle !== null ? () => openSplitThreadFull(splitThreadId) : undefined} onClose={closeSplitPane} rowRef={setBotPanelRow} navigationKey={botPanelThreadId ?? ""} chat={<div data-bot-chat-column="" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0, minHeight: 0 }}>{chatTabs}<BotChatRoute key={JSON.stringify([bot.poolKey, bot.botId, botPanelThreadId])} bot={bot} rightPanelOpen={botInspectorActivityVisible} onOpenTask={(id) => { setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenWork={() => { setBotDiffThreadId(null); setInspectorTabState({ botId: inspectorBot, tab: "activity" }); setUi({ splitThreadId: null, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); setBotWorkFocusNonce((n) => n + 1); setWorkFocusRequest((r) => ({ botId: bot.botId, nonce: (r?.nonce ?? 0) + 1 })); }} onShowTurnDiff={showBotThreadPanel} onOpenComputerUseSettings={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : withPreservedScope(s.settingsSearch) }))}
       onOpenBotSettings={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} onOpenProviderSettings={(instanceId) => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_PROVIDERS_PATH, settingsSearch: { instanceId, ...(bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {}) } })} /></div>} panel={botRightPanel} />
     : <P.Main chat={poolMain && connection === "open" ? <div role="status">{webT("context.cannotAccept")}</div> : <Disconnected />} panel={null} />;
 
@@ -701,12 +690,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       cloneProject={async (input) => {
         const result = await client.cloneProject(input);
         const started = result.value?.projectCloneStarted;
-        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? "Clone did not start." };
+        return result.ok && started ? { ok: true, ...started } : { ok: false, ...(result.error?.reason ? { reason: result.error.reason } : {}), error: result.error?.message ?? webT("appError.cloneNotStarted") };
       }}
       cancelProjectClone={async (cloneId) => {
         const result = await client.cancelProjectClone(cloneId);
         const action = result.value?.projectCloneAction;
-        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
+        return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? webT("appError.cloneCancelFailed") };
       }}
       openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
       cards={() => shortcutStateRef.current().cards}
@@ -934,6 +923,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     <div
       data-desktop={desktop ? "" : undefined}
       data-shell-root=""
+      ref={installPanelHost}
       data-shell-sidebar-open={expandedWithSidebar ? "true" : "false"}
       data-sidebar-state={expandedWithSidebar ? "expanded" : "collapsed"}
       data-shell-narrow={responsiveSidebar.isNarrow ? "true" : "false"}

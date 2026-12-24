@@ -14,7 +14,7 @@ import { useNewThreadDraft } from "../newThreadDraft";
 // - # Pull requests: pluggable source slot with honest empty state until P3-G WS frames land
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
-import { useWebLocale, webT } from "../i18n/index.ts";
+import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 import { formatUnavailableSummary } from "../palette/SearchStatusFooter.tsx";
 import type {
   GlobalSkillEntry,
@@ -244,30 +244,31 @@ function defaultEmptyMessage(
   query: string,
   hasPullRequestSource: boolean,
   showSkillsInSlashMenu: boolean,
+  locale: WebLocale,
 ): string {
   switch (kind) {
     case "pull-request":
       return hasPullRequestSource
         ? query.trim()
-          ? webT("composer.pr.noMatches", { query: query.trim() })
-          : webT("composer.pr.noneFound")
-        : webT("composer.pr.unconnected");
+          ? webT("composer.pr.noMatches", { query: query.trim() }, locale)
+          : webT("composer.pr.noneFound", undefined, locale)
+        : webT("composer.pr.unconnected", undefined, locale);
     case "slash-command":
       return query.trim()
         ? showSkillsInSlashMenu
-          ? webT("composer.noCommandSkillMatch", { query: query.trim() })
-          : webT("composer.noCommandMatch", { query: query.trim() })
+          ? webT("composer.noCommandSkillMatch", { query: query.trim() }, locale)
+          : webT("composer.noCommandMatch", { query: query.trim() }, locale)
         : showSkillsInSlashMenu
-          ? webT("composer.noCommandsSkills")
-          : webT("composer.noCommands");
+          ? webT("composer.noCommandsSkills", undefined, locale)
+          : webT("composer.noCommands", undefined, locale);
     case "skill":
-      return query.trim() ? webT("composer.noSkillsMatch", { query: query.trim() }) : webT("composer.noSkills");
+      return query.trim() ? webT("composer.noSkillsMatch", { query: query.trim() }, locale) : webT("composer.noSkills", undefined, locale);
     case "path":
       return query.trim()
-        ? webT("composer.noMentionsMatch", { query: query.trim() })
-        : webT("composer.searchMentions");
+        ? webT("composer.noMentionsMatch", { query: query.trim() }, locale)
+        : webT("composer.searchMentions", undefined, locale);
     default:
-      return webT("composer.noSuggestions");
+      return webT("composer.noSuggestions", undefined, locale);
   }
 }
 
@@ -584,14 +585,15 @@ export function useComposerTriggerSources(
           locale,
         })
       : draftMachine && isPathTrigger
-        ? remoteSurfaceMessage(webT("composer.fileSearch"), draftMachine)
+        ? remoteSurfaceMessage(webT("composer.fileSearch", undefined, locale), draftMachine)
         : remoteSkillsMachine !== null && trigger?.kind === "skill" && items.length === 0
-          ? remoteSurfaceMessage(webT("composer.groupSkills"), remoteSkillsMachine)
+          ? remoteSurfaceMessage(webT("composer.groupSkills", undefined, locale), remoteSkillsMachine)
         : defaultEmptyMessage(
             trigger?.kind ?? null,
             trigger?.query ?? "",
             effectivePullRequests !== null && (pullRequests !== undefined || activePrPort !== null),
             showSkillsInSlashMenu,
+            locale,
           );
   const prSearchFailed =
     prQuery !== null &&

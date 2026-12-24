@@ -146,13 +146,17 @@ export function setNativeInputValue(
 }
 
 export async function switchTab(container: ParentNode, tab: MemorySettingsTab): Promise<void> {
-  const btn = container.querySelector<HTMLButtonElement>(`[data-memory-tab="${tab}"]`);
+  // The page itself is the overview, so the way there is the Back control of the other two views.
+  const btn = container.querySelector<HTMLButtonElement>(
+    tab === "overview" ? '[data-settings-subpage-back="memory"]' : `[data-memory-tab="${tab}"]`,
+  );
   expect(btn).not.toBeNull();
   await act(async () => {
     btn?.click();
   });
   await waitForCondition(() => {
-    expect(container.querySelector(`[data-memory-tab="${tab}"]`)?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll("[data-memory-panel]")).toHaveLength(1);
+    expect(container.querySelector(`[data-memory-panel="${tab}"]`)).not.toBeNull();
   });
 }
 

@@ -47,7 +47,7 @@ function toneColor(tone: GenUiTone | null | undefined): string {
 
 function buttonStyle(variant: GenUiButtonVariant | null | undefined, disabled: boolean) {
   const base = {
-    borderRadius: 8,
+    borderRadius: "calc(var(--radius-control) - 2px)",
     cursor: disabled ? "not-allowed" : "pointer",
     fontSize: 12,
     fontWeight: 500,
@@ -115,7 +115,7 @@ function SectionNodeView(props: {
       data-genui-id={props.node.id}
       style={{
         border: "1px solid var(--border-subtle)",
-        borderRadius: 8,
+        borderRadius: "calc(var(--radius-control) - 2px)",
         padding: "10px 12px",
         display: "flex",
         flexDirection: "column",
@@ -133,7 +133,7 @@ function SectionNodeView(props: {
             style={{
               backgroundColor: "transparent",
               border: "1px solid var(--border-subtle)",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               color: "var(--fg-muted)",
               cursor: "pointer",
               fontSize: 12,
@@ -326,7 +326,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
             display: "inline-flex",
             alignItems: "center",
             alignSelf: "flex-start",
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             border: "1px solid var(--border-bevel-inner)",
             backgroundColor: "var(--surface-bevel-inner)",
             color: toneColor(node.tone),
@@ -346,7 +346,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
           data-genui-id={node.id}
           style={{
             border: "1px solid var(--border-subtle)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             padding: "8px 10px",
             backgroundColor: "var(--surface-well)",
             display: "flex",
@@ -461,7 +461,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
           data-genui-id={node.id}
           style={{
             border: "1px solid var(--border-subtle)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             backgroundColor: "var(--surface-well)",
             overflow: "hidden",
           }}
@@ -549,7 +549,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
           role={node.tone === "danger" ? "alert" : "note"}
           style={{
             border: "1px solid var(--border-subtle)",
-            borderRadius: 8,
+            borderRadius: "calc(var(--radius-control) - 2px)",
             backgroundColor: "var(--surface-well)",
             padding: "8px 10px",
             display: "flex",
@@ -625,7 +625,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
       const sharedStyle = {
         width: "100%",
         boxSizing: "border-box" as const,
-        borderRadius: 8,
+        borderRadius: "calc(var(--radius-control) - 2px)",
         border: "1px solid var(--border-bevel-inner)",
         backgroundColor: "var(--surface-well)",
         color: "var(--fg-primary)",
@@ -671,7 +671,7 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
             disabled={isDisabled}
             onChange={(e) => onStateChange(key, e.target.value)}
             style={{
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               border: "1px solid var(--border-bevel-inner)",
               backgroundColor: "var(--surface-well)",
               color: "var(--fg-primary)",

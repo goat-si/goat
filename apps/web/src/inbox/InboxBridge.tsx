@@ -16,7 +16,7 @@ import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import type { ThreadView } from "../host/store.ts";
 import { selectInboxCards } from "./inboxCards.ts";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { answerCommandKey, clearUncertainAnswers, forgetClosedAnswers, settleAnswer } from "./uncertainAnswers.ts";
 
 /** Oldest local and remote waiting threads watched per group, in the fallback only. */
@@ -195,7 +195,7 @@ export function InboxBridge(): null {
       const machine = client.getSnapshot().state.cards[body.threadId]?.machine;
       const message = r.error?.reason === "remote_outdated" && machine
         ? t("inbox.updateRemote", { machine: machine.name || machine.nodeId })
-        : r.error?.message ?? "The host did not take this answer.";
+        : r.error?.message ?? webT("dock.error.hostRefused");
       return { ok: false, message };
     },
   }), [client, t, epoch, connected, hostInbox]);

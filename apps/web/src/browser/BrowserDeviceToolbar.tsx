@@ -30,12 +30,11 @@ import { cn } from "~/lib/utils";
 import { BROWSER_DEVICE_TOOLBAR_HEIGHT, resizeFreeformViewport } from "./browserViewportLayout";
 import { commitViewportAndAspectRatio } from "./browserDeviceToolbarState";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import "../i18n/groups/surfaceView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 const RESPONSIVE_VALUE = "responsive";
-const SELECT_ITEMS = [
-  { value: RESPONSIVE_VALUE, label: "Responsive" },
-  ...PREVIEW_VIEWPORT_PRESETS.map((preset) => ({ value: preset.id, label: preset.label })),
-];
+const PRESET_ITEMS = PREVIEW_VIEWPORT_PRESETS.map((preset) => ({ value: preset.id, label: preset.label }));
 
 interface Props {
   readonly setting: Exclude<PreviewViewportSetting, { readonly _tag: "fill" }>;
@@ -52,6 +51,7 @@ export function BrowserDeviceToolbar({
   onAspectRatioChange,
   onChange,
 }: Props) {
+  const t = useWebT();
   const imeForm = useImeSafeFormProps();
   const [pending, setPending] = useState(false);
   const [customSize, setCustomSize] = useState<{
@@ -177,7 +177,7 @@ export function BrowserDeviceToolbar({
       className="sticky left-0 top-0 z-50 flex items-center gap-0.5 overflow-x-auto border-b border-border/70 bg-background px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       style={{ width, height: BROWSER_DEVICE_TOOLBAR_HEIGHT }}
       role="toolbar"
-      aria-label="Browser device toolbar"
+      aria-label={t("surfaceView.deviceToolbar")}
       data-browser-device-toolbar
       onBlur={(event) => {
         const nextTarget = event.relatedTarget;
@@ -196,28 +196,28 @@ export function BrowserDeviceToolbar({
     >
       {width >= 560 ? (
         <span className="mr-0.5 shrink-0 text-[length:max(12px,0.75rem)] font-medium text-muted-foreground">
-          Dimensions
+          {t("surfaceView.dimensions")}
         </span>
       ) : null}
       <Select
         modal={false}
         value={selectedValue}
         onValueChange={selectViewport}
-        items={SELECT_ITEMS}
+        items={[{ value: RESPONSIVE_VALUE, label: t("surfaceView.responsive") }, ...PRESET_ITEMS]}
         disabled={pending}
       >
         <SelectTrigger
           variant="ghost"
           size="xs"
           className={cn("shrink-0 justify-between", width >= 440 ? "w-36" : "w-24")}
-          aria-label="Browser device preset"
+          aria-label={t("surfaceView.devicePreset")}
         >
           <SelectValue />
         </SelectTrigger>
         <SelectPopup align="start" alignItemWithTrigger={false}>
-          <SelectItem value={RESPONSIVE_VALUE}>Responsive</SelectItem>
+          <SelectItem value={RESPONSIVE_VALUE}>{t("surfaceView.responsive")}</SelectItem>
           <SelectGroup>
-            <SelectGroupLabel>Standard</SelectGroupLabel>
+            <SelectGroupLabel>{t("surfaceView.standardPresets")}</SelectGroupLabel>
             {PREVIEW_VIEWPORT_PRESETS.map((preset) => (
               <SelectItem key={preset.id} value={preset.id}>
                 <span className="flex w-full items-center justify-between gap-5">
@@ -234,7 +234,7 @@ export function BrowserDeviceToolbar({
 
       <form {...imeForm}
         className="m-0 flex min-w-0 shrink-0 items-center gap-0.5 border-0 p-0"
-        aria-label="Viewport dimensions"
+        aria-label={t("surfaceView.viewportDimensions")}
         onSubmit={(event) => {
           event.preventDefault();
           applyCustomSize();
@@ -260,7 +260,7 @@ export function BrowserDeviceToolbar({
             )
           }
           onChange={(event) => updateCustomDimension("width", event.target.value)}
-          aria-label="Viewport width"
+          aria-label={t("surfaceView.viewportWidth")}
           aria-invalid={!customValid}
           className={width >= 360 ? "w-14" : "w-13"}
         />
@@ -285,7 +285,7 @@ export function BrowserDeviceToolbar({
             )
           }
           onChange={(event) => updateCustomDimension("height", event.target.value)}
-          aria-label="Viewport height"
+          aria-label={t("surfaceView.viewportHeight")}
           aria-invalid={!customValid}
           className={width >= 360 ? "w-14" : "w-13"}
         />
@@ -299,7 +299,7 @@ export function BrowserDeviceToolbar({
               size="icon-xs"
               type="button"
               aria-label={
-                aspectRatio === null ? "Lock viewport aspect ratio" : "Unlock viewport aspect ratio"
+                aspectRatio === null ? t("surfaceView.lockViewportRatio") : t("surfaceView.unlockViewportRatio")
               }
               aria-pressed={aspectRatio !== null}
               disabled={pending || !customValid}
@@ -315,14 +315,14 @@ export function BrowserDeviceToolbar({
           )}
         </TooltipTrigger>
         <TooltipPopup side="top">
-          {aspectRatio === null ? "Lock aspect ratio" : "Unlock aspect ratio"}
+          {aspectRatio === null ? t("surfaceView.lockRatio") : t("surfaceView.unlockRatio")}
         </TooltipPopup>
       </Tooltip>
       <Button
         variant="ghost"
         size="icon-xs"
         type="button"
-        aria-label="Rotate viewport"
+        aria-label={t("surfaceView.rotateViewport")}
         disabled={pending}
         onClick={rotate}
       >
@@ -333,7 +333,7 @@ export function BrowserDeviceToolbar({
           variant="ghost"
           size="icon-xs"
           type="button"
-          aria-label="Close device toolbar"
+          aria-label={t("surfaceView.closeDeviceToolbar")}
           disabled={pending}
           onClick={() => {
             apply({ _tag: "fill" }, null);

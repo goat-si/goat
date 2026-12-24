@@ -126,7 +126,8 @@ impl Host {
             // The fence only orders the send. Held for the answer, it could wait on this thread's
             // actor while that waits on a call that needs the owner's actor.
             let fenced = fence.lock().await;
-            let sent = crate::core::commands::ask_send(self, id, |tx| Msg::Detach(ceiling, tx))?;
+            let sent =
+                crate::core::commands::ask_send(self, id, |tx| Msg::Detach(ceiling, tx), |_| {})?;
             drop(fenced);
             sent.await?
         };

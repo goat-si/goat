@@ -10,7 +10,7 @@
 // main thread keeps going.", and the parent status under it; the embedded thread is GOAT 2's thread column, passed in as
 // renderThread where v1 lazy-loads ChatView (:26, 228-238). The close confirm is the PRD's (part3/side-chat.md
 // section 1: ask before closing a side chat with a conversation, with "Don't ask again"), in v1's dialog. Listed in docs/PROVENANCE.md (P3-T side chat).
-import { useWebT, type WebTranslationKey } from "../i18n/index";
+import { useWebT } from "../i18n/index";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -18,7 +18,7 @@ import { useEffect, type ReactNode } from "react";
 import { MessagesSquareIcon } from "../components/solar";
 import { Toggle } from "../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { sideChatParentStatus, type SideChatParentTone } from "../components/sideChat/sideChat.logic";
+import { PARENT_STATUS_KEYS, sideChatParentStatus, type SideChatParentTone } from "../components/sideChat/sideChat.logic";
 import { useSideChatStore } from "../components/sideChat/sideChatStore";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -34,17 +34,6 @@ const PARENT_TONE_CLASSES: Record<SideChatParentTone, { text: string; dot: strin
   },
   idle: { text: "text-muted-foreground", dot: "bg-muted-foreground/60" },
   error: { text: "text-destructive-foreground", dot: "bg-destructive" },
-};
-
-const PARENT_STATUS_KEYS: Record<string, WebTranslationKey> = {
-  "Needs approval": "sideChat.parentNeedsApproval",
-  "Needs input": "sideChat.parentNeedsInput",
-  Starting: "sideChat.parentStarting",
-  Working: "previewSessions.working",
-  "Goal paused": "sideChat.parentGoalPaused",
-  Interrupted: "sideChat.parentInterrupted",
-  Failed: "botHome.tasks.statusFailed",
-  Idle: "settings.memory.peer.idle",
 };
 
 const IDLE_PARENT = { runtime: null, latestRun: null, hasPendingApprovals: false, hasPendingUserInput: false, goal: null } as const;

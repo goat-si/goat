@@ -17,7 +17,7 @@
   appearance: none;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: inherit;
   cursor: pointer;
   font: inherit;

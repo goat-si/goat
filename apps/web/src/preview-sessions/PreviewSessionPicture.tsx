@@ -19,7 +19,7 @@ import {
 } from "@goat2/contracts-rs";
 import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon, SmartphoneIcon } from "../components/solar/index.tsx";
 import { toastManager } from "../components/ui/toast";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebT, type WebTranslationKey, webT } from "../i18n/index.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { browserReloadChord } from "../ui-state/browserReloadShortcut.ts";
 import { useAssetUrls } from "../assets/assetUrls.ts";
@@ -48,6 +48,8 @@ import {
 } from "./livePictureSource.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
+import { shownCardTarget } from "./shownCardTarget.ts";
+import "../i18n/groups/surfaceView.ts";
 
 const DEFAULT_ASPECT = 16 / 10;
 
@@ -425,7 +427,7 @@ export function PreviewSessionPicture({
           if (!res.ok) {
             reportLiveControlError(
               t("previewSessions.liveView.takeControl"),
-              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Failed to take live view control.",
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? webT("surfaceView.takeLiveFailed"),
             );
           }
         }, (error) => reportLiveControlError(t("previewSessions.liveView.takeControl"), error))
@@ -441,7 +443,7 @@ export function PreviewSessionPicture({
           if (!res.ok) {
             reportLiveControlError(
               t("previewSessions.liveView.giveBack"),
-              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Failed to release live view control.",
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? webT("surfaceView.releaseLiveFailed"),
             );
           }
         }, (error) => reportLiveControlError(t("previewSessions.liveView.giveBack"), error))
@@ -455,7 +457,7 @@ export function PreviewSessionPicture({
           if (res && !res.ok && res.error?.reason !== "overloaded") {
             reportLiveControlError(
               t("previewSessions.liveView.takeControl"),
-              res.error?.message ?? res.error?.reason ?? res.error?.code ?? "Live view input failed.",
+              res.error?.message ?? res.error?.reason ?? res.error?.code ?? t("surfaceView.liveInputFailed"),
             );
           }
         }, () => undefined);
@@ -588,14 +590,14 @@ export function PreviewSessionPicture({
                 inputRef={imeInputRef}
                 imeGuard={imeGuard}
                 inControl={inLiveControl}
-                ariaLabel={card.target}
+                ariaLabel={shownCardTarget(card, t)}
                 onInput={sendLiveInput}
                 keys="bubble"
               />
             ) : null}
             <img
               src={shownLive.src}
-              alt={card.target}
+              alt={shownCardTarget(card, t)}
               data-live-frame="true"
               draggable={false}
               className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
@@ -689,7 +691,7 @@ export function PreviewSessionPicture({
           <div className="relative size-full">
             <img
               src={shownDevice.src}
-              alt={card.target}
+              alt={shownCardTarget(card, t)}
               data-live-frame="true"
               data-device-live-frame="true"
               draggable={false}
@@ -727,7 +729,7 @@ export function PreviewSessionPicture({
       return (
         <img
           src={fallbackSrc}
-          alt={card.target}
+          alt={shownCardTarget(card, t)}
           className="h-full w-full object-contain opacity-50 grayscale"
         />
       );
@@ -744,7 +746,7 @@ export function PreviewSessionPicture({
     return (
       <img
         src={fallbackSrc}
-        alt={card.target}
+        alt={shownCardTarget(card, t)}
         className={`h-full w-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
       />
     );

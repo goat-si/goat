@@ -1,4 +1,6 @@
 import { type TimestampFormat } from "@goat2/contracts/settings";
+import { localizeDurationText } from "./durationText.ts";
+import { getWebLocale, webT, type WebLocale } from "./i18n/index.ts";
 
 function getTimestampFormatOptions(
   timestampFormat: TimestampFormat,
@@ -40,6 +42,18 @@ function readHostSystemLocale(): string | null {
 
 export const timestampLocale = resolveTimestampLocale(readHostSystemLocale());
 
+const languageOf = (tag: string) => tag.toLowerCase().split(/[-_]/u)[0];
+
+/**
+ * The locale dates and times are written in: the person's interface language, in the system's regional variant when the
+ * system uses the same language (en-GB under English), else the language alone. Undefined is the runtime's own locale.
+ * Renders pass their useWebLocale() so a memoized label follows a language change.
+ */
+export function uiTimeLocale(locale: WebLocale = getWebLocale()): string | undefined {
+  const system = timestampLocale ?? Intl.DateTimeFormat().resolvedOptions().locale;
+  return languageOf(system) === languageOf(locale) ? timestampLocale : locale;
+}
+
 const WEEKDAY_INDEXES = [0, 1, 2, 3, 4, 5, 6] as const;
 type WeekdayIndex = (typeof WEEKDAY_INDEXES)[number];
 
@@ -74,13 +88,19 @@ function wallClockAsUtc(date: Date): Date {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
 }
 
+/** The 12- or 24-hour clock the system uses, kept when the interface language differs from the system's. */
+function systemHourCycle(includeSeconds: boolean) {
+  return new Intl.DateTimeFormat(timestampLocale, getTimestampFormatOptions("locale", includeSeconds)).resolvedOptions()
+    .hourCycle;
+}
+
 const timestampFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function getTimestampFormatter(
   timestampFormat: TimestampFormat,
   includeSeconds: boolean,
   timeZone = "UTC",
-  locale = timestampLocale,
+  locale = uiTimeLocale(),
 ): Intl.DateTimeFormat {
   const cacheKey = `${timestampFormat}:${includeSeconds ? "seconds" : "minutes"}:${timeZone}:${locale ?? ""}`;
   const cachedFormatter = timestampFormatterCache.get(cacheKey);
@@ -90,7 +110,7 @@ function getTimestampFormatter(
 
   const hourCycle =
     timestampFormat === "locale" && locale !== timestampLocale
-      ? getTimestampFormatter(timestampFormat, includeSeconds).resolvedOptions().hourCycle
+      ? systemHourCycle(includeSeconds)
       : undefined;
   const formatter = new Intl.DateTimeFormat(locale, {
     ...getTimestampFormatOptions(timestampFormat, includeSeconds),
@@ -101,10 +121,11 @@ function getTimestampFormatter(
   return formatter;
 }
 
-function formatTime(date: Date, timestampFormat: TimestampFormat, timeZone?: string): string {
+function formatTime(date: Date, timestampFormat: TimestampFormat, timeZone?: string, locale?: WebLocale): string {
+  const timeLocale = uiTimeLocale(locale);
   return timeZone
-    ? getTimestampFormatter(timestampFormat, false, timeZone).format(date)
-    : getTimestampFormatter(timestampFormat, false).format(wallClockAsUtc(date));
+    ? getTimestampFormatter(timestampFormat, false, timeZone, timeLocale).format(date)
+    : getTimestampFormatter(timestampFormat, false, "UTC", timeLocale).format(wallClockAsUtc(date));
 }
 
 export function resolveHour12(timestampFormat: TimestampFormat): boolean {
@@ -122,9 +143,8 @@ export function formatTimestamp(isoDate: string, timestampFormat: TimestampForma
   return getTimestampFormatter(timestampFormat, true).format(wallClockAsUtc(date));
 }
 
-// Deliberately not the host locale: the tooltip's ordinal suffix and
-// day-before-month order below are English, so a localized month alone would
-// read "4th Juni 2026".
+// English only: the tooltip's ordinal suffix and day-before-month order below are English. Other languages take
+// Intl's own long date.
 const monthNameFormatter = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
 
 function ordinalSuffix(day: number): string {
@@ -145,19 +165,31 @@ function ordinalSuffix(day: number): string {
 export function formatChatTimestampTooltip(
   isoDate: string,
   timestampFormat: TimestampFormat,
+  locale: WebLocale = getWebLocale(),
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
-  const time = formatTime(date, timestampFormat);
+  if (locale !== "en") {
+    const { hour12, hourCycle } = getTimestampFormatter(timestampFormat, false, "UTC", uiTimeLocale(locale)).resolvedOptions();
+    return new Intl.DateTimeFormat(uiTimeLocale(locale), {
+      ...getTimestampFormatOptions("locale", false),
+      ...(hourCycle ? { hourCycle } : { hour12 }),
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(wallClockAsUtc(date));
+  }
+  const time = formatTime(date, timestampFormat, undefined, locale);
   const day = date.getDate();
   const month = monthNameFormatter.format(wallClockAsUtc(date));
   const year = date.getFullYear();
   return `${time}, ${day}${ordinalSuffix(day)} ${month} ${year}`;
 }
 
-export function formatFullTimestamp(isoDate: string, timestampFormat: TimestampFormat): string {
+export function formatFullTimestamp(isoDate: string, timestampFormat: TimestampFormat, locale?: WebLocale): string {
   return new Date(isoDate).toLocaleString(
-    timestampLocale,
+    uiTimeLocale(locale),
     timestampFormat === "locale" ? undefined : { hour12: timestampFormat === "12-hour" },
   );
 }
@@ -185,14 +217,6 @@ const numericDateWithYearOptions: Intl.DateTimeFormatOptions = {
   ...numericDateOptions,
   year: "numeric",
 };
-const numericDateFormatter = new Intl.DateTimeFormat(timestampLocale, {
-  ...numericDateOptions,
-  timeZone: "UTC",
-});
-const numericDateWithYearFormatter = new Intl.DateTimeFormat(timestampLocale, {
-  ...numericDateWithYearOptions,
-  timeZone: "UTC",
-});
 
 interface CalendarDay {
   year: number;
@@ -217,16 +241,20 @@ function calendarDay(date: Date, timeZone: string | undefined): CalendarDay {
   return { year, index: Date.UTC(year, part("month") - 1, part("day")) / 86_400_000 };
 }
 
-function formatNumericDate(date: Date, sameYear: boolean, timeZone: string | undefined): string {
-  if (!timeZone) {
-    return (sameYear ? numericDateFormatter : numericDateWithYearFormatter).format(
-      wallClockAsUtc(date),
-    );
+const numericDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function formatNumericDate(date: Date, sameYear: boolean, timeZone: string | undefined, locale?: WebLocale): string {
+  const timeLocale = uiTimeLocale(locale);
+  const cacheKey = `${sameYear}:${timeZone ?? "UTC"}:${timeLocale ?? ""}`;
+  let formatter = numericDateFormatterCache.get(cacheKey);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(timeLocale, {
+      ...(sameYear ? numericDateOptions : numericDateWithYearOptions),
+      timeZone: timeZone ?? "UTC",
+    });
+    numericDateFormatterCache.set(cacheKey, formatter);
   }
-  return new Intl.DateTimeFormat(timestampLocale, {
-    ...(sameYear ? numericDateOptions : numericDateWithYearOptions),
-    timeZone,
-  }).format(date);
+  return formatter.format(timeZone ? date : wallClockAsUtc(date));
 }
 
 export function formatDayAwareTimestamp(
@@ -234,18 +262,19 @@ export function formatDayAwareTimestamp(
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
   timeZone?: string,
+  locale?: WebLocale,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
-  const time = formatTime(date, timestampFormat, timeZone);
+  const time = formatTime(date, timestampFormat, timeZone, locale);
 
   const today = calendarDay(new Date(nowMs), timeZone);
   const messageDay = calendarDay(date, timeZone);
   const dayDiff = today.index - messageDay.index;
 
   if (dayDiff <= 0) return time;
-  if (dayDiff === 1) return `yesterday at ${time}`;
-  return `${formatNumericDate(date, messageDay.year === today.year, timeZone)} ${time}`;
+  if (dayDiff === 1) return webT("time.yesterdayAt", { time }, locale);
+  return `${formatNumericDate(date, messageDay.year === today.year, timeZone, locale)} ${time}`;
 }
 
 /** `timeZone` overrides the system's current zone. */
@@ -254,19 +283,20 @@ export function formatUpcomingTimestamp(
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
   timeZone?: string,
+  locale?: WebLocale,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
-  const time = formatTime(date, timestampFormat, timeZone);
+  const time = formatTime(date, timestampFormat, timeZone, locale);
 
   const today = calendarDay(new Date(nowMs), timeZone);
   const targetDay = calendarDay(date, timeZone);
   const dayDiff = targetDay.index - today.index;
 
-  if (dayDiff < 0) return formatDayAwareTimestamp(isoDate, timestampFormat, nowMs, timeZone);
+  if (dayDiff < 0) return formatDayAwareTimestamp(isoDate, timestampFormat, nowMs, timeZone, locale);
   if (dayDiff === 0) return time;
-  if (dayDiff === 1) return `tomorrow at ${time}`;
-  return `${formatNumericDate(date, targetDay.year === today.year, timeZone)} ${time}`;
+  if (dayDiff === 1) return webT("time.tomorrowAt", { time }, locale);
+  return `${formatNumericDate(date, targetDay.year === today.year, timeZone, locale)} ${time}`;
 }
 
 type RelativeTimeParts = { value: string; suffix: string | null };
@@ -307,7 +337,15 @@ export function msUntilRelativeTimeChange(
   return Math.min(nextChangeMs - nowMs, DAY_MS);
 }
 
-export function formatRelativeElapsed(elapsedMs: number): RelativeTimeParts {
+/** English keeps its value and suffix apart; other languages order them their own way, so they come as one value. */
+export function formatRelativeElapsed(elapsedMs: number, locale: WebLocale = getWebLocale()): RelativeTimeParts {
+  const parts = englishRelativeElapsed(elapsedMs);
+  if (parts.suffix === null) return { value: webT("time.justNow", undefined, locale), suffix: null };
+  if (locale === "en") return parts;
+  return { value: webT("time.ago", { duration: localizeDurationText(parts.value, locale) }, locale), suffix: null };
+}
+
+function englishRelativeElapsed(elapsedMs: number): RelativeTimeParts {
   const seconds = Math.floor(elapsedMs / 1000);
   if (seconds < 60) return { value: "just now", suffix: null };
   const minutes = Math.floor(seconds / 60);
@@ -321,75 +359,50 @@ export function formatRelativeElapsed(elapsedMs: number): RelativeTimeParts {
 export function formatRelativeTime(
   isoDate: string,
   nowMs: number = Date.now(),
+  locale?: WebLocale,
 ): RelativeTimeParts | null {
   const elapsedMs = relativeTimeElapsedMs(isoDate, nowMs);
-  return elapsedMs === null ? null : formatRelativeElapsed(elapsedMs);
+  return elapsedMs === null ? null : formatRelativeElapsed(elapsedMs, locale);
 }
 
-export function formatRelativeTimeLabel(isoDate: string, nowMs: number = Date.now()) {
-  const relative = formatRelativeTime(isoDate, nowMs);
+export function formatRelativeTimeLabel(isoDate: string, nowMs: number = Date.now(), locale?: WebLocale) {
+  const relative = formatRelativeTime(isoDate, nowMs, locale);
   if (!relative) return "";
   return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
 }
 
-export function formatElapsedDurationLabel(isoDate: string, nowMs: number = Date.now()): string {
+export function formatElapsedDurationLabel(isoDate: string, nowMs: number = Date.now(), locale?: WebLocale): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
   const diffMs = nowMs - date.getTime();
-  if (diffMs <= 0) return "just now";
-
   const seconds = Math.floor(diffMs / 1000);
-  if (seconds < 5) return "just now";
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 5) return webT("time.justNow", undefined, locale);
+  if (seconds < 60) return localizeDurationText(`${seconds}s`, locale);
 
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return localizeDurationText(`${minutes}m`, locale);
 
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
+  if (hours < 24) return localizeDurationText(`${hours}h`, locale);
 
-  const days = Math.floor(hours / 24);
-  return `${days}d`;
+  return localizeDurationText(`${Math.floor(hours / 24)}d`, locale);
 }
 
 /** Pass nowMs to match a parent-driven render tick. */
-export function formatExpiresInLabel(isoDate: string, nowMs: number = Date.now()): string {
+export function formatExpiresInLabel(isoDate: string, nowMs: number = Date.now(), locale?: WebLocale): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
   const diffMs = date.getTime() - nowMs;
-  if (diffMs <= 0) return "Expired";
+  if (diffMs <= 0) return webT("time.expired", undefined, locale);
 
   const totalSeconds = Math.floor(diffMs / 1000);
-  if (totalSeconds < 5) return "Expires in a moment";
-  if (totalSeconds < 60) return `Expires in ${totalSeconds}s`;
-
-  if (totalSeconds < 3600) {
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return seconds === 0 ? `Expires in ${minutes}m` : `Expires in ${minutes}m ${seconds}s`;
-  }
-
-  if (totalSeconds < 86_400) {
-    const hours = Math.floor(totalSeconds / 3600);
-    const rem = totalSeconds % 3600;
-    const minutes = Math.floor(rem / 60);
-    const seconds = rem % 60;
-    const parts = [`${hours}h`];
-    if (minutes > 0) parts.push(`${minutes}m`);
-    if (seconds > 0) parts.push(`${seconds}s`);
-    return `Expires in ${parts.join(" ")}`;
-  }
-
-  const days = Math.floor(totalSeconds / 86_400);
-  const remAfterDays = totalSeconds % 86_400;
-  if (remAfterDays === 0) return `Expires in ${days}d`;
-  const hours = Math.floor(remAfterDays / 3600);
-  const rem = remAfterDays % 3600;
-  const minutes = Math.floor(rem / 60);
-  const seconds = rem % 60;
-  const tail: string[] = [];
-  if (hours > 0) tail.push(`${hours}h`);
-  if (minutes > 0) tail.push(`${minutes}m`);
-  if (seconds > 0) tail.push(`${seconds}s`);
-  return tail.length > 0 ? `Expires in ${days}d ${tail.join(" ")}` : `Expires in ${days}d`;
+  if (totalSeconds < 5) return webT("time.expiresInAMoment", undefined, locale);
+  const parts = [
+    [Math.floor(totalSeconds / 86_400), "d"],
+    [Math.floor((totalSeconds % 86_400) / 3_600), "h"],
+    [Math.floor((totalSeconds % 3_600) / 60), "m"],
+    [totalSeconds % 60, "s"],
+  ] as const;
+  const time = parts.flatMap(([count, unit]) => (count > 0 ? [`${count}${unit}`] : [])).join(" ");
+  return webT("time.expiresIn", { time: localizeDurationText(time, locale) }, locale);
 }

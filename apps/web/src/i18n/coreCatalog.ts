@@ -22,6 +22,16 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     // groups/hostPressureAgents.ts
     "!./translations/en/rail.hostPressureAgents.json",
     // groups/settings.ts
+    "!./translations/en/settings.memory.json",
+    "!./translations/en/settings.general.json",
+    "!./translations/en/settings.channels.json",
+    "!./translations/en/settings.machines.json",
+    "!./translations/en/settings.account.json",
+    "!./translations/en/settings.storage.json",
+    "!./translations/en/settings.notifications.json",
+    "!./translations/en/settings.secrets.json",
+    "!./translations/en/settings.developer.json",
+    "!./translations/en/settings.about.json",
     "!./translations/en/settings.json",
     "!./translations/en/settings.appearance.json",
     "!./translations/en/settings.control.json",
@@ -87,6 +97,38 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/terminalPaste.json",
     // groups/cloudAgents.ts
     "!./translations/en/cloudAgents.json",
+    // groups/threadMenu.ts
+    "!./translations/en/threadMenu.json",
+    // groups/palette.ts
+    "!./translations/en/palette.json",
+    // groups/threadView.ts
+    "!./translations/en/threadView.json",
+    // groups/prDetail.ts
+    "!./translations/en/prDetail.json",
+    // groups/mediaView.ts
+    "!./translations/en/mediaView.json",
+    // groups/fileView.ts
+    "!./translations/en/fileView.json",
+    // groups/drawerView.ts
+    "!./translations/en/drawerView.json",
+    // groups/surfaceView.ts
+    "!./translations/en/surfaceView.json",
+    // groups/composerView.ts
+    "!./translations/en/composerView.json",
+    // groups/providerSetup.ts
+    "!./translations/en/providerSetup.json",
+    // groups/usageView.ts
+    "!./translations/en/usageView.json",
+    // groups/workLabels.ts
+    "!./translations/en/workLabels.json",
+    // groups/goatSteps.ts
+    "!./translations/en/goatSteps.json",
+    // groups/computerSteps.ts
+    "!./translations/en/computerSteps.json",
+    // groups/workerSteps.ts
+    "!./translations/en/workerSteps.json",
+    // groups/desktopSandbox.ts
+    "!./translations/en/desktop.sandbox.json",
   ],
   { eager: true, import: "default" },
 );

@@ -1,3 +1,15 @@
 {
-  "time.yesterday": "Вчера"
+  "time.ago": "{duration} назад",
+  "time.expired": "Срок истёк",
+  "time.expiresIn": "Истекает через {time}",
+  "time.expiresInAMoment": "Скоро истечёт",
+  "time.justNow": "только что",
+  "time.tomorrowAt": "завтра в {time}",
+  "time.unit.d": "{count} д",
+  "time.unit.h": "{count} ч",
+  "time.unit.m": "{count} мин",
+  "time.unit.ms": "{count} мс",
+  "time.unit.s": "{count} с",
+  "time.yesterday": "Вчера",
+  "time.yesterdayAt": "вчера в {time}"
 }

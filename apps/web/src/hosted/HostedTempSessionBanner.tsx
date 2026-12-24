@@ -123,7 +123,7 @@ export function HostedTempSessionBanner({
         style={{
           padding: "4px 10px",
           minHeight: 26,
-          borderRadius: 7,
+          borderRadius: "calc(var(--radius-mark) + 1px)",
           border: `1px solid ${BORDER}`,
           backgroundColor: BUTTON_BG,
           color: INK,

@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
@@ -100,7 +101,7 @@ export function usePanelTabLayout(input: {
     if (!viewport) return;
     viewport.scrollBy({
       left: direction * Math.max(120, viewport.clientWidth * 0.75),
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
     });
   };
 

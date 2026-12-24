@@ -82,34 +82,11 @@
   color: var(--goat2-ink);
 }
 
-.welcome-provider-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 7px;
-  border: 1px solid var(--goat2-border);
-  border-radius: 999px;
-  background: var(--goat2-surface-subtle);
-  color: var(--goat2-ink);
+/* What the check found, as quiet text beside the name (DESIGN.md section 2.3: a fact is not a pill). */
+.welcome-provider-detected {
+  color: var(--goat2-muted);
   font-size: 12px;
-  font-weight: 500;
   line-height: 16px;
-  font-variant-numeric: tabular-nums;
-}
-
-.welcome-provider-badge-muted {
-  color: var(--goat2-muted);
-}
-
-.welcome-provider-badge-icon {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-
-.welcome-provider-version {
-  color: var(--goat2-muted);
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -276,6 +253,7 @@
 }
 
 .welcome-provider-fallback-hint {
+  margin: 0;
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -287,6 +265,17 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.welcome-provider-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcome-provider-help-actions .welcome-provider-inline-link {
+  align-self: center;
 }
 
 .welcome-provider-code {
@@ -368,20 +357,6 @@
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.welcome-provider-manual {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--goat2-border);
-  border-radius: var(--radius-control);
-  background: var(--goat2-surface-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.welcome-provider-manual button {
-  margin-inline-start: 8px;
 }
 
 .welcome-provider-signin-dot {

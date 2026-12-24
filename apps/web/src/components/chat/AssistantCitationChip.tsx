@@ -124,7 +124,7 @@ function ResponseCard({
             </span>
           </span>
         </button>
-        <HintTooltip label={t(copied ? "settings.account.copiedAction" : "chat.copyQuote")}>
+        <HintTooltip label={t(copied ? "common.accountCopiedAction" : "chat.copyQuote")}>
           <button
             type="button"
             onClick={copyQuote}

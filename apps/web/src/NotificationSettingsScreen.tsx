@@ -1,4 +1,5 @@
 // Settings › Notifications screen: 4-way alert style, per-kind sound presets, thread alerts, and bot alerts.
+import "./i18n/groups/settings.ts";
 import { useState, useSyncExternalStore } from "react";
 import {
   clientModeToDeliveryMode,
@@ -46,7 +47,7 @@ type BotAlerts = Props["botAlerts"];
 
 const MODE_LABEL_KEYS: Readonly<Record<NotificationDeliveryMode, WebTranslationKey>> = {
   off: "settings.notifications.mode.off",
-  notification: "settings.notifications.mode.notification",
+  notification: "common.notificationsModeNotification",
   sound: "settings.notifications.mode.sound",
   both: "settings.notifications.mode.both",
 };

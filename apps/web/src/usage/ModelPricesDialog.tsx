@@ -118,7 +118,7 @@ function ModelPricesDialogBody({
                 {t("usage.prices.clear")}
               </Button>
             </div>
-            <div className="overflow-x-auto rounded-[10px] border border-[var(--goat2-overlay-divider)]">
+            <div className="overflow-x-auto rounded-lg border border-[var(--goat2-overlay-divider)]">
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] text-left text-muted-foreground">
@@ -152,7 +152,7 @@ function ModelPricesDialogBody({
                             variant="ghost-muted"
                             onClick={() => fillModel(model)}
                           >
-                            {t("settings.memory.file.edit")}
+                            {t("common.memoryFileEdit")}
                           </Button>
                           <Button
                             type="button"

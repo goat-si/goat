@@ -4,7 +4,7 @@
 import "../i18n/groups/devices.ts";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import { raise } from "../lib/raise.ts";
-import { useWebT } from "../i18n/index.ts";
+import { useWebT, webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import "../motion/microMotion.css";
 import { useUsageScope } from "./usageScopeContext.tsx";
@@ -45,6 +45,7 @@ import {
   writeLocalPriceOverrides,
 } from "./usageData";
 import "./usage.css";
+import "../i18n/groups/usageView.ts";
 
 export interface V1UsageScreenProps {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
@@ -113,7 +114,7 @@ async function refreshUsage(
     }
   } catch (error) {
     setRefreshError(
-      error instanceof Error ? error.message : "Could not refresh provider limits.",
+      error instanceof Error ? error.message : webT("usageView.refreshFailed"),
     );
   } finally {
     // The clock advances whether the check worked or not (v1 UsagePage.tsx:252-270 @ 916b5ccc1b2), so a reading
@@ -446,7 +447,7 @@ export function V1UsageScreen({
                   style={selectedMachine.online ? { backgroundColor: "var(--signal-success)" } : undefined}
                 />
                 <span className="truncate font-medium text-foreground">{selectedMachine.name}</span>
-                <span aria-hidden className="text-muted-foreground/60">·</span>
+                <span aria-hidden className="text-secondary-label">·</span>
                 <span className="text-muted-foreground tabular-nums">
                   {selectedMachine.online
                     ? t(

@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT está en una unidad que no permite ejecutar el componente de la sandbox. Mueve la carpeta de GOAT a otra unidad, por ejemplo, a tu carpeta personal, y ábrelo desde ahí.",
+  "desktop.sandbox.description": "GOAT se está ejecutando sin la sandbox de Chromium, así que una página web maliciosa podría acceder a tus archivos y a otras aplicaciones.",
+  "desktop.sandbox.lostInUpdate": "La última actualización reemplazó el componente de la sandbox que habías configurado. Ejecuta este comando en un terminal. Después, cierra GOAT por completo y vuelve a abrirlo.",
+  "desktop.sandbox.missing": "Falta el componente de la sandbox en la carpeta de GOAT. Descarga GOAT de nuevo para restaurarlo.",
+  "desktop.sandbox.notSetUp": "Para activarla, ejecuta este comando en un terminal. Después, cierra GOAT por completo y vuelve a abrirlo.",
+  "desktop.sandbox.openPages": "Abrir páginas web",
+  "desktop.sandbox.pageRefused": "No se abrió porque la sandbox del navegador está desactivada. Recarga para que GOAT vuelva a preguntar o activa la sandbox en Ajustes › Seguridad y sistema",
+  "desktop.sandbox.question": "¿Abrir páginas web sin la protección de la sandbox?",
+  "desktop.sandbox.questionDetail": "GOAT se está ejecutando sin la sandbox de Chromium, así que una página web maliciosa podría acceder a tus archivos y a otras aplicaciones. En Ajustes › Seguridad y sistema se explica cómo activarla. GOAT solo lo pregunta una vez.",
+  "desktop.sandbox.ready": "El componente de la sandbox está configurado. Cierra GOAT por completo y vuelve a abrirlo para activar la sandbox.",
+  "desktop.sandbox.title": "La sandbox del navegador está desactivada"
+}

@@ -28,6 +28,7 @@ import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
 import { CacheKeepWarmRow } from "./CacheKeepWarmRow.tsx";
 import { botActivityCounts, filterBotActivity, liveBotWorkRows, type BotActivityBucket } from "../../bot-home/botActivity.ts";
 import { useWebT } from "../../i18n/index.ts";
+import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "../../bot-home/BotOverviewComputers.tsx";
@@ -363,7 +364,7 @@ export function BotInspector({
               />
               {faceSaveError ? (
                 <div role="alert" className="bh-face-picker-error">
-                  {faceSaveError}
+                  <HostErrorText message={faceSaveError} />
                 </div>
               ) : null}
             </div>

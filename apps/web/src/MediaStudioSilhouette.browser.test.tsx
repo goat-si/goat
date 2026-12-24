@@ -8,7 +8,7 @@ import "./lift-entry.css";
 import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
 
 // Media Studio keeps its silhouette: the prompt bar's option chips and the sidebar's Ratio and Quality sections keep
-// their slots for a model with no choices (dimmed Auto), and the providers pane fits the studio's width instead of a
+// their slots for a model with no choices (a fixed Auto), and the providers pane fits the studio's width instead of a
 // fixed 288px column that squeezed the stage.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -7,7 +7,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
-import { formatEnvironmentQueryError } from "../state/query";
+import { formatDeviceError } from "./deviceErrorText.ts";
 import { physicalIosRecoveryOf } from "../state/deviceRequestError";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
@@ -22,7 +22,7 @@ const validAddress = (value: string) => {
 };
 
 function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?: string): string {
-  const raw = formatEnvironmentQueryError(cause).trim();
+  const raw = formatDeviceError(cause).trim();
   if (!raw) return fallback;
   const trimmedSecret = secret?.trim();
   if (trimmedSecret) {
@@ -336,7 +336,7 @@ export function DeviceRuntimeAuthCard(props: RuntimeProps) {
       if (previous?.isConnected) previous.focus();
     };
   }, []);
-  return <div role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape" && props.onDismiss) { e.preventDefault(); e.stopPropagation(); props.onDismiss(); } }} className="space-y-3 rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
+  return <div role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`} onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape" && props.onDismiss) { e.preventDefault(); e.stopPropagation(); props.onDismiss(); } }} className="space-y-3 rounded-(--radius-menu) border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
     <div className="flex items-start justify-between gap-2"><h3 ref={headingRef} id={`${id}-title`} tabIndex={-1} className="rounded-sm text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("deviceAuth.runtimeTitle", { device: props.deviceName })}</h3>{props.onDismiss && <Button variant="ghost" size="icon-sm" aria-label={t("deviceAuth.close")} onClick={props.onDismiss}><XIcon aria-hidden="true" /></Button>}</div>
     <p id={`${id}-description`} className="text-sm text-muted-foreground">{t("deviceAuth.runtimeDescription")}</p>
     <p className="flex items-center gap-2 text-sm"><SmartphoneIcon aria-hidden="true" className="size-4 shrink-0" />{props.platform === "ios" ? t("deviceAuth.ios") : t("deviceAuth.android")}{props.transport ? ` · ${props.transport === "usb" ? "USB" : "Wi-Fi"}` : null}</p>

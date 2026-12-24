@@ -52,8 +52,14 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   const oldMachine = others.find((m) => m.status.machine.nodeId === old);
   const oldName = oldMachine?.status.machine.name || tr("authGate.recovery.repOld");
   const stepIndex = STEPS.findIndex(([step]) => step === phase);
+  // The Hub can move on after the replacement; then this computer is not "ready to use" as the one that took over.
+  const hubLeft = status.currentHubNodeId !== null && status.currentHubNodeId !== status.targetNodeId;
+  const hubNow = (fleet?.machines ?? []).find((m) => m.status.machine.nodeId === status.currentHubNodeId)?.status.machine.name || tr("authGate.recovery.repOther");
+  const movedOn = phase === "completed" && hubLeft && status.error === null;
   const title: WebTranslationKey =
-    phase === "completed"
+    movedOn
+      ? "authGate.recovery.repMovedOn"
+      : phase === "completed"
       ? "authGate.recovery.repDone"
       : phase === "failed" && !checking
         ? "authGate.recovery.repFailed"
@@ -64,7 +70,6 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
   const canRetire = phase === "completed" && status.canRetirePrevious && old !== null && oldMachine !== undefined && onRetire !== undefined;
   // Asked for before joining, the request could not name the old computer; naming it now lets the host check it.
   // The host checks the chat channels too only while the Hub is here.
-  const hubLeft = status.currentHubNodeId !== null && status.currentHubNodeId !== status.targetNodeId;
   const mustName = phase === "completed" && !hubLeft && old === null && status.error === null && others.length > 0 && onRetire !== undefined;
   // A warning asks the person to put something right on that computer; the host looks again only when asked again.
   const canCheckAgain = ((phase === "completed" && status.error !== null) || (phase === "failed" && checking)) && !hubLeft && old !== null && oldMachine !== undefined;
@@ -80,16 +85,16 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
         gap: 12,
         wordBreak: "keep-all",
         padding: "16px 18px",
-        borderRadius: 12,
+        borderRadius: "var(--radius-row)",
         border: "1px solid var(--border-subtle, var(--goat2-border))",
         backgroundColor: "var(--surface-well, var(--goat2-surface))",
       }}
     >
       <div role="status" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <span style={{ ...DIALOG_TEXT, fontWeight: 600 }}>{tr(title)}</span>
+        <span style={{ ...DIALOG_TEXT, fontWeight: 600 }}>{tr(title, { machine: hubNow })}</span>
         {running ? <span style={DIALOG_NOTE}>{tr(checking ? "authGate.recovery.repChecking" : phase === "armed" ? "authGate.recovery.repArmed" : "authGate.recovery.repActive")}</span> : null}
         {canRetire ? <span style={DIALOG_NOTE}>{tr("authGate.recovery.repRetireHint", { machine: oldName })}</span> : null}
-        {phase === "completed" && !canRetire && status.error === null ? <span style={DIALOG_NOTE}>{tr("authGate.recovery.repDoneHint")}</span> : null}
+        {phase === "completed" && !canRetire && status.error === null ? <span style={DIALOG_NOTE}>{tr(movedOn ? "authGate.recovery.repMovedOnHint" : "authGate.recovery.repDoneHint")}</span> : null}
         {status.error !== null ? (
           <span data-replace-note="" style={DIALOG_NOTE}><HostErrorText message={status.error} /></span>
         ) : null}

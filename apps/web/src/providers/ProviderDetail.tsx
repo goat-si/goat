@@ -292,7 +292,7 @@ function Banner({ e }: { e: ServerProviderEntry }) {
   const why = e.probe.auth.action?.message ?? hostWhy
     ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
   return (
-    <div style={{ alignItems: "center", backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
+    <div style={{ alignItems: "center", backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)", borderRadius: "var(--radius-control)", display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
       <DotMark dot="blue" />
       <span style={text(13)}>{why}</span>
     </div>

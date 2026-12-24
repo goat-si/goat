@@ -6,6 +6,7 @@ import type { ArtifactDeletedValue, ArtifactSavedValue, ArtifactRecord, Artifact
 import type { HostClient } from "../host/client.ts";
 import { EMPTY_ARTIFACTS_FEED, artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { CommandResult } from "../host/wire.ts";
+import { webT } from "../i18n/index.ts";
 
 /** An artifact and the machine that owns it (null: this machine). */
 export interface ArtifactRef {
@@ -52,12 +53,12 @@ function send(client: HostClient, body: Record<string, unknown>, clientRequestId
 
 export function getArtifact(client: HostClient, ref: ArtifactRef): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_get", artifactId: ref.artifactId, ...machineField(ref.machine) })
-    .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, "The artifact could not be read."));
+    .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, webT("appError.artifactRead")));
 }
 
 export function readArtifactText(client: HostClient, ref: ArtifactRef, version: number | null): Promise<ArtifactAnswer<ArtifactText>> {
   return send(client, { type: "artifact_read_text", artifactId: ref.artifactId, ...(version !== null ? { version } : {}), ...machineField(ref.machine) })
-    .then((r) => answer<ArtifactText>(r, (v) => v.artifactText, "The artifact could not be read."));
+    .then((r) => answer<ArtifactText>(r, (v) => v.artifactText, webT("appError.artifactRead")));
 }
 
 export interface CreateArtifactInput {
@@ -76,7 +77,7 @@ export function createArtifact(client: HostClient, input: CreateArtifactInput, c
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.threadId ? { threadId: input.threadId } : {}),
     ...machineField(input.machine),
-  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, "The artifact could not be saved."));
+  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactSave")));
 }
 
 export interface PromoteArtifactInput {
@@ -92,44 +93,44 @@ export function promoteArtifact(client: HostClient, input: PromoteArtifactInput,
     type: "artifact_promote", threadId: input.threadId, path: input.path,
     ...(input.title ? { title: input.title } : {}),
     ...machineField(input.machine),
-  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, "The page could not be saved."));
+  }, clientRequestId).then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactPageSave")));
 }
 
 /** Makes version latest+1 with the text of 'version'; history is kept. */
 export function restoreArtifactVersion(client: HostClient, ref: ArtifactRef, version: number, expectedVersion: number, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
   return send(client, { type: "artifact_restore", artifactId: ref.artifactId, version, expectedVersion, ...machineField(ref.machine) }, clientRequestId)
-    .then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, "The version could not be restored."));
+    .then((r) => answer<ArtifactWrite>(r, (v) => v.artifactWrite, webT("appError.artifactRestore")));
 }
 
 /** Holds a version through retention (pinned) or lets retention drop it again; answers the versions as they now are. */
 export function setArtifactVersionPinned(client: HostClient, ref: ArtifactRef, version: number, pinned: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_set_pinned", artifactId: ref.artifactId, version, pinned, ...machineField(ref.machine) })
-    .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, "The pin could not be changed."));
+    .then((r) => answer<ArtifactDetail>(r, (v) => v.artifactDetail, webT("appError.artifactPin")));
 }
 
 export function deleteArtifact(client: HostClient, ref: ArtifactRef, expectedVersion: number, clientRequestId: string): Promise<ArtifactAnswer<ArtifactDeletedValue>> {
   return send(client, { type: "artifact_delete", artifactId: ref.artifactId, expectedVersion, ...machineField(ref.machine) }, clientRequestId)
-    .then((r) => answer(r, (v) => v.artifactDeleted, "The artifact could not be deleted."));
+    .then((r) => answer(r, (v) => v.artifactDeleted, webT("appError.artifactDelete")));
 }
 
 export function renameArtifact(client: HostClient, ref: ArtifactRef, title: string): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_rename", artifactId: ref.artifactId, title, ...machineField(ref.machine) })
-    .then((r) => answer(r, (v) => v.artifactDetail, "The artifact could not be renamed."));
+    .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactRename")));
 }
 
 export function updateArtifactText(client: HostClient, ref: ArtifactRef, expectedVersion: number, text: string, clientRequestId: string): Promise<ArtifactAnswer<ArtifactWrite>> {
   return send(client, { type: "artifact_update", artifactId: ref.artifactId, expectedVersion, text, ...machineField(ref.machine) }, clientRequestId)
-    .then((r) => answer(r, (v) => v.artifactWrite, "The artifact could not be saved."));
+    .then((r) => answer(r, (v) => v.artifactWrite, webT("appError.artifactSave")));
 }
 
 export function setArtifactStarred(client: HostClient, ref: ArtifactRef, starred: boolean): Promise<ArtifactAnswer<ArtifactDetail>> {
   return send(client, { type: "artifact_set_starred", artifactId: ref.artifactId, starred, ...machineField(ref.machine) })
-    .then((r) => answer(r, (v) => v.artifactDetail, "The star could not be changed."));
+    .then((r) => answer(r, (v) => v.artifactDetail, webT("appError.artifactStar")));
 }
 
 export function saveArtifactToWorkspace(client: HostClient, ref: ArtifactRef, input: { readonly threadId: string; readonly path: string; readonly version?: number; readonly overwrite?: boolean }, clientRequestId: string): Promise<ArtifactAnswer<ArtifactSavedValue>> {
   return send(client, { type: "artifact_save_to_workspace", artifactId: ref.artifactId, ...input, ...machineField(ref.machine) }, clientRequestId)
-    .then((r) => answer(r, (v) => v.artifactSaved, "The artifact could not be saved to the workspace."));
+    .then((r) => answer(r, (v) => v.artifactSaved, webT("appError.artifactSaveWorkspace")));
 }
 
 /** The runtime this window's shell runs in, for the frame's frame-ancestors (P1-C section 3). */
@@ -143,7 +144,7 @@ export function openArtifactRender(client: HostClient, ref: ArtifactRef, version
     type: "artifact_render_open", artifactId: ref.artifactId, version, shell: artifactRenderShell(),
     ...(storage ? { capabilities: { storage: true } } : {}),
     ...machineField(ref.machine),
-  }).then((r) => answer<ArtifactRender>(r, (v) => v.artifactRender, "The artifact could not be opened."));
+  }).then((r) => answer<ArtifactRender>(r, (v) => v.artifactRender, webT("appError.artifactOpen")));
 }
 
 const subscribers = new WeakMap<HostClient, { readonly subscribe: (cb: () => void) => () => void; latest: ArtifactsFeed }>();

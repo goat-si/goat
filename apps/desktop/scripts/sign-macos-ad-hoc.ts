@@ -1,7 +1,7 @@
 // macOS signing with 5-plist minimal entitlements (Wave 7-2, zero disable-library-validation).
 // Lifted from GOAT v1 scripts/sign-macos-ad-hoc.ts (adapted): GOAT 2 has no electron-builder, so
 // it calls @electron/osx-sign directly on the assembled .app with per-helper minimal entitlements:
-//   - Main app:                           entitlements.mac.plist (allow-jit + audio-input + camera only)
+//   - Main app:                           entitlements.mac.plist (allow-jit + audio-input + camera + apple-events only)
 //   - Default Electron helper:            entitlements.mac.helper.plist (allow-jit + audio-input only)
 //   - GPU Helper:                         entitlements.mac.gpu.plist (allow-jit only)
 //   - Renderer Helper:                    entitlements.mac.renderer.plist (allow-jit only)
@@ -44,11 +44,11 @@ export const DEFAULT_RESOURCES_DIR = fileURLToPath(new URL("../resources", impor
 /**
  * Maps a bundle file path to its minimal macOS entitlement role.
  *
- * Only the main Electron app bundle/executable receives `"main"` (`allow-jit` + `audio-input` + `camera`); the
+ * Only the main Electron app bundle/executable receives `"main"` (`allow-jit` + `audio-input` + `camera` + `apple-events`); the
  * default Electron `Helper.app` receives `allow-jit` + `audio-input`; `(GPU).app` and `(Renderer).app` receive `allow-jit` only;
  * `(Plugin).app` and all leaf utility executables (`ShipIt`, `app_shim_loader`,
  * `chrome_crashpad_handler`, `sandbox_helper`, `rg`, frameworks, dylibs) receive `"plugin"`
- * (empty `<dict/>`) so utility binaries never inherit JIT, microphone or camera entitlements.
+ * (empty `<dict/>`) so utility binaries never inherit JIT, microphone, camera or Apple Events entitlements.
  */
 export function classifyMacEntitlementRole(filePath: string): MacEntitlementRole {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");

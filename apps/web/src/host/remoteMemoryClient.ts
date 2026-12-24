@@ -6,6 +6,7 @@ import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "./wire.ts";
 import type { Transport } from "./transport.ts";
 import { MemoryStatusFeedController, type MemoryClientLike, type MemoryStatusFeed } from "./memory.ts";
+import { webT } from "../i18n/index.ts";
 
 const REMOTE_MEMORY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "memory_list_files",
@@ -62,7 +63,7 @@ export class RemoteMemoryClient implements MemoryClientLike {
         error: {
           code: "unavailable",
           reason: "not_available",
-          message: "This step is done on " + (this.machine.name.trim() || this.machine.nodeId) + " itself.",
+          message: webT("appError.doneOnMachine", { machine: this.machine.name.trim() || this.machine.nodeId }),
           retryable: false,
         },
       } as CommandResult);

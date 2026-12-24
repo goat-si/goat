@@ -567,10 +567,10 @@ export function formatShortRelativeTime(iso: string | null | undefined): string 
   const deltaSeconds = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
   if (deltaSeconds < 60) return webT("providers.ago.justNow");
   const minutes = Math.floor(deltaSeconds / 60);
-  if (minutes < 60) return webT("settings.memory.time.minutesAgo", { count: minutes });
+  if (minutes < 60) return webT("common.memoryTimeMinutesAgo", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return webT("settings.memory.time.hoursAgo", { count: hours });
+  if (hours < 24) return webT("common.memoryTimeHoursAgo", { count: hours });
   const days = Math.floor(hours / 24);
-  if (days < 30) return webT("settings.memory.time.daysAgo", { count: days });
+  if (days < 30) return webT("common.memoryTimeDaysAgo", { count: days });
   return new Date(parsed).toLocaleDateString(getWebLocale());
 }

@@ -10,7 +10,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
@@ -189,7 +189,7 @@
   appearance: none;
   background: var(--surface-code-well, var(--goat2-surface, #FFFFFF));
   border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   box-sizing: border-box;
   color: var(--goat2-ink, #0D0D0D);
   cursor: pointer;
@@ -277,7 +277,7 @@
 }
 .bot-polish-button.bot-bubble-action-btn {
   border-color: transparent;
-  border-radius: 7px;
+  border-radius: calc(var(--radius-mark) + 1px);
   color: var(--goat2-muted, #5D5D5D);
   height: 26px;
   width: 26px;
@@ -495,7 +495,7 @@
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-live-visual],
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-chart-json],
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text] [data-genui-card] {
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   max-width: 100%;
   min-width: 0;
 }
@@ -636,7 +636,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--goat2-muted, #5D5D5D);
   display: inline-flex;
@@ -756,7 +756,7 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
 .bot-active-work-picker {
   background: var(--goat2-popover);
   border: 1px solid var(--goat2-card-border);
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   bottom: calc(100% + 6px);
   box-shadow: var(--goat2-shadow-popover);
   box-sizing: border-box;
@@ -773,7 +773,7 @@ html[data-reduced-motion="true"] .bot-active-work-dot {
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   color: var(--goat2-ink);
   cursor: pointer;
   font: inherit;

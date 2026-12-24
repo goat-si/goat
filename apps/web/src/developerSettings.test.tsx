@@ -463,6 +463,19 @@ describe("Settings › Developer", () => {
     expect(consoleErrorSpy).toHaveBeenCalled();
   });
 
+  it("keeps provider names whole and reads like the other settings: no capitals, no monospace figures, no boxed states", () => {
+    const container = renderDeveloperScreen(makeSampleData());
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-provider-driver]")];
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row.querySelector("td")?.classList.contains("whitespace-nowrap")).toBe(true);
+    // The id is shown only where it says more than the name.
+    expect(container.querySelector('[data-provider-driver="codex"] td')?.textContent).toBe("Codex");
+    expect(container.querySelector('[data-provider-driver="claudeAgent"] td')?.textContent).toBe("ClaudeclaudeAgent");
+    expect(container.querySelector(".uppercase, .font-mono, [data-slot=badge]")).toBeNull();
+    expect(container.querySelector('[data-testid="stat-providers-error"] [data-stat-dot="danger"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="stat-providers-ready"] [data-stat-dot]')).toBeNull();
+  });
+
   it("renders per-driver warning counts so status cells sum accurately to Total", () => {
     const container = renderDeveloperScreen(
       makeSampleData({

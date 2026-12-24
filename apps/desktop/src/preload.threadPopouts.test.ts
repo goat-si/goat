@@ -65,6 +65,18 @@ describe("preload thread popouts", () => {
     ]);
   });
 
+  it("hands the page the tab a popout sent with its thread, and only as text", async () => {
+    const { desktop, listeners, invoked } = loadPreload(BUILD);
+    await desktop.threadPopouts?.dock({ threadId: "t-1", machineId: null, keepOpen: true, panelTab: "{}" });
+    assert.deepEqual(JSON.parse(JSON.stringify(invoked)), [{ channel: "goat2:thread-popout-close", arg: { threadId: "t-1", machineId: null, keepOpen: true, panelTab: "{}", dock: true } }]);
+    const heard: unknown[] = [];
+    (desktop as unknown as { onDeepLink(listener: (link: unknown) => void): () => void }).onDeepLink((link) => heard.push(link));
+    const link = { kind: "thread", threadId: "t-1", url: "goat-thread://v1/t-1" };
+    listeners.get("goat2:deep-link")?.({}, { ...link, panelTab: "{}" });
+    listeners.get("goat2:deep-link")?.({}, { ...link, panelTab: { id: "x" } });
+    assert.deepEqual(JSON.parse(JSON.stringify(heard)), [{ ...link, panelTab: "{}" }, link]);
+  });
+
   it("tells the page which popout closed until it stops listening", () => {
     const { desktop, listeners } = loadPreload(BUILD);
     const heard: unknown[] = [];

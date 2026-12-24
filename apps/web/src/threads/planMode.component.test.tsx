@@ -609,7 +609,7 @@ it("updates a displayed command failure when the language changes", async () => 
   setWebLocaleForTest("ko");
   try {
     const { host, transport, changeCommands } = mountThreadColumn({});
-    await act(async () => { modeButton(host)!.click(); await Promise.resolve(); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="' + ko["composerView.buildTooltip"] + '"]')!.click(); await Promise.resolve(); });
     const cmd = changeCommands()[0]!;
     await act(async () => {
       transport.emit({ type: "command_result", reqId: cmd.reqId, ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true } });

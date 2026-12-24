@@ -82,12 +82,12 @@ export function FleetControlBand({
     !isSignedIn
       ? tr("fleet.controlBand.signedOut")
       : tier === "ultra"
-        ? tr("settings.account.earlyAccessTierUltra")
+        ? tr("common.accountEarlyAccessTierUltra")
         : tier === "pro"
-          ? tr("settings.account.earlyAccessTierPro")
+          ? tr("common.accountEarlyAccessTierPro")
           : tier === "free"
-            ? tr("settings.account.earlyAccessTierFree")
-            : tr("settings.account.earlyAccessWaitlistBadge");
+            ? tr("common.accountEarlyAccessTierFree")
+            : tr("common.accountEarlyAccessWaitlistBadge");
   const tierDot = !isSignedIn ? null : tier === "waitlist" ? WARN_DOT : READY_DOT;
 
   const ts = runtime.data?.tailscale;

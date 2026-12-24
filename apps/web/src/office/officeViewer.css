@@ -36,8 +36,8 @@
 .goat-office-sheet-grid {
   background-color: #fff;
   color-scheme: light;
-  --app-scrollbar-thumb: rgb(217 217 217);
-  --app-scrollbar-thumb-hover: rgb(191 191 191);
+  --app-scrollbar-thumb: rgb(138 138 138);
+  --app-scrollbar-thumb-hover: rgb(112 112 112);
 }
 
 .goat-office-sheet-col-band {
