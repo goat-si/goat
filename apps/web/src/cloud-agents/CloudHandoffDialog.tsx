@@ -19,7 +19,6 @@ import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudO
 import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
-import { linkCloudThread } from "./cloudThreadLinks.ts";
 import { limitLost } from "./cloudSpawn.ts";
 import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
@@ -118,8 +117,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
       setStep("idle");
       return setTrouble({ message: answer.outcome === "refused" ? answer.message : t("cloudAgents.start.unknown"), offer: "retry" });
     }
-    if (request.thread) linkCloudThread({ thread: request.thread, session: answer.value.id, machine: target.machine, provider: target.providerId, at: answer.value.createdAt });
-    handoffStarted(request);
+    handoffStarted(request, request.thread ? { thread: request.thread, session: answer.value.id, machine: target.machine, provider: target.providerId, at: answer.value.createdAt } : null);
     setStep("done");
   };
 

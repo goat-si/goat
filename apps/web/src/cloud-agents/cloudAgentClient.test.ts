@@ -229,7 +229,7 @@ it("never lets another dialog take the place of an open handoff", () => {
   // After its start it gives way, and is told only once.
   const mine = request(third);
   openCloudDialog({ kind: "handoff", client, request: mine });
-  handoffStarted(mine);
+  handoffStarted(mine, null);
   openCloudDialog({ kind: "session", client, id: "s", machine: null });
   openCloudDialog(null);
   expect(third).toHaveBeenCalledExactlyOnceWith(true);

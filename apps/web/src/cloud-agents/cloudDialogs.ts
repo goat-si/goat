@@ -6,6 +6,7 @@ import type { HostClient } from "../host/client.ts";
 import type { CloudCheckout } from "./cloudCheck.ts";
 import type { CloudChoices } from "./cloudSpawn.ts";
 import type { CloudTarget } from "./cloudTargets.ts";
+import { linkCloudThread, type CloudThreadLink } from "./cloudThreadLinks.ts";
 
 export interface HandoffRequest {
   readonly checkout: CloudCheckout;
@@ -43,8 +44,10 @@ export function openCloudDialog(next: CloudDialog | null): void {
   if (last?.kind === "handoff" && last !== next && last.request !== started) last.request.done(false);
 }
 
-export function handoffStarted(request: HandoffRequest): void {
+/** link: the thread the work came from, and its session. */
+export function handoffStarted(request: HandoffRequest, link: CloudThreadLink | null): void {
   started = request;
+  if (link) linkCloudThread(link);
   request.done(true);
 }
 
