@@ -301,25 +301,25 @@ export function ArchivedThreadsMain(props: { readonly onDeleted?: (threadId: str
                     </div>
                     <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
                       <button type="button" disabled={isDeleting} onClick={() => unarchive(c)} aria-label={webT("settings.archived.unarchiveAria", { title: c.title })}
-                        style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
+                        style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: "var(--radius-mark)", background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
                         {webT("settings.archived.unarchive")}
                       </button>
                       {isConfirming ? (
                         <>
                           <button type="button" disabled={isDeleting} onClick={() => confirmDelete(c)} aria-label={webT("settings.archived.confirmDeleteAria", { title: c.title })}
-                            style={{ border: `1px solid ${DANGER}`, borderRadius: 6, background: DANGER, cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, PRIMARY_INK, 500) }}>
+                            style={{ border: `1px solid ${DANGER}`, borderRadius: "var(--radius-mark)", background: DANGER, cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, PRIMARY_INK, 500) }}>
                             {isDeleting
                               ? webT("settings.archived.deleting")
                               : webT(deleteIsPermanent(c) ? "settings.archived.deletePermanently" : "settings.archived.delete")}
                           </button>
                           <button type="button" disabled={isDeleting} onClick={() => setConfirmDeleteId(null)} aria-label={webT("settings.archived.cancelDeleteAria", { title: c.title })}
-                            style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
+                            style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: "var(--radius-mark)", background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, INK, 500) }}>
                             {webT("settings.archived.cancel")}
                           </button>
                         </>
                       ) : (
                         <button type="button" disabled={isDeleting} onClick={() => { setError(null); setConfirmDeleteId(rowKey); }} aria-label={webT("settings.archived.deleteAria", { title: c.title })}
-                          style={{ border: `1px solid ${DANGER_BORDER}`, borderRadius: 6, background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, DANGER, 500) }}>
+                          style={{ border: `1px solid ${DANGER_BORDER}`, borderRadius: "var(--radius-mark)", background: "var(--goat2-surface, #FFFFFF)", cursor: isDeleting ? "default" : "pointer", flexShrink: 0, opacity: isDeleting ? 0.6 : 1, paddingBlock: 4, paddingInline: 10, ...text(12, DANGER, 500) }}>
                           {webT("settings.archived.delete")}
                         </button>
                       )}

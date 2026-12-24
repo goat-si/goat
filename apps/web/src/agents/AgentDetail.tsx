@@ -730,19 +730,19 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       >
         <span className="sr-only">{tr('agents.detail.loadingSr')}</span>
         <div className="space-y-1.5">
-          <span aria-hidden="true" className="block h-3.5 w-1/4 animate-pulse rounded bg-muted" />
-          <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
-          <span aria-hidden="true" className="block h-3 w-5/6 animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3.5 w-1/4 animate-pulse rounded-sm bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded-sm bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-5/6 animate-pulse rounded-sm bg-muted" />
         </div>
         <div className="space-y-1.5 pt-1">
-          <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded bg-muted" />
-          <span aria-hidden="true" className="block h-3 w-11/12 animate-pulse rounded bg-muted" />
-          <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+          <span aria-hidden="true" className="block h-3.5 w-1/3 animate-pulse rounded-sm bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-11/12 animate-pulse rounded-sm bg-muted" />
+          <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded-sm bg-muted" />
         </div>
       </div>
     )}
     {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap"><SummaryPreview text={agent.summary} /></dd></div>}</dl></div>}
-    {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
+    {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded-sm underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
     {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} scrollToEndDock={nativeMain ? null : scrollToEndDock} />}
     {/* A fixed band between the timeline and the composer, where the Scroll to end pill shows, never on the timeline's
       * text. GOAT 1 keeps the same air above its composer (MessagesTimeline TimelineListFooter h-4 + composer overlay pt-2,

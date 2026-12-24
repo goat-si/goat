@@ -53,7 +53,7 @@ export function ReplaceComputerWizardModal({ wizard }: { readonly wizard: Replac
 
       {usable !== null ? (
         <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
-          <div data-replace-wizard-qr="" style={{ padding: 8, borderRadius: 8, backgroundColor: "white", lineHeight: 0, border: "1px solid var(--goat2-border)" }}>
+          <div data-replace-wizard-qr="" style={{ padding: 8, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "white", lineHeight: 0, border: "1px solid var(--goat2-border)" }}>
             <QRCodeSvg value={usable.token} size={132} level="M" marginSize={1} title={webT("settings.account.recovery.wizQr")} />
           </div>
           <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>

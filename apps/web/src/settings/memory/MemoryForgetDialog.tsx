@@ -93,7 +93,7 @@ export function MemoryForgetDialog({
           boxSizing: "border-box",
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
           border: "1px solid var(--goat2-border, #ECECEC)",
-          borderRadius: 12,
+          borderRadius: "var(--radius-row)",
           boxShadow: "0 12px 32px rgba(0, 0, 0, 0.14)",
           padding: "20px 22px",
           display: "flex",
@@ -122,7 +122,7 @@ export function MemoryForgetDialog({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
               }}
             >
@@ -141,7 +141,7 @@ export function MemoryForgetDialog({
                 style={{
                   margin: 0,
                   padding: "10px 12px",
-                  borderRadius: 8,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   backgroundColor: "var(--goat2-surface-subtle)",
                   border: "1px solid var(--goat2-border)",
                   ...text(12, MUTED),
@@ -167,7 +167,7 @@ export function MemoryForgetDialog({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
                 ...text(12, INK, 500),
                 lineHeight: 1.5,
@@ -190,7 +190,7 @@ export function MemoryForgetDialog({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "9px 11px",
                 display: "flex",
                 alignItems: "flex-start",
@@ -240,13 +240,13 @@ export function MemoryForgetDialog({
               alignItems: "center",
               height: 28,
               paddingInline: 12,
-              borderRadius: 8,
-              backgroundColor: "var(--goat2-danger, var(--signal-danger))",
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
+              backgroundColor: "var(--danger-fill)",
               cursor: busy ? "default" : "pointer",
               opacity: busy ? 0.6 : 1,
             }}
           >
-            <span style={{ ...text(13, "var(--goat2-primary-ink, var(--fg-on-primary))", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
+            <span style={{ ...text(13, "var(--fg-on-danger)", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
               {busy
                 ? webT("settings.memory.forget.busy")
                 : webT("settings.memory.forget.confirm")}

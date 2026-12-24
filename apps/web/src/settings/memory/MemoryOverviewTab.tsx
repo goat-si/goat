@@ -172,9 +172,9 @@ export function MemoryOverviewTab({
 
   return (
     <div
-      role="tabpanel"
+      role="region"
       id="memory-panel-overview"
-      aria-labelledby="memory-tab-overview"
+      aria-label={webT("settings.memory.tab.overview")}
       data-memory-panel="overview"
       style={{ display: "flex", flexDirection: "column", gap: 14 }}
     >
@@ -185,7 +185,7 @@ export function MemoryOverviewTab({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-danger, #D83A3A)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 14px",
             ...text(12, "var(--goat2-danger, #D83A3A)", 500),
           }}
@@ -206,7 +206,7 @@ export function MemoryOverviewTab({
             flexWrap: "wrap",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 14px",
           }}
         >

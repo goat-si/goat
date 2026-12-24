@@ -549,13 +549,13 @@ function McpAppRowPending() {
   return (
     <section data-mcp-app-pending="" className="min-w-0 overflow-hidden rounded-(--radius-card) border border-border/70 bg-card/50 text-foreground shadow-xs">
       <header className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2">
-        <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+        <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
       </header>
       <div className="relative w-full bg-background" style={{ height: MCP_APP_DEFAULT_HEIGHT }}>
         <div role="status" aria-label={t("mcpApp.loadingAria")} className="flex size-full flex-col justify-center gap-2.5 p-4">
-          <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+          <div className="h-4 w-1/3 animate-pulse rounded-sm bg-muted" />
           <div className="h-24 w-full animate-pulse rounded-lg bg-muted/70" />
-          <div className="h-4 w-2/3 animate-pulse rounded bg-muted/60" />
+          <div className="h-4 w-2/3 animate-pulse rounded-sm bg-muted/60" />
         </div>
       </div>
     </section>

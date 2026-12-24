@@ -242,7 +242,7 @@ function formatByteSize(bytes: number, locale: WebLocale): string {
 const MODELS_TRAY_STYLE: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
   overflow: "hidden",
 };
@@ -690,7 +690,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   data-voice-ptt-shortcut=""
                   style={{
                     border: "1px solid var(--goat2-border-strong, #DADADA)",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     padding: "2px 7px",
                     backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                     ...text(12, MUTED, 500),

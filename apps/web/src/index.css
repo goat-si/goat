@@ -109,8 +109,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   --appearance-contrast-boost: 0%;
   --appearance-contrast-border-boost: 0%;
   --appearance-contrast-target: black;
-  --app-scrollbar-thumb: rgb(217 217 217);
-  --app-scrollbar-thumb-hover: rgb(191 191 191);
+  /* A shown thumb has 3:1 on every surface, the chosen row and a lifted dark popover included. */
+  --app-scrollbar-thumb: color-mix(in srgb, var(--foreground) 50%, transparent);
+  --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 62%, transparent);
   /*
    * Compact UI geometry. Keep these values semantic so sidebar, palette,
    * tooltip, and toolbar controls cannot quietly drift apart.
@@ -159,8 +160,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
   @variant dark {
     --appearance-contrast-target: white;
     /* The idle thumb stays above 3:1 on the built-in dark canvases. */
-    --app-scrollbar-thumb: rgb(255 255 255 / 36%);
-    --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
+    --app-scrollbar-thumb: color-mix(in srgb, var(--foreground) calc(42% + var(--dark-lift, 0%) * 0.14), transparent);
+    --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) calc(54% + var(--dark-lift, 0%) * 0.14), transparent);
     --glass-blur: 16px;
     --glass-saturation: 1.08;
   }
@@ -706,7 +707,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-person-pill {
   padding: 9px 16px;
-  border-radius: 20px;
+  border-radius: var(--radius-composer);
   /* A colored member sets the accent on its chat root; every other bot keeps the neutral pill. */
   background: var(--goat-bot-accent, var(--color-goat-person-message));
   color: var(--goat-bot-accent-foreground, var(--color-goat-person-message-foreground));
@@ -766,7 +767,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 /* A bot reply: a tailless gray card, the person's pill mirrored without its contrast. */
 @utility goat-bot-card {
   padding: 8px 14px;
-  border-radius: 16px;
+  border-radius: var(--radius-card);
   background: var(--color-goat-bot-message);
 
   @media (forced-colors: active) {
@@ -782,7 +783,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   font-size: 12px;
   font-weight: 500;
   line-height: 1;
@@ -826,7 +827,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 }
 
 @utility goat-message-row {
-  border-radius: 12px;
+  border-radius: var(--radius-row);
   /* Room for the inset focus ring without moving the text off the column edge. */
   margin-inline: -8px;
   padding: 4px 8px;
@@ -844,7 +845,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 
 @utility goat-composer-field {
   min-height: 48px;
-  border-radius: 24px;
+  border-radius: calc(var(--radius-composer) + 4px);
   background: var(--goat-composer-fill);
   box-shadow:
     inset 0 0 0 1px var(--goat-hairline),
@@ -1085,7 +1086,7 @@ html[data-glass-solid] {
   [data-settings-page-scroll] section.settings-search-target-pulse > div:first-child,
   [data-settings-page] .settings-search-target-pulse {
     animation: settings-search-target-pulse 650ms ease-in-out 2;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-row);
   }
 
   /* The pulse is the destination indicator; without it (reduced motion), the
@@ -2416,7 +2417,7 @@ code {
   background: var(--muted);
   padding: 0.8rem 0.9rem;
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--contrast-border) 78%, transparent) transparent;
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
 }
 
 .chat-markdown pre code {
@@ -2431,7 +2432,7 @@ code {
 
 .chat-markdown pre::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: color-mix(in srgb, var(--contrast-border) 78%, transparent);
+  background: var(--app-scrollbar-thumb);
 }
 
 :is(.chat-markdown, .composer-tiptap) .chat-markdown-codeblock-header {
@@ -2573,7 +2574,8 @@ code {
   --diff-addition: var(--success);
   --diff-deletion: var(--destructive);
   --diff-addition-foreground: light-dark(var(--color-emerald-700), var(--color-emerald-400));
-  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--color-red-400));
+  /* The danger red reads on an open menu and on the floating details card, where red-400 has 4.0:1. */
+  --diff-deletion-foreground: light-dark(var(--color-red-700), var(--error-foreground));
 }
 
 /* Chat width setting. Comfortable keeps the default --chat-content-max-width,

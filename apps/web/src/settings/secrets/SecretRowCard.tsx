@@ -33,7 +33,7 @@ const TABULAR_META: CSSProperties = {
 const QUIET_ROW_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "4px 8px",
   flexShrink: 0,

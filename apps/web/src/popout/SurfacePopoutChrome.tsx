@@ -282,7 +282,7 @@ function SurfaceLoadingSkeleton({ surface }: { readonly surface: PopoutSurfaceKi
           key={index}
           className="goat2-skeleton-bar"
           style={{
-            borderRadius: 6,
+            borderRadius: "var(--radius-mark)",
             display: "block",
             height: index === 0 ? 14 : 11,
             width,

@@ -51,8 +51,8 @@ function createStore(client: HostClient, boardId: string, memberId: string) {
 const SECTION = { display: "flex", flexDirection: "column", gap: 4 } as const;
 const LABEL = { margin: 0, color: "var(--fg-muted)", fontSize: 12, fontWeight: 500 } as const;
 const TEXT = { margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
-const BADGE = { alignSelf: "flex-start", border: "1px solid var(--border-bevel-inner)", borderRadius: 6, color: "var(--fg-secondary)", fontSize: 12, padding: "0 6px" } as const;
-const BUTTON = { border: "1px solid var(--border-bevel-inner)", borderRadius: 8, background: "var(--surface-bevel-inner)", color: "var(--fg-primary)", font: "inherit", fontSize: 12, height: 28, padding: "0 10px", cursor: "pointer" } as const;
+const BADGE = { alignSelf: "flex-start", border: "1px solid var(--border-bevel-inner)", borderRadius: "var(--radius-mark)", color: "var(--fg-secondary)", fontSize: 12, padding: "0 6px" } as const;
+const BUTTON = { border: "1px solid var(--border-bevel-inner)", borderRadius: "calc(var(--radius-control) - 2px)", background: "var(--surface-bevel-inner)", color: "var(--fg-primary)", font: "inherit", fontSize: 12, height: 28, padding: "0 10px", cursor: "pointer" } as const;
 
 /** The same IME check as ui-state/ime.ts (not importable from a feature). */
 const composing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229;

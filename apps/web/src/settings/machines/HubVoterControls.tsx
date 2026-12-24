@@ -210,7 +210,7 @@ export function HubVoterSection({
             onClick={openEditor}
             style={{
               all: "unset",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               cursor: busy ? "default" : "pointer",
               height: 28,
@@ -312,7 +312,7 @@ export function HubVoterSection({
                     onClick={onStepDownClick}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: canStepDown ? "pointer" : "default",
                       height: 28,
@@ -335,7 +335,7 @@ export function HubVoterSection({
                     }}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: busy ? "default" : "pointer",
                       height: 28,
@@ -358,7 +358,7 @@ export function HubVoterSection({
                     }}
                     style={{
                       all: "unset",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                       cursor: canSetHome ? "pointer" : "default",
                       height: 28,
@@ -395,7 +395,7 @@ export function HubVoterSection({
           data-home-voter-demote-confirm=""
           style={{
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             boxShadow: "var(--goat2-border-strong, #D8D8D8) 0px 0px 0px 1px inset",
             display: "flex",
             flexDirection: "column",
@@ -417,7 +417,7 @@ export function HubVoterSection({
               onClick={() => setDemoteConfirmOpen(false)}
               style={{
                 all: "unset",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
@@ -435,7 +435,7 @@ export function HubVoterSection({
               style={{
                 all: "unset",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
                 opacity: busy ? 0.6 : 1,
@@ -520,7 +520,7 @@ export function HubVoterSection({
           data-home-voter-editor-bar=""
           style={{
             backgroundColor: "var(--surface-code-well)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             display: "flex",
             flexDirection: "column",
             gap: 8,
@@ -541,7 +541,7 @@ export function HubVoterSection({
               onClick={() => setEditingVoters(false)}
               style={{
                 all: "unset",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: busy ? "default" : "pointer",
                 height: 30,
@@ -559,7 +559,7 @@ export function HubVoterSection({
               style={{
                 all: "unset",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 cursor: busy || !editPlan?.valid ? "default" : "pointer",
                 height: 30,
                 opacity: busy || !editPlan?.valid ? 0.45 : 1,

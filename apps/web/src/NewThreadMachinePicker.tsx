@@ -442,7 +442,7 @@ export function NewThreadMachinePicker() {
                                   setQuery("");
                                   openCommandPalette({ open: "add-project", machine: rowMachine });
                                 }}
-                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                               />
                             }
                           >

@@ -107,7 +107,7 @@ export const SUBTLE_BOX: CSSProperties = {
 export const ALERT_BOX: CSSProperties = {
   backgroundColor: CODE_WELL,
   border: `1px solid ${DANGER_BORDER}`,
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   padding: "10px 12px",
   color: DANGER,
   fontFamily: FONT,
@@ -118,7 +118,7 @@ export const ALERT_BOX: CSSProperties = {
 export const SUCCESS_BOX: CSSProperties = {
   backgroundColor: CODE_WELL,
   border: `1px solid ${READY_BORDER}`,
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   padding: "10px 12px",
   color: INK,
   fontFamily: FONT,
@@ -130,7 +130,7 @@ export const CODE_INPUT_STYLE: CSSProperties = {
   width: "100%",
   minHeight: 40,
   padding: "8px 12px",
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   border: `1px solid ${BORDER_BEVEL}`,
   backgroundColor: BEVEL_INNER,
   color: INK,

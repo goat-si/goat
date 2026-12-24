@@ -65,7 +65,7 @@ const warnStyle = {
   color: "var(--goat2-ink)",
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 10px",
   display: "flex",
   gap: 8,

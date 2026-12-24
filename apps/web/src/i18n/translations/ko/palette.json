@@ -1,5 +1,4 @@
 {
-  "palette.actions": "작업",
   "palette.browseUnavailable": "이 연결로는 호스트 폴더를 볼 수 없어요.",
   "palette.cannotAddProject": "프로젝트를 추가할 수 없어요",
   "palette.changeAppearance": "화면 모드 바꾸기",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "{machine}의 {path} 안에 만들어요",
   "palette.hostForRepository": "새 저장소의 호스트",
   "palette.linkPullRequest": "스레드에 풀 리퀘스트 연결",
-  "palette.localFolder": "로컬 폴더",
   "palette.lookupFailed": "저장소를 찾지 못했어요",
   "palette.newProject": "새 프로젝트",
   "palette.newThreadIn": "프로젝트를 골라 새 스레드",

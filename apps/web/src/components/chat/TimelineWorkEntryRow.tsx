@@ -551,7 +551,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     : showDestructiveRowStyle
       ? "font-medium text-destructive"
       : isReasoning || workLogEntryIsToolLike(workEntry)
-        ? "text-secondary-label/85"
+        ? "text-secondary-label"
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(sharedLabel, threadTarget, locale);
   const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));
@@ -937,7 +937,7 @@ function QuestionAnswerHistory({
                     <img
                       src={url}
                       alt={attachment.name}
-                      className="h-20 max-w-32 rounded object-contain"
+                      className="h-20 max-w-32 rounded-sm object-contain"
                     />
                   ) : (
                     attachment.name

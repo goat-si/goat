@@ -1,5 +1,4 @@
 {
-  "palette.actions": "Actions",
   "palette.browseUnavailable": "Cette connexion ne peut pas parcourir les dossiers de l’hôte.",
   "palette.cannotAddProject": "Impossible d’ajouter le projet",
   "palette.changeAppearance": "Changer d’apparence",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "Ira dans {path} sur {machine}",
   "palette.hostForRepository": "Hôte du nouveau dépôt",
   "palette.linkPullRequest": "Associer une pull request au fil",
-  "palette.localFolder": "Dossier local",
   "palette.lookupFailed": "Échec de la recherche du dépôt",
   "palette.newProject": "Nouveau projet",
   "palette.newThreadIn": "Nouveau fil dans...",

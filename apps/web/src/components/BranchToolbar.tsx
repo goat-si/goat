@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import type { DraftSshDestination } from "../composerDraftStore";
 import { findSavedSshWorktreeOption, type SavedSshWorktreeOption } from "../lib/sshWorktree";
 import { WorkspaceMenuItems } from "./WorkspaceMenuItems";
@@ -501,7 +502,7 @@ function animateLabelWidths(
 ) {
   for (const animation of animations.values()) animation.cancel();
   animations.clear();
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (prefersReducedMotion()) return;
 
   for (const [label, previousRect] of previousRects) {
     if (!label.isConnected) continue;

@@ -69,7 +69,7 @@ const ROW_BETWEEN: CSSProperties = {
 const ALERT_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
   border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };

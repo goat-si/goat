@@ -23,7 +23,6 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
 import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
-import { Badge } from "../ui/badge";
 import {
   Dialog,
   DialogDescription,
@@ -169,7 +168,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     <div className="rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="secondary">{t("threadView.plan")}</Badge>
+          <span className="shrink-0 text-xs text-(--fg-muted)">{t("threadView.plan")}</span>
           {}
           <h3 data-thread-find-text="true" className="truncate text-sm font-semibold text-foreground">
             {title}
@@ -234,6 +233,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               variant="secondary"
               className={QUIET_CARD_BUTTON}
               data-scroll-anchor-ignore
+              aria-expanded={expanded}
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded ? t("threadView.planCollapse") : t("threadView.planExpand")}

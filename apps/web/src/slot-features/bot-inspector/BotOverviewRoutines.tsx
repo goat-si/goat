@@ -42,8 +42,8 @@ function RoutinesSkeleton({ label }: { readonly label: string }) {
         <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, flexShrink: 0, height: 14, width: 14 }} />
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
-            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 12, width: i === 0 ? "64%" : "52%" }} />
-            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 10, width: "34%" }} />
+            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 12, width: i === 0 ? "64%" : "52%" }} />
+            <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height: 10, width: "34%" }} />
           </span>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 99, flexShrink: 0, height: 18, width: 32 }} />
         </div>

@@ -1027,7 +1027,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         data-markdown-alert={alertKind}
         dir={props.dir}
         className={cn(
-          "my-2 rounded-[10px] border-[length:var(--hairline-width,1px)] px-3.5 py-2.5",
+          "my-2 rounded-lg border-[length:var(--hairline-width,1px)] px-3.5 py-2.5",
           alert.surfaceClassName,
         )}
       >

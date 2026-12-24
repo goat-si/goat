@@ -278,7 +278,7 @@ function GlobalInstructionsCardBody({
             data-global-instructions-offline=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 12px",
               fontSize: 12.5,
               color: "var(--fg-muted)",
@@ -300,7 +300,7 @@ function GlobalInstructionsCardBody({
             data-global-instructions-unavailable=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 12px",
               fontSize: 12.5,
               color: "var(--fg-muted)",
@@ -352,7 +352,7 @@ function GlobalInstructionsCardBody({
                 resize: "vertical",
                 minHeight: 128,
                 padding: "10px 12px",
-                borderRadius: 10,
+                borderRadius: "var(--radius-control)",
                 border: `1px solid ${focused ? "var(--fg-muted)" : "var(--border-bevel-inner)"}`,
                 boxShadow: focused ? "0 0 0 1px var(--fg-muted)" : "none",
                 outline: "none",
@@ -452,7 +452,7 @@ function GlobalInstructionsCardBody({
                   style={{
                     height: 30,
                     paddingInline: 14,
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     border: "1px solid var(--fg-primary)",
                     backgroundColor: "var(--fg-primary)",
                     color: "var(--fg-on-primary)",

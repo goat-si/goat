@@ -1,3 +1,4 @@
+import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";
 import { PanelLeftCloseIcon, PanelLeftIcon } from "~/components/solar";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
@@ -304,7 +305,7 @@ function Sidebar({
   const panelAnimationDurationMs = useClientSettings(
     (settings) => settings.panelAnimationDurationMs,
   );
-  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const prefersReducedMotion = usePrefersReducedMotion();
   const panelAnimationsActive = panelAnimationDurationMs > 0 && !prefersReducedMotion;
   const offcanvasCollapsed = !isMobile && collapsible === "offcanvas" && state === "collapsed";
 

@@ -13,13 +13,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion.ts";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -269,23 +268,6 @@ function useElementSize(trackHeight: boolean) {
   return [ref, size] as const;
 }
 
-function subscribeDocumentReducedMotion(callback: () => void): () => void {
-  if (typeof document === "undefined" || !document.documentElement || typeof MutationObserver === "undefined") {
-    return () => {};
-  }
-  const observer = new MutationObserver(callback);
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["data-reduced-motion"],
-  });
-  return () => observer.disconnect();
-}
-
-function getDocumentReducedMotion(): boolean {
-  if (typeof document === "undefined") return false;
-  return document.documentElement?.getAttribute("data-reduced-motion") === "true";
-}
-
 /** Pauses SMIL and CSS animations while offscreen, hidden, reduced-motion, or idle-rest (INV-10). */
 function usePauseWhileHiddenOrOffscreen(svgEl: SVGSVGElement | null, reduced: boolean) {
   useEffect(() => {
@@ -513,13 +495,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
   const [hovered, setHovered] = useState<
     { readonly kind: "machine"; readonly id: string } | { readonly kind: "hub" } | null
   >(null);
-  const mediaReduced = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const docReduced = useSyncExternalStore(
-    subscribeDocumentReducedMotion,
-    getDocumentReducedMotion,
-    () => false,
-  );
-  const reduced = mediaReduced || docReduced;
+  const reduced = usePrefersReducedMotion();
   const paint = useHeatPaint();
   const haloBase = "fleet-halo-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const infoHalo = haloBase + "-info";
@@ -1157,7 +1133,7 @@ function MachineNode(props: {
           y={-8}
           width={16}
           height={16}
-          className={quiet ? "text-muted-foreground/70" : "text-foreground"}
+          className={quiet ? "text-secondary-label" : "text-foreground"}
         />
       )}
       <g transform={"translate(" + STATUS_OFFSET + " " + STATUS_OFFSET + ")"}>

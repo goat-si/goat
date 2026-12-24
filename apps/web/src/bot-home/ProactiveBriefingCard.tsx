@@ -246,20 +246,15 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
   return (
     <div
       data-proactive-briefing-card={briefing.id}
-      style={{
-        boxSizing: "border-box",
-        margin: "0 auto",
-        maxWidth: 700,
-        padding: "0 24px 8px",
-        width: "100%",
-      }}
+      data-composer-lane=""
+      style={{ paddingBottom: 8 }}
     >
       <section
         aria-label={briefing.title}
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 16,
+          borderRadius: "var(--radius-card)",
           boxSizing: "border-box",
           color: "var(--fg-primary)",
           display: "flex",
@@ -498,7 +493,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                         appearance: "none",
                         backgroundColor: "var(--fg-primary)",
                         border: "1px solid var(--fg-primary)",
-                        borderRadius: 8,
+                        borderRadius: "calc(var(--radius-control) - 2px)",
                         color: "var(--fg-on-primary)",
                         cursor: busyKey === null ? "pointer" : "default",
                         display: "inline-flex",

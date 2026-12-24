@@ -1,5 +1,4 @@
 {
-  "palette.actions": "Ações",
   "palette.browseUnavailable": "Esta conexão não pode navegar pelas pastas do host.",
   "palette.cannotAddProject": "Não é possível adicionar o projeto",
   "palette.changeAppearance": "Mudar aparência",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "Fica em {path} em {machine}",
   "palette.hostForRepository": "Host do novo repositório",
   "palette.linkPullRequest": "Vincular pull request à conversa",
-  "palette.localFolder": "Pasta local",
   "palette.lookupFailed": "Falha ao procurar o repositório",
   "palette.newProject": "Novo projeto",
   "palette.newThreadIn": "Nova conversa em...",

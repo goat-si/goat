@@ -475,7 +475,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
       style={portalStyle}
       data-composer-trigger-menu="true"
       data-composer-trigger-kind={triggerKind ?? ""}
-      className="pointer-events-auto overflow-hidden rounded-[12px] border border-border bg-popover text-popover-foreground"
+      className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground"
     >
       {showListbox ? (
         <div
@@ -755,7 +755,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
               data-highlighted={isRetryHighlighted ? "true" : undefined}
               aria-disabled={isLoading ? "true" : undefined}
               className={cn(
-                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-[7px] bg-foreground/[0.06] px-2.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
+                "inline-flex min-h-6 shrink-0 cursor-pointer items-center rounded-[calc(var(--radius-mark)+1px)] bg-foreground/[0.06] px-2.5 text-xs font-medium text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60",
                 isRetryHighlighted && "bg-accent text-accent-foreground ring-1 ring-ring",
               )}
               onPointerDown={(event) => {

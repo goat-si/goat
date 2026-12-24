@@ -41,7 +41,7 @@ export function ProactiveStatusHeader({
       style={{
         alignItems: "center",
         backgroundColor: "var(--surface-code-well)",
-        borderRadius: 8,
+        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
         color: "var(--fg-muted)",
         display: "flex",
         flexWrap: "wrap",

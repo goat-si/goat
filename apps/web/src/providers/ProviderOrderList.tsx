@@ -92,7 +92,7 @@ function SortableProviderRow({ row, hintId, onKey }: { row: ProviderOrderRow; hi
           event.preventDefault();
           onKey(row.id, event.key === "ArrowUp" ? -1 : 1);
         }}
-        style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: isDragging ? "grabbing" : "grab", display: "flex", height: 28, justifyContent: "center", position: "absolute", right: 4, top: "50%", touchAction: "none", transform: "translateY(-50%)", width: 20 }}>
+        style={{ all: "unset", alignItems: "center", borderRadius: "var(--radius-mark)", cursor: isDragging ? "grabbing" : "grab", display: "flex", height: 28, justifyContent: "center", position: "absolute", right: 4, top: "50%", touchAction: "none", transform: "translateY(-50%)", width: 20 }}>
         <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden="true" fill={FAINT}>
           <circle cx="3" cy="3" r="1.25" /><circle cx="7" cy="3" r="1.25" /><circle cx="3" cy="7" r="1.25" /><circle cx="7" cy="7" r="1.25" /><circle cx="3" cy="11" r="1.25" /><circle cx="7" cy="11" r="1.25" />
         </svg>

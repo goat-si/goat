@@ -262,7 +262,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
               </span>
             ) : null}
           </span>
-          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+          <span className="bh-row-body">
             {hasProactive(r) ? (
               <span className="bh-row-title">
                 <span className="bh-row-name">{r.name}</span>
@@ -271,9 +271,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
             ) : (
               <span className="bh-row-name">{r.name}</span>
             )}
-            <span className="bh-row-line">{r.line}</span>
+            <span className="bh-row-line" data-pin-label={copy.pin}><span className="bh-row-line-text">{r.line}</span></span>
+            {meta}
           </span>
-          {meta}
         </div>
         <button type="button" className="bh-pin-action" data-pin={r.botId} aria-label={fillCopy(copy.pinLabel, { name: r.name })} onClick={() => pinBot(r.botId)}>
           <PinGlyph off={false} />{copy.pin}
@@ -360,7 +360,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           ) : null}
         </div>
       ) : showDropSlot ? (
-        <div {...dropOnTiles()} data-pin-slot="" style={{ alignItems: "center", background: "var(--goat2-input-bg, #EDEDED)", borderRadius: 12, color: "var(--goat2-faint, #8F8F8F)", display: "flex", fontSize: 12, height: 44, justifyContent: "center", margin: "2px 0 8px" }}>
+        <div {...dropOnTiles()} data-pin-slot="" style={{ alignItems: "center", background: "var(--goat2-input-bg, #EDEDED)", borderRadius: "var(--radius-row)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", fontSize: 12, height: 44, justifyContent: "center", margin: "2px 0 8px" }}>
           {copy.pinDropHere}
         </div>
       ) : null}

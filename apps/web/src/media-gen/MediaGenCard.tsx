@@ -126,7 +126,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
       data-media-gen-status={data.status}
       className="group/media my-2 w-full max-w-[32rem]"
     >
-      <div className="relative overflow-hidden rounded-[10px] bg-muted/30">
+      <div className="relative overflow-hidden rounded-lg bg-muted/30">
         {data.status === "running" ? (
           <div
             data-media-gen-loading="true"

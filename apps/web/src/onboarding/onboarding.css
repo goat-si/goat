@@ -30,7 +30,7 @@
 .welcome-shell :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: 2px; }
 .welcome-constellation { min-height: 300px; position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 16px; min-width: 0; background: var(--goat2-surface-subtle); }
 .welcome-goat { display: grid; justify-items: center; gap: 4px; z-index: 1; font-size: 12px; }
-.welcome-machine { position: relative; z-index: 1; max-width: 100%; text-align: center; overflow-wrap: anywhere; padding: 6px 9px; border: 1px solid var(--goat2-border); border-radius: var(--radius-control); background: var(--goat2-surface); font-size: 12px; }
+.welcome-machine { position: relative; z-index: 1; max-width: 100%; text-align: center; overflow-wrap: anywhere; color: var(--goat2-muted); font-size: 12px; }
 .welcome-content { padding: 32px 36px; align-self: center; min-width: 0; overflow-wrap: anywhere; }
 .welcome-bubble { margin: 0 0 16px; overflow-wrap: anywhere; padding: 16px 18px; border-radius: var(--radius-card); background: var(--goat2-surface-subtle); line-height: 1.5; }
 .welcome-preferences { display: flex; flex-direction: column; gap: 12px; min-width: 0; }

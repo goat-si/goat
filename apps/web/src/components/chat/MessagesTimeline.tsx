@@ -101,7 +101,8 @@ import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { CloudRunTimelineRow, WorktreeSetupTimelineRow } from "./TimelineEnvironmentRows";
 import type { CloudRunCard as CloudRunCardModel } from "@goat2/client/runtime/state/cloudTask";
 import { useOpenPrLink } from "~/forge/openPullRequestLink";
-import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@goat2/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
@@ -452,7 +453,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // opened, initialScrollAtEnd turns off, which drops that target on the next data change; from then on
   // maintainVisibleContentPosition and the end pin keep the place, as they do for later pages.
   const [loadedListIdentity, setLoadedListIdentity] = useState<string | null>(null);
-  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const reducedMotion = usePrefersReducedMotion();
   const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
   const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
     () => new Map(),
@@ -532,7 +533,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listRef,
     identity: listIdentityKey,
     composerInset: contentInsetEndAdjustment,
-    reducedMotion: prefersReducedMotion,
+    reducedMotion,
   });
   const preserveDisclosurePosition = (
     anchorKey: string,
@@ -1655,7 +1656,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 navigateTimeline();
                 void listRef.current?.scrollToIndex({
                   index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+                  animated: !prefersReducedMotion(),
                   viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
                 });
               }}
@@ -1798,7 +1799,7 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
           data-scroll-anchor-ignore
           onClick={toggle}
           aria-busy={loading}
-          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-work-log text-secondary-label/85 tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-work-log text-secondary-label tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         >
           <span>
             <TurnFoldLabel status={row.status} duration={row.duration} />

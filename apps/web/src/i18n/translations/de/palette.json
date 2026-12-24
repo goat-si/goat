@@ -1,5 +1,4 @@
 {
-  "palette.actions": "Aktionen",
   "palette.browseUnavailable": "Diese Verbindung kann keine Host-Ordner durchsuchen.",
   "palette.cannotAddProject": "Projekt kann nicht hinzugefügt werden",
   "palette.changeAppearance": "Darstellung ändern",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "Kommt in {path} auf {machine}",
   "palette.hostForRepository": "Host für das neue Repository",
   "palette.linkPullRequest": "Pull Request mit Thread verknüpfen",
-  "palette.localFolder": "Lokaler Ordner",
   "palette.lookupFailed": "Repository wurde nicht gefunden",
   "palette.newProject": "Neues Projekt",
   "palette.newThreadIn": "Neuer Thread in...",

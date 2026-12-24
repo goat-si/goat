@@ -636,7 +636,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       headerInset={inlineSidebarOpen ? undefined : sidebarWidth.collapsedInset}
       collapsedInset={sidebarWidth.collapsedInset}
       controlsLeft={titlebarLayout.controlsLeft}
-      rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
+      rowRef={setWorkspaceRow} navigationKey={ui.threadId ?? ""} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}

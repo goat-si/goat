@@ -1,5 +1,4 @@
 {
-  "palette.actions": "Actions",
   "palette.browseUnavailable": "This connection cannot browse host folders.",
   "palette.cannotAddProject": "Cannot add project",
   "palette.changeAppearance": "Change appearance",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "Goes in {path} on {machine}",
   "palette.hostForRepository": "Host for the new repository",
   "palette.linkPullRequest": "Link pull request to thread",
-  "palette.localFolder": "Local folder",
   "palette.lookupFailed": "Repository lookup failed",
   "palette.newProject": "New project",
   "palette.newThreadIn": "New thread in...",

@@ -221,7 +221,7 @@ export function AppServerRow({
         <div className="flex min-w-0 items-start gap-2.5">
           <span
             aria-hidden
-            className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
+            className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded-sm border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
           >
             <ServerIcon className="size-3" />
           </span>
@@ -229,7 +229,7 @@ export function AppServerRow({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
               {item.isHome ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeHome")}
                 </span>
               ) : null}
@@ -315,11 +315,11 @@ export function AppServerRow({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{local ? kindLabel : machineName}</span>
               {item.kind === "app" ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeApp")}
                 </span>
               ) : item.isHome ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                <span className="rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeHome")}
                 </span>
               ) : null}
@@ -492,7 +492,7 @@ export function RuntimeMachineSection({
         <span className="shrink-0 text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
       ) : null}
       {group.openCodexRole ? (
-        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+        <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
           {group.openCodexRole === "home"
             ? t("fleetUpdates.dialog.badgeHome")
             : t("fleetUpdates.dialog.badgeChild")}

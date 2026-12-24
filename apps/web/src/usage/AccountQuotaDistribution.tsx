@@ -346,7 +346,7 @@ function ProviderFleetSection({
             iconClassName="size-4 text-foreground/85"
           />
           <h2 className="text-sm font-semibold text-foreground">{group.driverLabel}</h2>
-          <span aria-hidden className="text-muted-foreground/60">
+          <span aria-hidden className="text-secondary-label">
             ·
           </span>
           <span

@@ -889,7 +889,7 @@ function KeybindingRowWhen({
   const labelForCommand = useKeybindingDisplayLabel();
   return (
     <span className="flex h-6 items-center gap-1.5">
-      <span className="text-xs leading-none text-muted-foreground/70">
+      <span className="text-xs leading-none text-secondary-label">
         {gt("When", { $context: "Condition under which a keyboard shortcut is active" })}
       </span>
       <WhenClauseControl
@@ -1203,7 +1203,7 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
       title={gt("New keybinding")}
       description={
         <span className="flex h-6 items-center gap-1.5">
-          <span className="text-xs leading-none text-muted-foreground/70">
+          <span className="text-xs leading-none text-secondary-label">
             {gt("When", { $context: "Condition under which a keyboard shortcut is active" })}
           </span>
           <NewKeybindingWhen draft={draft} variables={variables} />

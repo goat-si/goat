@@ -77,7 +77,7 @@ export function ChannelPrimaryButton({ children, onClick, disabled, dataAttr }: 
     ...PRIMARY_BUTTON,
     backgroundColor: "var(--fg-primary, var(--goat2-ink, #0F0F10))",
     color: "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))",
-    borderRadius: 8, padding: "7px 14px",
+    borderRadius: "max(1px, calc(var(--radius-control) - 2px))", padding: "7px 14px",
     ...text(13, "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))", 500),
     opacity: disabled ? 0.55 : 1, cursor: disabled ? "default" : "pointer",
   };
@@ -95,7 +95,7 @@ export function ChannelNotice({ children, tone = "muted", dataAttr }: {
       {...dataAttr}
       style={{
         backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-        border: `1px solid ${tone === "error" ? DANGER_BORDER : BORDER}`, borderRadius: 10, padding: "10px 14px",
+        border: `1px solid ${tone === "error" ? DANGER_BORDER : BORDER}`, borderRadius: "var(--radius-control)", padding: "10px 14px",
         ...text(12, tone === "error" ? "var(--signal-danger-text, var(--goat2-danger, #D83A3A))" : MUTED),
       }}
     >
@@ -110,9 +110,9 @@ export function ChannelLoadingSkeleton() {
     <div role="status" aria-busy="true" data-channel-loading="" style={colGap(14)}>
       <div style={text(13, MUTED)}>{t("settings.channels.loading")}</div>
       <div style={CARD_STYLE}>
-        <div aria-hidden="true" style={{ width: 180, height: 16, borderRadius: 6, backgroundColor: SURFACE_MUTED }} />
-        <div aria-hidden="true" style={{ width: "72%", height: 14, borderRadius: 6, backgroundColor: SURFACE_MUTED }} />
-        <div aria-hidden="true" style={{ width: 140, height: 32, borderRadius: 8, backgroundColor: SURFACE_MUTED }} />
+        <div aria-hidden="true" style={{ width: 180, height: 16, borderRadius: "var(--radius-mark)", backgroundColor: SURFACE_MUTED }} />
+        <div aria-hidden="true" style={{ width: "72%", height: 14, borderRadius: "var(--radius-mark)", backgroundColor: SURFACE_MUTED }} />
+        <div aria-hidden="true" style={{ width: 140, height: 32, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: SURFACE_MUTED }} />
       </div>
     </div>
   );
@@ -135,7 +135,7 @@ export function ChannelCapabilityNote({ platform, capability, botHandle }: {
     <div
       data-channel-capability={platform}
       style={{
-        backgroundColor: "var(--surface-code-well)", borderRadius: 8, padding: "8px 12px",
+        backgroundColor: "var(--surface-code-well)", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", padding: "8px 12px",
         display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap",
       }}
     >
@@ -208,7 +208,7 @@ export function ChannelOAuthPendingBanner({
       data-channel-oauth-pending={platform}
       style={{
         backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
-        border: `1px solid ${BORDER_STRONG}`, borderRadius: 10, padding: "12px 14px", ...colGap(10),
+        border: `1px solid ${BORDER_STRONG}`, borderRadius: "var(--radius-control)", padding: "12px 14px", ...colGap(10),
       }}
     >
       <div style={rowBetween}>
@@ -335,7 +335,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       </div>
       <ErrorLine error={error} />
       {bindings.length > 0 ? (
-        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {bindings.map((binding, idx) => (
             <div key={`${binding.scopeId}\0${binding.botId}`} role="listitem" data-channel-binding-row={binding.scopeId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < bindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -481,7 +481,7 @@ export function ChannelLinkedUsersCard({
       ) : null}
       <ErrorLine error={error} />
       {linkedUsers.length > 0 ? (
-        <div role="list" style={{ borderRadius: 8, backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
+        <div role="list" style={{ borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)", overflow: "hidden" }}>
           {linkedUsers.map((user, idx) => (
             <div key={user.externalUserId} role="listitem" data-linked-channel-user={user.externalUserId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < linkedUsers.length - 1 ? `1px solid ${LINE}` : undefined }}>
@@ -809,7 +809,7 @@ export function ChannelConnectionCard({
                 {allowedIds.length > 0 ? (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                     {allowedIds.map((id) => (
-                      <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: 6, border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE, ...text(12, INK, 500), fontFamily: MONO }}>
+                      <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 8px", borderRadius: "var(--radius-mark)", border: `1px solid ${BORDER_STRONG}`, backgroundColor: SURFACE, ...text(12, INK, 500), fontFamily: MONO }}>
                         {id}
                         <button type="button" disabled={busy} aria-label={t("settings.channels.bindings.remove")} onClick={() => setAllowedIds(allowedIds.filter((item) => item !== id))} style={{ all: "unset", cursor: "pointer", ...text(12, MUTED, 600) }}>×</button>
                       </span>
@@ -893,7 +893,7 @@ export function ChannelByobConnectionsList({
       <div
         role="list"
         style={{
-          borderRadius: 8,
+          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
           backgroundColor: "var(--surface-code-well)",
           overflow: "hidden",
         }}

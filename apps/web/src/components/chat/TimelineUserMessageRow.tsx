@@ -666,7 +666,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     <div className="group flex flex-col items-end gap-1">
       {userMessage.attribution === "goat2" ? (
         <p
-          className="me-1 text-2xs text-muted-foreground/70"
+          className="me-1 text-2xs text-secondary-label"
           data-user-message-attribution="goat2"
         >
           {t("threadView.sentByGoat")}

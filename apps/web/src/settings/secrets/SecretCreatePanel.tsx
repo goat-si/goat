@@ -344,7 +344,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
             style={{
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 10px",
               ...ERROR_TEXT,
             }}

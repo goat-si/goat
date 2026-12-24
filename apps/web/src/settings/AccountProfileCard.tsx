@@ -72,26 +72,18 @@ const ICON_CIRCLE_40: CSSProperties = {
 const ALERT_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-danger-border)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--signal-danger, var(--goat2-danger))"),
 };
 const NOTICE_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle)",
   border: "1px solid var(--goat2-border-strong)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
   gap: 6,
-};
-const PLAN_NAME_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-code-well)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 999,
-  padding: "2px 9px",
-  whiteSpace: "nowrap",
-  ...text(12, MUTED, 500),
 };
 const ENTITLEMENT_STYLE: CSSProperties = {
   display: "inline-flex",
@@ -102,7 +94,7 @@ const ENTITLEMENT_STYLE: CSSProperties = {
 const ICON_BUTTON: CSSProperties = {
   backgroundColor: "transparent",
   border: "1px solid var(--goat2-border)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "3px 7px",
   display: "inline-flex",
@@ -438,7 +430,7 @@ export function AccountProfileCard({
             ) : null}
             {effectiveSession.profile.plan ? (
               <SettingRow label={webT("settings.account.planLabel")}>
-                <span data-account-plan="" style={PLAN_NAME_STYLE}>{effectiveSession.profile.plan.name}</span>
+                <StatusPill data-account-plan="" label={effectiveSession.profile.plan.name} />
               </SettingRow>
             ) : null}
             {effectiveSession.profile.plan?.entitlements && effectiveSession.profile.plan.entitlements.length > 0 ? (

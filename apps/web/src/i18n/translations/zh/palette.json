@@ -1,5 +1,4 @@
 {
-  "palette.actions": "操作",
   "palette.browseUnavailable": "此连接无法浏览主机文件夹。",
   "palette.cannotAddProject": "无法添加项目",
   "palette.changeAppearance": "更改外观",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "位于 {machine} 上的 {path}",
   "palette.hostForRepository": "新仓库的托管平台",
   "palette.linkPullRequest": "将拉取请求关联到线程",
-  "palette.localFolder": "本地文件夹",
   "palette.lookupFailed": "查找仓库失败",
   "palette.newProject": "新建项目",
   "palette.newThreadIn": "选择项目新建线程",

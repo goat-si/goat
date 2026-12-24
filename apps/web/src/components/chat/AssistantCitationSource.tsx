@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@goat2/contracts";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
@@ -125,7 +126,7 @@ export function observeAssistantCitationSource({
   if (!view || !(scrollNode instanceof view.HTMLElement)) return;
   const registry = view?.CSS?.highlights;
   const HighlightConstructor = view?.Highlight;
-  const reducedMotion = view.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reducedMotion = prefersReducedMotion();
   let highlighted: Highlight | null = null;
   let releaseStyle: (() => void) | null = null;
   let ownedRange: Range | null = null;

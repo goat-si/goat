@@ -30,7 +30,6 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "./components/ui/alert-dialog";
-import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import {
   Dialog,
@@ -56,6 +55,7 @@ import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { McpOAuthRow, useCopyStatus } from "./McpOAuthRow";
 import { ConnectorsHubSection } from "./settings/connectors/ConnectorsHubSection.tsx";
+import { StatusPill } from "./settings/projects/styles.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settings/settingsScope.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
@@ -84,7 +84,7 @@ function HostInjectionNotice({ children }: { readonly children: string }) {
       data-mcp-injection-notice=""
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
     >
-      <Badge variant="outline">{t("settings.skillsMcp.injectionBadge")}</Badge>
+      <StatusPill dot tone="warn" label={t("settings.skillsMcp.injectionBadge")} />
       <span>{children}</span>
     </div>
   );
@@ -105,7 +105,7 @@ function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIs
       role="status"
       className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs leading-relaxed text-muted-foreground sm:px-4"
     >
-      <Badge variant="warning">{t("settings.skillsMcp.readIssueBadge")}</Badge>
+      <StatusPill dot tone="warn" label={t("settings.skillsMcp.readIssueBadge")} />
       <span>{message}</span>
     </div>
   );

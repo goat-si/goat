@@ -1,5 +1,4 @@
 {
-  "palette.actions": "操作",
   "palette.browseUnavailable": "この接続ではホストのフォルダーを閲覧できません。",
   "palette.cannotAddProject": "プロジェクトを追加できません",
   "palette.changeAppearance": "外観を変更",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "{machine} の {path} に作成されます",
   "palette.hostForRepository": "新しいリポジトリのホスト",
   "palette.linkPullRequest": "プルリクエストをスレッドに関連付け",
-  "palette.localFolder": "ローカルフォルダー",
   "palette.lookupFailed": "リポジトリを確認できませんでした",
   "palette.newProject": "新しいプロジェクト",
   "palette.newThreadIn": "プロジェクトを選んで新しいスレッド",

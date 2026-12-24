@@ -447,7 +447,7 @@ export function V1UsageScreen({
                   style={selectedMachine.online ? { backgroundColor: "var(--signal-success)" } : undefined}
                 />
                 <span className="truncate font-medium text-foreground">{selectedMachine.name}</span>
-                <span aria-hidden className="text-muted-foreground/60">·</span>
+                <span aria-hidden className="text-secondary-label">·</span>
                 <span className="text-muted-foreground tabular-nums">
                   {selectedMachine.online
                     ? t(

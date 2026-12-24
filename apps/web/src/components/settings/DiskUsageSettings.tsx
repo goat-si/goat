@@ -11,7 +11,7 @@ import { formatBytes } from "../../lib/formatBytes";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
-import { Badge } from "../ui/badge";
+import { StatusPill } from "../../settings/projects/styles.tsx";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
@@ -73,7 +73,7 @@ export function DiskUsageSection() {
   );
 }
 
-const LEVEL_BADGE = { ok: null, elevated: "warning", critical: "error" } as const;
+const LEVEL_BADGE = { ok: null, elevated: "warn", critical: "danger" } as const;
 
 function EnvironmentDiskUsage(props: {
   readonly environmentId: EnvironmentId;
@@ -125,9 +125,7 @@ function EnvironmentDiskUsage(props: {
                 })
               : gt("Free space not reported")}
             {badge !== null && (
-              <Badge variant={badge} size="sm">
-                {disk?.level === "critical" ? gt("Almost full") : gt("Running low")}
-              </Badge>
+              <StatusPill dot tone={badge} label={disk?.level === "critical" ? gt("Almost full") : gt("Running low")} />
             )}
           </span>
         }

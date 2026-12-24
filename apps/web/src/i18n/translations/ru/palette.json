@@ -1,5 +1,4 @@
 {
-  "palette.actions": "Действия",
   "palette.browseUnavailable": "Через это подключение нельзя просматривать папки хоста.",
   "palette.cannotAddProject": "Нельзя добавить проект",
   "palette.changeAppearance": "Сменить оформление",
@@ -25,7 +24,6 @@
   "palette.goesInOn": "Будет в {path} на {machine}",
   "palette.hostForRepository": "Хост для нового репозитория",
   "palette.linkPullRequest": "Привязать pull request к треду",
-  "palette.localFolder": "Локальная папка",
   "palette.lookupFailed": "Не удалось найти репозиторий",
   "palette.newProject": "Новый проект",
   "palette.newThreadIn": "Новый тред в...",

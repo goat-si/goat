@@ -1315,7 +1315,7 @@ function TerminalSidebarGroup({
       {showHeader && (
         <button
           type="button"
-          className={`flex h-6 w-full cursor-pointer items-center gap-1 rounded px-1.5 text-[max(12px,0.75rem)] ${
+          className={`flex h-6 w-full cursor-pointer items-center gap-1 rounded-sm px-1.5 text-[max(12px,0.75rem)] ${
             isGroupActive
               ? "bg-accent/50 text-foreground"
               : "text-muted-foreground hover:bg-accent/40 hover:text-foreground"
@@ -1324,7 +1324,7 @@ function TerminalSidebarGroup({
         >
           <GroupIcon className="size-3 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-left">{groupLabel}</span>
-          <span className="text-muted-foreground/70 text-[max(12px,0.75rem)] tabular-nums">{terminalCount}</span>
+          <span className="text-secondary-label text-[max(12px,0.75rem)] tabular-nums">{terminalCount}</span>
         </button>
       )}
 
