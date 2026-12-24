@@ -132,6 +132,9 @@ Linux, macOS (27.0, arm64) and Windows 11 (PowerShell 5.1, npm 11.17.0) runs. np
 | The script at `0414c0d766` updates a real Codex | Windows | 0.170.0 to 0.180.0, exit 0 |
 | Update while codex.exe runs, then again once it stopped | Windows, `0414c0d766` | exit 0 twice, no folder left |
 | Second update while the old codex.exe still runs | Windows, `0414c0d766` | failed 3 of 3 (EBUSY, files of two versions), which led to the last part of decision 3 |
+| The same second update, and plain npm for comparison | Windows, `89bb91f70a` | the script: exit 0, one version everywhere; plain npm: EBUSY and files of two versions, which the script then repaired |
+| npm killed half way, then the script without and with a network | Windows, `89bb91f70a` | old version kept and starting, then the latest, no leftover |
+| A move inside a folder changes that folder's write time | Windows, NTFS | yes, at once |
 | npm killed half way, then the script without and with a network | Linux (npm 10.9.9), macOS (npm 10.9.4) | old version kept and starting, then the latest, no leftover |
 | Cancel half way through an update | Linux | exit 143, old version starts |
 | Library tests of eight crates, `electron_run_as_node`, Clippy, fmt | macOS, `25dd66f5a8` | 3023 passed, 0 failed, 2 ignored; 1 passed; clean |
@@ -145,4 +148,7 @@ start' caused by PowerShell 7's module path, and a version warning for a CLI tha
 - A leftover of an npm that runs in a terminal at the same time was tried with real npm on Linux only.
 - NOT RUN: an install started from the app's own window on Windows and macOS. The scripts and the host's functions were run directly.
 - NOT RUN: a real AppImage. Its variables are covered by unit tests.
+- Without a network an install that has a leftover to clear ends after about two and a half minutes on Windows: npm goes through its own retries twice.
+- Not from this branch, on `goat2` at `e3bc64ff81` too: five provider tests fail on Windows, two `read_after` tests of the thread store hang there, and
+  `goat2-host-core` is at 88,049 lines of 88,000.
 - The doctor asks each CLI for its version. Codex writes a small folder under `~/.codex/tmp` when asked.
