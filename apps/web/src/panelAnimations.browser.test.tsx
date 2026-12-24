@@ -28,7 +28,7 @@ const frames = async (count: number) => {
 type Row = (chat: string, panel: ReactNode) => ReactNode;
 const ROWS: ReadonlyArray<readonly [string, Row]> = [
   ["a thread", (chat, panel) => (
-    <ThreadFrame rail={null} main={null} header={null} lights={null} sidebar={null} toggle={null} stamp={null} sidebarWidth={0}
+    <ThreadFrame rail={null} main={null} header={null} lights={null} sidebar={null} toggle={null} stamp={null} bottom={{}} panel={{}} sidebarWidth={0}
       navigationKey={chat} panelInline rightPanel={panel} />
   )],
   ["a bot chat", (chat, panel) => (
