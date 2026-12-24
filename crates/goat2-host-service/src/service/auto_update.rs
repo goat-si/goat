@@ -577,6 +577,10 @@ fn wait_for_unit_end(
     use std::process::{Command, Stdio};
     super::updater_fence::poll_until(until_ms, Duration::from_secs(5), unix_ms_now, || {
         let mut cmd = Command::new(systemctl());
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
+        }
         // No --value: systemd before 230 rejects it (see systemd::property_value).
         with_manager_env(&mut cmd, bus_env);
         cmd.args([

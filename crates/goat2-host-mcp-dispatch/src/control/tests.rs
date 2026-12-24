@@ -259,6 +259,63 @@ async fn start_person_run(
     (id, caller)
 }
 
+/// A run that no person started, with the engine of `like`.
+pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
+    use crate::core::actor::{Msg, NewInput};
+    use crate::core::commands::{NewThread, ask, create_thread};
+    let person = host.store().card(like).unwrap();
+    let thread = NewThread {
+        kind: goat2_contracts::ThreadKind::User,
+        title: "scheduled".into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: person.engine,
+        project_id: None,
+    };
+    let id = create_thread(host, None, thread).unwrap().id;
+    let input = NewInput {
+        caller_run: None,
+        from: goat2_contracts::InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text: "scheduled".into(),
+        attachments: Vec::new(),
+        context_records: Vec::new(),
+        mode: None,
+        client_request_id: "fire_cloud".into(),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        model_override: None,
+    };
+    ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
+    let limit = std::time::Duration::from_secs(10);
+    let live = async {
+        loop {
+            let runtime = host.runtime_of(&id);
+            if let Some((run_id, generation)) =
+                runtime.and_then(|rt| Some((rt.active_run?, rt.process_generation)))
+            {
+                return Caller {
+                    thread_id: id.clone(),
+                    run_id,
+                    process_generation: generation,
+                    kind: goat2_contracts::ThreadKind::User,
+                };
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(limit, live)
+        .await
+        .expect("the run starts")
+}
+
 async fn resolve_request(
     host: &Host,
     thread_id: &ThreadId,

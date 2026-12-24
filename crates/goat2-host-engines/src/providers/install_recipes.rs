@@ -332,13 +332,11 @@ pub fn remove_script(recipe: &Recipe) -> Option<String> {
     let Method::Npm { package, .. } = &recipe.method else {
         return None;
     };
-    Some(
-        super::fence_install::path_line()
-            + &format!(
-                "set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
-                sh_quote(package)
-            ),
-    )
+    Some(format!(
+        "{}set -eu\ncommand -v npm >/dev/null 2>&1 || {{ printf 'GOAT2_MISSING\\tnpm\\n'; exit 90; }}\nnpm uninstall -g --prefix \"${{1:?}}\" {}\n",
+        super::fence_install::path_line(),
+        sh_quote(package)
+    ))
 }
 
 // `describe_remove_failure` and `describe_failure` live in `install_recipes_windows.rs` and are

@@ -72,7 +72,7 @@ pub(crate) mod control {
     pub use goat2_host_control_runtime::control::*;
 
     #[cfg(test)]
-    mod tests;
+    pub(crate) mod tests;
 }
 
 pub(crate) mod cua {

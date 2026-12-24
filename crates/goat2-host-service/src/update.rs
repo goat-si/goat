@@ -3,6 +3,7 @@ pub mod activation;
 mod delta_apply;
 mod delta_base;
 pub mod delta_manifest;
+pub mod end_sessions;
 pub mod pq;
 pub mod release_source;
 pub mod relocation;

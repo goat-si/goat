@@ -47,6 +47,7 @@ pub use fence::VaultFence;
 pub use goat2_engine_api::vault_fence::{
     Choice, Chosen, ProgramRefusal, SignInCheck, UnfencedStart,
 };
+pub use goat2_sandbox::{FenceStatus, FenceUnavailable};
 pub use policy::mcp_cache_folder;
 pub use switch::{current, serve, start_early};
 #[cfg(any(test, feature = "test-support"))]

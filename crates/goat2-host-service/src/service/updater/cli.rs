@@ -663,6 +663,8 @@ pub fn run_signed_cli_update(
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let expected_version = manifest.version.clone();
     let keyring = build_keyring_from_cli(options)?;
+    let _ended = crate::update::end_sessions::end_fenced_sessions()
+        .map_err(|error| io_error("end fenced sessions", error))?;
     AtomicBinaryUpdater::new().stage_and_apply(
         &options.target_path,
         &options.candidate_path,
@@ -693,6 +695,8 @@ where
     validate_cli_target_path(&options.target_path, &options.data_dir)?;
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let keyring = build_keyring_from_cli(options)?;
+    let _ended = crate::update::end_sessions::end_fenced_sessions()
+        .map_err(|error| io_error("end fenced sessions", error))?;
     AtomicBinaryUpdater::new().stage_and_apply(
         &options.target_path,
         &options.candidate_path,
@@ -702,6 +706,11 @@ where
         &options.expected_target_triple,
         health_check,
     )
+}
+
+fn io_error(action: &'static str, error: String) -> UpdaterError {
+    let source = std::io::Error::other(error);
+    UpdaterError::Io { action, source }
 }
 
 pub(super) fn remove_if_exists(path: &Path, action: &'static str) -> Result<(), UpdaterError> {

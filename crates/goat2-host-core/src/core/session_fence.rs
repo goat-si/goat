@@ -1,17 +1,35 @@
 //! Which sessions run behind the Vault fence, and what their fence is worth now.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadCard, ThreadId};
-use goat2_engine_api::vault_fence::VaultFenceSupport;
+use goat2_engine_api::vault_fence::{VaultFenceSupport, hold_for_install, installed, is_fenced};
 use goat2_engine_api::{EngineFactory, ProviderTarget, SessionSpec};
 
+use tokio::sync::oneshot;
+
 use super::Host;
+use super::actor::Msg;
 use crate::projects::vault_fence::{
-    self, SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by, is_enforced,
-    needs_restart,
+    self, FenceUnavailable, SessionFence, SessionFenceState, SessionInput, VaultFence, ended_by,
+    is_enforced, needs_restart,
 };
+
+/// Keeps everything from starting behind the fence while an update switches links.
+static SWITCH: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+/// How long sessions get to end before the update hears that they did not.
+const END_LIMIT: Duration = Duration::from_secs(30);
+/// An updater that died never says that it is done.
+const SWITCH_LIMIT: Duration = Duration::from_secs(120);
+const UPDATING: &str =
+    "GOAT is being updated, and this session's Vault fence would not hold any more";
+
+/// The links are switched, or stay as they are.
+pub fn switch_is_done() {
+    *SWITCH.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
 
 /// Most threads looked at above one, in case they form a ring.
 const MOST_ABOVE: usize = 32;
@@ -30,6 +48,13 @@ pub struct StartedFence {
 }
 
 impl StartedFence {
+    pub fn new(state: SessionFenceState, is_full_access: bool) -> Self {
+        Self {
+            state,
+            is_full_access,
+        }
+    }
+
     /// Whether the session has to end before its next turn, which would be in `mode`. `started` is None without the setting.
     pub(crate) fn is_outdated(started: Option<&Self>, mode: &RuntimeMode) -> bool {
         let is_on = goat2_engine_api::vault_fence::active().is_some();
@@ -65,12 +90,74 @@ impl Host {
         }
         let is_full_access = is_full_access(&spec.engine.runtime_mode);
         let state = answer.state(spec.process_generation);
-        Ok(state.map(|state| {
-            Box::new(StartedFence {
-                state,
-                is_full_access,
-            })
-        }))
+        if cfg!(target_os = "linux")
+            && let Some(state) = &state
+        {
+            self.end_after_an_update(&spec.thread_id, state.clone());
+        }
+        Ok(state.map(|state| Box::new(StartedFence::new(state, is_full_access))))
+    }
+
+    /// Something else than GOAT's own updater may switch the links, which takes a part of the fence away on Linux.
+    fn end_after_an_update(&self, thread: &ThreadId, state: SessionFenceState) {
+        let (host, thread) = (self.clone(), thread.clone());
+        tokio::spawn(async move {
+            let mut state = state;
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if host.is_shutting_down() || !is_fenced(thread.as_str()) {
+                    return;
+                }
+                let look = move || (ended_by(&state), state);
+                let Ok((ended, same)) = tokio::task::spawn_blocking(look).await else {
+                    return;
+                };
+                if ended == Some(FenceUnavailable::InstallChanged) {
+                    host.end_session(&thread).await;
+                    return;
+                }
+                state = same;
+            }
+        });
+    }
+
+    async fn end_session(&self, thread: &ThreadId) {
+        let (reply, answer) = oneshot::channel();
+        if self.send_if_live(thread, Msg::ForceStop(UPDATING.to_owned(), None, reply)) {
+            let _ = tokio::time::timeout(END_LIMIT, answer).await;
+        }
+    }
+
+    /// End everything behind the fence and let nothing start there until [switch_is_done]. False when something still runs.
+    pub async fn end_fenced_sessions(&self) -> bool {
+        let Some(fence) = installed() else {
+            return true;
+        };
+        let deadline = tokio::time::Instant::now() + END_LIMIT;
+        let hold = loop {
+            let threads: Vec<ThreadId> = (self.sessions_table().lock())
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys()
+                .filter(|thread| is_fenced(thread.as_str()))
+                .cloned()
+                .collect();
+            let ends = threads.iter().map(|thread| self.end_session(thread));
+            let _ = tokio::time::timeout_at(deadline, futures_util::future::join_all(ends)).await;
+            match hold_for_install(&*fence, Duration::from_secs(2)).await {
+                Some(hold) => break hold,
+                // One that was about to start may be there now.
+                None if tokio::time::Instant::now() < deadline => {}
+                None => return false,
+            }
+        };
+        let (done, is_done) = oneshot::channel();
+        // An earlier switch that is still held ends here.
+        *SWITCH.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(SWITCH_LIMIT, is_done).await;
+            drop(hold);
+        });
+        true
     }
 
     fn decide_fence(
