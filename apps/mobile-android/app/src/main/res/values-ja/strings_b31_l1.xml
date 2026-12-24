@@ -158,5 +158,7 @@
         <item>{0}、最初のメッセージへ移動</item>
         <item>新しいメッセージの通知を隠す</item>
         <item>新しいメッセージ</item>
+        <item>開始しています</item>
+        <item>{0} を開始しています</item>
     </string-array>
 </resources>

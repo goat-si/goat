@@ -36,8 +36,6 @@ internal data class ThreadChromeUiState(
     val runStopPhase: ThreadRunStopPhase = ThreadRunStopPhase.NONE,
     val isForceStopping: Boolean = false,
     val feedbackMessage: String? = null,
-    /** The waiting message a notice is about, with the words of the notice. */
-    val queuedNoticeFor: Pair<String, String>? = null,
     val isRetryingLoad: Boolean = false,
     val loadErrorMessage: String? = null,
     val dismissedPopoverTrigger: ActiveTriggerQuery? = null,

@@ -170,5 +170,7 @@
         <item>{0}, vai para a primeira</item>
         <item>Ocultar o aviso de novas mensagens</item>
         <item>Novas mensagens</item>
+        <item>Iniciando</item>
+        <item>Iniciando {0}</item>
     </string-array>
 </resources>

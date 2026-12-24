@@ -17,7 +17,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.chat.GoatBotPeekActivityItem
+import si.goat.mobile.features.bots.chat.GoatBotPeekStep
+import si.goat.mobile.features.bots.chat.GoatBotPeekStepKind
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionKind
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionRow
 import si.goat.mobile.features.bots.chat.GoatBotSuggestionSection
@@ -76,6 +80,16 @@ class Beta31LocalizationTest {
     }
 
     @Test
+    fun aHeadingWithADurationAndStepsIsWhollyTranslated() {
+        val fold = GoatBotPeekActivityItem.WorkFold(
+            key = "f", isRunning = false, durationLabel = "12s", completedSteps = List(3) { GoatBotPeekStep("s$it", GoatBotPeekStepKind.READ, "Step") },
+        )
+        assertEquals("Worked for 12s · 3 steps", fold.headingLabel())
+        inLanguage("ko", { Text(fold.headingLabel(threadCopy())) }) { assertEquals(listOf("12s 동안 작업함 · 3단계"), texts()) }
+        inLanguage("de", { Text(fold.copy(isRunning = true).headingLabel(threadCopy())) }) { assertEquals(listOf("Arbeitet seit 12s · 3 Schritte"), texts()) }
+    }
+
+    @Test
     fun noLanguageKeepsTheEnglishWorkSummary() {
         inLanguage("en", { Text(threadWorkSummary(summary.summary, summary.parts)) }) {
             assertEquals(listOf("Changed 2 files, ran 1 command, and searched the web 1 time"), texts())
@@ -126,6 +140,11 @@ class Beta31LocalizationTest {
         }
     }
 
+    @Test
+    fun namesOnTheStatusSheetAreNotTranslated() = inLanguage("ko", { status("No context usage yet", machine = "Computer", workspace = "Browser") }) {
+        assertTrue(texts().toString(), has("Computer") && has("Browser"))
+    }
+
     @Composable
     private fun status(context: String, machine: String, workspace: String) = ThreadStatusSheet(
         snapshot = ThreadSessionStatusSnapshot(providerModel = "Codex · GPT-6 Sol", machine = machine, workspace = workspace, contextUsage = context), onDismiss = {},
@@ -143,17 +162,20 @@ class Beta31LocalizationTest {
         }
         inLanguage("ko", { ThreadComposerPopover(menu(SuggestionTrigger.MENTION), onSelect = {}, onDismiss = {}) }) {
             for (text in listOf("컴퓨터", "브라우저", "휴대폰", "이번 턴에 내장 브라우저 사용")) assertTrue("$text in ${texts()}", has(text))
+            assertTrue("TalkBack reads the row in Korean", has("브라우저, 이번 턴에 내장 브라우저 사용"))
         }
         inLanguage("ko", { ThreadComposerPopover(menu(SuggestionTrigger.SLASH, "zzz"), onSelect = {}, onDismiss = {}) }) {
             assertTrue(texts().toString(), has("“/zzz”와(과) 일치하는 명령이나 스킬이 없어요."))
         }
         val rows = listOf(
             GoatBotSuggestionRow(id = "command:clear", kind = GoatBotSuggestionKind.COMMAND, title = "/clear", description = "Clear context and start a fresh session"),
+            GoatBotSuggestionRow(id = "bot:ada", kind = GoatBotSuggestionKind.BOT, title = "Ada", description = "Working for the design team"),
             GoatBotSuggestionRow(id = "thread:e:t", kind = GoatBotSuggestionKind.THREAD, title = "Working", description = "Thread · mini"),
         )
         inLanguage("ko", { GoatBotTriggerPopover(listOf(GoatBotSuggestionSection("Commands", rows)), onSelect = {}, onDismiss = {}) }) {
             assertTrue(texts().toString(), has("컨텍스트를 지우고 새 세션 시작") && has("스레드 · mini"))
             assertTrue("a thread keeps its title", has("Working"))
+            assertTrue("what a person wrote stays", has("Working for the design team"))
         }
     }
 

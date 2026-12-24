@@ -99,6 +99,7 @@ import si.goat.mobile.features.notes.NotesOutboxRegistry
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
+import si.goat.mobile.features.threads.ThreadCardStateStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -667,6 +668,19 @@ class Beta22BotsAndNotesTest {
         assertTrue("The queue must show: ${texts()}", shows("Messages waiting for this turn: 1"))
         tap("Steer, Later please")
         assertTrue("The first message steers: ${bridge.sentRpcs.map { it.method }}", bridge.sentRpcs.any { "inp-1" in it.paramsJson })
+    }
+
+    @Test
+    fun ts04_theBotRowOffersSteerOnlyWhenTheTurnTakesIt() {
+        lines.put(line(2, "run.started").put("runId", "run-1"))
+        lines.put(line(3, "input.accepted").put("inputId", "inp-1").put("text", "Later please").put("mode", "followup"))
+        openChat()
+        assertTrue("Steer, Later please" in texts())
+        ThreadCardStateStore.recordCard("env-1::thr-bot", JSONObject().put("id", "thr-bot").put("canPromoteToSteer", false))
+        idle(20)
+        assertTrue("The queue still shows: ${texts()}", shows("Messages waiting for this turn: 1"))
+        assertFalse("Steer, Later please" in texts())
+        ThreadCardStateStore.remove("env-1::thr-bot")
     }
 
     private fun disconnect() {

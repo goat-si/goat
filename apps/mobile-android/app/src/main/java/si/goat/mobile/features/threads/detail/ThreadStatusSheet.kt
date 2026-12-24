@@ -132,6 +132,10 @@ data class ThreadSessionStatusSnapshot(
     val isForceStopping: Boolean = false,
 )
 
+// What stands in for a missing name. A name itself is not translated.
+private val MACHINE_WORDS = setOf("Offline", "Connected host")
+private val WORKSPACE_WORDS = setOf("Local workspace", "No workspace")
+
 /** Derives a [ThreadSessionStatusSnapshot] from the active [ThreadUiState]. */
 fun buildThreadSessionStatusSnapshot(
     state: ThreadUiState,
@@ -281,9 +285,9 @@ fun ThreadStatusSheet(
             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.border)
 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatusSheetField(label = copy("Model"), value = copy.phrase(snapshot.providerModel))
-                StatusSheetField(label = copy("Machine"), value = copy(snapshot.machine))
-                StatusSheetField(label = copy("Workspace"), value = copy.phrase(snapshot.workspace))
+                StatusSheetField(label = copy("Model"), value = snapshot.providerModel.let { if (it == "Default model") copy(it) else it })
+                StatusSheetField(label = copy("Machine"), value = snapshot.machine.let { if (it in MACHINE_WORDS || it.endsWith(" (offline)")) copy(it) else it })
+                StatusSheetField(label = copy("Workspace"), value = snapshot.workspace.let { if (it in WORKSPACE_WORDS) copy(it) else it })
                 StatusSheetField(label = copy("Context"), value = copy(snapshot.contextUsage))
                 contextFraction?.let { ThreadContextMeter(it) }
                 if (onPreCompactFork != null) {
@@ -542,8 +546,6 @@ internal fun assembleThreadUiState(
     isForceStopping: Boolean,
     feedbackMessage: String?,
     hostCanPromote: Boolean? = null,
-    /** The message [feedbackMessage] says is waiting. Its own row says so too, once it is there. */
-    queuedNoticeFor: String? = null,
 ): ThreadUiState {
     val isStreaming = liveSnapshot?.isStreaming ?: false
     val isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null)
@@ -604,7 +606,7 @@ internal fun assembleThreadUiState(
         sendPresentation = sendPresentation,
         runStopPhase = if (isStreaming) runStopPhase else ThreadRunStopPhase.NONE,
         isForceStopping = isForceStopping,
-        feedbackMessage = feedbackMessage.takeUnless { queuedNoticeFor != null && outbox.any { it.id == queuedNoticeFor } },
+        feedbackMessage = feedbackMessage,
         hasSnapshot = effectiveSnapshot != null,
         hasPendingApproval = effectiveSnapshot?.openApprovals()?.isNotEmpty() == true,
         localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),

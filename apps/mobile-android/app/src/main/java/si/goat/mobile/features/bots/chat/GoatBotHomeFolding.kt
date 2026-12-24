@@ -160,7 +160,7 @@ internal fun GoatBotTaskChildWorkDetails(
             val copy = threadCopy()
             val activityLines = task.activityPreview.mapNotNull { item ->
                 when (item) {
-                    is GoatBotPeekActivityItem.WorkFold -> copy(item.headingLabel())
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel(copy)
                     is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
                 }
             }

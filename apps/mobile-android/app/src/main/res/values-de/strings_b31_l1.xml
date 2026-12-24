@@ -170,5 +170,7 @@
         <item>{0}, springt zur ersten</item>
         <item>Hinweis auf neue Nachrichten ausblenden</item>
         <item>Neue Nachrichten</item>
+        <item>Startet</item>
+        <item>{0} startet</item>
     </string-array>
 </resources>

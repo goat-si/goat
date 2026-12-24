@@ -51,9 +51,8 @@ internal object ThreadCardStateStore {
             "thread.changed" -> line.text("followUpMode")?.let { mode -> flowFor(scopedThreadId).update { it.copy(followUpMode = mode.lowercase()) } }
             "run.finished", "run.started" -> states[scopedThreadId]?.update { state ->
                 val finished = line.text("runId")
-                val isEnd = line.text("type") == "run.finished"
-                val next = if (isEnd) state.copy(canPromoteToSteer = null) else state
-                if (next.runStop == null || isEnd != (finished == next.runStop.runId)) next else next.copy(runStop = null)
+                if (state.runStop == null || (line.text("type") == "run.finished") != (finished == state.runStop.runId)) state
+                else state.copy(runStop = null)
             }
         }
     }

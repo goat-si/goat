@@ -172,6 +172,8 @@
         <item>{0}, scrolls to the first</item>
         <item>Hide new messages</item>
         <item>New messages</item>
+        <item>Starting</item>
+        <item>Starting {0}</item>
     </string-array>
     <string-array name="b31_thread_text">
         <item>Worked for {0}</item>
@@ -294,5 +296,7 @@
         <item>{0}, scrolls to the first</item>
         <item>Hide new messages</item>
         <item>New messages</item>
+        <item>Starting</item>
+        <item>Starting {0}</item>
     </string-array>
 </resources>

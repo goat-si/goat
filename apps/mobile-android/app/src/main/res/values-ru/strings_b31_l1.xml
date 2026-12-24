@@ -158,5 +158,7 @@
         <item>{0}, переход к первому</item>
         <item>Скрыть уведомление о новых сообщениях</item>
         <item>Новые сообщения</item>
+        <item>Запуск</item>
+        <item>Запуск: {0}</item>
     </string-array>
 </resources>

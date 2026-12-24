@@ -170,5 +170,7 @@
         <item>{0}, va au premier</item>
         <item>Masquer l\'avis de nouveaux messages</item>
         <item>Nouveaux messages</item>
+        <item>Démarrage</item>
+        <item>Démarrage de {0}</item>
     </string-array>
 </resources>

@@ -4,6 +4,7 @@ import androidx.annotation.PluralsRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.pluralStringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.CopyTranslator
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ThreadFeedToolAction
 
@@ -17,6 +18,9 @@ internal fun threadWorkSummary(summary: String, parts: List<ThreadWorkPart>): St
     if (copy.isSource || parts.isEmpty()) return copy(summary)
     return parts.map { pluralStringResource(workPhrase(it.action), it.count, it.count) }.joinToString(", ").replaceFirstChar { it.uppercase() }
 }
+
+/** The line under a thread in a menu: "Thread" with its machine is the app's, anything else is a name. */
+internal fun CopyTranslator.threadLine(text: String): String = if (text == "Thread" || text.startsWith("Thread · ")) this(text) else text
 
 @PluralsRes
 private fun workPhrase(action: ThreadFeedToolAction?): Int = when (action) {

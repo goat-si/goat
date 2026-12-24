@@ -363,7 +363,7 @@ internal fun GoatBotTaskPeekOverlay(
             val copy = threadCopy()
             val activityLines = activity.mapNotNull { item ->
                 when (item) {
-                    is GoatBotPeekActivityItem.WorkFold -> copy(item.headingLabel())
+                    is GoatBotPeekActivityItem.WorkFold -> item.headingLabel(copy)
                     is GoatBotPeekActivityItem.Message -> item.text.takeIf { it.isNotBlank() }
                 }
             }
@@ -466,7 +466,7 @@ private fun GoatBotPeekWorkFoldRow(fold: GoatBotPeekActivityItem.WorkFold) {
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = threadCopy()(fold.headingLabel()),
+                            text = fold.headingLabel(threadCopy()),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                             maxLines = 1,
@@ -485,7 +485,7 @@ private fun GoatBotPeekWorkFoldRow(fold: GoatBotPeekActivityItem.WorkFold) {
             }
         } else {
             Text(
-                text = threadCopy()(fold.headingLabel()),
+                text = fold.headingLabel(threadCopy()),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
                 modifier = Modifier.fillMaxWidth(),

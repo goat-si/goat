@@ -694,10 +694,14 @@ private fun PopoverInlineRow(
     val copy = threadCopy()
     // Only the app's own rows have a title to translate. The others are named by a person or a computer.
     val title = if (row.keepsMenuOpen || row.id.startsWith("capability:")) copy.phrase(row.title) else row.title
-    val description = if (row.icon == ComposerPopoverIcon.THREAD) copy(row.description) else copy.message(row.description)
+    val description = when {
+        row.bot != null -> row.description
+        row.icon == ComposerPopoverIcon.THREAD && !row.keepsMenuOpen -> copy.threadLine(row.description)
+        else -> copy.message(row.description)
+    }
     val rowA11y = buildString {
         append(title)
-        if (row.description.isNotBlank()) append(", ${row.description}")
+        if (row.description.isNotBlank()) append(", $description")
         if (!row.trailingHint.isNullOrBlank()) append(", ${row.trailingHint}")
     }
     Column(modifier = Modifier.fillMaxWidth()) {

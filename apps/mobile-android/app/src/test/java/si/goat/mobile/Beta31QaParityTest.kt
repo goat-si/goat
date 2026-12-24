@@ -3,6 +3,9 @@ package si.goat.mobile
 import android.app.Application
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -55,9 +58,12 @@ import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.ThreadCardStateStore
+import si.goat.mobile.features.threads.detail.ThreadFeedActions
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadQueueStrip
 import si.goat.mobile.features.threads.detail.ThreadRunStopPhase
 import si.goat.mobile.features.threads.detail.ThreadTurnControl
+import si.goat.mobile.features.threads.detail.resolvePlainUserRowInput
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -164,6 +170,23 @@ class Beta31QaParityTest {
         }
     }
 
+    @Test
+    fun theNewMessagesPillTakesThePlaceOfTheButton() {
+        val now = 60 * 600_000L
+        fun rows(count: Int) = GoatBotTranscriptState(
+            settledRows = GoatBotTimeline.build((1..count).map { GoatBotEntry.Bot("b$it", "Answer $it", it * 600_000L) }, ZoneOffset.UTC, now, Locale.US),
+        )
+        var transcript by mutableStateOf(rows(40))
+        shown({ Transcript(transcript) }) {
+            scrollBy(-3_000f)
+            if (!has(TO_END)) scrollBy(6_000f)
+            assertTrue(has(TO_END))
+            transcript = rows(41)
+            assertTrue("the pill: ${texts()}", settleUntil { has("1 new message") })
+            assertFalse("one control at a time", has(TO_END))
+        }
+    }
+
     // ---- Steer now ----
 
     private fun steers(hostCanPromote: Boolean?) = ThreadTurnControl.canSteer(
@@ -191,8 +214,8 @@ class Beta31QaParityTest {
         assertNull("a whole card without it takes it back", known())
         card("id" to "thr-card", "canPromoteToSteer" to false)
         assertEquals(false, known())
-        ThreadCardStateStore.recordLine(thread, JSONObject().put("type", "run.finished").put("runId", "run-1"))
-        assertNull("the next turn is another one", known())
+        ThreadCardStateStore.recordLine(thread, JSONObject().put("type", "run.finished").put("runId", "run-0"))
+        assertEquals("the late end of the turn before says nothing about this one", false, known())
     }
 
     private fun waiting(id: String, override: Boolean = false) =
@@ -216,6 +239,23 @@ class Beta31QaParityTest {
         assertTrue(offered(canSteer = true, waiting("q1")))
         assertFalse(offered(canSteer = false, waiting("q1")))
         assertFalse("it waits for its own model", offered(canSteer = true, waiting("q1", override = true)))
+    }
+
+    @Test
+    fun aWaitingRowOffersSteerNowOnlyWhereItWorks() {
+        fun offers(item: OutboxMessageItem, canSteer: Boolean) = checkNotNull(
+            resolvePlainUserRowInput(
+                ThreadFeedRow.PendingMessage("pending", item, null, canRetry = false, canCancel = true), item.id,
+                ThreadFeedActions(
+                    onToggleRunFold = {}, onToggleWorkGroup = {}, onToggleWorkRow = { _, _ -> }, onCopy = {}, onRetryLoad = null,
+                    onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
+                    onPromoteToSteer = if (canSteer) ({}) else null,
+                ),
+            ),
+        ).footer.onPromoteToSteer != null
+        assertTrue(offers(waiting("inp-1"), canSteer = true))
+        assertFalse(offers(waiting("inp-1"), canSteer = false))
+        assertFalse(offers(waiting("inp-1", override = true), canSteer = true))
     }
 
     @Test

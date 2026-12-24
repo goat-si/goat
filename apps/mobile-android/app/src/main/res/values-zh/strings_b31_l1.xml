@@ -158,5 +158,7 @@
         <item>{0}，滚动到第一条</item>
         <item>隐藏新消息提示</item>
         <item>新消息</item>
+        <item>正在启动</item>
+        <item>正在启动 {0}</item>
     </string-array>
 </resources>
