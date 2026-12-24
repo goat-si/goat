@@ -51,6 +51,7 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.InlineDecisionState
+import si.goat.mobile.features.threads.accountIn
 import si.goat.mobile.features.threads.attach.ComposerAttachmentStrip
 import si.goat.mobile.features.threads.composer.ThreadComposerInlineField
 import si.goat.mobile.features.adaptive.adaptiveComposerInput
@@ -496,7 +497,8 @@ internal fun ComposerCompactModelTrigger(
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
-    val description = composerChipAccessibilityLabel(selection, indicators)
+    val accountName = model?.accountIn(selection)?.accountNameIfShared()
+    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
     val tint = if (enabled) colors.foreground else colors.foregroundTertiary
     Row(
         modifier = modifier
@@ -516,13 +518,18 @@ internal fun ComposerCompactModelTrigger(
                 modifier = Modifier.size(13.dp),
             )
         }
-        GoatProviderGlyph(
-            provider = model?.provider ?: selection.providerInstanceId,
-            modelId = selection.modelId,
-            size = 18.dp,
-            renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-            tint = tint,
-        )
+        ProviderAccountGlyph(model, selection, size = 18.dp, tint = tint)
+        accountName?.let { name ->
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // The capsule shares one row with the message field, so a long name gives way to it.
+                modifier = Modifier.padding(start = 2.dp).widthIn(max = 64.dp),
+            )
+        }
         if (indicators.persistent) {
             Icon(
                 imageVector = Icons.Rounded.AllInclusive,
@@ -599,7 +606,8 @@ internal fun composerChipIndicators(
 internal fun composerChipAccessibilityLabel(
     selection: ComposerSelection,
     indicators: ComposerChipIndicators,
-): String = ComposerCopy.chipAccessibilityLabel(selection, indicators)
+    accountName: String? = null,
+): String = ComposerCopy.chipAccessibilityLabel(selection, indicators, accountName = accountName)
 
 /** Real provider marks from packages/provider-icons (ICON-PROVIDER-01), or a neutral glyph. */
 internal enum class ComposerProviderGlyph { ANTHROPIC, OPENAI, NEUTRAL }
@@ -655,7 +663,8 @@ internal fun ComposerModelChip(
 ) {
     val colors = GoatTheme.colors
     val indicators = composerChipIndicators(selection, model)
-    val description = composerChipAccessibilityLabel(selection, indicators)
+    val accountName = model?.accountIn(selection)?.accountNameIfShared()
+    val description = composerChipAccessibilityLabel(selection, indicators, accountName)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
@@ -678,13 +687,7 @@ internal fun ComposerModelChip(
                     modifier = Modifier.size(14.dp),
                 )
             }
-            GoatProviderGlyph(
-                provider = model?.provider ?: selection.providerInstanceId,
-                modelId = selection.modelId,
-                size = 16.dp,
-                renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                tint = colors.foreground,
-            )
+            ProviderAccountGlyph(model, selection, size = 16.dp, tint = colors.foreground)
             Text(
                 text = selection.modelLabel,
                 style = MaterialTheme.typography.labelLarge,
@@ -693,6 +696,7 @@ internal fun ComposerModelChip(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 168.dp),
             )
+            accountName?.let { ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard) }
             if (indicators.persistent) {
                 Icon(
                     imageVector = Icons.Rounded.AllInclusive,

@@ -96,6 +96,7 @@ import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -237,7 +238,7 @@ class LiveGoatCoreClient private constructor(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
-    )
+    ).also { it.frames.usageAndCatalog.accentPreferences = ProviderAccentPreferences(alertContext ?: applicationContext) }
 
     private val penHttp = LiveGoatCoreClientHostConnector.createPenHttp(
         penChannel, runtime, { pairingController }, ioDispatcher, penHttpExecute ?: penHttpExecutorOverride,

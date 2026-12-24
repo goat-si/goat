@@ -160,9 +160,21 @@ data class ComposerModelOption(
     val subtitle: String? = null,
     val defaultEffort: String? = null,
     val details: ComposerModelDetails = ComposerModelDetails(),
+    /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */
+    val providerDriver: String? = null,
+    /** `#rrggbb` of the account's dot, null for none ([providerAccountLooks]). */
+    val providerAccentColor: String? = null,
+    /** The plan or workspace the computer reports for the account, with addresses masked. */
+    val providerAccountLabel: String? = null,
+    val providerMaskedEmail: String? = null,
+    /** True when another enabled account has the same driver, so the account has to be named. */
+    val providerHasSiblings: Boolean = false,
 ) {
     /** Stable composite key distinguishing shared slugs like `"default"` across providers. */
     val selectionKey: String get() = "${providerInstanceId.orEmpty()}::$id"
+
+    /** One account. [provider] is only its name, which two accounts can share. */
+    val providerInstanceKey: String get() = providerInstanceId?.trim()?.ifEmpty { null } ?: provider
 
     companion object {
         /**

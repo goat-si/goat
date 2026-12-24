@@ -95,6 +95,13 @@ internal class LiveGoatCoreClientFrames(
     internal val coverage = LiveThreadCoverage()
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
     val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
+
+    /** Keeps an account colour on this phone (null: the automatic one) and shows it in open threads at once. */
+    fun pickProviderAccent(environmentId: String, instanceId: String, accent: String?) {
+        usageAndCatalog.accentPreferences.set(environmentId, instanceId, accent)
+        usageAndCatalog.recolorAccounts(environmentId).forEach(threadModels::providers)
+    }
+
     val terminalState = LiveTerminalFrameState(
         clockMs = clockMs,
         coalesceScope = coalesceScope,

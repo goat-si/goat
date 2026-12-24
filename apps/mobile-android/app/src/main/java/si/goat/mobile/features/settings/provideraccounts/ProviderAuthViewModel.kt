@@ -39,6 +39,9 @@ class ProviderAuthController(
     private val _uiState = MutableStateFlow(ProviderAuthUiState(environments = client.environments.value))
     val uiState: StateFlow<ProviderAuthUiState> = _uiState.asStateFlow()
 
+    /** Adding, editing and removing accounts. */
+    val accounts = ProviderAccountsController(client, this, scope)
+
     private val observedFlowKeyByAccount = HashMap<String, Pair<String?, String?>>()
 
     init {
@@ -98,6 +101,35 @@ class ProviderAuthController(
     fun reportError(environmentId: String, instanceId: String, message: String) {
         val key = accountKey(environmentId, instanceId)
         _uiState.update { it.copy(errorByKey = it.errorByKey + (key to message)) }
+    }
+
+    internal fun reportEnvironmentError(environmentId: String, message: String) {
+        _uiState.update { it.copy(envErrorById = it.envErrorById + (environmentId to message)) }
+    }
+
+    /** Runs a change of one account with its row busy; when it succeeds, what was typed or revealed for the account is dropped. */
+    internal fun runAccountChange(environmentId: String, instanceId: String, change: suspend () -> CoreValueResult<Unit>) {
+        val key = accountKey(environmentId, instanceId)
+        if (key in _uiState.value.busyKeys) return
+        _uiState.update { it.copy(busyKeys = it.busyKeys + key, errorByKey = it.errorByKey - key) }
+        scope.launch {
+            try {
+                when (val res = change()) {
+                    is CoreValueResult.Success -> _uiState.update {
+                        it.copy(
+                            draftValuesByKey = it.draftValuesByKey - key,
+                            revealedEmailKeys = it.revealedEmailKeys - key,
+                            choosingMethodKey = it.choosingMethodKey.takeIf { choosing -> choosing != key },
+                        )
+                    }
+                    is CoreValueResult.Failure -> _uiState.update {
+                        it.copy(errorByKey = it.errorByKey + (key to res.message.ifBlank { ProviderAccountsController.MSG_SAVE_FAILED }))
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(busyKeys = it.busyKeys - key) }
+            }
+        }
     }
 
     fun chooseSignIn(environmentId: String, provider: ProviderAccountRecord) {

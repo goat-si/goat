@@ -998,6 +998,15 @@ enum class GoatProviderKind(val displayName: String) {
             return resolveSingle(modelId)
         }
 
+        /**
+         * The mark of one provider instance. A known [driver] decides alone, so a Codex account named "work" is Codex; only
+         * without one do the instance id, the name and the model count, in that order.
+         */
+        fun resolveInstance(driver: String?, instanceId: String?, label: String? = null, modelId: String? = null): GoatProviderKind {
+            if (!driver.isNullOrBlank()) return resolveSingle(driver)
+            return sequenceOf(instanceId, label, modelId).map(::resolveSingle).firstOrNull { it != GENERIC } ?: GENERIC
+        }
+
         private fun resolveSingle(raw: String?): GoatProviderKind {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return GENERIC
