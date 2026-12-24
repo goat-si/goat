@@ -54,14 +54,14 @@ struct ThreadFeedOlderHistoryHeader: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Loading earlier messages…")
+                    Text(GoatL10n.sourceText("Loading earlier messages…"))
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 .padding(.vertical, 10)
             } else if errorMessage != nil {
                 Button(action: onLoadEarlier) {
-                    Text("Couldn't load earlier messages · Tap to retry")
+                    Text(GoatL10n.sourceText("Couldn't load earlier messages · Tap to retry"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.danger.color)
                         .padding(.horizontal, 12)
@@ -70,7 +70,7 @@ struct ThreadFeedOlderHistoryHeader: View {
                 .buttonStyle(.plain)
             } else {
                 Button(action: onLoadEarlier) {
-                    Text("Load earlier messages")
+                    Text(GoatL10n.sourceText("Load earlier messages"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .padding(.horizontal, 12)

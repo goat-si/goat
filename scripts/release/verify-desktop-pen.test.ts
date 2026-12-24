@@ -8,6 +8,8 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { stampWindowsExeIdentity } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
 import {
   buildMinimalElfBuffer, buildMinimalPeBuffer, checkBundledPenVersion, inspectLinuxDesktopTree, inspectWindowsStagedAppDir,
@@ -47,6 +49,8 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   const bin = join(stagedDir, "resources", "bin");
   await mkdir(join(bin, "conpty", "x64"), { recursive: true });
   await writeFile(join(stagedDir, "GOAT 2.exe"), pe);
+  const iconPath = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
+  await stampWindowsExeIdentity(join(stagedDir, "GOAT 2.exe"), { displayName: "GOAT 2", version: "0.0.0", iconPath });
   await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
   for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) await writeFile(join(bin, `${name}.exe`), pe);
   await writeFile(join(bin, "onnxruntime.dll"), pe);

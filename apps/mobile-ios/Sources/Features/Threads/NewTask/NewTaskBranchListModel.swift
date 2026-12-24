@@ -11,13 +11,13 @@ public enum NewTaskBranchEmptyState: Equatable, Sendable {
     public var message: String {
         switch self {
         case .loading:
-            return "Loading branches…"
+            return GoatL10n.sourceText("Loading branches…")
         case .error(let message):
             return message
         case .noMatches:
-            return "No matching branches"
+            return GoatL10n.sourceText("No matching branches")
         case .empty:
-            return "No branches available"
+            return GoatL10n.sourceText("No branches available")
         }
     }
 
@@ -121,7 +121,7 @@ public final class NewTaskBranchListModel {
     }
 
     public var navigationTitle: String {
-        workspaceMode == .worktree ? "Base branch" : "Branch"
+        workspaceMode == .worktree ? GoatL10n.sourceText("Base branch") : GoatL10n.sourceText("Branch")
     }
 
     public var showsStartFromRemote: Bool {
@@ -329,7 +329,7 @@ public final class NewTaskBranchListModel {
             branches = []
             nextCursor = nil
             let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = trimmed.isEmpty ? "Failed to load refs." : trimmed
+            errorMessage = trimmed.isEmpty ? GoatL10n.sourceText("Failed to load refs.") : trimmed
             isLoadingInitial = false
             hasLoadedOnce = true
         }
@@ -364,7 +364,7 @@ public final class NewTaskBranchListModel {
         } catch {
             guard generation == loadGeneration else { return }
             let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = trimmed.isEmpty ? "Failed to load refs." : trimmed
+            errorMessage = trimmed.isEmpty ? GoatL10n.sourceText("Failed to load refs.") : trimmed
             isLoadingMore = false
         }
     }

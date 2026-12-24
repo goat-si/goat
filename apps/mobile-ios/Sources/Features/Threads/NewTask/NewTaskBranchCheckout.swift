@@ -31,9 +31,9 @@ public enum NewTaskCheckoutError: LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .projectUnavailable: return "The selected project is unavailable. Reconnect and try again."
-        case .rootUnknown: return "The server did not report whether this project is at the repository root, so this worktree cannot be reused safely. Update the server or choose another branch."
-        case .repositorySubdirectory: return "This project is a repository subdirectory. Choose another branch or add the repository root as a project to reuse this worktree."
+        case .projectUnavailable: return GoatL10n.sourceText("The selected project is unavailable. Reconnect and try again.")
+        case .rootUnknown: return GoatL10n.sourceText("The server did not report whether this project is at the repository root, so this worktree cannot be reused safely. Update the server or choose another branch.")
+        case .repositorySubdirectory: return GoatL10n.sourceText("This project is a repository subdirectory. Choose another branch or add the repository root as a project to reuse this worktree.")
         }
     }
 }

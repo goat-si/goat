@@ -271,7 +271,7 @@ private struct ReviewDiffFileSection: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         if let previousPath = file.previousPath {
-                            Text(isKorean ? "\(previousPath)에서 이름 변경" : "Renamed from \(previousPath)")
+                            Text(GoatL10n.sourceText("Renamed from \(previousPath)", ko: "\(previousPath)에서 이름 변경", locale: effectiveLocale))
                                 .font(.system(size: 12, weight: .regular))
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
@@ -312,8 +312,8 @@ private struct ReviewDiffFileSection: View {
                 .buttonStyle(GoatPlainChromeButtonStyle())
                 .accessibilityLabel(
                     fileCopied
-                        ? (isKorean ? "복사됨" : "Copied")
-                        : (isKorean ? "\(file.path) diff 복사" : "Copy file diff, \(file.path)")
+                        ? (GoatL10n.sourceText("Copied", ko: "복사됨", locale: effectiveLocale))
+                        : (GoatL10n.sourceText("Copy file diff, \(file.path)", ko: "\(file.path) diff 복사", locale: effectiveLocale))
                 )
             }
 
@@ -321,7 +321,7 @@ private struct ReviewDiffFileSection: View {
                 HStack(spacing: 4) {
                     Image(systemName: isViewed ? "checkmark.square.fill" : "square")
                         .font(.system(size: 14, weight: .medium))
-                    Text(isKorean ? "확인함" : "Viewed")
+                    Text(GoatL10n.sourceText("Viewed", ko: "확인함", locale: effectiveLocale))
                         .font(.system(size: 12, weight: isKorean ? .semibold : .medium))
                 }
                 .foregroundStyle(isViewed ? palette.focus.color : palette.foregroundMuted.color)
@@ -332,8 +332,8 @@ private struct ReviewDiffFileSection: View {
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(
                 isViewed
-                    ? (isKorean ? "확인함, \(file.path)" : "Viewed, \(file.path)")
-                    : (isKorean ? "확인 표시, \(file.path)" : "Mark viewed, \(file.path)")
+                    ? (GoatL10n.sourceText("Viewed, \(file.path)", ko: "확인함, \(file.path)", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Mark viewed, \(file.path)", ko: "확인 표시, \(file.path)", locale: effectiveLocale))
             )
             .accessibilityAddTraits(isViewed ? .isSelected : [])
         }
@@ -352,23 +352,11 @@ private struct ReviewDiffFileSection: View {
             .padding(14)
         case .suppressed(let reason, let title, let message, let actionLabel)
             where !(reason == .large && isLargeRevealed):
-            let displayTitle: String = if isKorean {
-                reason == .nonText ? "텍스트가 아닌 파일" : "큰 diff"
-            } else {
-                title
-            }
-            let displayMessage: String = if isKorean {
-                reason == .nonText
-                    ? "이 파일 형식에서는 diff 미리보기를 사용할 수 없습니다."
-                    : "큰 diff는 기본적으로 렌더링되지 않습니다."
-            } else {
-                message
-            }
-            let displayAction: String? = if isKorean, reason == .large, actionLabel != nil {
-                "diff 불러오기"
-            } else {
-                actionLabel
-            }
+            let displayTitle = reason == .nonText ? GoatL10n.sourceText("Non-text file") : reason == .large ? GoatL10n.sourceText("Large diff") : title
+            let displayMessage = reason == .nonText
+                ? GoatL10n.sourceText("Diff preview is not available for this file format.")
+                : reason == .large ? GoatL10n.sourceText("Large diffs are not rendered by default.") : message
+            let displayAction = reason == .large && actionLabel != nil ? GoatL10n.sourceText("Load diff") : actionLabel
             VStack(alignment: .leading, spacing: 8) {
                 Text(displayTitle)
                     .font(GoatTokens.Typography.sectionTitle)
@@ -386,7 +374,7 @@ private struct ReviewDiffFileSection: View {
 
         default:
             if file.rows.isEmpty {
-                Text(isKorean ? "표시할 변경 내용이 없습니다." : "No diff lines to display.")
+                Text(GoatL10n.sourceText("No diff lines to display.", ko: "표시할 변경 내용이 없습니다.", locale: effectiveLocale))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -534,7 +522,7 @@ private struct ReviewDiffFileSection: View {
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(hunk.header)
-            .accessibilityValue(isCollapsed ? (isKorean ? "접힘" : "Collapsed") : (isKorean ? "펼쳐짐" : "Expanded"))
+            .accessibilityValue(isCollapsed ? (GoatL10n.sourceText("Collapsed", ko: "접힘", locale: effectiveLocale)) : (GoatL10n.sourceText("Expanded", ko: "펼쳐짐", locale: effectiveLocale)))
 
             Button {
                 copyDiffText(ThreadReviewDiffSectionHelper.formatHunkDiff(hunk, lines: lines.map(\.line)), targetID: hunkCopyID)
@@ -548,8 +536,8 @@ private struct ReviewDiffFileSection: View {
             .buttonStyle(GoatPlainChromeButtonStyle())
             .accessibilityLabel(
                 hunkCopied
-                    ? (isKorean ? "복사됨" : "Copied")
-                    : (isKorean ? "변경 블록 복사" : "Copy hunk")
+                    ? (GoatL10n.sourceText("Copied", ko: "복사됨", locale: effectiveLocale))
+                    : (GoatL10n.sourceText("Copy hunk", ko: "변경 블록 복사", locale: effectiveLocale))
             )
 
             if let requests = hunkRequests[hunk.id], !requests.isEmpty {
@@ -603,9 +591,7 @@ private struct ReviewDiffFileSection: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityHint(
-                isKorean
-                    ? "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요."
-                    : "Tap to comment on this line, or long press to select a range."
+                GoatL10n.sourceText("Tap to comment on this line, or long press to select a range.", ko: "탭하여 이 줄에 댓글을 남기거나 길게 눌러 범위를 선택하세요.", locale: effectiveLocale)
             )
     }
 

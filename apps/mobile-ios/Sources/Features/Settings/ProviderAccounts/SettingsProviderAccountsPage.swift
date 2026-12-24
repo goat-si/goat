@@ -26,6 +26,12 @@ private struct ProviderTargetState: Equatable {
     let selected: [String]
 }
 
+/// Names one account of one computer: two computers can use the same account id.
+private struct ProviderCreatedAccount: Hashable {
+    let environmentID: String
+    let instanceID: String
+}
+
 /// RN apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:57-207, origin/goat2.
 struct SettingsProviderAccountsPage: View {
     @Environment(\.goatPalette) private var palette
@@ -33,6 +39,8 @@ struct SettingsProviderAccountsPage: View {
     @Bindable var model: SettingsProviderAccountsPageModel
     @State private var scrolledToken: String?
     @State private var retryGeneration = 0
+    /// The account added here whose sign-in should open next.
+    @State private var created: ProviderCreatedAccount?
     let driver: String?
     let instanceID: String?
     let client: any GoatCoreClientProtocol
@@ -91,9 +99,9 @@ struct SettingsProviderAccountsPage: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(SettingsL10n.pair(en: "Limited permissions", ko: "제한된 권한", locale: effectiveLocale))
                                     .font(.subheadline.weight(.semibold))
-                                Text(SettingsL10n.pair(
-                                    en: "This session can view and refresh \(environment.label)'s providers. Sign-in changes stay on desktop.",
-                                    ko: "이 세션에서는 \(environment.label)의 공급자를 보고 상태를 새로고침할 수 있습니다. 로그인 변경은 데스크톱에서 진행하세요.",
+                                Text(ProviderAccountL10n.text(
+                                    "You can see and refresh the accounts on \(environment.label) here. Add, remove or sign in to accounts in GOAT on that computer.",
+                                    "여기에서 \(environment.label)의 계정을 보고 새로고침할 수 있습니다. 계정 추가, 제거, 로그인은 그 컴퓨터의 GOAT에서 진행하세요.",
                                     locale: effectiveLocale
                                 ))
                                     .font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
@@ -135,6 +143,15 @@ struct SettingsProviderAccountsPage: View {
                 proxy.scrollTo(requested, anchor: .top)
                 scrolledToken = [requested, driver ?? "", instanceID ?? ""].joined(separator: ":")
             }
+            .onChange(of: created) { _, account in
+                guard let account else { return }
+                withAnimation { proxy.scrollTo(account, anchor: .center) }
+            }
+            .task(id: created) {
+                // The computer checks the new account first. If that takes longer, the Sign in button stays on its row.
+                guard created != nil, (try? await Task.sleep(for: .seconds(60))) != nil else { return }
+                created = nil
+            }
             .task {
                 let targets = targetState
                 model.updateTargets(available: targets.available, selected: targets.selected)
@@ -158,7 +175,8 @@ struct SettingsProviderAccountsPage: View {
         let candidates = environment.providers.map { provider in
             SettingsProviderSelectionCandidate(instanceID: provider.instanceID, driver: provider.driver,
                 authenticated: provider.authStatus == "authenticated", included: SettingsProviderAccountInclusion.includes(
-                    driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate))
+                    driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate)
+                    || SettingsProviderAccountInclusion.showsAccount(provider))
         }
         let selection = SettingsProviderAccountsSelection.select(candidates, driver: applies ? driver : nil, instanceID: applies ? instanceID : nil)
         let selected = selection.accounts.compactMap { candidate in environment.providers.first { $0.instanceID == candidate.instanceID } }
@@ -169,15 +187,25 @@ struct SettingsProviderAccountsPage: View {
         }
         ForEach(selected) { provider in
             VStack(alignment: .leading, spacing: 12) {
+                let account = ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID)
+                SettingsProviderAccountHeader(provider: provider)
                 if !environment.canManageProviders {
                     if provider.modelRoute != "opencodex" {
                         SettingsProviderReadOnlyStatusRow(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                     }
                 } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
-                    SettingsProviderAccountAuthView(environment: environment, provider: provider, client: client, onChange: { await model.load() })
+                    SettingsProviderAccountAuthView(
+                        environment: environment, provider: provider, client: client,
+                        startsSignIn: created == account,
+                        onSignInStarted: { if created == account { created = nil } }, onChange: { await model.load() }
+                    )
                 }
-                if environment.canManageProviders && provider.driver == "claudeAgent" {
-                    SettingsClaudeAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })
+                if ProviderAccountIdentity.supportsSeparateAccounts(provider.driver) {
+                    if environment.canManageProviders && environment.canMutateProviderInstance {
+                        SettingsProviderAccountControls(environment: environment, provider: provider, client: client, onChange: { await model.load() })
+                    } else if !provider.hasHostAccent {
+                        SettingsProviderAccentRow(environmentID: environment.id, provider: provider, client: client, onChange: { await model.load() })
+                    }
                 }
                 if (environment.canManageProviders || provider.modelRoute == "opencodex")
                     && SettingsProviderAccountInclusion.supportsHome(driver: provider.driver) {
@@ -186,12 +214,17 @@ struct SettingsProviderAccountsPage: View {
                 }
             }
             .buttonStyle(.settingsRowAction)
+            .id(ProviderCreatedAccount(environmentID: environment.id, instanceID: provider.instanceID))
             .listRowBackground(selection.highlighted?.instanceID == provider.instanceID ? palette.rowSelected.color : palette.groupedCard.color)
             .accessibilityValue(selection.highlighted?.instanceID == provider.instanceID ? "Requested provider setup" : "")
             .accessibilityAddTraits(selection.highlighted?.instanceID == provider.instanceID ? .isSelected : [])
         }
-        if environment.canManageProviders {
-            SettingsAddClaudeAccount(environment: environment, client: client, onChange: { await model.load() })
+        if environment.canManageProviders && environment.canMutateProviderInstance {
+            SettingsAddProviderAccount(
+                environment: environment, client: client,
+                onCreated: { created = ProviderCreatedAccount(environmentID: environment.id, instanceID: $0) },
+                onChange: { await model.load() }
+            )
         }
         if selected.isEmpty && !applies {
             Text(SettingsL10n.pair(

@@ -139,6 +139,8 @@ extension LiveGoatCoreClient {
             return (records, connected, activeMachineID, machineOrder, cachedBotsRawJSONByEnv, remoteBots, offline)
         }
 
+        // Read before the computers. A list that arrives in between then leaves a computer in both, and never in neither.
+        let awaited = awaitedMachineIDs()
         let rawFleetPeers = frames.catalog.liveFleetPeers(connectedTransports: connectedEnvs)
         let anyFleetOffline = rawFleetPeers.contains { !$0.isHidden && !(connectedEnvs.contains($0.transportEnvironmentID) && $0.isEnabled && $0.isOnline) }
         let cachedCountsByMachine = resolveOfflineShellCounts(anyOffline: anyPairedOffline || anyFleetOffline, allowSyncFFI: allowSyncShellSummaryFFI, prefetched: prefetchedOfflineShellSummary)
@@ -216,12 +218,21 @@ extension LiveGoatCoreClient {
         let snapshot = WorkspaceSnapshot(
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots, threads: threads, inboxItems: inbox,
             librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count),
-            isBotsSyncing: bots.isEmpty && anyOnlineBotsPending
+            isBotsSyncing: bots.isEmpty && anyOnlineBotsPending,
+            awaitedMachineIDs: awaited.subtracting(machines.map(\.id))
         )
         if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
             scheduleHotShellPersist(from: snapshot, connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv)
         }
         return snapshot
+    }
+
+    /// Saved computers that a hub may still list. A hub that refused this phone or is turned off lists nothing any more.
+    private func awaitedMachineIDs() -> Set<String> {
+        guard frames.catalog.isAwaitingSavedMachines else { return [] }
+        let overrides = machineStore.currentOverrides()
+        let hubs = lock.withLock { machineOrder.filter { pairedMachines[$0] != nil && !revokedEnvIDs.contains($0) && !overrides.isDisabled($0) } }
+        return frames.catalog.awaitedMachines(transports: hubs)
     }
 
     func cachedHotShellWorkspaceSnapshot() -> WorkspaceSnapshot? {
@@ -236,7 +247,11 @@ extension LiveGoatCoreClient {
         let hotShell: NativeHotShellSnapshot?
         if let existing { hotShell = existing }
         else if let loaded = await hotShellStore.readAsync() {
-            lock.withLock { if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = loaded } }
+            let isFromLastLaunch = lock.withLock {
+                if cachedHotShellSnapshot == nil { cachedHotShellSnapshot = loaded }
+                return hotShellLastPersistKey.isEmpty
+            }
+            if isFromLastLaunch { frames.catalog.awaitSavedMachines(loaded.machines.map(\.id)) }
             hotShell = loaded
         } else { hotShell = nil }
         guard let hotShell, (!hotShell.cards.isEmpty || !hotShell.bots.isEmpty) else { return nil }

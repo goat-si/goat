@@ -29,22 +29,15 @@ struct ThreadFeedReadingPlace: Equatable {
 final class ThreadFeedRowPlaces {
     /// Rows the feed shows now. SwiftUI keeps the views of some rows that scrolled away, at their old position and not hidden.
     private var shown: [String: Int] = [:]
-    private var lazyShown: [String: Int] = [:]
 
     func isShown(_ rowID: String) -> Bool { shown[rowID] != nil }
 
-    /// The lazy stack let its last row go, which may be the only sign of a blank feed. The rows below the stack never go.
-    var onEmpty: (@MainActor () -> Void)?
+    /// Called in the layout pass in which a row got another size.
+    var onLayout: (@MainActor (ThreadFeedRowFrame) -> Void)?
 
-    fileprivate func note(_ rowID: String, isLazy: Bool, isShown: Bool) {
-        func count(_ rows: inout [String: Int]) {
-            let count = (rows[rowID] ?? 0) + (isShown ? 1 : -1)
-            rows[rowID] = count > 0 ? count : nil
-        }
-        count(&shown)
-        guard isLazy else { return }
-        count(&lazyShown)
-        if !isShown, lazyShown.isEmpty { onEmpty?() }
+    fileprivate func note(_ rowID: String, isShown: Bool) {
+        let count = (shown[rowID] ?? 0) + (isShown ? 1 : -1)
+        shown[rowID] = count > 0 ? count : nil
     }
 
     #if canImport(UIKit)
@@ -72,6 +65,16 @@ final class ThreadFeedRowPlaces {
             scroll.contentOffset.y = y
             scroll.layoutIfNeeded()
         }
+    }
+
+    /// The rows that are laid out, from top to bottom.
+    func frames(in scroll: UIScrollView) -> [ThreadFeedRowFrame] {
+        markers.allObjects.compactMap { marker -> ThreadFeedRowFrame? in
+            guard marker.window != nil, marker.bounds.height > 0, marker.isDescendant(of: scroll) else { return nil }
+            let frame = marker.convert(marker.bounds, to: scroll)
+            return ThreadFeedRowFrame(rowID: marker.rowID, minY: frame.minY, maxY: frame.maxY)
+        }
+        .sorted { $0.minY < $1.minY }
     }
 
     fileprivate func add(_ marker: ThreadFeedRowMarkerView) { markers.add(marker) }
@@ -131,14 +134,13 @@ final class ThreadFeedRowPlaces {
 /// Lies behind a row and is as large as it.
 struct ThreadFeedRowMarker: ViewModifier {
     let rowID: String
-    let isLazy: Bool
     let places: ThreadFeedRowPlaces
 
     func body(content: Content) -> some View {
         #if canImport(UIKit)
         content.background(ThreadFeedRowMarkerRepresentable(rowID: rowID, places: places).accessibilityHidden(true))
-            .onAppear { places.note(rowID, isLazy: isLazy, isShown: true) }
-            .onDisappear { places.note(rowID, isLazy: isLazy, isShown: false) }
+            .onAppear { places.note(rowID, isShown: true) }
+            .onDisappear { places.note(rowID, isShown: false) }
         #else
         content
         #endif
@@ -169,6 +171,13 @@ final class ThreadFeedRowMarkerView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil, let scroll = enclosingScrollView { places?.scroll = scroll }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.height > 0, let scroll = enclosingScrollView else { return }
+        let frame = convert(bounds, to: scroll)
+        places?.onLayout?(ThreadFeedRowFrame(rowID: rowID, minY: frame.minY, maxY: frame.maxY))
     }
 
     var enclosingScrollView: UIScrollView? {

@@ -3,6 +3,18 @@ import Foundation
 private let providerUnavailable = GoatCoreError.rpcFailure(message: "Provider accounts are unavailable on this machine.")
 private let providerAuthDesktopOnly = GoatCoreError.rpcFailure(message: "Provider sign-in and log-out can only be changed from GOAT on desktop.")
 private let expiredSignIn = GoatCoreError.rpcFailure(message: "This provider sign-in is no longer current.")
+private var providerAccountsDesktopOnly: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("Provider accounts can only be changed from GOAT on desktop.", "공급자 계정은 데스크톱의 GOAT에서만 변경할 수 있습니다."))
+}
+private var providerAccountExists: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("An account with this name already exists. Choose another name.", "같은 이름의 계정이 이미 있습니다. 다른 이름을 선택하세요."))
+}
+private var defaultAccountStays: GoatCoreError {
+    .rpcFailure(message: ProviderAccountL10n.text("The built-in account cannot be removed.", "기본 계정은 제거할 수 없습니다."))
+}
+/// The hello capability of a host that lets a phone add, edit and remove provider accounts. No host sends it yet:
+/// `phone_policy.rs` answers these frames only on the computer itself.
+private let providerInstancesCapability = "provider_instances"
 
 private struct ProviderUsageWindowWire: Decodable, Sendable {
     let id: String
@@ -57,7 +69,7 @@ private struct ProviderEntry: Decodable {
     }
     struct Manifest: Decodable { let catalogFreshness: String? }
     let instanceId, driver: String
-    let displayName, authSourceInstanceId: String?
+    let displayName, authSourceInstanceId, acpAgentId: String?
     let enabled: Bool
     let setup: Setup?
     let probe: Probe
@@ -75,14 +87,23 @@ private struct ProviderEntry: Decodable {
             && (authSourceInstanceId == nil || authSourceInstanceId == instanceId)
     }
 
-    func account(canManageOnPhone: Bool) -> SettingsProviderAccount {
+    func account(canManageOnPhone: Bool, accent: String?, hostAccent: String?, configuredKeys: [String]) -> SettingsProviderAccount {
         let allowAuth = canManageOnPhone && canUseAuth
         return SettingsProviderAccount(instanceID: instanceId, driver: driver, displayName: displayName,
             enabled: enabled && probe.status != "disabled", installed: probe.installed,
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
             canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
-            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId)
+            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId,
+            accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys)
+    }
+
+    /// What the host stores, as far as it says. Config values never leave the computer, so none are listed here.
+    var instance: SettingsProviderJSONValue {
+        var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(enabled)]
+        if let displayName { fields["displayName"] = .string(displayName) }
+        if let acpAgentId { fields["acpAgentId"] = .string(acpAgentId) }
+        return .object(fields)
     }
 
     var auth: SettingsProviderAuthState {
@@ -205,7 +226,8 @@ private struct ProviderSnapshot: Sendable {
     let socketID: String
     let revision = UUID()
     let entries: [ProviderEntry]
-    let environment: SettingsProviderEnvironment
+    let accentAccounts: [ProviderAccentStore.Account]
+    var environment: SettingsProviderEnvironment
 
     func entry(_ id: String) throws -> ProviderEntry {
         guard let entry = entries.first(where: { $0.instanceId == id }) else { throw providerUnavailable }
@@ -224,7 +246,8 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
     private var snapshots: [String: ProviderSnapshot] = [:]
 
     func receive(_ root: [String: Any], environmentID: String, socketID: String, label: String,
-                 scopes: Set<String>?, hostAllowsProviderAuth: Bool = false) {
+                 scopes: Set<String>?, hostAllowsProviderAuth: Bool = false, hostAllowsProviderInstances: Bool = false,
+                 accents: ProviderAccentStore = .shared) {
         guard root["machine"] == nil || root["machine"] is NSNull else { return }
         guard let scopes, scopes.contains("orchestration:read"), !socketID.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: root),
@@ -240,12 +263,26 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
         // paired phones; only reads (`subscribe_providers`) and `refresh_providers` are permitted unless
         // a host explicitly advertises `"provider_auth"` in `phone_hello.hello.capabilities` (`P1-27`).
         let canManageOnPhone = hostAllowsProviderAuth && scopes.contains("providers:manage")
-        let environment = SettingsProviderEnvironment(id: environmentID, label: label,
-            canManageProviders: canManageOnPhone, canMutateProviderInstance: false,
-            canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
-            providerInstances: [:], providers: frame.providers.map { $0.account(canManageOnPhone: canManageOnPhone) })
-        let snapshot = ProviderSnapshot(socketID: socketID, entries: frame.providers, environment: environment)
-        lock.withLock { snapshots[environmentID] = snapshot }
+        let listed = Dictionary((root["providers"] as? [[String: Any]] ?? []).compactMap { entry in
+            (entry["instanceId"] as? String).map { ($0, entry) }
+        }, uniquingKeysWith: { first, _ in first })
+        let accentAccounts = frame.providers.map {
+            ProviderAccentStore.Account(instanceID: $0.instanceId, driver: $0.driver,
+                                        hostAccent: ProviderAccentPalette.normalized(listed[$0.instanceId]?["accentColor"] as? String))
+        }
+        // Colours are read with the lock held, so a colour chosen meanwhile is never replaced by the one before it.
+        lock.withLock {
+            let colors = accents.accents(environmentID: environmentID, accounts: accentAccounts)
+            let environment = SettingsProviderEnvironment(id: environmentID, label: label,
+                canManageProviders: canManageOnPhone, canMutateProviderInstance: canManageOnPhone && hostAllowsProviderInstances,
+                canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+                providerInstances: Dictionary(uniqueKeysWithValues: frame.providers.map { ($0.instanceId, $0.instance) }),
+                providers: zip(frame.providers, accentAccounts).map { entry, account in
+                    entry.account(canManageOnPhone: canManageOnPhone, accent: colors[entry.instanceId], hostAccent: account.hostAccent,
+                                  configuredKeys: (listed[entry.instanceId]?["config"] as? [String]) ?? [])
+                })
+            snapshots[environmentID] = ProviderSnapshot(socketID: socketID, entries: frame.providers, accentAccounts: accentAccounts, environment: environment)
+        }
         if let rawJSON = String(data: data, encoding: .utf8) {
             _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
                 environmentID: environmentID, section: .providerAccounts, payloadJSON: rawJSON
@@ -258,6 +295,18 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
         _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
             environmentID: environmentID, section: .providerAccounts, payloadJSON: #"{"providers":[]}"#
         )
+    }
+
+    /// Shows a colour changed on this phone without a new providers frame.
+    func refreshAccents(_ environmentID: String, accents: ProviderAccentStore) {
+        lock.withLock {
+            guard var snapshot = snapshots[environmentID] else { return }
+            let colors = accents.accents(environmentID: environmentID, accounts: snapshot.accentAccounts)
+            for index in snapshot.environment.providers.indices {
+                snapshot.environment.providers[index].accentColor = colors[snapshot.environment.providers[index].instanceID]
+            }
+            snapshots[environmentID] = snapshot
+        }
     }
 
     fileprivate func snapshot(_ id: String) -> ProviderSnapshot? {
@@ -278,7 +327,9 @@ extension LiveGoatCoreClientFrames {
         // require an explicit `"provider_auth"` capability advertisement rather than defaulting open.
         let hostAllowsProviderAuth = livePreview.hasCapability("provider_auth", for: environmentID)
         providerAccountsStore.receive(root, environmentID: environmentID, socketID: socketID,
-            label: label, scopes: hello.scopes, hostAllowsProviderAuth: hostAllowsProviderAuth)
+            label: label, scopes: hello.scopes, hostAllowsProviderAuth: hostAllowsProviderAuth,
+            hostAllowsProviderInstances: livePreview.hasCapability(providerInstancesCapability, for: environmentID),
+            accents: catalog.accents)
     }
 }
 
@@ -299,9 +350,10 @@ extension LiveGoatCoreClient {
         let hello = frames.botSettings.snapshot(for: id)
         let expectedManage = frames.livePreview.hasCapability("provider_auth", for: id)
             && (hello.scopes?.contains("providers:manage") == true)
+        let expectedMutate = expectedManage && frames.livePreview.hasCapability(providerInstancesCapability, for: id)
         guard hello.phoneHelloReceived, hello.scopes?.contains("orchestration:read") == true,
               let value = frames.providerAccountsStore.snapshot(id), value.socketID == socket,
-              value.environment.canManageProviders == expectedManage
+              value.environment.canManageProviders == expectedManage, value.environment.canMutateProviderInstance == expectedMutate
         else { throw providerUnavailable }
         return value
     }
@@ -477,6 +529,69 @@ extension LiveGoatCoreClient {
     }
 
     public func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
-        throw providerUnavailable
+        let before = try providerSnapshot(environmentID)
+        guard before.environment.canManageProviders, before.environment.canMutateProviderInstance else { throw providerAccountsDesktopOnly }
+        let method: String, params: [String: Any]
+        let isApplied: (ProviderSnapshot) -> Bool
+        switch mutation {
+        case let .create(id, instance):
+            // The host would overwrite an account with the same id, and refuses one that differs only in case.
+            guard !before.entries.contains(where: { $0.instanceId.caseInsensitiveCompare(id) == .orderedSame }) else { throw providerAccountExists }
+            let fields = Self.fields(instance)
+            guard let driver = Self.text(fields["driver"]), ProviderAccountIdentity.supportsSeparateAccounts(driver) else { throw providerUnavailable }
+            method = "set_provider_instance"
+            params = Self.instanceParams(id: id, driver: driver, enabled: true, acpAgentID: nil, fields: fields)
+            isApplied = { $0.entries.contains { $0.instanceId == id } }
+        case let .upsert(id, instance, _):
+            // Everything the form does not show comes from the newest entry: the frame replaces the whole account.
+            let entry = try before.entry(id), fields = Self.fields(instance), name = Self.text(fields["displayName"])
+            guard Self.text(fields["driver"]) == entry.driver else { throw providerUnavailable }
+            method = "set_provider_instance"
+            params = Self.instanceParams(id: id, driver: entry.driver, enabled: entry.enabled, acpAgentID: entry.acpAgentId, fields: fields)
+            isApplied = { snapshot in snapshot.entries.contains { $0.instanceId == id && $0.displayName == name } }
+        case let .remove(id):
+            let entry = try before.entry(id)
+            guard SettingsProviderAccountPlan.canRemove(instanceID: id, driver: entry.driver) else { throw defaultAccountStays }
+            method = "delete_provider_instance"
+            params = ["instanceId": id]
+            isApplied = { !$0.entries.contains { $0.instanceId == id } }
+        }
+        _ = try await performCanonicalRPC(environmentID: environmentID, method: method, paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString, expectedSocketID: before.socketID)
+        if case let .remove(id) = mutation { frames.catalog.accents.forget(environmentID: environmentID, instanceID: id) }
+        // The computer has made the change. A slow list or a lost connection must not look like a failure: the page watches both.
+        for _ in 0..<50 {
+            guard let current = try? providerSnapshot(environmentID) else { return before.environment }
+            if isApplied(current) { return current.environment }
+            guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { break }
+        }
+        return (try? providerSnapshot(environmentID))?.environment ?? before.environment
+    }
+
+    public func setProviderAccountAccent(environmentID: String, instanceID: String, accentColor: String?) async throws {
+        // The colour is the phone's own, so it is kept while the computer is out of reach too.
+        guard lock.withLock({ pairedMachines[environmentID] != nil }) else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
+        frames.catalog.accents.choose(accentColor, environmentID: environmentID, instanceID: instanceID)
+        frames.providerAccountsStore.refreshAccents(environmentID, accents: frames.catalog.accents)
+        frames.catalog.refreshProviderPresentation()
+        notifyWorkspaceChanged()
+    }
+
+    private static func fields(_ value: SettingsProviderJSONValue) -> [String: SettingsProviderJSONValue] {
+        if case let .object(fields) = value { fields } else { [:] }
+    }
+    private static func text(_ value: SettingsProviderJSONValue?) -> String? {
+        if case let .string(text)? = value { ProviderAccountIdentity.trimmed(text) } else { nil }
+    }
+    /// `set_provider_instance` replaces the name and the switch, and merges `config` key by key. Only values the person typed are
+    /// sent: a key is never cleared from here, because the phone cannot see whether the computer has one.
+    private static func instanceParams(id: String, driver: String, enabled: Bool, acpAgentID: String?,
+                                       fields: [String: SettingsProviderJSONValue]) -> [String: Any] {
+        var params: [String: Any] = ["instanceId": id, "driver": driver, "enabled": enabled]
+        params["displayName"] = text(fields["displayName"])
+        params["acpAgentId"] = acpAgentID
+        let config = self.fields(fields["config"] ?? .null).compactMapValues { text($0) }
+        if !config.isEmpty { params["config"] = config }
+        return params
     }
 }

@@ -10,8 +10,8 @@ public enum UsageMachineLedgerStatus: Sendable, Equatable {
     public func notice(name: String) -> String? {
         switch self {
         case .reporting: return nil
-        case .offline: return "\(name) didn't answer. It may be offline or asleep."
-        case .unsupported: return "\(name) runs an older build that doesn't share its usage. Update GOAT there to see it."
+        case .offline: return GoatL10n.sourceText("\(name) didn't answer. It may be offline or asleep.")
+        case .unsupported: return GoatL10n.sourceText("\(name) runs an older build that doesn't share its usage. Update GOAT there to see it.")
         }
     }
 }
