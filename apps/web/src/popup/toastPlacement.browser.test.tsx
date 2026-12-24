@@ -1,21 +1,21 @@
 // Toasts in the real app on the demo host: they never cover the thread details card, the buttons of the top bar, the tabs
 // under it or the composer, whatever is open, closed and expanded, and they do not move when the details card opens.
-import "../../app.css";
-import "../../index.css";
-import "../../lift-entry.css";
-import "../../popup/popupPolish.css";
+import "../app.css";
+import "../index.css";
+import "../lift-entry.css";
+import "./popupPolish.css";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { V1I18n } from "~/surfaces.ts";
-import { App } from "../../App";
-import { HostClient } from "../../host/client";
-import { demoWorld } from "../../host/demoWorld";
-import { FakeHost } from "../../host/fakeHost";
-import { HostProvider } from "../../host/HostProvider";
-import { memoryStorage } from "../../host/outbox";
-import { UiStore } from "../../ui-state/uiState";
-import { stackedThreadToast, toastManager } from "./toast";
+import { App } from "../App";
+import { HostClient } from "../host/client";
+import { demoWorld } from "../host/demoWorld";
+import { FakeHost } from "../host/fakeHost";
+import { HostProvider } from "../host/HostProvider";
+import { memoryStorage } from "../host/outbox";
+import { UiStore } from "../ui-state/uiState";
+import { stackedThreadToast, toastManager } from "../components/ui/toast";
 
 vi.setConfig({ testTimeout: 60_000 });
 const LAZY = { timeout: 20_000 };

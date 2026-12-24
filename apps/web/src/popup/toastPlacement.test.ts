@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildVisibleToastLayout, resolveToastOverflow } from "./toast.logic";
+import { buildVisibleToastLayout, resolveToastOverflow } from "../components/ui/toast.logic";
 import { resolveToastPlacement, type ToastBox, type ToastSurroundings } from "./toastPlacement";
 
 const box = (left: number, top: number, right: number, bottom: number): ToastBox => ({ left, top, right, bottom });

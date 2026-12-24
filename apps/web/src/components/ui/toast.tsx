@@ -34,7 +34,7 @@ import {
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
-import { watchToastPlacement, type ToastPlacement } from "./toastPlacement";
+import { watchToastPlacement, type ToastPlacement } from "~/popup/toastPlacement";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 
