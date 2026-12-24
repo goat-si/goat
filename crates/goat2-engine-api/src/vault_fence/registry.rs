@@ -11,7 +11,8 @@ pub enum FenceScope<'a> {
     /// Something from a folder agents work in: a script, a gate, a setup command, git.
     Work {
         folder: &'a Path,
-        /// A private checkpoint repository in the data folder. Only this one start may write to it.
+        /// A private repository in the data folder that this start may write to: one for checkpoints, or one of GOAT's own
+        /// copies of repositories. Of those copies it is then the only one the start sees.
         private_repository: Option<&'a Path>,
     },
     /// A provider's program outside a session: version, sign-in and model checks, and text, voice and image generation.
@@ -55,6 +56,9 @@ pub struct FolderList {
     pub worktrees: Vec<PathBuf>,
     /// Folders whose direct subfolders are projects without a folder of their own. Agents work in those.
     pub projects: Vec<PathBuf>,
+    /// Folders for GOAT's own copies of repositories, each at `<host>/<owner>/<repository>` in one of them. Managed
+    /// worktrees belong to those, so agents work there, and in nothing above the third level.
+    pub repositories: Vec<PathBuf>,
     /// What agents may read and not change, such as GOAT's installation and the shell startup files.
     pub read_only: Vec<PathBuf>,
 }

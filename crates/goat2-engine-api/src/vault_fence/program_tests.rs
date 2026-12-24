@@ -70,10 +70,33 @@ fn a_system_program_has_a_fixed_path_and_never_a_planted_one() {
         assert_eq!(path.file_name(), Some(OsStr::new(name)));
         assert!(!path.starts_with(&fixture.planted));
     }
-    for name in SYSTEM_PROGRAMS {
+    for name in SYSTEM_PROGRAMS.iter().chain(OF_THIS_SYSTEM) {
         match system(name) {
             Ok(path) => assert!(path.is_absolute(), "{name}"),
             Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound, "{name}"),
+        }
+    }
+}
+
+/// Each belongs to one system, and on another one its name says nothing.
+#[test]
+fn a_program_of_one_system_is_known_only_there() {
+    let _fence = fence_for_this_thread(FixedFence::new(FenceDecision::Plain).shared());
+    for (name, is_here) in [
+        ("tmutil", cfg!(target_os = "macos")),
+        ("security", cfg!(target_os = "macos")),
+        ("gdbus", cfg!(target_os = "linux")),
+        // Git finds its helpers itself, behind the fence.
+        ("git-credential-osxkeychain", false),
+        ("git-credential-libsecret", false),
+    ] {
+        match system(name) {
+            Ok(path) => assert!(is_here && path.is_absolute(), "{name}: {path:?}"),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                assert!(!is_here, "{name}: {error}");
+            }
+            // A Linux without the package.
+            Err(error) => assert!(is_here && !cfg!(target_os = "macos"), "{name}: {error}"),
         }
     }
 }

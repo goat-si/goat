@@ -1,10 +1,10 @@
 //! Held folders on Unix.
 
 use std::collections::HashSet;
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -86,7 +86,7 @@ fn check(code: libc::c_int) -> io::Result<()> {
 }
 
 /// Folders that show devices, open files and processes as files. More file systems are mounted in them.
-const SYSTEM_FOLDERS: [&str; 2] = ["/dev", "/proc"];
+pub const SYSTEM_FOLDERS: [&str; 2] = ["/dev", "/proc"];
 
 /// The system folders of this machine as they are now.
 pub fn system_folders() -> io::Result<HashSet<PlaceId>> {
@@ -146,6 +146,29 @@ fn is_system_type(_fd: BorrowedFd<'_>) -> io::Result<bool> {
 enum Target {
     MustBeFree,
     Exchange,
+}
+
+/// A folder that is being listed.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+struct Listing(*mut libc::DIR);
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+impl Drop for Listing {
+    fn drop(&mut self) {
+        // SAFETY: `fdopendir` gave it, and it is closed once.
+        unsafe { libc::closedir(self.0) };
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn error_number() -> *mut libc::c_int {
+    // SAFETY: infallible queries.
+    #[cfg(target_vendor = "apple")]
+    return unsafe { libc::__error() };
+    #[cfg(target_os = "linux")]
+    return unsafe { libc::__errno_location() };
+    #[cfg(target_os = "android")]
+    return unsafe { libc::__errno() };
 }
 
 /// An open folder.
@@ -245,6 +268,46 @@ impl HeldFolder {
             )
         })?;
         Ok(stat)
+    }
+
+    /// The names in this folder, without `.` and `..` and in no order.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        // A folder opened for looking names up cannot be listed itself.
+        let folder = self.open_at(c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        // SAFETY: a valid descriptor of a folder.
+        let listing = unsafe { libc::fdopendir(folder.as_raw_fd()) };
+        if listing.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // The listing owns the descriptor from here on.
+        let _ = folder.into_raw_fd();
+        let listing = Listing(listing);
+        let mut names = Vec::new();
+        loop {
+            // SAFETY: the address of this thread's error number. Only it tells an error from the end.
+            unsafe { *error_number() = 0 };
+            // SAFETY: an open listing that nothing else uses.
+            let entry = unsafe { libc::readdir(listing.0) };
+            if entry.is_null() {
+                let err = io::Error::last_os_error();
+                return if err.raw_os_error() == Some(0) {
+                    Ok(names)
+                } else {
+                    Err(err)
+                };
+            }
+            // SAFETY: the system ends the name with NUL, and it stays until the next call.
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_os_string());
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
     pub fn id(&self) -> io::Result<PlaceId> {

@@ -86,11 +86,7 @@ impl VaultFence {
             machine: Machine::new(launcher, config.probe.clone()),
             records: Mutex::default(),
             ports: RwLock::default(),
-            programs: Programs::load(
-                &config.data_dir,
-                config.env.home.as_deref(),
-                config.running.clone(),
-            ),
+            programs: Programs::load(&config.data_dir, &config.env, config.running.clone()),
             running: config.running.clone(),
             retired: Arc::default(),
             config,
@@ -206,7 +202,7 @@ impl VaultFence {
         let claimed = (self.programs).claim(program, arguments, path.unwrap_or(&own));
         // Then only what still runs is in the way.
         let inspected = claimed.map_err(|refusal| if is_ready { refusal } else { running() })?;
-        if self.running.let_change(&inspected.keep) {
+        if self.running.let_change(&inspected.parts.all()) {
             return Err(running());
         }
         Ok(Some(inspected.start))
@@ -312,9 +308,12 @@ impl VaultFence {
                 private_repository,
             } => {
                 places.workspaces.push(folder.to_path_buf());
-                places
-                    .writable
-                    .extend(private_repository.map(Path::to_path_buf));
+                let data_dir = records.data_dir();
+                places.repository =
+                    policy::managed_repository(data_dir, private_repository.unwrap_or(folder))?;
+                if places.repository.is_none() {
+                    (places.writable).extend(private_repository.map(Path::to_path_buf));
+                }
             }
             FenceScope::Provider { home, folder } => {
                 places.homes = self.programs.note_homes(home)?;
@@ -365,6 +364,7 @@ impl HostFence for VaultFence {
         FolderList {
             worktrees: below("worktrees"),
             projects: below("projects"),
+            repositories: below(policy::REPOSITORIES),
             read_only: read_only.unwrap_or_default(),
             private,
         }

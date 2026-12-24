@@ -24,15 +24,24 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use goat2_engine_api::vault_fence::FolderList;
+
 use crate::anchored::{Entry, EntryKind, HeldFolder, PlaceId, Stamp, plain_names};
 
 #[path = "data_folders_system.rs"]
 mod system;
 use system::SystemFolders;
+#[path = "data_folders_git.rs"]
+mod git;
+#[path = "data_folders_list.rs"]
+mod list;
+pub use list::{ListedEntry, SkipList};
 
 /// Subfolders of a data folder in which people and agents work, and how many levels below them that starts:
-/// `worktrees/<project>/<worktree>` and `projects/<project>`.
-const WORK_FOLDERS: [(&str, usize); 2] = [("worktrees", 2), ("projects", 1)];
+/// `worktrees/<project>/<worktree>`, `projects/<project>` and `repos/<host>/<owner>/<repository>`, which are GOAT's own
+/// copies of repositories. Git's own folders of managed worktrees lie in those. An owner can be several folders deep, and
+/// then the third level is one of them.
+const WORK_FOLDERS: [(&str, usize); 3] = [("worktrees", 2), ("projects", 1), ("repos", 3)];
 
 /// Most links followed for one protected path, as in the kernel.
 const MAX_LINKS: usize = 40;
@@ -47,6 +56,29 @@ pub struct GuardedFolders {
     /// Folders and files that are read but never written, such as the installation. They may be missing, and
     /// nobody can make one then.
     pub read_only: Vec<PathBuf>,
+}
+
+/// What the fence hides, as the guard needs it. Both the list and this crate's guard are used far above, and this crate may
+/// depend on `goat2-engine-api`, which lies in the layer below. The other direction is not allowed.
+///
+/// The guard finds the work folders by their names in the data folders. So a list that names another one opens nothing.
+impl From<FolderList> for GuardedFolders {
+    fn from(list: FolderList) -> Self {
+        let FolderList {
+            private,
+            worktrees: _,
+            projects: _,
+            repositories: _,
+            read_only,
+        } = list;
+        let mut private = private.into_iter();
+        Self {
+            // The running host's own comes first.
+            required: private.next().into_iter().collect(),
+            optional: private.collect(),
+            read_only,
+        }
+    }
 }
 
 /// What a file is opened for.
@@ -86,6 +118,8 @@ pub enum FolderRefusal {
     NotAFile,
     #[error("the path is not a folder")]
     NotAFolder,
+    #[error("the .git file does not lead to this work tree's own folder in its repository")]
+    NotItsGitFolder,
     #[error("the file exists already")]
     Exists,
     #[error("the file or its folder changed in the meantime")]
@@ -112,7 +146,7 @@ pub struct DataFolderGuard {
 pub struct CheckedRoot {
     path: PathBuf,
     folder: Arc<HeldFolder>,
-    /// It is a managed worktree or a project in a data folder.
+    /// It is a managed worktree, a project or a repository in a data folder.
     is_work: bool,
 }
 
@@ -141,7 +175,7 @@ impl DataFolderGuard {
     }
 
     /// Check and hold the folder an agent wants to work in. Links on the way are followed. Refused when it is a
-    /// data folder or lies in one, unless it is a managed worktree or a project, or lies in one of those.
+    /// data folder or lies in one, unless it is a managed worktree, a project or a repository, or lies in one of those.
     pub fn check_root(&self, root: &Path) -> Checked<CheckedRoot> {
         if !root.is_absolute() {
             return Err(FolderRefusal::BadPath);
@@ -361,7 +395,7 @@ struct WorkFolder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Outside,
-    /// In a managed worktree or a project of a data folder.
+    /// In a managed worktree, a project or a repository of a data folder.
     Work,
     Private,
 }

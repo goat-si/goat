@@ -77,6 +77,7 @@ impl Home {
             extra_hidden_sockets: &[],
             workspaces: &[],
             zdotdir: None,
+            settings_paths: &[],
             tmux_tmpdir: None,
             display: None,
             wayland_display: None,

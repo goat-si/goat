@@ -14,8 +14,10 @@ use super::{FenceConfig, Running, SessionFence, SessionInput, VaultFence};
 mod decisions;
 mod homes;
 mod program_starts;
+mod repositories;
 mod running;
 mod sessions;
+mod tools;
 mod trusted;
 
 /// Takes the policy, says that the fence is up and ends.
@@ -50,6 +52,7 @@ impl Host {
             _dir: dir,
             env: HostEnv {
                 home: Some(home.clone()),
+                missing_names_stay_open: !cfg!(target_os = "macos"),
                 ..HostEnv::default()
             },
             home,

@@ -71,6 +71,8 @@ pub(super) struct Fixed {
     /// Data folders. They are hidden, except for the next list.
     hidden: Vec<PathBuf>,
     open: Vec<PathBuf>,
+    /// Names at which nothing was, and nobody behind the policy can make something.
+    free: BTreeSet<PathBuf>,
 }
 
 impl Fixed {
@@ -96,11 +98,18 @@ impl Fixed {
         out
     }
 
+    /// The policy refuses to make something at `names`. Only those that are free now count.
+    pub(super) fn with_free_names(mut self, names: &[PathBuf]) -> Self {
+        let free = names.iter().filter(|name| is_free(name));
+        self.free = free.map(|name| resolved(name)).collect();
+        self
+    }
+
     /// Whether a program behind the policy could change what is at `path`, or put something else there. True as well when
     /// that cannot be found out.
     pub(super) fn lets_change(&self, path: &Path) -> bool {
         let Ok(Lookup { steps, real }) = look_up(path) else {
-            return true;
+            return !(is_free(path) && self.free.contains(&resolved(path)));
         };
         let replaced = |step: &PathBuf| !self.stays(step) && can_be_replaced(step);
         // A second name of a file can lie where nothing protects it.
@@ -110,15 +119,11 @@ impl Fixed {
 
     /// The same for something that need not be there yet. Then it stays away only in a hidden folder.
     pub(super) fn lets_make(&self, path: &Path) -> bool {
-        let is_missing = |path: &Path| {
-            let error = path.symlink_metadata().err();
-            error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
-        };
-        if !is_missing(path) {
+        if !is_free(path) {
             return self.lets_change(path);
         }
         let plain = !path.components().any(|part| part == Component::ParentDir);
-        let above = path.ancestors().find(|above| !is_missing(above));
+        let above = path.ancestors().find(|above| !is_free(above));
         let Some(above) = above.filter(|_| plain) else {
             return true;
         };
@@ -159,6 +164,12 @@ pub(super) fn is_in(path: &Path, folder: &Path) -> bool {
     path.starts_with(folder)
         || file_id(folder)
             .is_some_and(|id| path.ancestors().any(|above| file_id(above) == Some(id)))
+}
+
+/// Whether nothing is at `path`, not even a link.
+fn is_free(path: &Path) -> bool {
+    let error = path.symlink_metadata().err();
+    error.is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {

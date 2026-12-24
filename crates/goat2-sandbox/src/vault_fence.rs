@@ -34,7 +34,7 @@ mod probe;
 mod session;
 #[cfg(unix)]
 pub use install::{InstallInputs, install_paths, prepare_terminal_folders, terminal_folders};
-pub use places::{display_sockets, tmux_folders};
+pub use places::{ToolEnv, display_sockets, tmux_folders};
 #[cfg(all(test, unix))]
 pub(crate) use plan::plan_for_homes;
 #[cfg(unix)]
@@ -443,8 +443,8 @@ pub struct VaultFencePolicy {
     /// in or at a data folder would hide one of them, make it read-only, or do so to something in it.
     #[serde(default)]
     pub workspaces: Vec<PathBuf>,
-    /// Files and folders that start programs later, without the fence, such as `.zshrc`. The agent may read and not
-    /// change them. A missing one cannot be created on macOS. Linux has no way to refuse that.
+    /// Files and folders that start programs later, without the fence, such as `.zshrc`, or that decide what such a program
+    /// does. The agent may read and not change them. A missing one cannot be created on macOS. Linux has no way to refuse that.
     #[serde(default)]
     pub startup_paths: Vec<PathBuf>,
 }
@@ -484,6 +484,9 @@ pub struct FenceInputs<'a> {
     pub workspaces: &'a [PathBuf],
     /// `ZDOTDIR`, when set: where zsh looks for its startup files instead of the home folder.
     pub zdotdir: Option<&'a Path>,
+    /// Files and folders with settings of programs that the host starts without the fence, from [ToolEnv]. They are treated
+    /// like startup files. One that a policy cannot name is left out, and then the host must not start that program.
+    pub settings_paths: &'a [PathBuf],
     /// `TMUX_TMPDIR`, when set.
     pub tmux_tmpdir: Option<&'a Path>,
     /// `DISPLAY`, when set.
@@ -549,6 +552,9 @@ impl VaultFencePolicy {
         let mut denied_loopback_ports = inputs.host_ports.to_vec();
         denied_loopback_ports.extend(inputs.display.and_then(places::display_port));
 
+        let mut startup_paths = places::startup_paths(inputs.home, inputs.zdotdir);
+        startup_paths.extend(places::protectable(inputs.settings_paths));
+
         let policy = Self {
             version: VAULT_FENCE_POLICY_VERSION,
             secret_paths: in_each(FENCE_SECRET_NAMES),
@@ -561,7 +567,7 @@ impl VaultFencePolicy {
             host_program: inputs.host_program.to_path_buf(),
             required_folders: inputs.terminal_folders.to_vec(),
             workspaces: inputs.workspaces.to_vec(),
-            startup_paths: places::startup_paths(inputs.home, inputs.zdotdir),
+            startup_paths,
             data_dirs: inputs.data_dirs.to_vec(),
         };
         policy.validate()?;

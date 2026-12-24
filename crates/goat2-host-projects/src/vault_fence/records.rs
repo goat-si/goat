@@ -9,6 +9,8 @@ use std::sync::{PoisonError, RwLock};
 use goat2_engine_api::vault_fence::FenceStartError;
 use goat2_sandbox::FenceDataDir;
 
+use super::tools::Tool;
+
 /// The names of GOAT's data folders in the home folder, one for each release channel.
 const DATA_FOLDERS: &[&str] = &[".goat2", ".goat2-dev", ".goat2-release"];
 /// Programs of this host that people and services start through a link.
@@ -31,6 +33,12 @@ pub struct HostEnv {
     pub terminal_socket: Option<PathBuf>,
     /// The AppImage file this host runs from.
     pub app_image: Option<PathBuf>,
+    pub aws_config_file: Option<PathBuf>,
+    /// `AWS_SHARED_CREDENTIALS_FILE`.
+    pub aws_credentials_file: Option<PathBuf>,
+    pub op_config_dir: Option<PathBuf>,
+    /// A fenced agent can make a file at a protected name that is free. The fence on Linux covers only what exists.
+    pub missing_names_stay_open: bool,
 }
 
 impl HostEnv {
@@ -50,6 +58,25 @@ impl HostEnv {
             wayland_display: text("WAYLAND_DISPLAY"),
             terminal_socket: path("HC_SOCKET"),
             app_image: path("APPIMAGE"),
+            aws_config_file: path("AWS_CONFIG_FILE"),
+            aws_credentials_file: path("AWS_SHARED_CREDENTIALS_FILE"),
+            op_config_dir: path("OP_CONFIG_DIR"),
+            missing_names_stay_open: !cfg!(target_os = "macos"),
+        }
+    }
+
+    /// Where a program that GOAT starts without the fence looks for its settings.
+    pub(super) fn settings_of(&self, tool: Tool) -> Vec<PathBuf> {
+        let env = goat2_sandbox::ToolEnv {
+            home: self.home.as_deref(),
+            config_home: self.config_home.as_deref(),
+            aws_config_file: self.aws_config_file.as_deref(),
+            aws_credentials_file: self.aws_credentials_file.as_deref(),
+            op_config_dir: self.op_config_dir.as_deref(),
+        };
+        match tool {
+            Tool::Aws => env.aws_settings(),
+            Tool::Op => env.op_settings(),
         }
     }
 }

@@ -9,6 +9,7 @@
 //! - `policy` turns that into the policy of one start.
 //! - `programs` and `reach` say which programs a fenced agent could change, and keep it from changing those that GOAT
 //!   starts without the fence. `homes` does the same for the homes of accounts, and `list` is the file for both.
+//! - `tools` does it for `aws` and `op`, whose settings and installation have to stay unchanged as well.
 //! - `eligibility` answers for one session, and later says whether its fence holds.
 //! - `running` lists what runs behind the fence, for as long as this process lives.
 //!
@@ -28,6 +29,7 @@ mod reach;
 mod records;
 mod running;
 mod switch;
+mod tools;
 
 pub use eligibility::{
     SessionFence, SessionFenceState, SessionInput, SessionRefusal, ended_by, for_session,

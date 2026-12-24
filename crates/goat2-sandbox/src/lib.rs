@@ -110,7 +110,8 @@ pub use vault_fence::{
     FENCE_CONTROL_NAMES, FENCE_READ_ONLY_DIRS, FENCE_RUNTIME_NAMES, FENCE_SECRET_NAMES,
     FENCE_THREAD_WRITABLE_DIRS, FENCE_WRITABLE_DIRS, FenceDataDir, FenceInputs, FenceMount,
     FencePlan, FenceRefusal, FenceStatus, FenceUnavailable, FolderIdentity, HiddenKind, HiddenPath,
-    SandboxMode, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy, display_sockets, tmux_folders,
+    SandboxMode, ToolEnv, VAULT_FENCE_POLICY_VERSION, VaultFencePolicy, display_sockets,
+    tmux_folders,
 };
 #[cfg(unix)]
 pub use vault_fence::{

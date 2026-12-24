@@ -4,7 +4,7 @@
 //! Its path therefore stays true, and names are used below that path.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -72,6 +72,9 @@ fn is_reparse_point(meta: &Metadata) -> bool {
 }
 
 /// Windows shows neither open files nor processes as files in a folder.
+pub const SYSTEM_FOLDERS: [&str; 0] = [];
+
+/// See [SYSTEM_FOLDERS].
 pub fn system_folders() -> io::Result<HashSet<PlaceId>> {
     Ok(HashSet::new())
 }
@@ -98,9 +101,7 @@ fn real_path(file: &File) -> io::Result<PathBuf> {
             return Err(io::Error::last_os_error());
         }
         if length < buffer.len() {
-            return Ok(PathBuf::from(std::ffi::OsString::from_wide(
-                &buffer[..length],
-            )));
+            return Ok(PathBuf::from(OsString::from_wide(&buffer[..length])));
         }
         // The answer did not fit, and is the size that is needed.
         buffer.resize(length + 1, 0);
@@ -208,6 +209,13 @@ impl HeldFolder {
             },
             stamp: Stamp::from_metadata(&meta),
         }))
+    }
+
+    /// The names in this folder, in no order.
+    pub fn names(&self) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(&self.real)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
     }
 
     pub fn id(&self) -> io::Result<PlaceId> {

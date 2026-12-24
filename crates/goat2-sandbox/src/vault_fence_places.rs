@@ -58,6 +58,82 @@ const X11_FIRST_PORT: u16 = 6000;
 /// Makes key presses and clicks on Linux, for users that may open it.
 const LINUX_INPUT_DEVICE: &str = "/dev/uinput";
 
+/// What the environment of a host says about where `aws` and `op` look for their settings.
+///
+/// GOAT starts both without the fence, because they need the person's sign-in. Settings of `aws` can name programs, and
+/// its folder `cli` holds aliases that run commands. Whether those of `op` can is not known.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToolEnv<'a> {
+    pub home: Option<&'a Path>,
+    /// `XDG_CONFIG_HOME`, when set.
+    pub config_home: Option<&'a Path>,
+    /// `AWS_CONFIG_FILE`, when set.
+    pub aws_config_file: Option<&'a Path>,
+    /// `AWS_SHARED_CREDENTIALS_FILE`, when set.
+    pub aws_credentials_file: Option<&'a Path>,
+    /// `OP_CONFIG_DIR`, when set.
+    pub op_config_dir: Option<&'a Path>,
+}
+
+impl ToolEnv<'_> {
+    /// Files and the folder `cli` that `aws` reads. A path can be one that nothing can be done with, such as a relative one.
+    pub fn aws_settings(&self) -> Vec<PathBuf> {
+        let in_home = |name: &str| self.home.map(|home| home.join(name));
+        without_repeats([
+            self.aws_config_file.map(|path| self.without_tilde(path)),
+            self.aws_credentials_file
+                .map(|path| self.without_tilde(path)),
+            in_home(".aws/config"),
+            in_home(".aws/credentials"),
+            in_home(".aws/cli"),
+        ])
+    }
+
+    /// Folders in which `op` looks for its settings, in its order. It uses the first that exists.
+    pub fn op_settings(&self) -> Vec<PathBuf> {
+        let in_home = |name: &str| self.home.map(|home| home.join(name));
+        let in_config = |name: &str| self.config_home.map(|dir| dir.join(name));
+        without_repeats([
+            self.op_config_dir.map(Path::to_path_buf),
+            in_home(".op"),
+            in_config(".op"),
+            in_home(".config/op"),
+            in_config("op"),
+        ])
+    }
+
+    /// `aws` takes `~` in these for the home folder.
+    fn without_tilde(&self, path: &Path) -> PathBuf {
+        match (path.strip_prefix("~"), self.home) {
+            (Ok(rest), Some(home)) => home.join(rest),
+            _ => path.to_path_buf(),
+        }
+    }
+}
+
+fn without_repeats<const N: usize>(paths: [Option<PathBuf>; N]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for path in paths.into_iter().flatten() {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Those of `paths` that a policy can name. The others would make it unusable, and a device such as `/dev/null` has to
+/// stay writable for everybody.
+pub(super) fn protectable(paths: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    (paths.iter())
+        .filter(|path| {
+            path.is_absolute()
+                && !path.as_os_str().as_encoded_bytes().contains(&0)
+                && !(path.components()).any(|part| part == std::path::Component::ParentDir)
+                && (path.metadata()).map_or(true, |meta| meta.is_file() || meta.is_dir())
+        })
+        .cloned()
+}
+
 /// Files and folders that start programs later, for [super::VaultFencePolicy::startup_paths].
 pub(super) fn startup_paths(home: Option<&Path>, zdotdir: Option<&Path>) -> Vec<PathBuf> {
     let of_system = if cfg!(target_os = "macos") {

@@ -53,7 +53,8 @@ impl ProgramRefusal {
 pub struct UnfencedStart {
     /// A full path. For a script this is its interpreter.
     pub program: PathBuf,
-    /// The interpreter's own arguments and the script. Empty for a program that is not a script.
+    /// The interpreter's own arguments and the script. For a program that is not a script, options that GOAT needs, such as
+    /// the settings folder of `op`, or nothing.
     pub args: Vec<OsString>,
 }
 

@@ -11,7 +11,9 @@ use goat2_engine_api::vault_fence::{FenceStartError, ProgramRefusal};
 
 use super::list;
 use super::policy;
-use super::programs::{MOVED, Programs, State, cannot_protect, check_kept, own_path, unusable};
+use super::programs::{
+    MOVED, Needed, Parts, Programs, State, cannot_protect, check_kept, own_path, unusable,
+};
 use super::reach::{Fixed, is_in, look_up, resolved};
 use super::records::data_folders;
 
@@ -37,7 +39,7 @@ impl Programs {
         &self,
         homes: impl IntoIterator<Item = &'a Path>,
     ) -> Result<NotedHomes, FenceStartError> {
-        let folders = data_folders(&self.data_dir, self.home.as_deref());
+        let folders = data_folders(&self.data_dir, self.env.home.as_deref());
         let homes: Vec<PathBuf> = (homes.into_iter())
             .filter(|home| folders.iter().any(|folder| home.starts_with(folder)))
             .map(Path::to_path_buf)
@@ -94,7 +96,7 @@ impl Programs {
         };
         let keep = [home.to_path_buf()];
         self.check_home(state, home)?;
-        if !state.is_covered([covers], &keep) {
+        if !state.is_covered([covers], &Parts::of(&keep)) {
             return Err(cannot_protect(home, MOVED));
         }
         if self.running.let_change(&keep) {
@@ -115,12 +117,22 @@ impl Programs {
 
     /// Whether a policy can keep this home unchanged.
     pub(super) fn check_home(&self, state: &State, home: &Path) -> Result<(), ProgramRefusal> {
+        self.check_home_beside(state, home, &self.needed_folders(&own_path()))
+    }
+
+    /// [Self::check_home] for a caller that asks about several.
+    pub(super) fn check_home_beside(
+        &self,
+        state: &State,
+        home: &Path,
+        needed: &Needed,
+    ) -> Result<(), ProgramRefusal> {
         self.check_unwritten(state, home)?;
         let real = look_up(home).map_err(|error| unusable(home, &error))?.real;
         if !real.is_dir() && !real.is_file() {
             return Err(cannot_protect(home, "it is neither a folder nor a file"));
         }
-        let folders = data_folders(&self.data_dir, self.home.as_deref());
+        let folders = data_folders(&self.data_dir, self.env.home.as_deref());
         if (folders.iter().skip(1)).any(|folder| is_in(&real, &resolved(folder))) {
             return Err(cannot_protect(
                 home,
@@ -134,7 +146,7 @@ impl Programs {
                 "it is in a folder that agents work in",
             ));
         }
-        self.may_keep(home, &real, &own_path())?;
+        needed.may_keep(home, &real)?;
         check_kept(home, &[home.to_path_buf()])
     }
 

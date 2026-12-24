@@ -786,3 +786,10 @@ mod links {
 #[cfg(unix)]
 #[path = "data_folders_system_tests.rs"]
 mod system;
+
+#[path = "data_folders_list_tests.rs"]
+mod list;
+
+#[cfg(unix)]
+#[path = "data_folders_git_tests.rs"]
+mod git;

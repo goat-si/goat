@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use super::{FenceFailure, FenceRequest, FenceScope, FenceStartError, HostFence, installed};
 
-/// The programs [system] knows. All of them belong to the operating system.
+/// The programs [system] knows. All of them belong to the operating system. Git's credential helpers are not among them,
+/// because git finds them itself, behind the fence.
 const SYSTEM_PROGRAMS: &[&str] = &[
     "busctl",
     "ifconfig",
@@ -22,12 +23,20 @@ const SYSTEM_PROGRAMS: &[&str] = &[
     "ssh",
     "systemctl",
 ];
+/// Those that only this system has.
+const OF_THIS_SYSTEM: &[&str] = if cfg!(target_os = "macos") {
+    &["security", "tmutil"]
+} else if cfg!(target_os = "linux") {
+    &["gdbus"]
+} else {
+    &[]
+};
 /// Where they are. Only the system's administrator changes these folders.
 const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// The program to start for one of the system's own tools, never one that somebody put on `PATH`.
 pub fn system(name: &str) -> io::Result<PathBuf> {
-    if !SYSTEM_PROGRAMS.contains(&name) {
+    if !SYSTEM_PROGRAMS.contains(&name) && !OF_THIS_SYSTEM.contains(&name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{name} is not one of the system programs GOAT knows"),

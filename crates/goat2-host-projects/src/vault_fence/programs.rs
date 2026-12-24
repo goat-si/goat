@@ -1,5 +1,5 @@
 //! The programs GOAT starts without the fence although agents run behind it: those of providers whose sign-in is in the
-//! system's store, or that GOAT cannot fence yet.
+//! system's store, or that GOAT cannot fence yet, and `aws` and `op`, which need the person's sign-in ([super::tools]).
 //!
 //! Such a program must be the one a person installed. So when the fence is turned on, GOAT writes down where the
 //! providers' programs are, and every fenced agent finds those read-only. From then on a name stands for the program that
@@ -27,12 +27,15 @@ use goat2_engine_api::vault_fence::{ProgramRefusal, UnfencedStart};
 
 use super::list::{self, Covers, FencedHomes, List, Named, Recorded};
 use super::policy;
-use super::reach::{Fixed, look_up};
+use super::reach::{Fixed, look_up, resolved};
+use super::records::HostEnv;
 use super::running::Running;
+use super::tools::Tool;
 
-/// The providers' programs, and the interpreters they are written for.
+/// The providers' programs, those that GOAT reads a person's secrets with, and the interpreters they are written for.
 const NAMES: &[&str] = &[
     "agy",
+    "aws",
     "claude",
     "codex",
     "cursor-agent",
@@ -41,6 +44,7 @@ const NAMES: &[&str] = &[
     "grok",
     "opencode",
     "omo",
+    "op",
     "pi",
 ];
 const INTERPRETERS: &[&str] = &["bun", "deno", "node", "python3"];
@@ -67,13 +71,42 @@ pub(super) const MOVED: &str = "it leads to files now that agents could change b
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Inspected {
     pub(super) start: UnfencedStart,
+    pub(super) parts: Parts,
+}
+
+/// What has to stay as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Parts {
     /// Files, links and folders for a policy.
     pub(super) keep: Vec<PathBuf>,
+    /// Settings that do not exist. Every policy refuses to make them, so what is there later is the person's.
+    pub(super) absent: Vec<PathBuf>,
+}
+
+impl Parts {
+    pub(super) fn of(keep: &[PathBuf]) -> Self {
+        Self {
+            keep: keep.to_vec(),
+            absent: Vec::new(),
+        }
+    }
+
+    pub(super) fn all(&self) -> Vec<PathBuf> {
+        self.keep.iter().chain(&self.absent).cloned().collect()
+    }
+
+    /// Where each of them really is, or would be.
+    fn covers(&self) -> Covers {
+        let existing = self.keep.iter().filter_map(|part| look_up(part).ok());
+        (existing.map(|lookup| lookup.real))
+            .chain(self.absent.iter().map(|name| resolved(name)))
+            .collect()
+    }
 }
 
 pub(super) struct Programs {
     pub(super) data_dir: PathBuf,
-    pub(super) home: Option<PathBuf>,
+    pub(super) env: HostEnv,
     pub(super) running: Arc<Running>,
     state: Mutex<State>,
 }
@@ -148,7 +181,7 @@ impl State {
     }
 
     /// Under which names a program or an argument was written down.
-    fn covers_of(&self, path: &Path) -> Vec<&Covers> {
+    pub(super) fn covers_of(&self, path: &Path) -> Vec<&Covers> {
         let Some(all) = &self.recorded else {
             return Vec::new();
         };
@@ -159,21 +192,20 @@ impl State {
             .collect()
     }
 
-    /// Whether all of `keep` lies where every policy protected it since it was written down. An interpreter has an entry
+    /// Whether all of `parts` lies where every policy protected it since it was written down. An interpreter has an entry
     /// of its own, so that a script stays when its interpreter is installed again.
     pub(super) fn is_covered<'a>(
         &'a self,
         covers: impl IntoIterator<Item = &'a Covers>,
-        keep: &[PathBuf],
+        parts: &Parts,
     ) -> bool {
         let covers: Vec<&Covers> = covers.into_iter().collect();
-        keep.iter().all(|path| {
-            let Ok(lookup) = look_up(path) else {
-                return false;
-            };
-            let holds = |covers: &&Covers| covers.iter().any(|at| lookup.real.starts_with(at));
+        let is_in = |path: &Path, real: &Path| {
+            let holds = |covers: &&Covers| covers.iter().any(|at| real.starts_with(at));
             covers.iter().any(holds) || self.covers_of(path).iter().any(holds)
-        })
+        };
+        (parts.keep.iter()).all(|path| look_up(path).is_ok_and(|found| is_in(path, &found.real)))
+            && (parts.absent.iter()).all(|path| is_in(path, &resolved(path)))
     }
 
     /// Homes in the data folder that some agent could write to. All of the folder when nobody knows which.
@@ -237,7 +269,7 @@ impl State {
 impl Programs {
     /// A list that cannot be used counts as empty and stays as it is. Making a new one could write down a program that an
     /// agent put there.
-    pub(super) fn load(data_dir: &Path, home: Option<&Path>, running: Arc<Running>) -> Self {
+    pub(super) fn load(data_dir: &Path, env: &HostEnv, running: Arc<Running>) -> Self {
         let list = list::read(data_dir).unwrap_or_else(|error| {
             tracing::warn!(%error, "the list of the providers' programs cannot be read");
             Some(List::unusable())
@@ -248,7 +280,7 @@ impl Programs {
         };
         Self {
             data_dir: data_dir.to_path_buf(),
-            home: home.map(Path::to_path_buf),
+            env: env.clone(),
             running,
             state: Mutex::new(State {
                 recorded,
@@ -342,15 +374,16 @@ impl Programs {
         let refusal = match self.parts(state, &kind, &path) {
             // The file is JSON.
             Ok(_) if path.to_str().is_none() => cannot_protect(&path, "its path is not text"),
-            Ok(keep) if self.running.could_change_new(&keep) => {
+            Ok(parts) if self.running.could_change_new(&parts.all()) => {
                 cannot_protect(&path, WHILE_RUNNING)
             }
-            Ok(keep) => {
-                let lookups = keep.iter().filter_map(|part| look_up(part).ok());
-                let covers = lookups.map(|lookup| lookup.real).collect();
-                state.insert(kind, path, covers);
-                return None;
-            }
+            Ok(parts) => match self.look_closer_at_tool(state, &kind, &path, &parts) {
+                Ok(()) => {
+                    state.insert(kind, path, parts.covers());
+                    return None;
+                }
+                Err(refusal) => refusal,
+            },
             Err(refusal) => refusal,
         };
         state.lose(kind, path, &refusal);
@@ -385,13 +418,24 @@ impl Programs {
     /// error nothing may start.
     pub(super) fn let_go_of_unprotected(&self) -> io::Result<Vec<PathBuf>> {
         let mut state = self.state();
+        let mut keep = BTreeSet::new();
+        let mut is_lost = false;
         for (kind, path) in state.entries() {
-            if let Err(refusal) = self.covered_parts(&state, &kind, &path) {
-                state.lose(kind, path, &refusal);
+            match self.covered_parts(&state, &kind, &path) {
+                Ok(parts) => keep.extend(parts),
+                Err(refusal) => {
+                    is_lost = true;
+                    state.lose(kind, path, &refusal);
+                }
             }
         }
         self.save(&mut state)?;
-        Ok(self.keep_in(&state))
+        // Others can depend on what was lost.
+        Ok(if is_lost {
+            self.keep_in(&state)
+        } else {
+            keep.into_iter().collect()
+        })
     }
 
     fn covered_parts(
@@ -400,13 +444,13 @@ impl Programs {
         kind: &Kind,
         path: &Path,
     ) -> Result<Vec<PathBuf>, ProgramRefusal> {
-        let keep = self.parts(state, kind, path)?;
+        let parts = self.parts(state, kind, path)?;
         let is_covered = match (kind, &state.recorded) {
-            (Kind::Home, Some(all)) => state.is_covered(all.homes.get(path), &keep),
-            _ => state.is_covered(state.covers_of(path), &keep),
+            (Kind::Home, Some(all)) => state.is_covered(all.homes.get(path), &parts),
+            _ => state.is_covered(state.covers_of(path), &parts),
         };
         if is_covered {
-            Ok(keep)
+            Ok(parts.keep)
         } else {
             Err(cannot_protect(path, MOVED))
         }
@@ -414,21 +458,20 @@ impl Programs {
 
     /// What has to stay unchanged for an entry. An interpreter is kept from the start, because a script that is claimed
     /// later starts with it.
-    fn parts(
-        &self,
-        state: &State,
-        kind: &Kind,
-        path: &Path,
-    ) -> Result<Vec<PathBuf>, ProgramRefusal> {
+    fn parts(&self, state: &State, kind: &Kind, path: &Path) -> Result<Parts, ProgramRefusal> {
+        if let Some(tool) = tool_of(state, kind, path) {
+            let found = self.inspect_tool(state, tool, path, &own_path())?;
+            return Ok(found.parts);
+        }
         match kind {
             Kind::Home => {
                 self.check_home(state, path)?;
-                return Ok(vec![path.to_path_buf()]);
+                return Ok(Parts::of(&[path.to_path_buf()]));
             }
             Kind::Name(name) if INTERPRETERS.contains(&name.as_str()) => {}
             _ => {
                 let is_argument = *kind == Kind::Argument;
-                return Ok(self.inspect(state, path, &own_path(), is_argument)?.keep);
+                return Ok(self.inspect(state, path, &own_path(), is_argument)?.parts);
             }
         }
         let real = real_file(path)?;
@@ -443,11 +486,24 @@ impl Programs {
             .into_iter()
             .collect();
         check_kept(path, &keep)?;
-        Ok(keep)
+        Ok(Parts::of(&keep))
+    }
+
+    fn look_closer_at_tool(
+        &self,
+        state: &State,
+        kind: &Kind,
+        path: &Path,
+        parts: &Parts,
+    ) -> Result<(), ProgramRefusal> {
+        match tool_of(state, kind, path) {
+            Some(_) => self.look_closer(state, path, parts),
+            None => Ok(()),
+        }
     }
 
     /// What no policy ever lets an agent change: the system, and the data folder without the folders that some policy opens.
-    fn closed(&self, state: &State) -> Fixed {
+    pub(super) fn closed(&self, state: &State) -> Fixed {
         let mut open = policy::open_folders(&self.data_dir);
         open.extend(state.opened(&self.data_dir));
         Fixed::new(&[], std::slice::from_ref(&self.data_dir), &open)
@@ -495,7 +551,8 @@ impl Programs {
         let mut found = self.claim_one(&state, program, path, false)?;
         for argument in arguments {
             let claimed = self.claim_one(&state, argument, path, true)?;
-            found.keep.extend(claimed.keep);
+            found.parts.keep.extend(claimed.parts.keep);
+            found.parts.absent.extend(claimed.parts.absent);
         }
         Ok(found)
     }
@@ -515,12 +572,16 @@ impl Programs {
                 ));
             }
             let found = self.locate(state, program, path)?;
-            let inspected = self.inspect(state, &found, path, is_argument)?;
-            if state.is_covered(state.covers_of(&found), &inspected.keep) {
-                Ok(inspected)
-            } else {
-                Err(cannot_protect(&found, MOVED))
+            let kind = Kind::Program;
+            let inspected = match tool_of(state, &kind, &found) {
+                Some(tool) => self.inspect_tool(state, tool, &found, path)?,
+                None => self.inspect(state, &found, path, is_argument)?,
+            };
+            if !state.is_covered(state.covers_of(&found), &inspected.parts) {
+                return Err(cannot_protect(&found, MOVED));
             }
+            self.look_closer_at_tool(state, &kind, &found, &inspected.parts)?;
+            Ok(inspected)
         };
         claim().map_err(|refusal| state.name_the_setting(program, refusal))
     }
@@ -568,12 +629,18 @@ impl Programs {
             start.args.push(program.into());
         }
         check_kept(program, &keep)?;
-        Ok(Inspected { start, keep })
+        let parts = Parts::of(&keep);
+        Ok(Inspected { start, parts })
     }
 
     /// The nearest folder with a `package.json`, or the script's own folder.
     fn package_folder<'a>(&self, real: &'a Path) -> &'a Path {
-        let holds_home = |dir: &Path| self.home.as_ref().is_some_and(|home| home.starts_with(dir));
+        let holds_home = |dir: &Path| {
+            self.env
+                .home
+                .as_ref()
+                .is_some_and(|home| home.starts_with(dir))
+        };
         (real.ancestors().skip(1).take_while(|dir| !holds_home(dir)))
             .find(|dir| dir.join("package.json").is_file())
             .or_else(|| real.parent())
@@ -581,25 +648,20 @@ impl Programs {
     }
 
     /// Refuse when `folder` holds something agents have to write to.
-    pub(super) fn may_keep(
-        &self,
-        program: &Path,
-        folder: &Path,
-        path: &OsStr,
-    ) -> Result<(), ProgramRefusal> {
-        let real = |path: &Path| look_up(path).map(|lookup| lookup.real);
-        let folder = real(folder).map_err(|error| unusable(program, &error))?;
+    fn may_keep(&self, program: &Path, folder: &Path, path: &OsStr) -> Result<(), ProgramRefusal> {
+        self.needed_folders(path).may_keep(program, folder)
+    }
+
+    /// The folders agents have to write to: those for tools on `path` and on this process's own, the one for temporary
+    /// files and the home folder. Looking them up takes longer than most of what is done with them.
+    pub(super) fn needed_folders(&self, path: &OsStr) -> Needed {
         let own = own_path();
         let tools = path_env::executable_folders(path).chain(path_env::executable_folders(&own));
-        let mut needed = (tools.chain([std::env::temp_dir()]).chain(self.home.clone()))
-            .filter_map(|needed| real(&needed).ok());
-        if needed.any(|needed| needed.starts_with(&folder)) {
-            return Err(cannot_protect(
-                program,
-                "it shares its folder with files that agents have to change",
-            ));
-        }
-        Ok(())
+        let all: BTreeSet<PathBuf> = (tools.chain([std::env::temp_dir()]))
+            .chain(self.env.home.clone())
+            .collect();
+        let real = all.iter().filter_map(|folder| look_up(folder).ok());
+        Needed(real.map(|lookup| lookup.real).collect())
     }
 
     /// A full path or a name that was written down, or one in a folder that agents cannot change.
@@ -681,6 +743,35 @@ impl Programs {
     }
 }
 
+/// See [Programs::needed_folders].
+pub(super) struct Needed(Vec<PathBuf>);
+
+impl Needed {
+    pub(super) fn may_keep(&self, program: &Path, folder: &Path) -> Result<(), ProgramRefusal> {
+        let folder = look_up(folder)
+            .map_err(|error| unusable(program, &error))?
+            .real;
+        if self.0.iter().any(|needed| needed.starts_with(&folder)) {
+            return Err(cannot_protect(
+                program,
+                "it shares its folder with files that agents have to change",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether an entry is one of the programs that need more than others. It can have another file name.
+fn tool_of(state: &State, kind: &Kind, path: &Path) -> Option<Tool> {
+    let is_named = |tool: &Tool| match kind {
+        Kind::Name(name) => name == tool.name(),
+        Kind::Home => false,
+        Kind::Program | Kind::Argument => state.name(tool.name()).is_some_and(|at| at == path),
+    };
+    let by_file = || Tool::at(path).filter(|_| *kind != Kind::Home);
+    Tool::ALL.into_iter().find(is_named).or_else(by_file)
+}
+
 /// Read-only names do not help when the file has another one elsewhere.
 pub(super) fn check_kept(program: &Path, keep: &[PathBuf]) -> Result<(), ProgramRefusal> {
     let kept = Fixed::new(keep, &[], &[]);
@@ -712,7 +803,7 @@ pub(super) fn cannot_protect(program: &Path, reason: &'static str) -> ProgramRef
     }
 }
 
-fn real_file(program: &Path) -> Result<PathBuf, ProgramRefusal> {
+pub(super) fn real_file(program: &Path) -> Result<PathBuf, ProgramRefusal> {
     let real = look_up(program)
         .map_err(|error| unusable(program, &error))?
         .real;
@@ -744,12 +835,12 @@ fn first_bytes(program: &Path, real: &Path) -> Result<Vec<u8>, ProgramRefusal> {
 }
 
 /// Whether a file is a script for some interpreter. The formats of real programs have zero bytes near their start.
-fn is_text(program: &Path, real: &Path) -> Result<bool, ProgramRefusal> {
+pub(super) fn is_text(program: &Path, real: &Path) -> Result<bool, ProgramRefusal> {
     Ok(!first_bytes(program, real)?.contains(&0))
 }
 
 /// What follows `#!`. None for a program that is not a script.
-fn first_line(program: &Path, real: &Path) -> Result<Option<String>, ProgramRefusal> {
+pub(super) fn first_line(program: &Path, real: &Path) -> Result<Option<String>, ProgramRefusal> {
     let start = first_bytes(program, real)?;
     let Some(rest) = start.strip_prefix(b"#!") else {
         return Ok(None);

@@ -316,3 +316,55 @@ fn a_second_name_of_the_host_or_the_launcher_must_be_read_only_too() {
     let refusal = plan.require_protected(Ok(launcher)).unwrap_err();
     assert!(refusal.detail.contains("the host"), "{refusal}");
 }
+
+/// Programs that a host starts without the fence read these.
+#[test]
+fn settings_of_aws_and_op_are_protected_like_startup_files() {
+    let home = Home::new();
+    let env = ToolEnv {
+        home: Some(&home.path),
+        aws_config_file: Some(Path::new("~/own/config")),
+        aws_credentials_file: Some(Path::new("relative")),
+        op_config_dir: Some(Path::new("/dev/null")),
+        config_home: Some(&home.path.join(".config")),
+    };
+    let aws = env.aws_settings();
+    let op = env.op_settings();
+    let in_home = |names: &[&str]| -> Vec<PathBuf> {
+        names.iter().map(|name| home.path.join(name)).collect()
+    };
+    assert_eq!(aws[0], home.path.join("own/config"));
+    assert_eq!(aws[1], Path::new("relative"));
+    assert_eq!(
+        aws[2..],
+        in_home(&[".aws/config", ".aws/credentials", ".aws/cli"])
+    );
+    assert_eq!(op[0], Path::new("/dev/null"));
+    assert_eq!(op[1..], in_home(&[".op", ".config/.op", ".config/op"]));
+
+    home.file(".aws/config");
+    let data_dir = home.dir(".goat2");
+    let recorded = home.recorded(&data_dir);
+    let policy = VaultFencePolicy::for_host(&FenceInputs {
+        settings_paths: &[aws.clone(), op.clone(), vec!["/tmp/../x".into()]].concat(),
+        ..home.inputs(&recorded)
+    });
+    // A policy with one that cannot be named would refuse every start.
+    let policy = policy.unwrap();
+    for left_out in ["relative", "/dev/null", "/tmp/../x"] {
+        assert!(
+            !policy.startup_paths.contains(&left_out.into()),
+            "{left_out}"
+        );
+    }
+    let plan = home.plan(&policy).unwrap();
+    assert!(plan.protects(&home.path.join(".aws/config")));
+    for name in aws
+        .iter()
+        .chain(&op)
+        .filter(|name| name.starts_with(&home.path))
+    {
+        assert!(plan.startup.contains(name), "{name:?}");
+    }
+    assert!(plan.startup_parents.contains(&home.path.join("own")));
+}

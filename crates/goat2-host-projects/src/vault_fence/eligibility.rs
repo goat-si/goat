@@ -305,6 +305,7 @@ fn make_folders(
         thread_dir: Some(thread_dir),
         writable: vec![cache.clone()],
         homes: homes.folders(),
+        repository: None,
         readable: input.delivered.to_vec(),
         workspaces: input.workspaces.to_vec(),
     };
