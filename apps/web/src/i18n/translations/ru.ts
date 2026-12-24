@@ -175,6 +175,7 @@ import ns_ux from "./ru/ux.json";
 import ns_voice from "./ru/voice.json";
 import ns_voiceModels from "./ru/voiceModels.json";
 import ns_welcome from "./ru/welcome.json";
+import ns_workerSteps from "./ru/workerSteps.json";
 import ns_workspace from "./ru/workspace.json";
 import ns_worktree from "./ru/worktree.json";
 
@@ -354,6 +355,7 @@ const catalog = {
   ...ns_voice,
   ...ns_voiceModels,
   ...ns_welcome,
+  ...ns_workerSteps,
   ...ns_workspace,
   ...ns_worktree,
 };
