@@ -76,7 +76,7 @@ export function SettingsSkeleton({
         flexDirection: "column",
         gap: compact ? 8 : 10,
         padding: compact ? "8px 0" : "12px 14px",
-        borderRadius: compact ? 0 : 10,
+        borderRadius: compact ? 0 : "var(--radius-control)",
         backgroundColor: compact ? "transparent" : "var(--surface-well, var(--goat2-surface))",
         border: compact ? "none" : "1px solid var(--border-subtle, var(--goat2-border))",
       }}

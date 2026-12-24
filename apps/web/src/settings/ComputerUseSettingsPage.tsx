@@ -73,7 +73,7 @@ const CARD_STYLE: CSSProperties = {
 const SECONDARY_BUTTON: CSSProperties = {
   backgroundColor: "var(--surface-well)",
   border: "1px solid var(--border-bevel-inner)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   cursor: "pointer",
   padding: "5px 11px",
   ...text(12, INK, 500),
@@ -815,7 +815,7 @@ export function ComputerUseSettingsMain({
                     data-cua-helper-details-toggle=""
                     aria-expanded={detailsOpen}
                     onClick={() => setHelperDetailsOverride(!detailsOpen)}
-                    style={{ all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", padding: "2px 6px", borderRadius: 6, ...text(12, MUTED, 500) }}
+                    style={{ all: "unset", boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", padding: "2px 6px", borderRadius: "var(--radius-mark)", ...text(12, MUTED, 500) }}
                   >
                     <Chevron open={detailsOpen} />
                     <span>{detailsOpen ? t("codexHooks.modal.hideDetails") : t("settings.machines.details")}</span>
@@ -824,7 +824,7 @@ export function ComputerUseSettingsMain({
                 {detailsOpen ? (
                   <div
                     data-cua-helper-details=""
-                    style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: 8, backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
+                    style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
                   >
                     {isMac ? (
                       <>
@@ -870,7 +870,7 @@ export function ComputerUseSettingsMain({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "9px 12px",
                 display: "flex",
                 flexDirection: "column",

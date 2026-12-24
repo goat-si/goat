@@ -417,7 +417,7 @@ export function ProjectDetails({
                         justifyContent: "space-between",
                         gap: 8,
                         padding: "5px 8px",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         border: "1px solid var(--goat2-border, #ECECEC)",
                         backgroundColor: "var(--goat2-surface, #FFFFFF)",
                         cursor: "pointer",

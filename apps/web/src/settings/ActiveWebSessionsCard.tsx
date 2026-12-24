@@ -148,7 +148,7 @@ export function ActiveWebSessionsCard() {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${DANGER_BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",
@@ -202,7 +202,7 @@ export function ActiveWebSessionsCard() {
           data-web-sessions-pending-revoke-notice=""
           style={{
             backgroundColor: CODE_WELL,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             ...text(12, MUTED),
           }}
@@ -218,7 +218,7 @@ export function ActiveWebSessionsCard() {
           style={{
             backgroundColor: CODE_WELL,
             border: `1px solid ${DANGER_BORDER}`,
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 12px",
             display: "flex",
             alignItems: "center",

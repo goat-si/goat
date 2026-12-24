@@ -17,7 +17,7 @@ function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfi
   const main = bot.role === "main";
   return (
     <button type="button" data-bot-id={bot.botId} aria-current={selected ? "true" : undefined} onClick={() => onSelect(bot.botId)}
-      style={{ all: "unset", alignItems: "center", backgroundColor: selected ? "var(--raised-row-selected)" : undefined, borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 10, minHeight: 44, padding: "6px 8px", width: "100%" }}>
+      style={{ all: "unset", alignItems: "center", backgroundColor: selected ? "var(--raised-row-selected)" : undefined, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 10, minHeight: 44, padding: "6px 8px", width: "100%" }}>
       <span aria-hidden="true" style={{ display: "flex", flexShrink: 0, opacity: bot.archivedAt ? 0.6 : 1 }}>
         <V1BotFaceAt shape={bot.face.shape} color={bot.face.color} imageUrl={bot.face.imageUrl} imageCrop={bot.face.imageCrop} main={main} size={28} place="list" state="idle" seed={bot.botId} machineId={machineId} />
       </span>
@@ -57,7 +57,7 @@ export function BotPicker({ ordered, selectedId, unsavedIds, onSelect }: { order
         </>
       ) : null}
       {ordered.main === null && ordered.active.length === 0 && ordered.archived.length === 0
-        ? <div style={{ ...text(12, MUTED), backgroundColor: SUBTLE, borderRadius: 8, padding: 10 }}>{tr("settings.bot.picker.empty")}</div>
+        ? <div style={{ ...text(12, MUTED), backgroundColor: SUBTLE, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", padding: 10 }}>{tr("settings.bot.picker.empty")}</div>
         : null}
     </nav>
   );

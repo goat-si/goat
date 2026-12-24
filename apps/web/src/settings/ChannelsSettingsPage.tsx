@@ -575,7 +575,7 @@ function ChannelRowCard({
             style={{
               alignItems: "center",
               backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               display: "flex",
               flexShrink: 0,
               height: 36,

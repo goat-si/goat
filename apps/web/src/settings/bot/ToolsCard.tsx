@@ -276,7 +276,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           <div style={text(12, MUTED, 600)}>{tr("settings.connectors.botScopesTitle")}</div>
           <div
             style={{
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               backgroundColor: "var(--surface-code-well)",
               overflow: "hidden",
             }}
@@ -376,7 +376,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           height: 24,
                           maxWidth: 136,
                           padding: "0 9px",
-                          borderRadius: 999,
+                          borderRadius: "var(--radius-row)",
                           fontSize: 12,
                           fontWeight: grant?.allowedAccounts === undefined ? 600 : 500,
                           border:
@@ -425,7 +425,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               height: 24,
                               maxWidth: 168,
                               padding: "0 9px",
-                              borderRadius: 999,
+                              borderRadius: "var(--radius-row)",
                               fontSize: 12,
                               fontWeight: selected ? 600 : 500,
                               border: selected

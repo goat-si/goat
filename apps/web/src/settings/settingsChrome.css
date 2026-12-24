@@ -20,7 +20,7 @@
 /* Calm static UX-STATE-01 skeleton blocks for Settings loading states (INV-10: zero per-bar infinite loops). */
 [data-settings-skeleton-bar] {
   background-color: var(--surface-code-well, var(--goat2-surface-muted));
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
 }
 
 /* Smooth GPU-composited Toggle transitions (disabled under prefers-reduced-motion & data-reduced-motion). */
@@ -106,7 +106,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
 
 [data-settings-nav] [data-settings-search-mark] {
   background-color: var(--surface-row-selected, var(--goat2-row-selected, #EFEFF0));
-  border-radius: 3px;
+  border-radius: max(1px, calc(var(--radius-mark) - 3px));
   color: var(--fg-primary, var(--goat2-ink, #0D0D0D));
   font-weight: 600;
   padding: 0 2px;
@@ -156,7 +156,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   appearance: none;
   background-color: var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF));
   border: 1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA));
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   box-shadow:
     inset 0 1px 0 var(--bevel-highlight, rgba(255, 255, 255, 0.6)),
     0 1px 2px var(--bevel-contact-shadow, rgba(0, 0, 0, 0.03));
@@ -178,7 +178,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   appearance: none;
   background-color: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   color: inherit;
   font: inherit;
   margin: 0;
@@ -269,7 +269,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   appearance: none;
   background-color: var(--surface-bevel-inner);
   border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   cursor: pointer;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -284,7 +284,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   appearance: none;
   background-color: var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF));
   border: 1px solid var(--border-subtle, var(--goat2-line, #ECECEC));
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   transition: background-color 90ms ease-out, border-color 90ms ease-out;
 }
 
@@ -298,7 +298,7 @@ html[data-reduced-motion="true"] [data-settings-toggle-thumb] {
   appearance: none;
   background-color: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   margin: 0;
   text-align: left;
   transition: background-color 90ms ease-out;

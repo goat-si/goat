@@ -49,7 +49,7 @@ const TOP_BUTTON_STYLE: CSSProperties = {
   justifyContent: "center",
   minHeight: 30,
   padding: "5px 11px",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   border: "1px solid var(--border-bevel-inner, var(--goat2-input-border, #DFDFDF))",
   backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
   color: "var(--fg-primary, var(--goat2-ink, #0D0D0D))",

@@ -97,7 +97,7 @@ const CODE_INPUT_STYLE: CSSProperties = {
   minWidth: 180,
   height: 34,
   padding: "0 10px",
-  borderRadius: 7,
+  borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
   border: `1px solid ${LINE}`,
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
   letterSpacing: "0.04em",
@@ -109,7 +109,7 @@ const CODE_INPUT_STYLE: CSSProperties = {
 const ERROR_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
   border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "8px 12px",
   ...text(12, "var(--goat2-danger, #D83A3A)"),
 };
