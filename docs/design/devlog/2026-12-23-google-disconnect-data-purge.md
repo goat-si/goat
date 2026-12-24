@@ -234,7 +234,7 @@ Two independent reviews of `a66cbdffe8` failed it with 7 P0 and 10 P1. This sect
 
 | Finding | Decision |
 |---|---|
-| A person's turn within a minute of a run counted as GOAT's | Codex needs a turn id GOAT logged. Time counts only for the copies a fork makes, against the source's runs. Claude's turn id now holds the prompt's uuid. Any other Claude message needs a run and an `entrypoint` that is not `cli`. What cannot be told is kept and reported |
+| A person's turn within a minute of a run counted as GOAT's | Codex needs a turn id GOAT logged. Time counts only for the copies a fork makes, against the source's runs. Claude's turn id now holds the prompt's uuid. Any other Claude message needs a run and the `entrypoint` of GOAT's own launch (`goat2`). What cannot be told is kept and reported |
 | Codex databases in `sqlite_home` were skipped | All state folders of the instance are searched. An unreadable one is an error and is tried again |
 | "Not found" counted as removed | It is reported as kept with `not_found`, because the home folder can have changed |
 | Engine sessions of deleted conversations stayed silently | They are read from the recovery copy into the journal. A conversation only the ledger knows is in `uncertainThreads` |
@@ -247,6 +247,15 @@ Two independent reviews of `a66cbdffe8` failed it with 7 P0 and 10 P1. This sect
 | Uncertain threads and the result of a resumed purge were lost | The journal holds the first, and the next preview returns the second as `lastResult` |
 | Saved long tool outputs stayed | `tool-output/<thread>` is deleted. Boards are named in the preview |
 | The fence was open when the connector service could not start | A journal file then fences every thread |
+
+### After round 2
+
+| Finding | Decision |
+|---|---|
+| A resume that waited for a finished disconnect could start one nobody confirmed | Only a confirmation creates a journal. Two requests for one confirmation run once |
+| A side chat could read its main thread while that was cleared | It is held with the main thread, and every start asks for the fence again when its engine is ready |
+| An agent's account removal and a sign-out that failed half-way left no note | Every path writes the note first, and only a confirmed purge clears it |
+| After a crash between two files, a chosen answer looked like a typed one | The journal keeps digests of the questions and the offered answers |
 
 ### Ordinary sign-out, and when new connections may open
 
@@ -272,5 +281,36 @@ Shipped phone apps still have a plain sign-out button, and they open new Google 
 
 ## Verification
 
-Linux, synthetic data in temporary folders. RESULTS_PLACEHOLDER
+Linux, synthetic data in temporary folders. Ran on 2026-12-23 and 2026-12-24.
+
+| Check | Result |
+|---|---|
+| `cargo test` for all 22 changed crates, at `073f033014` | 10,599 passed, 0 failed, 20 ignored |
+| Clippy with `-D warnings`, all targets, same 22 crates | Clean for 21. `goat2-engine-opencode` fails in `v1/session/tests/mod.rs`, which this branch does not change. Its library is clean |
+| Real Codex 0.180.0 in a scratch home, local fake model | Passed. GOAT's session went, with its bytes in both databases. A session the person continued and one they made stayed |
+| Seven `goat2-host` integration suites: core behaviour, fork, restore, provider | 429 passed |
+| Formatting, parity, discipline, crate layers | Clean |
+| Ratchets | Two fail. `goat2-host-src-lines` is 8001 of 8000 on `goat2` already. `host-core-src-lines` is 88186 of 88000. The base has 87765 and this change adds 421 |
+
+After the last merge of `goat2` the tests of contracts, thread store, connectors, OAuth, the routes and the disconnect ran again
+and passed. The full run was not repeated.
+
+Both directions of the sign-out rule:
+
+- Without confirmation: `an_ordinary_sign_out_deletes_nothing_and_says_so_until_the_disconnect` and
+  `an_older_clients_sign_out_and_removal_delete_nothing_and_say_so`. Nothing is deleted, and the note is kept over a restart.
+- With confirmation: the same two tests go on to the confirmed purge. The data goes and the note is cleared.
+
+Final review: two independent reviewers (Opus 5.6, high). Round 1 failed with 7 P0 and 10 P1. Round 2 closed those and found 5 more
+blockers. The confirmation of their fixes found 2, and the last one passed at `073f033014` with no open P0 or P1.
+
+NOT RUN:
+
+- Claude Code and Antigravity with a live, signed-in program. Their session formats come from the code. Check on a Mac what
+  `entrypoint` Claude writes for a session GOAT starts, that the prompt's `uuid` is in the transcript, and that a deleted session is gone.
+- OpenCode, Cursor, Muse and other ACP agents at runtime. GOAT cannot delete their sessions and says so.
+- Whether `thread/memoryMode/set` keeps a Codex session out of Codex's own memories. GOAT sends it and Codex accepts it.
+- macOS and Windows.
+- The remaining `goat2-host` integration suites.
+- Clients. No screen shows the preview, the tombstone in Korean or the pending state yet.
 
