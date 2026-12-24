@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.launched
 
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
@@ -9,6 +11,7 @@ import si.goat.mobile.core.ffi.RustSheetThread
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListItemMetadata
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.list.ThreadListV2LaunchChildState
 import si.goat.mobile.features.threads.list.childState
 import si.goat.mobile.features.threads.list.isThreadUnread
@@ -85,4 +88,20 @@ interface LaunchedThreadsClient {
     /** The newest sequence the host sent for this thread. Null when it is not known. */
     fun sequenceOf(threadId: String): Long?
     fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest>
+}
+
+/** Stands in while no computer can be asked, as on the saved first screen: the sheet shows the threads the list holds. */
+internal class ThreadsOnThisPhone(private val list: ThreadsListClient) : LaunchedThreadsClient {
+    override val groupCounts: StateFlow<Map<String, RustGroupCounts>> = MutableStateFlow(emptyMap())
+    override val externalJobs: StateFlow<List<ExternalJobItem>> = MutableStateFlow(emptyList())
+    override val changedJobs: SharedFlow<ExternalJobRef> = MutableSharedFlow()
+    override fun groupSources(coordinatorId: String): List<LaunchedGroupSource> = emptyList()
+    override suspend fun loadGroupPage(source: LaunchedGroupSource, before: String?): CoreValueResult<LaunchedGroupPage> = unavailable()
+    override suspend fun loadExternalJob(environmentId: String, paramsJson: String): CoreValueResult<String> = unavailable()
+    override fun launchedThreads(environmentId: String, cards: List<String>): List<LaunchedThread> = emptyList()
+    override fun sequenceOf(threadId: String): Long? = null
+    override fun noteReads(plan: ThreadReadPlan): List<ThreadReadRequest> =
+        if (plan.threadIds.isEmpty()) emptyList() else listOf(ThreadReadRequest(plan.threadIds) { at -> list.markThreadsRead(plan.threadIds, at) })
+
+    private fun unavailable() = CoreValueResult.Failure("No computer is connected.", isUnavailable = true)
 }

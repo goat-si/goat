@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="one">%1$s тред</item>
+        <item quantity="few">%1$s треда</item>
+        <item quantity="many">%1$s тредов</item>
+        <item quantity="other">%1$s треда</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="one">%1$s ждёт вас</item>
+        <item quantity="few">%1$s ждут вас</item>
+        <item quantity="many">%1$s ждут вас</item>
+        <item quantity="other">%1$s ждут вас</item>
+    </plurals>
+    <string name="launched_running">выполняется: %1$s</string>
+    <string name="launched_unread">не прочитано: %1$s</string>
+    <string name="launched_job">Задание</string>
+    <string name="launched_open_threads">Показать треды</string>
+    <string name="launched_open_job">Показать задание</string>
+    <string name="launched_filter_running">Выполняются</string>
+    <string name="launched_filter_unread">Непрочитанные</string>
+    <string name="launched_filter_all">Все</string>
+    <string name="launched_empty_running">Нет выполняющихся тредов.</string>
+    <string name="launched_empty_unread">Нет непрочитанных тредов.</string>
+    <string name="launched_empty_all">Тредов пока нет.</string>
+    <string name="launched_loading">Загрузка тредов</string>
+    <string name="launched_load_failed">Не удалось загрузить треды.</string>
+    <string name="launched_status_needs_you">Ждёт вас</string>
+    <string name="launched_status_failed">Ошибка</string>
+    <string name="launched_status_done">Готово</string>
+    <string name="launched_completed">Завершённые</string>
+    <string name="launched_more_active">Выполняется больше тредов, чем показано здесь.</string>
+</resources>

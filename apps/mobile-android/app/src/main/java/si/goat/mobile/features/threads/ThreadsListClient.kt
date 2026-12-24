@@ -8,7 +8,6 @@ import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
-import si.goat.mobile.features.threads.list.THREAD_LIST_V2_LAUNCH_PAGE
 
 /**
  * Thread row status matching RN `ThreadListStatus`
@@ -193,12 +192,6 @@ interface ThreadsListClient {
 
     /** Live `launch_pages/1` & `launch_pages/2` snapshots from `card_page` frames, if available. */
     fun currentLaunchPageSources(): List<LaunchPageSourceSnapshot> = emptyList()
-
-    /** Lazily loads the next page of folded launch children (`projectPage.kind == "children"`). */
-    suspend fun loadLaunchChildrenPage(
-        parentKey: String,
-        limit: Int = THREAD_LIST_V2_LAUNCH_PAGE,
-    ): CoreActionResult = CoreActionResult.Accepted
 
     /** RN `useRustShellThreadListQuery` + `projectCardPagerFor(id).next` (`usePagedThreadList.ts:227-238`). */
     suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest): CoreValueResult<ThreadsIndexPageResult>

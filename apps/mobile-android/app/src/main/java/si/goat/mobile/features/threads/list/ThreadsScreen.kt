@@ -49,6 +49,9 @@ import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListActionCall
 import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.launched.JobListRow
+import si.goat.mobile.features.threads.launched.LaunchedGroupLine
+import si.goat.mobile.features.threads.launched.LaunchedSheetsHost
 import si.goat.mobile.features.threads.newtask.rememberNewTaskFlow
 import si.goat.mobile.core.storage.ThreadsFilterStore
 import si.goat.mobile.navigation.GoatRoute
@@ -86,7 +89,7 @@ internal enum class ThreadsListItemContentType {
     THREAD_ROW_CARD,
     THREAD_ROW_SLIM,
     LAUNCH_GROUP_ROW,
-    LAUNCH_MORE_ROW,
+    JOB_ROW,
     SHELF_HEADER,
     PAGING_FOOTER,
     EMPTY_MESSAGE,
@@ -103,7 +106,7 @@ internal fun threadListV2ContentType(entry: ThreadListV2Entry): ThreadsListItemC
         ThreadListV2RowVariant.SLIM -> ThreadsListItemContentType.THREAD_ROW_SLIM
     }
     is ThreadListV2Entry.LaunchGroupRow -> ThreadsListItemContentType.LAUNCH_GROUP_ROW
-    is ThreadListV2Entry.LaunchMoreRow -> ThreadsListItemContentType.LAUNCH_MORE_ROW
+    is ThreadListV2Entry.JobRow -> ThreadsListItemContentType.JOB_ROW
     is ThreadListV2Entry.ShelfHeader -> ThreadsListItemContentType.SHELF_HEADER
 }
 
@@ -564,6 +567,7 @@ fun ThreadsScreen(
                         onMenuExpandedByKey = onMenuExpandedByKey,
                         onRowActionForEntry = onRowActionForEntry,
                     )
+                    LaunchedSheetsHost(activeViewModel.sheets, coreClient, rowScope)
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -660,15 +664,9 @@ fun ThreadsScreen(
                                     liveTickNowMs = if (entry.key in visibleActiveTickKeys) visibleTickNowMs else null,
                                 )
 
-                                is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
-                                    entry = entry,
-                                    onToggle = activeViewModel::toggleLaunchGroup,
-                                )
+                                is ThreadListV2Entry.LaunchGroupRow -> LaunchedGroupLine(entry.parts, { activeViewModel.sheets.openThreads(entry.coordinatorId) })
 
-                                is ThreadListV2Entry.LaunchMoreRow -> ThreadListV2LaunchMoreRow(
-                                    entry = entry,
-                                    onShowMore = activeViewModel::showMoreLaunchChildren,
-                                )
+                                is ThreadListV2Entry.JobRow -> JobListRow(entry, { activeViewModel.sheets.openJob(entry.item) })
 
                                 is ThreadListV2Entry.ShelfHeader -> {
                                     val onToggleThisShelf = remember(entry.kind, onToggleShelfByKind) {

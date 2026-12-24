@@ -288,7 +288,6 @@ internal class LiveGoatCoreClientRuntime(
     fun probeConnectedSockets() = LiveGoatCoreClientRuntimeRouting.probeConnectedSockets(this, DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS)
     fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean =
         LiveGoatCoreClientRuntimeRouting.loadNextCardPage(this, environmentId, projectKey)
-    fun loadLaunchChildrenPage(parentKey: String): Boolean = LiveGoatCoreClientRuntimeRouting.loadLaunchChildrenPage(this, parentKey)
     fun touchThreadFlow(scopedId: String) = LiveGoatCoreClientRuntimeRouting.touchThreadFlow(this, scopedId)
     fun evictIdleThreadFlowsIfNeeded(maxEntries: Int = MAX_CACHED_THREAD_FLOWS) =
         LiveGoatCoreClientRuntimeRouting.evictIdleThreadFlowsIfNeeded(this, maxEntries)

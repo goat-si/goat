@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="other">%1$s 个线程</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="other">%1$s 个需要你处理</item>
+    </plurals>
+    <string name="launched_running">%1$s 个运行中</string>
+    <string name="launched_unread">%1$s 个未读</string>
+    <string name="launched_job">任务</string>
+    <string name="launched_open_threads">显示线程</string>
+    <string name="launched_open_job">显示任务</string>
+    <string name="launched_filter_running">运行中</string>
+    <string name="launched_filter_unread">未读</string>
+    <string name="launched_filter_all">全部</string>
+    <string name="launched_empty_running">没有正在运行的线程。</string>
+    <string name="launched_empty_unread">没有未读线程。</string>
+    <string name="launched_empty_all">还没有线程。</string>
+    <string name="launched_loading">正在加载线程</string>
+    <string name="launched_load_failed">无法加载线程。</string>
+    <string name="launched_status_needs_you">需要你处理</string>
+    <string name="launched_status_failed">失败</string>
+    <string name="launched_status_done">完成</string>
+    <string name="launched_completed">已完成</string>
+    <string name="launched_more_active">还有更多正在运行的线程未在此显示。</string>
+</resources>

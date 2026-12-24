@@ -502,11 +502,7 @@ class ThreadsPerfDOptimizationTest {
         )
         assertEquals(
             ThreadsListItemContentType.LAUNCH_GROUP_ROW,
-            threadListV2ContentType(ThreadListV2Entry.LaunchGroupRow("k", 0, "2 launched", emptyList(), false, false)),
-        )
-        assertEquals(
-            ThreadsListItemContentType.LAUNCH_MORE_ROW,
-            threadListV2ContentType(ThreadListV2Entry.LaunchMoreRow("k", 0, 3)),
+            threadListV2ContentType(ThreadListV2Entry.LaunchGroupRow("t1", "k", 0, emptyList())),
         )
         assertEquals(
             ThreadsListItemContentType.SHELF_HEADER,

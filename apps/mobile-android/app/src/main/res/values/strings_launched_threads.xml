@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="one">%1$s thread</item>
+        <item quantity="other">%1$s threads</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="one">%1$s needs you</item>
+        <item quantity="other">%1$s need you</item>
+    </plurals>
+    <string name="launched_running">%1$s running</string>
+    <string name="launched_unread">%1$s unread</string>
+    <string name="launched_job">Job</string>
+    <string name="launched_open_threads">Show threads</string>
+    <string name="launched_open_job">Show job</string>
+    <string name="launched_filter_running">Running</string>
+    <string name="launched_filter_unread">Unread</string>
+    <string name="launched_filter_all">All</string>
+    <string name="launched_empty_running">Nothing is running.</string>
+    <string name="launched_empty_unread">Nothing is unread.</string>
+    <string name="launched_empty_all">No threads yet.</string>
+    <string name="launched_loading">Loading threads</string>
+    <string name="launched_load_failed">Could not load the threads.</string>
+    <string name="launched_status_needs_you">Needs you</string>
+    <string name="launched_status_failed">Failed</string>
+    <string name="launched_status_done">Done</string>
+    <string name="launched_completed">Completed</string>
+    <string name="launched_more_active">More threads are running than shown here.</string>
+</resources>

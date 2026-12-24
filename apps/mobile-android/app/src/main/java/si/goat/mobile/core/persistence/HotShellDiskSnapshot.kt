@@ -215,8 +215,8 @@ private const val MAX_PREVIEW_CHARS: Int = 200
 private const val MAX_ENDPOINT_CHARS: Int = 128
 
 /**
- * Lightweight L1 cold-start shell snapshot (`B18-PERF-02`): top ~60 prioritized root thread cards
- * plus up to 30 machines, compacted to <= 256 KiB UTF-8 JSON so cold launch paints real cached
+ * Lightweight L1 cold-start shell snapshot (`B18-PERF-02`): top 200 prioritized root thread cards
+ * plus up to 30 machines, compacted to <= 512 KiB UTF-8 JSON so cold launch paints real cached
  * Threads List before `.so` / Keystore / SQLite live client hydration completes.
  */
 internal data class HotShellDiskSnapshot(
@@ -300,9 +300,11 @@ internal data class HotShellDiskSnapshot(
 
     companion object {
         const val SCHEMA_VERSION: Int = 1
-        const val MAX_CARDS: Int = 60
+        const val MAX_CARDS: Int = 200
         const val MAX_HOSTS: Int = 30
-        const val MAX_BYTES: Int = 256 * 1024
+
+        /** Room for [MAX_CARDS] cards and [MAX_HOSTS] machines whose texts are all Korean, at three bytes a character. */
+        const val MAX_BYTES: Int = 512 * 1024
         const val FILE_NAME: String = "goat-hot-shell-v1.json"
 
         fun fromWorkspace(snapshot: WorkspaceSnapshot, nowMs: Long): HotShellDiskSnapshot? {

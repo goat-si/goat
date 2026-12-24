@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
@@ -280,20 +281,6 @@ internal fun childState(thread: ThreadSummary, meta: ThreadListItemMetadata?): T
     }
 }
 
-internal fun formatLaunchGroupLabel(
-    totalCount: Int,
-    states: List<ThreadListV2LaunchChildState>,
-    extraAttention: Int = 0,
-    extraWorking: Int = 0,
-): String {
-    val parts = mutableListOf("$totalCount launched")
-    val attention = maxOf(states.count { it == ThreadListV2LaunchChildState.ATTENTION }, extraAttention)
-    val working = maxOf(states.count { it == ThreadListV2LaunchChildState.WORKING }, extraWorking)
-    if (attention > 0) parts += "$attention needs you"
-    if (working > 0) parts += "$working working"
-    return parts.joinToString(" · ")
-}
-
 private fun collectFoldedDescendants(
     rootId: String,
     childrenByParentId: Map<String, List<ThreadSummary>>,
@@ -315,15 +302,33 @@ private fun collectFoldedDescendants(
     return out
 }
 
+/** Notes the row of [root] for all its threads, and each coordinator under it whose computer counts unread threads. */
+private fun noteReads(
+    root: ThreadSummary, childrenByParentId: Map<String, List<ThreadSummary>>, metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, RustGroupCounts>, groups: MutableMap<String, List<String>>, rows: MutableMap<String, String>,
+) {
+    for (thread in listOf(root) + collectFoldedDescendants(root.id, childrenByParentId)) {
+        rows[thread.id] = threadScopeKey(root)
+        if ((groupCounts[thread.id]?.unread ?: 0L) > 0L && metaMap[thread.id]?.canOperate != false) {
+            groups[thread.id] = childrenByParentId[thread.id].orEmpty().map { it.id }
+        }
+    }
+}
+
 internal fun buildMarkAllReadPlan(
     priorityRoots: List<ThreadSummary>,
     childrenByParentId: Map<String, List<ThreadSummary>>,
     metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, RustGroupCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
+    val rows = HashMap<String, String>()
+    val groups = LinkedHashMap<String, List<String>>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
+        noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
+        if (root.id in groups) releaseKeys += threadScopeKey(root)
         val canOperate = meta?.canOperate ?: true
         if (canOperate && (isThreadUnread(root, meta) || isThreadWoke(meta))) {
             markIds += root.id
@@ -337,7 +342,7 @@ internal fun buildMarkAllReadPlan(
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList())
+    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), groups, rows)
 }
 
 internal fun buildClearReadPlan(
@@ -345,11 +350,15 @@ internal fun buildClearReadPlan(
     childrenByParentId: Map<String, List<ThreadSummary>>,
     liftByThreadId: Map<String, ThreadListV2LaunchLift>,
     metaMap: Map<String, ThreadListItemMetadata>,
+    groupCounts: Map<String, RustGroupCounts> = emptyMap(),
 ): PriorityReadPlan {
     val markIds = linkedSetOf<String>()
     val releaseKeys = linkedSetOf<String>()
+    val rows = HashMap<String, String>()
+    val groups = LinkedHashMap<String, List<String>>()
     for (root in priorityRoots) {
         val meta = metaMap[root.id]
+        noteReads(root, childrenByParentId, metaMap, groupCounts, groups, rows)
         val rank = resolvePriorityRank(root, meta, liftByThreadId[root.id])
         val key = threadScopeKey(root)
         val canOperate = meta?.canOperate ?: true
@@ -367,7 +376,7 @@ internal fun buildClearReadPlan(
             }
         }
     }
-    return PriorityReadPlan(markIds.toList(), releaseKeys.toList())
+    return PriorityReadPlan(markIds.toList(), releaseKeys.toList(), groups, rows)
 }
 
 internal fun applyTrailingDividers(entries: List<ThreadListV2Entry>): List<ThreadListV2Entry> =

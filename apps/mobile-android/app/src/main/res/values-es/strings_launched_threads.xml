@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="one">%1$s hilo</item>
+        <item quantity="many">%1$s hilos</item>
+        <item quantity="other">%1$s hilos</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="one">%1$s te necesita</item>
+        <item quantity="many">%1$s te necesitan</item>
+        <item quantity="other">%1$s te necesitan</item>
+    </plurals>
+    <string name="launched_running">%1$s en curso</string>
+    <string name="launched_unread">%1$s sin leer</string>
+    <string name="launched_job">Trabajo</string>
+    <string name="launched_open_threads">Mostrar hilos</string>
+    <string name="launched_open_job">Mostrar trabajo</string>
+    <string name="launched_filter_running">En curso</string>
+    <string name="launched_filter_unread">Sin leer</string>
+    <string name="launched_filter_all">Todos</string>
+    <string name="launched_empty_running">No hay hilos en curso.</string>
+    <string name="launched_empty_unread">No hay hilos sin leer.</string>
+    <string name="launched_empty_all">Aún no hay hilos.</string>
+    <string name="launched_loading">Cargando hilos</string>
+    <string name="launched_load_failed">No se pudieron cargar los hilos.</string>
+    <string name="launched_status_needs_you">Te necesita</string>
+    <string name="launched_status_failed">Con errores</string>
+    <string name="launched_status_done">Listo</string>
+    <string name="launched_completed">Completados</string>
+    <string name="launched_more_active">Hay más hilos en curso de los que se muestran aquí.</string>
+</resources>

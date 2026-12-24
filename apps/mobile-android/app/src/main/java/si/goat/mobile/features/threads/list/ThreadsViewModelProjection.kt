@@ -27,7 +27,6 @@ internal data class ThreadsLocalState(
     val searchHiddenCount: Int = 0,
     val searchMatchesByThreadId: Map<String, ThreadMessageSearchMatch> = emptyMap(),
     val settledLimit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-    val launchGroupLimits: Map<String, Int> = emptyMap(),
     val priorityHolds: Map<String, Boolean> = emptyMap(),
     val priorityReleases: Set<String> = emptySet(),
     val isLoadingMore: Boolean = false,
@@ -54,7 +53,6 @@ internal data class ThreadsPartitionLocalState(
     /** Names of the machines that did not answer the search. */
     val searchUnavailableHosts: List<String> = emptyList(),
     val settledLimit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-    val launchGroupLimits: Map<String, Int> = emptyMap(),
     val priorityReleaseVersions: Map<String, Long> = emptyMap(),
     val isLoadingMore: Boolean = false,
     val isLoadMoreFailed: Boolean = false,
@@ -133,6 +131,7 @@ internal data class ThreadsPartitionSeamInputs(
     val metadata: Map<String, ThreadListItemMetadata>,
     val drafts: List<PendingThreadDraft>,
     val projects: List<PaletteProject>,
+    val launched: LaunchedSlice = LaunchedSlice(),
 )
 
 /** Everything one projection of the thread list reads. */
@@ -429,8 +428,8 @@ internal fun computeThreadsHeavyProjection(
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
             settledLimit = localState.settledLimit,
-            launchGroupsExpanded = filters.shelves.launchGroupsExpanded,
-            launchGroupLimits = localState.launchGroupLimits,
+            groupCounts = seamInputs.launched.groupCounts,
+            jobs = seamInputs.launched.jobs,
             priorityHolds = holdTracker.activeHoldsFor(searching),
             priorityReleases = holdTracker.activeReleasesFor(localState.priorityReleaseVersions),
             hasPrioritySeam = hasPrioritySeam,
@@ -620,8 +619,6 @@ internal fun projectThreadsUiState(
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
             settledLimit = localState.settledLimit,
-            launchGroupsExpanded = filters.shelves.launchGroupsExpanded,
-            launchGroupLimits = localState.launchGroupLimits,
             priorityHolds = if (effectiveQuery.trim().isEmpty()) localState.priorityHolds else emptyMap(),
             priorityReleases = localState.priorityReleases,
             hasPrioritySeam = hasPrioritySeam,

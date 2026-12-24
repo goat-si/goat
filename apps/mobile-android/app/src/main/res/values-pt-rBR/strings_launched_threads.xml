@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Threads that a thread or an external job started: their line in the list and their sheets. -->
+<resources>
+    <plurals name="launched_threads">
+        <item quantity="one">%1$s conversa</item>
+        <item quantity="many">%1$s conversas</item>
+        <item quantity="other">%1$s conversas</item>
+    </plurals>
+    <plurals name="launched_needs_you">
+        <item quantity="one">%1$s precisa de você</item>
+        <item quantity="many">%1$s precisam de você</item>
+        <item quantity="other">%1$s precisam de você</item>
+    </plurals>
+    <string name="launched_running">%1$s em execução</string>
+    <string name="launched_unread">%1$s não lidas</string>
+    <string name="launched_job">Trabalho</string>
+    <string name="launched_open_threads">Mostrar conversas</string>
+    <string name="launched_open_job">Mostrar trabalho</string>
+    <string name="launched_filter_running">Em execução</string>
+    <string name="launched_filter_unread">Não lidas</string>
+    <string name="launched_filter_all">Todas</string>
+    <string name="launched_empty_running">Nenhuma conversa em execução.</string>
+    <string name="launched_empty_unread">Nenhuma conversa não lida.</string>
+    <string name="launched_empty_all">Ainda não há conversas.</string>
+    <string name="launched_loading">Carregando conversas</string>
+    <string name="launched_load_failed">Não foi possível carregar as conversas.</string>
+    <string name="launched_status_needs_you">Precisa de você</string>
+    <string name="launched_status_failed">Falhou</string>
+    <string name="launched_status_done">Pronto</string>
+    <string name="launched_completed">Concluídas</string>
+    <string name="launched_more_active">Há mais conversas em execução do que as mostradas aqui.</string>
+</resources>

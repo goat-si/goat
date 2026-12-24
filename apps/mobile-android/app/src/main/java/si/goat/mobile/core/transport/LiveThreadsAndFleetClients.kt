@@ -119,14 +119,6 @@ internal class LiveThreadsAndFleetClients(
         }
     }
 
-    override suspend fun loadLaunchChildrenPage(
-        parentKey: String,
-        limit: Int,
-    ): CoreActionResult {
-        runtime.loadLaunchChildrenPage(parentKey)
-        return CoreActionResult.Accepted
-    }
-
     override suspend fun loadThreadsIndexPage(
         request: ThreadsIndexPageRequest,
     ): CoreValueResult<ThreadsIndexPageResult> {
