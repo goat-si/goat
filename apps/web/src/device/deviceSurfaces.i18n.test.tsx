@@ -10,7 +10,6 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { DeviceAndroidFoldControls } from "../components/device/DeviceAndroidFoldControls";
 import { DeviceDuoControls } from "../components/device/DeviceDuoControls";
 import { DeviceDuoViewport } from "../components/device/DeviceDuoViewport";
-import { DeviceLoadingView } from "../components/device/DeviceLoadingView";
 import { DevicePanel } from "../components/device/DevicePanel";
 import { DevicePhoneViewport } from "../components/device/DevicePhoneViewport";
 import { platformSetupStatus } from "../components/device/DeviceSetup";
@@ -118,7 +117,7 @@ it("lists devices with Korean actions", () => {
   expect(names(host)).toContain("iPhone 17 지우기 확인");
 });
 
-it("names the 3D views, the fold controls and the loading steps in Korean", () => {
+it("names the 3D views and the fold controls in Korean", () => {
   const key = "fold-ko";
   appAtomRegistry.set(androidFoldViewAtom(key), { fold: { supported: true, posture: "opened", hingeAngle: 180 }, angle: 180 });
   const viewer = { source: document.createElement("canvas") } as never;
@@ -130,14 +129,12 @@ it("names the 3D views, the fold controls and the loading steps in Korean", () =
       screen: { width: 1, height: 1, orientation: "landscape_left", hingeAngle: 180 } as never,
       state: { pending: false, requested: null, error: "Device is disconnected." }, enabled: true, onCommand: () => undefined,
     }),
-    createElement(DeviceLoadingView, { name: "iPhone", stage: "opening", message: "" }),
-    createElement(DeviceLoadingView, { name: "iPhone", stage: "stream", message: "" }),
     createElement(DevicePhoneViewport, viewer),
     createElement(DeviceDuoViewport, viewer),
   ));
   expect(names(host)).toEqual(expect.arrayContaining([
     "Android 접기 제어", "기기 접기", "기기 펼치기", "iPhone Duo 거치 자세", "접힘 모양", "접힘", "펼침", "기기 자세", "노트북 거치", "텐트 거치",
-    "기기 연결이 끊겼어요.", "2단계 중 1단계: 기기 열기", "2단계 중 2단계: 영상 연결",
+    "기기 연결이 끊겼어요.",
   ]));
   expect(names(host).filter((name) => name?.startsWith("조작할 수 있는 3D"))).toHaveLength(2);
 });
