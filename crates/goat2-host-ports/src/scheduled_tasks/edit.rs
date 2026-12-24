@@ -173,6 +173,7 @@ pub fn new_task_record(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        creator_project_id: (req.creator_project_id).filter(|id| id.as_str() != project_id),
         gate_script,
         gate_timeout_ms,
         timing,
@@ -192,14 +193,7 @@ pub fn updated_task_record(
     req: UpdateTaskRequest,
     now_ms: i64,
 ) -> Result<TaskRecord, ScheduleError> {
-    if let Some(caller_pid) = req.caller_project_id.as_deref()
-        && existing.project_id != caller_pid
-    {
-        return Err(ScheduleError::PermissionDenied(format!(
-            "scheduled task '{}' belongs to a different project",
-            req.id
-        )));
-    }
+    existing.check_caller(req.caller_project_id.as_deref())?;
 
     let next_title = match req.title {
         Some(t) => {

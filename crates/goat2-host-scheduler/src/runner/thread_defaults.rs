@@ -4,6 +4,31 @@
 
 use super::*;
 
+/// The task's registered project, and the folder its unbound runs and its gate start in: the stored
+/// folder, else the project's own, else this host's default. A stored folder that another project
+/// holds is that of the thread that made the task (stored before #7236): the project's own wins.
+fn task_project_and_folder(
+    host: &Host,
+    task: &TaskRecord,
+) -> (Option<goat2_contracts::Project>, String) {
+    let named = !task.project_id.trim().is_empty() && task.project_id != "default";
+    let projects = host.forge_state().projects().as_ref().ok();
+    let project = projects
+        .filter(|_| named)
+        .and_then(|all| all.get(&ProjectId::new(task.project_id.clone()), false));
+    let stored = task.creator_cwd.as_deref().filter(|cwd| {
+        !cwd.trim().is_empty()
+            && projects.zip(project.as_ref()).is_none_or(|(all, own)| {
+                all.containing(cwd).is_none_or(|holder| holder.id == own.id)
+            })
+    });
+    let cwd = stored
+        .or_else(|| project.as_ref().map(|p| p.workspace_root.as_str()))
+        .unwrap_or(&host.options().default_cwd)
+        .to_owned();
+    (project, cwd)
+}
+
 pub(crate) fn resolve_new_thread_defaults(
     host: &Host,
     task: &TaskRecord,
@@ -22,24 +47,7 @@ pub(crate) fn resolve_new_thread_defaults(
         None
     };
 
-    let project = project_id_opt.as_ref().and_then(|pid| {
-        host.forge_state()
-            .projects()
-            .as_ref()
-            .ok()
-            .and_then(|projects| projects.get(pid, false))
-    });
-
-    let cwd = task
-        .creator_cwd
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            project
-                .as_ref()
-                .map(|p| p.workspace_root.as_str().to_owned())
-        })
-        .unwrap_or_else(|| host.options().default_cwd.clone());
+    let (project, cwd) = task_project_and_folder(host, task);
 
     let catalog = host.provider_registry().current();
     let provider_ok = |id: &str, reject_disabled: bool| -> bool {
@@ -106,23 +114,11 @@ pub(crate) fn resolve_gate_context(
         .bound_thread_id
         .as_deref()
         .and_then(|id| host.store().card(&ThreadId::new(id.to_owned())));
-    let project_cwd = if !task.project_id.trim().is_empty() && task.project_id != "default" {
-        host.forge_state()
-            .projects()
-            .as_ref()
-            .ok()
-            .and_then(|projects| projects.get(&ProjectId::new(task.project_id.clone()), false))
-            .map(|p| p.workspace_root.as_str().to_owned())
-    } else {
-        None
-    };
     let cwd = bound_card
         .as_ref()
         .map(|c| c.resolved_cwd().to_owned())
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| task.creator_cwd.clone().filter(|s| !s.trim().is_empty()))
-        .or(project_cwd)
-        .unwrap_or_else(|| host.options().default_cwd.clone());
+        .unwrap_or_else(|| task_project_and_folder(host, task).1);
     let mode = bound_card
         .as_ref()
         .map(|c| c.engine.runtime_mode.clone())

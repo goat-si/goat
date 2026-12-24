@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent timer, webhook or event-triggered work in the host scheduler; runs continue without an active turn. Reconcile retries with schedule.list or pass clientRequestId.",
-    "guide": "Create a recurring task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n- mcp_event {server, eventKind, filter?:{method?, uriPrefix?, payload?}}: host MCP events.\n- thread_event {eventKind, filter?:{payload?}}: opt-in; project thread/PR events (ids & states).\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true: one thread, a new session each run. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
+    "guide": "Create a recurring task in the caller's project, or in projectId's folder (manageable from both). Triggers:\n- interval: {type:'interval', everyMs >= 60000}.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday, local time).\n- webhook: runs per request to /v1/hooks/<id>/<token> here (the owner's app shows the URL). No signature: the URL token authenticates. signature.scheme hmac (default), github, slack or standard_webhooks; secret via signature.secretRef (goat_handoff_create). captureMode:true stores the next request without a run. Not with host.\n- mcp_event {server, eventKind, filter?:{method?, uriPrefix?, payload?}}: host MCP events.\n- thread_event {eventKind, filter?:{payload?}}: opt-in; project thread/PR events (ids & states).\n\nRuns post here by default (bindToCurrentThread:false: a fresh thread per run). freshSession:true: one thread, a new session each run. With host, a full peer creates the task on that machine (a worker member: not_authorized): projectId (a project there) is required, bindToCurrentThread cannot be true, and each run is a fresh thread in that project's folder with its default model at this thread's runtime mode. An older GOAT 2 answers remote_outdated, untouched; a lost answer is unknown_outcome: read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -286,8 +286,8 @@
       "openWorldHint": false
     },
     "summary": "List scheduled tasks",
-    "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, last run status, run count, and last run time. Omit projectId for this thread's project.",
-    "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list tasks in this thread's project, or pass projectId to filter. With host, a full peer of the mesh reads that machine's scheduled tasks (projectId optional: every project when omitted); a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
+    "description": "Read recurring scheduled tasks, including their schedule, prompt, enabled state, bound thread, next run time, last run status, run count, and last run time. Omit projectId for the tasks this thread can manage: its project's, and those made from it for another project.",
+    "guide": "Use the returned scheduledTaskId with schedule.update, schedule.delete, or schedule.run (as taskId). Omit projectId to list the tasks this thread can manage (its project's, and those made from it for another project), or pass projectId to list one project's; another project's own tasks are read-only here. With host, a full peer of the mesh reads that machine's scheduled tasks (projectId optional: every project when omitted); a worker member is refused (not_authorized). A machine running an older GOAT 2 answers remote_outdated.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -296,7 +296,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Optional project ID filter. Default: caller thread's project."
+          "description": "Optional project ID filter. Default: tasks this thread can manage."
         }
       },
       "required": [],

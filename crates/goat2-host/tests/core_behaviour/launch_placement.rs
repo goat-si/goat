@@ -98,6 +98,21 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     eventually("caller running", || running(&t, &a)).await;
     let me = caller(&t, &a).await;
 
+    // projectId alone starts in that project's folder, never the caller's (#7236).
+    let by_id = t
+        .host
+        .mcp()
+        .thread_launch(&me, launch("by id", None, Some(&other)))
+        .await;
+    assert_eq!(launched_project(&t, &by_id), Some(other.clone()));
+    let SurfaceResult::Ok { value, .. } = &by_id else {
+        unreachable!()
+    };
+    assert!(
+        value["cwd"].as_str().is_some_and(|c| c.ends_with("other")),
+        "{value}"
+    );
+
     let into_other = t
         .host
         .mcp()
@@ -181,4 +196,25 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
             .await;
         assert_eq!(launched_project(&t, &tilde), Some(user_home));
     }
+}
+/// With the project store unreadable a launch into a project is refused: its folder is unknown, and
+/// the caller's folder is not it (#7236).
+#[tokio::test]
+async fn a_launch_into_a_project_is_refused_while_the_projects_cannot_be_read() {
+    let t = setup_with(manual(), |o| {
+        std::fs::write(o.data_dir.join("projects.json"), "not json").unwrap();
+    })
+    .await;
+    let a = start_user_thread(&t, "caller", Some("go")).await;
+    eventually("caller running", || running(&t, &a)).await;
+    let me = caller(&t, &a).await;
+    let refused = t
+        .host
+        .mcp()
+        .thread_launch(&me, launch("lost", None, Some(&ProjectId::new("b"))))
+        .await;
+    let SurfaceResult::Error { error } = &refused else {
+        panic!("launched: {refused:?}")
+    };
+    assert_eq!(error.reason, "projects_unavailable", "{refused:?}");
 }

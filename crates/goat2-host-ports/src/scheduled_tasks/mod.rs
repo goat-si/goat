@@ -21,6 +21,7 @@ mod mcp_event;
 pub mod pending_rotations;
 pub mod quiet_endings;
 pub mod run_log;
+pub mod scope;
 pub mod semantic_filter;
 pub mod service;
 mod service_delete;
@@ -472,6 +473,8 @@ pub struct TaskRecord {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
+    /// The project the task was made from, when that is not `project_id` ([scope]).
+    pub creator_project_id: Option<String>,
     /// Optional 0-token shell pre-check command; no-op exit skips LLM turn.
     pub gate_script: Option<String>,
     /// Optional timeout (ms) for `gate_script` (`100..=120_000`, default `15_000`).
@@ -702,6 +705,8 @@ pub struct CreateTaskRequest {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
+    /// The project of the thread that makes the task; it manages the task too ([scope]).
+    pub creator_project_id: Option<String>,
     pub gate_script: Option<String>,
     pub gate_timeout_ms: Option<u64>,
     /// Webhook routing (semantic filter, delivery mode); only for webhook schedules (B-06).
@@ -728,6 +733,7 @@ impl Default for CreateTaskRequest {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            creator_project_id: None,
             gate_script: None,
             gate_timeout_ms: None,
             webhook_routing: None,
