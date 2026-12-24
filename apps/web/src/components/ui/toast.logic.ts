@@ -29,7 +29,11 @@ type ToastWithTransitionStatus = {
   transitionStatus?: "starting" | "ending" | undefined;
 };
 
-type ToastWithLayoutProps = ToastWithHeight & ToastWithTransitionStatus;
+type ToastWithLimit = {
+  limited?: boolean | undefined;
+};
+
+type ToastWithLayoutProps = ToastWithHeight & ToastWithTransitionStatus & ToastWithLimit;
 
 type VisibleToastLayoutItem<TToast extends object> = {
   toast: TToast;
@@ -41,6 +45,8 @@ export function buildVisibleToastLayout<TToast extends object>(
   visibleToasts: readonly (TToast & ToastWithLayoutProps)[],
 ): {
   frontmostHeight: number;
+  /** Heights of the toasts a person can see, newest first. Toasts over the limit are left out. */
+  shownHeights: readonly number[];
   items: VisibleToastLayoutItem<TToast & ToastWithLayoutProps>[];
 } {
   let fullIndex = 0;
@@ -81,8 +87,27 @@ export function buildVisibleToastLayout<TToast extends object>(
 
   return {
     frontmostHeight: normalizeToastHeight(frontmostLiveToast?.height),
+    shownHeights: visibleToasts
+      .filter((toast) => toast.transitionStatus !== "ending" && toast.limited !== true)
+      .map((toast) => normalizeToastHeight(toast.height)),
     items,
   };
+}
+
+/** --toast-gap and --toast-peek in toast.tsx. */
+const TOAST_STEP = 12;
+
+/**
+ * Whether the stack is taller than the room it has: "always" when the closed stack already is, "expanded" when only
+ * the open one is, null when it fits.
+ */
+export function resolveToastOverflow(
+  { shownHeights }: { shownHeights: readonly number[] },
+  room: number,
+): "always" | "expanded" | null {
+  const steps = Math.max(0, shownHeights.length - 1) * TOAST_STEP;
+  if ((shownHeights[0] ?? 0) + steps > room) return "always";
+  return shownHeights.reduce((sum, height) => sum + height, steps) > room ? "expanded" : null;
 }
 
 function normalizeToastHeight(height: number | null | undefined): number {
