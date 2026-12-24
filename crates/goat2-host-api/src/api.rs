@@ -446,7 +446,11 @@ pub struct AttentionPage {
 /// `appearance.theme_read` arguments.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AppearanceThemeReadArgs {}
+pub struct AppearanceThemeReadArgs {
+    /// Reads only the environment theme's CSS, from this byte on (`cssPage.nextOffset`).
+    #[serde(default)]
+    pub css_offset: Option<u32>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

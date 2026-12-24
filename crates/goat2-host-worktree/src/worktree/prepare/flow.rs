@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// `snapshot`: called by [super::snapshot] for the worktree of a snapshot.
 pub(super) async fn prepare_with_approval_inner(
     git: &Git,
     req: &PrepareRequest,
@@ -9,6 +10,7 @@ pub(super) async fn prepare_with_approval_inner(
     on_progress: OnProgress<'_>,
     cancel: Cancel,
     defer_setup: bool,
+    snapshot: bool,
 ) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
     if req.extras.carry_snapshot.is_some()
@@ -38,6 +40,17 @@ pub(super) async fn prepare_with_approval_inner(
             workspace: initial_workspace(&req.project_root, &req.strategy),
             started_from_origin: false,
         }),
+        WorkspaceStrategy::Snapshot {} => {
+            Box::pin(super::snapshot::prepare_snapshot(
+                git,
+                req,
+                approval,
+                on_progress,
+                cancel,
+                defer_setup,
+            ))
+            .await
+        }
         WorkspaceStrategy::ExistingWorktree {
             worktree_path,
             branch,
@@ -720,6 +733,7 @@ pub(super) async fn prepare_with_approval_inner(
                 reuse_existing_branch: true,
                 // ...but never a checkout of it: only one recorded as made is continued (above).
                 adopt_existing_checkout: false,
+                link_project_directories: !snapshot,
                 carry_snapshot: req.extras.carry_snapshot.clone(),
                 carry_snapshot_oid: req.extras.carry_snapshot_oid.clone(),
             };

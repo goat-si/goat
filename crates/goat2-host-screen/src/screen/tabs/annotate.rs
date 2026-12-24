@@ -150,7 +150,9 @@ pub(super) fn annotate_shot(shot: &Value, raw_observation: &Value) -> Option<(Va
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .ok()?;
-    let mut img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let mut img = crate::screen::bounded_image::decode(&bytes)
+        .ok()?
+        .into_rgba8();
     let pixel_width = f64::from(img.width());
     let css_width = shot
         .get("cssWidth")
@@ -230,6 +232,12 @@ mod tests {
     #[test]
     fn annotate_refuses_an_unreadable_image() {
         let shot = json!({"base64": "bm90IGFuIGltYWdl", "cssWidth": 400});
+        assert!(annotate_shot(&shot, &json!({"elements": []})).is_none());
+    }
+
+    #[test]
+    fn annotate_refuses_a_picture_over_the_decode_limit() {
+        let shot = json!({"base64": png(16_385, 1), "mimeType": "image/png", "cssWidth": 400});
         assert!(annotate_shot(&shot, &json!({"elements": []})).is_none());
     }
 }

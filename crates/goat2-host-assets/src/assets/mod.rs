@@ -18,7 +18,7 @@
 
 pub mod agent_files;
 pub mod app_icons;
-mod dimensions;
+pub(crate) mod dimensions;
 mod host_media;
 mod host_media_referenced;
 mod html_list;

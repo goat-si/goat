@@ -85,6 +85,9 @@ const ROUTES: &[(&str, Wire)] = &[
     // Asset files: strong ETag, 304 and Range (wire_budget media rows); content-addressed sources (thread
     // blobs, icons) answer immutable, workspace and host files revalidate (P14-2).
     ("/api/assets/{token}/{name}", Wire::Media),
+    // A theme's picture: immutable by its random key, no-store with the token alone.
+    ("/api/appearance/themes/{theme_id}/background", Wire::Media),
+    ("/api/appearance/themes/open-vsx/search", Wire::NoStore),
     // Write-once `av_<uuid>` names: immutable (P14-2).
     ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).

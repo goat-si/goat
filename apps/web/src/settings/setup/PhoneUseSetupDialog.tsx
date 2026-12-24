@@ -11,6 +11,7 @@ import {
   type SetupRowAction,
 } from "@goat2/client";
 import type { HostSettings } from "@goat2/contracts-rs";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
 import type { HostClient } from "../../host/client.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { SetupChecklistDialog, type SetupChecklistRowView } from "./SetupChecklistDialog.tsx";
@@ -81,15 +82,13 @@ export function PhoneUseSetupDialog({
         });
     };
     read();
-    const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") read();
-    }, PHONE_SETUP_POLL_MS);
+    const stopPolling = visibleInterval(read, PHONE_SETUP_POLL_MS);
     const stopSettings = client.watchSettings((next) => {
       if (live && next) setSettings(next);
     });
     return () => {
       live = false;
-      clearInterval(timer);
+      stopPolling();
       stopSettings();
     };
   }, [open, client, readNonce]);

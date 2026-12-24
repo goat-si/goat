@@ -21,6 +21,7 @@ vi.mock("../host/HostProvider.tsx", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useClient: () => ({}),
   useHostSelector: (select: (snapshot: unknown) => unknown) => select({ connection: "closed", state: { cards: {} } }),
+  useCardsSelector: (select: (snapshot: unknown) => unknown) => select({ connection: "closed", state: { cards: {} } }),
 }));
 
 const threadId = ThreadId.make("t1");

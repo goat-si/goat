@@ -1297,6 +1297,94 @@
     {
       "input": "https://alice:pass@https://bob:supersecret@real.com",
       "output": "https://alice:[REDACTED]@https://bob:[REDACTED]@real.com"
+    },
+    {
+      "inputParts": ["scan ", "otp", "auth://totp/Example:alice@example.com?secret=", "JBSWY3DPEHPK3PXP", "&issuer=Example now"],
+      "output": "scan [REDACTED] now"
+    },
+    {
+      "inputParts": ["OTP", "AUTH://HOTP/Example?secret=", "JBSWY3DPEHPK3PXP", "&counter=1"],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": ["{\"uri\":\"", "otp", "auth:\\/\\/totp\\/Example?issuer=Example\\u0026secret=", "JBSWY3DPEHPK3PXP", "\"}"],
+      "output": "{\"uri\":\"[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["https://qr.example/?data=", "otp", "auth%3A%2F%2Ftotp%2FExample%3Fsecret%3D", "JBSWY3DPEHPK3PXP", " end"],
+      "output": "https://qr.example/?data=[REDACTED] end"
+    },
+    {
+      "inputParts": ["%22", "otp", "auth%3a%2f%2ftotp%2fExample%3fsecret%3d", "JBSWY3DPEHPK3PXP"],
+      "output": "%22[REDACTED]"
+    },
+    {
+      "inputParts": ["<", "otp", "auth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGEV4YW1wbGU%3D", ">"],
+      "output": "<[REDACTED]>"
+    },
+    {
+      "inputParts": ["docs: ", "otp", "auth://totp/example"],
+      "output": "docs: [REDACTED]"
+    },
+    {
+      "input": "otpauth is a URI scheme, see otpauth: and notpauth://x",
+      "output": "otpauth is a URI scheme, see otpauth: and notpauth://x"
+    },
+    {
+      "inputParts": ["export T=", "op", "s_ey", "JzaWduSW5BZGRyZXNzIjoiZXhhbXBsZSIsImRldmljZVV1aWQiOiJ4In0= ok"],
+      "output": "export T=[REDACTED] ok"
+    },
+    {
+      "input": "ops_dashboard_service_deploy_production and ops_eyJshort",
+      "output": "ops_dashboard_service_deploy_production and ops_eyJshort"
+    },
+    {
+      "inputParts": ["Secret Key: ", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A."],
+      "output": "Secret Key: [REDACTED]."
+    },
+    {
+      "inputParts": ["(", "A", "3-ABCDEF-GHJKLMNPQRS-TVWXY-Z2345-6789A", ")"],
+      "output": "([REDACTED])"
+    },
+    {
+      "input": "A3-ABCDEF paper, tile A3-ABCDEF-GHJKLM-NPQRS and BA3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A",
+      "output": "A3-ABCDEF paper, tile A3-ABCDEF-GHJKLM-NPQRS and BA3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A"
+    },
+    {
+      "inputParts": ["text=Scan%20", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%20[REDACTED]"
+    },
+    {
+      "inputParts": ["text=Scan%0A", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%0A[REDACTED]"
+    },
+    {
+      "inputParts": ["text=Scan%3D", "otp", "auth%3A%2F%2Ftotp%2FEx%3Fsecret%3D", "JBSWY3DPEHPK3PXP"],
+      "output": "text=Scan%3D[REDACTED]"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\n", "otp", "auth-migration://offline?data=CjEKCkhlbGxvId6tvu8SGEV4\",\"b\":1}"],
+      "output": "{\"t\":\"a\\n[REDACTED]\",\"b\":1}"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\n", "op", "s_ey", "JzaWduSW5BZGRyZXNzIjoiZXhhbXBsZSJ9\"}"],
+      "output": "{\"t\":\"a\\n[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["{\"t\":\"a\\t", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A\"}"],
+      "output": "{\"t\":\"a\\t[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["{\"t\":\"\\u003e", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A\"}"],
+      "output": "{\"t\":\"\\u003e[REDACTED]\"}"
+    },
+    {
+      "inputParts": ["k%3D", "A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A"],
+      "output": "k%3D[REDACTED]"
+    },
+    {
+      "inputParts": ["[x](", "otp", "auth://totp/Ex?issuer=Ex), then (", "otp", "auth://totp/b)."],
+      "output": "[x]([REDACTED]), then ([REDACTED])."
     }
   ],
   "diagnosticTexts": [

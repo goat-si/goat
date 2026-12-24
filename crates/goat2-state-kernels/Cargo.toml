@@ -1,0 +1,19 @@
+[package]
+name = "goat2-state-kernels"
+version = "0.0.0"
+description = "GOAT 2 state kernels: the pure rules behind uplink liveness, the Hub lease, worktree paths, the Z1 frame codec and replay, each with Kani proofs and a TLA+ model."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# None, on purpose: the crate is no_std, so it cannot open a file, a socket or a clock.
+[dependencies]
+
+# cargo kani sets cfg(kani) for src/proofs/.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+# Layer 0: depends on no GOAT crate (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0

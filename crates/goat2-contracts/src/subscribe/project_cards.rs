@@ -37,6 +37,15 @@ pub const FLEET_LIST_PAGE_STEP: usize = 50;
 /// Maximum page size for [ProjectCardRequest::List].
 pub const FLEET_LIST_PAGE_MAX: usize = 100;
 
+/// The host leaves archived threads out of a subscription that asks for it
+/// ([ProjectCardRequest::Initial] `archivedPages`) and serves them in pages
+/// ([ProjectCardRequest::Archived], [ProjectCardPage::archived]) for itself and its linked machines.
+/// Advertised in `phone_hello.hello.capabilities` and as `host_status.archivedPages`. An older host refuses
+/// `archivedPages` with a `bad_frame` that names the `subId`, and the client subscribes again without it.
+pub const ARCHIVED_PAGES_CAPABILITY: &str = "archived_pages/1";
+/// Default page size for [ProjectCardRequest::Archived]. The maximum is [FLEET_LIST_PAGE_MAX].
+pub const ARCHIVED_PAGE_STEP: usize = 50;
+
 /// Only `initial` starts a live subscription. Use a fresh subId for each other request
 /// after the host acknowledges paging. Remote reads also require `includeRemote`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -69,6 +78,12 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         cross_machine_launch_children: bool,
+        /// Leave archived threads out of the answer and of later changes, until one is unarchived
+        /// or read ([ARCHIVED_PAGES_CAPABILITY]). `card_page` then has one page per machine with
+        /// `archived: true` that counts them. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        archived_pages: bool,
         /// Also hold back finished subagents and quiet launched threads whose descendants are all
         /// quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
         /// waiting threads, unread failures and everything above them are always sent. Omitted when false.
@@ -261,10 +276,62 @@ pub enum ProjectCardRequest {
         #[schemars(with = "String", length(min = 1, max = 4096))]
         before: Option<String>,
     },
+    /// Archived threads of this host and (when `includeRemote` is true) its linked machines, newest
+    /// archive first ([ARCHIVED_PAGES_CAPABILITY]). Bots, side chats and subagents are not listed. The
+    /// archived side chats and subagents of a listed thread come with it when the connection's
+    /// subscription left them out, beyond `limit`.
+    Archived {
+        /// Optional case-insensitive title substring filter.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_sort"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        query: Option<String>,
+        /// Defaults to `archived_at`. Also supports `created_at`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_sort"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        sort: Option<String>,
+        /// Only threads of these projects. Omit for every thread.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "read_scopes"
+        )]
+        #[ts(optional, as = "Option<Vec<ProjectCardScope>>")]
+        #[schemars(length(min = 1, max = 200))]
+        scopes: Vec<ProjectCardScope>,
+        /// Page size (default [ARCHIVED_PAGE_STEP]; must be within `1..=FLEET_LIST_PAGE_MAX`).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_list_limit"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 100))]
+        limit: Option<u32>,
+        /// Opaque cursor from the previous `card_page` of the same query, sort and scopes.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_search_cursor"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 4096))]
+        before: Option<String>,
+    },
 }
 
 /// Coverage for ordinary project roots on one machine, or for the quiet threads one thread
-/// launched (`parentThreadId`). A null cursor marks the end.
+/// launched (`parentThreadId`), or for archived threads (`archived`). A null cursor marks the end,
+/// except on the archived count of a first answer, whose pages start without one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectCardPage {
@@ -306,6 +373,10 @@ pub struct ProjectCardPage {
     #[ts(as = "Option<u32>", optional)]
     #[schemars(with = "u32")]
     pub omitted_count: u32,
+    /// This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub archived: bool,
     /// This page counts the finished subagents of `parentThreadId`, not its launched threads
     /// ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

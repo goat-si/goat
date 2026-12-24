@@ -1,24 +1,25 @@
 // A shared clock that ticks once a minute while anything reads it (the 10-minute idle fold), without an effect hook.
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useSyncExternalStore } from "react";
 
 let now = Date.now();
-let timer: ReturnType<typeof setInterval> | undefined;
+let stop: (() => void) | undefined;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (timer === undefined) {
+  if (stop === undefined) {
     now = Date.now();
-    timer = setInterval(() => {
+    stop = visibleInterval(() => {
       now = Date.now();
       for (const l of listeners) l();
     }, 60_000);
   }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && timer !== undefined) {
-      clearInterval(timer);
-      timer = undefined;
+    if (listeners.size === 0) {
+      stop?.();
+      stop = undefined;
     }
   };
 }
