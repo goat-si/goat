@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, chmod, lstat, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +60,13 @@ test("handoff selects the supervisor only on macOS and falls back on missing or 
             }
             return 42;
           },
-          killProcess: (pid) => { killed.push(pid); supervisorAlive = false; },
+          killProcess: (pid) => {
+            killed.push(pid);
+            supervisorAlive = false;
+            // It reports ready at the last moment and is gone.
+            const { generation } = JSON.parse(readFileSync(join(updates, "swap.lock"), "utf8")) as { generation: string };
+            if (scenario === "hangs before ready") writeFileSync(join(staging, "helper.ready"), `${generation}:42`);
+          },
           isProcessAlive: (pid) => pid === 42 && supervisorAlive,
           ...(unready ? { waitForHelperReady: true } : {}),
         };

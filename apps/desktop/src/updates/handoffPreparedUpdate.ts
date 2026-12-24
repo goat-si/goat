@@ -266,9 +266,12 @@ export async function handoffPreparedUpdate(
       let readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs, () =>
         supervisorPid !== undefined && deps.isProcessAlive?.(supervisorPid) === false);
       if (readyPid === null && supervisorPid !== undefined && await endUnreadyHelper(supervisorPid, deps)) {
-        // The supervisor only adds following a moved app: without it the script does its work as before.
+        // The supervisor only adds following a moved app: without it the script does its work as before. A report the
+        // supervisor wrote at the last moment names a helper that is gone.
+        await rm(join(handle.stagingDir, "helper.ready"), { force: true });
         spawnedPid = await deps.spawnDetached("/bin/sh", shArgs, helperEnvironment(request.env));
         readyPid = await waitForHelperReadyPid(handle.stagingDir, swapGeneration, readyTimeoutMs);
+        if (readyPid !== spawnedPid) readyPid = null;
       }
       if (readyPid === null) {
         if (!useSystemd && spawnedPid !== undefined) {

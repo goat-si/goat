@@ -245,9 +245,19 @@ async fn a_restore_beside_a_running_call_retires_what_that_call_read() {
         .await
         .expect("read");
     let read = |inner: &Inner| inner.bound.values().any(|b| b.elements_by_token.is_some());
-    let mut inner = rig.engine.inner.lock().await;
+    let inner = rig.engine.inner.lock().await;
     assert!(read(&inner));
     assert_eq!(rig.engine.stage_restore().await, StageAnswer::Restored);
-    rig.engine.retire_moved_windows(&mut inner);
-    assert!(!read(&inner));
+    assert!(read(&inner), "the running call still holds the engine");
+    drop(inner);
+    // Selecting text does not go through the shared input path, and starts without the old positions too.
+    let _ = rig
+        .engine
+        .call(
+            startup_ctx_from(bound_ctx()),
+            AppMethod::SelectText,
+            json!({"elementRef": rig.button, "text": "Save"}),
+        )
+        .await;
+    assert!(!read(&*rig.engine.inner.lock().await));
 }

@@ -23,7 +23,7 @@ Planned against `f87a5d84591`, rebased onto `2dabcb1fe3`. Read in the code at th
 The code review of the first version found 5 blocking points (a hostile approval text that froze the window, a server that
 could name another app, a failed picture that restarted the shared driver, a helper call longer than the host's limit, and two
 ways to lose the record of a moved window), 5 lesser and 4 minor ones. All 14 are fixed, each with a test of its sequence where
-it can be driven without a real window.
+it can be driven without a real window. Round 2 found no blocking point; two of its four open points are fixed, two are below.
 
 An independent plan audit found 9 blocking points in round 1 and 2 in round 2. All were taken into the design before the
 code they concern was written.
@@ -92,6 +92,10 @@ this machine), Linux and Windows desktop runs, the full suite.
 
 - A helper that crashes while a window is staged cannot put it back until a helper runs again. The shell retries twice and at
   each later change. Only the window's size is affected.
+- While one staged window cannot be put back (minimized, full screen, or closed but kept by its app), no other window is
+  staged. Next step: set such a record aside after the retries and take it up again when the window returns.
+- Turning computer use or screen capture off in one window clears the last pictures there, not in other windows. Next step:
+  clear them from the host's settings feed.
 - Pictures of threads on another machine are not fetched.
 - Between the supervisor's last identity check and the script's exchange a bundle could still be replaced. The script alone has
   the same gap.

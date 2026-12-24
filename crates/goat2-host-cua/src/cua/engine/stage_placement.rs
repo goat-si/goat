@@ -313,6 +313,8 @@ impl CuaAppEngine {
                 let moved = self
                     .stage_call(placement, PLACE, Some(placement.previous))
                     .await;
+                // Once more: a call that ran beside the move may have used up the first note.
+                self.note_moved_window(placement.window_id);
                 if moved.is_err() {
                     return StageAnswer::Pending;
                 }
@@ -348,7 +350,7 @@ impl CuaAppEngine {
             .push(window_id);
     }
 
-    /// Every input starts with this, so none uses a position read before GOAT moved the window.
+    /// Every call and batch starts with this, so none uses a position read before GOAT moved the window.
     pub(super) fn retire_moved_windows(&self, inner: &mut Inner) {
         let moved =
             std::mem::take(&mut *self.stage.moved.lock().unwrap_or_else(|e| e.into_inner()));
