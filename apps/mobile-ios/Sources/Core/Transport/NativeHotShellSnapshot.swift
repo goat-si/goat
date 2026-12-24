@@ -69,6 +69,8 @@ public struct NativeHotShellBotSummary: Codable, Sendable, Equatable {
     public let latestAnswerExcerpt: String?
     /// Missing in snapshots saved by an older version.
     public var isMain: Bool?
+    /// Missing in snapshots saved by an older version.
+    public var lastActivityAtMs: Int64?
 
     func toBotRosterItem() -> BotRosterItem {
         var bot = BotRosterItem(
@@ -84,6 +86,7 @@ public struct NativeHotShellBotSummary: Codable, Sendable, Equatable {
             latestAnswerExcerpt: latestAnswerExcerpt
         )
         bot.isMain = isMain
+        bot.lastActivityAt = lastActivityAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
         return bot
     }
 }
@@ -178,7 +181,8 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
                 needsYou: b.needsYou,
                 isOwnedAgent: b.isOwnedAgent,
                 latestAnswerExcerpt: b.latestAnswerExcerpt.map { String($0.prefix(160)) },
-                isMain: b.isMain
+                isMain: b.isMain,
+                lastActivityAtMs: b.lastActivityAt.map(BotRosterLayout.milliseconds)
             )
         }
         return NativeHotShellSnapshot(
@@ -279,7 +283,7 @@ public struct NativeHotShellSnapshot: Codable, Sendable, Equatable {
             NativeHotShellBotSummary(
                 id: $0.id, environmentID: $0.environmentID, name: $0.name, roleSummary: "",
                 activeThreadID: $0.activeThreadID, unreadCount: $0.unreadCount, needsYou: $0.needsYou,
-                isOwnedAgent: $0.isOwnedAgent, latestAnswerExcerpt: nil, isMain: $0.isMain
+                isOwnedAgent: $0.isOwnedAgent, latestAnswerExcerpt: nil, isMain: $0.isMain, lastActivityAtMs: $0.lastActivityAtMs
             )
         }
         if let d = try? encoder.encode(candidate) { data = d }

@@ -99,10 +99,12 @@ final class RustBotSessionStoreStandIn: @unchecked Sendable {
     }
 
     private static func entry(_ bot: Object, computerID: String, activity: String) -> Object {
-        [
+        var entry: Object = [
             "botId": text(bot["botId"] ?? bot["id"]), "environmentId": computerID, "name": text(bot["name"]), "activity": activity,
             "isMain": bot["role"] as? String == "main" || bot["isMain"] as? Bool == true, "unreadCount": 0,
         ]
+        entry["lastActivityAtMs"] = bot["lastActivityAtMs"]
+        return entry
     }
 
     /// The session and the open tabs count, each chat once.
@@ -115,6 +117,7 @@ final class RustBotSessionStoreStandIn: @unchecked Sendable {
         var entry = entry(bot, computerID: computerID, activity: waits ? "needs_you" : running.isEmpty ? "idle" : "working")
         entry["unreadCount"] = open.reduce(0) { $0 + max($1["openAsks"] as? Int ?? 0, $1["unread"] as? Bool == true ? 1 : 0) }
         entry["startedAtMs"] = cards[session]?["activeRunStartedAtMs"] ?? running.compactMap { $0["activeRunStartedAtMs"] as? Int }.min()
+        entry["lastActivityAtMs"] = open.compactMap { $0["lastActivityAtMs"] as? Int }.max()
         return entry
     }
 
@@ -143,7 +146,10 @@ final class RustBotSessionStoreStandIn: @unchecked Sendable {
         let defaults = Array(shown.prefix(3))
         let chosen = request["pinnedKeys"] as? [String] ?? defaults
         let pinned = Array((shown.filter { $0 == main } + shown.filter { $0 != main && chosen.contains($0) }).prefix(6))
-        let unpinned = shown.filter { !pinned.contains($0) }
+        // Newest first, bots without a time last. Equal times keep roster order.
+        let times = Dictionary(rows.map { (text($0["key"]), $0["lastActivityAtMs"] as? Int ?? .min) }, uniquingKeysWith: { first, _ in first })
+        let unpinned = shown.filter { !pinned.contains($0) }.enumerated()
+            .sorted { (times[$1.element] ?? .min, $0.offset) < (times[$0.element] ?? .min, $1.offset) }.map(\.element)
         let visible = request["showAll"] as? Bool == true ? unpinned : Array(unpinned.prefix(6))
         return [
             "defaultPinnedKeys": defaults, "pinnedKeys": pinned, "foldedPinnedCount": 0, "unpinnedKeys": unpinned, "visibleUnpinnedKeys": visible,

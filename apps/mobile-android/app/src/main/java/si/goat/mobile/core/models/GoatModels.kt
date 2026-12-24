@@ -138,6 +138,11 @@ data class ThreadSummary(
     val providerId: String? = null,
     /** What a bot's face reads from the card. Null for a card from this phone's cache. */
     val face: ThreadFaceFacts? = null,
+    /**
+     * When the thread last had a message or a run, as its card says. Only cards set it: [updatedEpochMs] also moves with a
+     * rename in a replayed log. Null when the card has no readable time.
+     */
+    val lastActivityAtMs: Long? = null,
 )
 
 data class ThreadPageCursor(

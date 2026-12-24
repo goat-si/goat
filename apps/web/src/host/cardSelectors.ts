@@ -89,6 +89,22 @@ export function botPreviewLine(card: ThreadCard | null): string {
   return goatBotPreviewText(card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "");
 }
 
+/** When a chat last had a message or a run. updatedAt also moves with a rename or a pin, so it only stands in on the
+ * cards of older hosts. */
+const chatActivityAt = (card: ThreadCard): string => card.lastActivityAt ?? card.updatedAt;
+
+/** The newest activity in a bot's session (`card`) and its open chat tabs. */
+export function botActivityAt(cards: Readonly<Record<string, ThreadCard | undefined>>, card: ThreadCard | null, profile: BotProfile | undefined, machine?: ThreadCard["machine"]): string | null {
+  let newest = card && chatActivityAt(card);
+  for (const tab of profile?.chatTabs ?? []) {
+    const chat = tab.closedAt ? undefined : cards[threadKey(tab.threadId, machine)];
+    if (!chat || chat.archivedAt) continue;
+    const at = chatActivityAt(chat);
+    if (newest === null || Date.parse(at) > Date.parse(newest)) newest = at;
+  }
+  return newest;
+}
+
 export interface BotRowData {
   botId: string;
   threadId: string | null;
@@ -98,6 +114,7 @@ export interface BotRowData {
   role: "main" | "member";
   state: BotState;
   line: string;
+  /** When the bot last had a message or a run (botActivityAt): the time its row shows and is listed by. */
   updatedAt: string | null;
   card: ThreadCard | null;
   /** Set when the bot view shows one of the bot's chat tabs (#4246): `threadId` and `card` are that tab's. */
@@ -298,7 +315,7 @@ export function botRows(state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp
       role: bot?.role ?? (botId === "main" ? "main" : "member"),
       state: st,
       line: botPreviewLine(card),
-      updatedAt: card?.updatedAt ?? null,
+      updatedAt: botActivityAt(state.cards, card, bot),
       card,
     });
   }

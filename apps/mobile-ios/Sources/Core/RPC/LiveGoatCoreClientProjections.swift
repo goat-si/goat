@@ -390,6 +390,7 @@ enum LiveGoatCoreClientProjections {
                 }
             )
             item.isMain = profile.isMain
+            item.lastActivityAt = activity?.lastActivityAt
             item.chatThreadIDs = profile.openRawThreadIDs
             return item
         }

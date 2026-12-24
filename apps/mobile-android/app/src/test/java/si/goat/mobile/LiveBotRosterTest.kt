@@ -12,8 +12,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.features.bots.BotCreationProfile
 import si.goat.mobile.features.bots.BotCreationResult
+import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.BotRosterPhase
 import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.bots.tab.BotsRosterController
+import si.goat.mobile.features.bots.tab.botSearchSections
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.features.bots.chat.GoatBotOnScreenTracker
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.CoreActionResult
@@ -147,6 +151,57 @@ class LiveBotRosterTest {
         } finally {
             release()
         }
+    }
+
+    /** The roster the owner reported. The bot that replied last was the lowest one. */
+    @Test
+    fun botsAreListedNewestFirstAndOnlyAMessageOrARunMovesOne() = runTest(UnconfinedTestDispatcher()) {
+        val store = Store()
+        CutoverPairedMachineStore(store).savePairedMachines(
+            listOf(CutoverPairedMachineRecord("a", "Mac", "a".repeat(26), "a".repeat(43), "dev", listOf("wss://relay.example.com"), emptyList(), ConnectionRouteKind.PEN_RELAY, null)),
+        )
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, store, UnconfinedTestDispatcher(testScheduler))
+        fun emit(frame: String) = bridge.emitInboundFrame("a", bridge.openedManagedSockets.last().second.socketId, frame)
+        fun card(id: String, activity: String?, updated: String? = activity) = emit(
+            JSONObject().put("type", "card_changed").put(
+                "card",
+                JSONObject().put("id", "s-$id").put("kind", "bot").put("botId", id).put("status", "idle").put("lastActivityAt", activity).put("updatedAt", updated),
+            ).toString(),
+        )
+        emit("""{"type":"phone_hello","scopes":["orchestration:operate"]}""")
+        assertEquals(CoreActionResult.Accepted, client.selectBotRosterMachine("a"))
+        for ((id, name) in listOf("goat" to "GOAT", "a" to "New bot", "b" to "New bot 2", "c" to "셔플", "d" to "아이린", "x" to "No time")) {
+            val role = if (id == "goat") "main" else "member"
+            emit("""{"type":"bot_changed","subId":"c","bot":{"role":"$role","name":"$name","botId":"$id","sessionThreadId":"s-$id","face":{"shape":"round"}}}""")
+        }
+        emit("""{"type":"cards_caught_up","subId":"c"}""")
+        card("goat", "2026-12-01T09:00:00Z")
+        card("a", "2026-12-16T09:00:00Z")
+        card("b", "2026-12-14T09:00:00Z")
+        card("c", "2026-12-23T09:00:00Z")
+        card("d", "2026-12-24T13:34:00Z")
+        card("x", null)
+        val controller = BotsRosterController(InMemoryFleetKeyValueStore())
+        listOf("a", "b").forEach { controller.unpin("a", client.botRoster.value.entries, it) }
+        fun listed() = controller.sections("a", client.botRoster.value.entries).unpinned.map { it.id }
+        assertEquals(listOf("d", "c", "a", "b", "x"), listed())
+        // Opening a chat replays its log. The rename in it is newer than the last reply, and neither moves the bot.
+        card("b", "2026-12-14T09:00:00Z", updated = "2026-12-24T14:00:00Z")
+        emit(
+            """{"type":"thread_event_batch","threadId":"s-b","lines":[
+                {"v":1,"seq":1,"at":"2026-12-14T08:59:00Z","type":"run.started","runId":"r"},
+                {"v":1,"seq":2,"at":"2026-12-14T09:00:00Z","type":"run.finished","runId":"r","outcome":"completed"},
+                {"v":1,"seq":3,"at":"2026-12-24T14:00:00Z","type":"thread.changed","title":"Renamed"}]}""",
+        )
+        assertTrue("The replay reached the card", client.workspace.value.threads.single { it.id.endsWith("s-b") }.updatedEpochMs > 1_798_119_300_000L)
+        assertEquals(listOf("d", "c", "a", "b", "x"), listed())
+        card("b", "2026-12-24T13:40:00Z")
+        assertEquals(listOf("b", "d", "c", "a", "x"), listed())
+        assertEquals(listOf("b", "a"), botSearchSections(controller.sections("a", client.botRoster.value.entries, showAll = true), "new bot").unpinned.map { it.id })
+        val saved = BotRosterPersistence.encode(BotRosterPersistence.CachedRoster("a", "Mac", client.botRoster.value.entries, 1L))
+        val restored = BotRosterPersistence.decode("a", saved)!!.entries
+        assertEquals(listOf("b", "d", "c", "a", "x"), BotsRosterController(InMemoryFleetKeyValueStore()).also { again -> listOf("a", "b").forEach { again.unpin("a", restored, it) } }.sections("a", restored).unpinned.map { it.id })
     }
 
     @Test

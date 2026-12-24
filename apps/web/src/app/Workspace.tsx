@@ -29,6 +29,7 @@ import { subscribeBotPanelFileOpens } from "../bot-home/botPanelFileOpens.ts";
 import { Face } from "../bot-home/Face.tsx";
 import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputers.tsx";
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
+import { rosterRows } from "../bot-home/pinnedBots.ts";
 import { botThreadKey } from "../host/cardSelectors.ts";
 import { poolMainRows, usePoolMain, usePoolSelection } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
@@ -440,9 +441,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
       {railSearch && (
         <RailMorePopover
-          bots={rows.map((r) => ({
-            botId: r.botId,
-            name: r.name,
+          bots={rosterRows(rows, []).map((r) => ({
+            botId: r.botId, name: r.name,
             line: r.line,
             role: r.role,
             face: <Face bot={r} size={28} />,

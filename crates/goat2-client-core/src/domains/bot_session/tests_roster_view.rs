@@ -325,3 +325,117 @@ fn rooms_join_board_members_to_the_bots_of_the_store() {
     };
     assert_eq!(store.list_bot_rooms(&elsewhere, NOW).rooms, []);
 }
+
+/// The roster the owner reported: the bot that replied last was the lowest one.
+fn reported() -> BotSessionStore {
+    let mut store = BotSessionStore::new();
+    host(&mut store, "mac", true);
+    bot(&mut store, "mac", "goat", "main", "zinc");
+    for (id, at) in [
+        ("a-new-bot", "2026-12-16T09:00:00Z"),
+        ("b-new-bot-2", "2026-12-14T09:00:00Z"),
+        ("c-shuffle", "2026-12-23T09:00:00Z"),
+        ("d-irene", "2026-12-24T13:34:00Z"),
+    ] {
+        bot(&mut store, "mac", id, "member", "zinc");
+        card(
+            &mut store,
+            "mac",
+            &format!("{id}-main"),
+            json!({ "lastActivityAt": at, "updatedAt": "2026-12-24T12:00:00Z" }),
+        );
+    }
+    store
+}
+
+fn unpinned(store: &BotSessionStore, style: BotRosterStyle) -> String {
+    let request = BotRosterViewRequest {
+        style,
+        pinned_keys: Some(vec!["goat".into()]),
+        ..BotRosterViewRequest::default()
+    };
+    let view = store.project_roster_view(&request, NOW);
+    assert_eq!(view.sections.pinned_keys, ["goat"]);
+    view.sections.unpinned_keys.join(" ")
+}
+
+#[test]
+fn unpinned_bots_are_listed_newest_first_and_a_reply_moves_its_bot_to_the_top() {
+    for style in [BotRosterStyle::Phone, BotRosterStyle::Desktop] {
+        let mut store = reported();
+        assert_eq!(
+            unpinned(&store, style),
+            "d-irene c-shuffle a-new-bot b-new-bot-2"
+        );
+        card(
+            &mut store,
+            "mac",
+            "b-new-bot-2-main",
+            json!({ "lastActivityAt": "2026-12-24T13:40:00Z" }),
+        );
+        assert_eq!(
+            unpinned(&store, style),
+            "b-new-bot-2 d-irene c-shuffle a-new-bot"
+        );
+    }
+}
+
+#[test]
+fn only_messages_and_runs_of_open_chats_move_a_bot() {
+    let mut store = reported();
+    let before = unpinned(&store, BotRosterStyle::Phone);
+    // A rename moves updatedAt alone. Closed tabs and archived chats do not count.
+    card(
+        &mut store,
+        "mac",
+        "b-new-bot-2-main",
+        json!({ "title": "Renamed", "lastActivityAt": "2026-12-14T09:00:00Z", "updatedAt": "2026-12-24T14:00:00Z" }),
+    );
+    card(
+        &mut store,
+        "mac",
+        "b-new-bot-2-old",
+        json!({ "lastActivityAt": "2026-12-24T14:00:00Z" }),
+    );
+    let tab = |fields: Value| {
+        let mut tab = json!({ "lastActivityAt": "2026-12-24T14:00:00Z" });
+        tab.as_object_mut()
+            .expect("tab")
+            .extend(fields.as_object().expect("fields").clone());
+        tab
+    };
+    card(
+        &mut store,
+        "mac",
+        "b-new-bot-2-tab",
+        tab(json!({ "archivedAt": "2026-12-24T14:00:01Z" })),
+    );
+    assert_eq!(unpinned(&store, BotRosterStyle::Phone), before);
+    card(&mut store, "mac", "b-new-bot-2-tab", tab(json!({})));
+    assert_eq!(
+        unpinned(&store, BotRosterStyle::Phone),
+        "b-new-bot-2 d-irene c-shuffle a-new-bot"
+    );
+    // A card of an older host has updatedAt alone.
+    card(
+        &mut store,
+        "mac",
+        "a-new-bot-main",
+        json!({ "updatedAt": "2026-12-24T15:00:00Z" }),
+    );
+    assert_eq!(
+        unpinned(&store, BotRosterStyle::Phone),
+        "a-new-bot b-new-bot-2 d-irene c-shuffle"
+    );
+}
+
+#[test]
+fn a_saved_roster_keeps_its_order_while_the_machine_is_away() {
+    let mut store = reported();
+    ingest(&mut store, "mac", &json!({ "type": "cards_caught_up" }));
+    host(&mut store, "mac", false);
+    assert_eq!(
+        unpinned(&store, BotRosterStyle::Phone),
+        "d-irene c-shuffle a-new-bot b-new-bot-2"
+    );
+}

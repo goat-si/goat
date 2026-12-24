@@ -161,7 +161,8 @@ internal object LiveThreadCardParser {
         val updatedRaw = obj.optNonNullString("lastActivityAt").ifBlank {
             obj.optNonNullString("updatedAt")
         }
-        val updatedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw) ?: nowMs
+        val lastActivityAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw)
+        val updatedMs = lastActivityAtMs ?: nowMs
         val unreadFlag = obj.optBoolean("unread", false)
         val openAsks = obj.optInt("openAsks", 0)
         val unreadCount = maxOf(openAsks, if (unreadFlag) 1 else 0)
@@ -203,6 +204,7 @@ internal object LiveThreadCardParser {
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
             lastMessagePreview = LiveGoatCoreClientProjections.plainLine(obj.optNonNullString("latestAnswerExcerpt")),
             updatedEpochMs = updatedMs,
+            lastActivityAtMs = lastActivityAtMs,
             activeRunStartedAtMs = activeRunStartedAtMs,
             parentThreadId = resolvedParentId,
             parentEnvironmentId = resolvedParentEnv,

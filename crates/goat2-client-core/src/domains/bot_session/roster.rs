@@ -206,7 +206,10 @@ pub fn parse_bot_profile_value(
 }
 
 /// Converts a live `BotProfileRecord` into a compact `CachedHotShellBot` for persistence.
-pub(crate) fn profile_to_cached(profile: &BotProfileRecord) -> CachedHotShellBot {
+pub(crate) fn profile_to_cached(
+    profile: &BotProfileRecord,
+    last_activity_at_ms: Option<i64>,
+) -> CachedHotShellBot {
     CachedHotShellBot {
         bot_id: profile.bot_id.clone(),
         environment_id: profile.environment_id.clone(),
@@ -215,6 +218,7 @@ pub(crate) fn profile_to_cached(profile: &BotProfileRecord) -> CachedHotShellBot
         is_main: profile.is_main,
         session_thread_id: profile.session_thread_id.clone(),
         face: profile.face.clone(),
+        last_activity_at_ms,
     }
 }
 
@@ -306,7 +310,20 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         unread_count,
         active_run_started_at_ms,
         latest_answer,
+        last_activity_at_ms: obj
+            .get("lastActivityAtMs")
+            .and_then(Value::as_i64)
+            .or_else(|| parse_time_ms(obj.get("lastActivityAt")))
+            .or_else(|| parse_time_ms(obj.get("updatedAt"))),
     })
+}
+
+fn parse_time_ms(value: Option<&Value>) -> Option<i64> {
+    let (secs, nanos) = parse_rfc3339_utc(value?.as_str()?.trim())?;
+    Some(
+        secs.saturating_mul(1_000)
+            .saturating_add(i64::from(nanos / 1_000_000)),
+    )
 }
 
 fn parse_started_at_ms(obj: &Map<String, Value>) -> Option<i64> {
@@ -314,13 +331,8 @@ fn parse_started_at_ms(obj: &Map<String, Value>) -> Option<i64> {
         .get("activeRunStartedAt")
         .or_else(|| obj.get("active_run_started_at"))
     {
-        if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
-            && let Some((secs, nanos)) = parse_rfc3339_utc(s)
-        {
-            return Some(
-                secs.saturating_mul(1_000)
-                    .saturating_add(i64::from(nanos / 1_000_000)),
-            );
+        if let Some(ms) = parse_time_ms(Some(val)) {
+            return Some(ms);
         }
         if let Some(ms) = val.get("epochMillis").and_then(Value::as_i64) {
             return Some(ms);

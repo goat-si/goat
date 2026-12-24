@@ -130,6 +130,9 @@ pub struct CachedHotShellBot {
     pub session_thread_id: String,
     #[serde(default)]
     pub face: BotFaceSummary,
+    /// Missing in rosters saved by an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at_ms: Option<i64>,
 }
 
 /// Connection & capability state for one host environment tracked by the roster state machine.
@@ -176,6 +179,9 @@ pub struct ThreadCardSummary {
     pub active_run_started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_answer: Option<String>,
+    /// When the chat last had a message or a run. A card of an older host only says when it last changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at_ms: Option<i64>,
 }
 
 /// Projected bot row in the reconciled cold-start/live roster.
@@ -216,6 +222,9 @@ pub struct BotRosterEntryProjection {
     pub started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_answer: Option<String>,
+    /// The newest activity in the session and the open chat tabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<BotModelSelection>,
 }

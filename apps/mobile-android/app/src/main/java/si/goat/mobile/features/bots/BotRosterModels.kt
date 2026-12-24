@@ -30,6 +30,8 @@ data class BotRosterEntry(
     val unread: Boolean = false,
     /** What the bot's face reads. Null when only [waiting] and [working] are known. */
     val face: BotFaceInput? = null,
+    /** When its session or an open chat last had a message or a run. Bots are listed by it, newest first. */
+    val lastActivityAtMs: Long? = null,
 )
 
 enum class BotRosterPhase { PENDING, READY, FAILED, REFUSED }

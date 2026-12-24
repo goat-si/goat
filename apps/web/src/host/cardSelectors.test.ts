@@ -138,6 +138,27 @@ describe("botRows before the host's roster answer is complete (desktop update, o
 });
 
 describe("cardSelectors workerThreads & bot task priority", () => {
+  it("dates a bot by the last message or run of its open chats", () => {
+    const bot = {
+      botId: "x", sessionThreadId: "s", name: "Irene", purpose: "", role: "member" as const, face: { shape: "circle", color: "#555", goat: false },
+      defaultModelSelection: { instanceId: "codex", model: "test" },
+      chatTabs: [{ threadId: "tab" }, { threadId: "closed", closedAt: "2026-12-24T00:00:00Z" }, { threadId: "archived" }, { threadId: "missing" }],
+    };
+    const chat = (id: string, patch: Partial<ThreadCard>) => makeCard(id, { kind: "bot", botId: "x", ...patch });
+    const updatedAt = (...cards: ThreadCard[]) => botRows({ ...stateWith(cards), bots: { x: bot } })[0]?.updatedAt;
+    const session = chat("s", { lastActivityAt: "2026-12-14T09:00:00Z", updatedAt: "2026-12-14T09:00:01Z" });
+    expect(updatedAt()).toBeNull();
+    expect(updatedAt(session)).toBe("2026-12-14T09:00:00Z");
+    // A rename or a pin writes a log line, which moves the card's updatedAt alone.
+    expect(updatedAt({ ...session, title: "Renamed", updatedAt: "2026-12-24T13:00:00Z" })).toBe("2026-12-14T09:00:00Z");
+    // Cards an older host folded have no lastActivityAt.
+    expect(updatedAt(chat("s", { updatedAt: "2026-12-14T10:00:00Z" }))).toBe("2026-12-14T10:00:00Z");
+    expect(updatedAt(session, chat("tab", { lastActivityAt: "2026-12-24T13:34:00Z" }))).toBe("2026-12-24T13:34:00Z");
+    expect(updatedAt(
+      session, chat("closed", { lastActivityAt: "2026-12-24T13:34:00Z" }),
+      chat("archived", { lastActivityAt: "2026-12-24T13:34:00Z", archivedAt: "2026-12-24T14:00:00Z" }),
+    )).toBe("2026-12-14T09:00:00Z");
+  });
   it("preserves projections across unrelated publications and updates them for relevant cards", () => {
     const state = stateWith([
       makeCard("bot", { kind: "bot", botId: "x" }),

@@ -205,6 +205,7 @@ internal class LiveBotRoster(
                 working = row.working,
                 startedAtMs = row.startedAtMs,
                 latestAnswer = row.latestAnswer,
+                lastActivityAtMs = row.lastActivityAtMs,
                 ownedAsks = row.ownedAsks,
                 unread = row.unreadCount > 0,
                 face = botFaceInput(
