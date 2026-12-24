@@ -209,6 +209,7 @@ async function mountThreadColumn(opts: MountOptions = {}) {
     client,
     onStarted,
     sentFrames,
+    disconnect: () => fake.close(),
     cleanup() {
       root.unmount();
       client.close();
@@ -216,6 +217,46 @@ async function mountThreadColumn(opts: MountOptions = {}) {
     },
   };
 }
+
+it("gives the disconnected banner the width and the corner of a banner attached to the composer", async () => {
+  const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {
+    type: "todo_list",
+    planId: "plan-1",
+    steps: [{ id: "s1", text: "Audit GOAT 1 banners", status: "running" }],
+  });
+  const ctx = await mountThreadColumn({
+    parentRunning: true,
+    parentExtraLines: [line(3, AT, { type: "item.completed", runId: "run-parent-1", engineLocator: null, item: todoItem })],
+  });
+  try {
+    ctx.disconnect();
+    const banner = await vi.waitFor(() => {
+      const el = ctx.host.querySelector<HTMLElement>('[data-status-banner="host-crash"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const attached = await vi.waitFor(() => {
+      const el = ctx.host.querySelector<HTMLElement>('[data-composer-banner-surface="attached"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    for (const [viewport, width] of [[900, 760], [1300, 1200], [480, 380]] as const) {
+      await page.viewport(viewport, 620);
+      ctx.host.style.width = width + "px";
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const [a, b] = [banner.getBoundingClientRect(), attached.getBoundingClientRect()];
+      expect(Math.abs(a.left - b.left), "left at " + width).toBeLessThan(1);
+      expect(Math.abs(a.right - b.right), "right at " + width).toBeLessThan(1);
+    }
+    for (const corner of ["", "sharp", "soft"]) {
+      document.documentElement.setAttribute("data-corner-radius", corner);
+      expect(getComputedStyle(banner).borderTopLeftRadius).toBe(getComputedStyle(attached, "::before").borderTopLeftRadius);
+    }
+  } finally {
+    document.documentElement.removeAttribute("data-corner-radius");
+    ctx.cleanup();
+  }
+});
 
 it("renders GOAT 1 attached ComposerTasksBadge with progress segments and expandable list instead of rounded pill", async () => {
   const todoItem = item("t-banner-test", "run-parent-1", "todo-1", AT, {

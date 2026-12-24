@@ -262,7 +262,10 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
   it("makes the chosen row the most visible one on a card, the composer and an overlay in every palette and in imported themes", () => {
     const appCss = readWeb("app.css");
     const amount = (token: string) => Number(new RegExp(token + ": color-mix\\(in srgb, var\\(--fg-primary\\) (\\d+)%, transparent\\);").exec(appCss)![1]) / 100;
-    const [rest, hover, selected] = ["--raised-row-rest", "--raised-row-hover", "--raised-row-selected"].map(amount) as [number, number, number];
+    const [rest, hover, tint] = ["--raised-row-rest", "--raised-row-hover", "--raised-row-selected"].map(amount) as [number, number, number];
+    // Without a palette: light has the grey of every other chosen row, dark a tint of the ink.
+    expect(appCss.slice(appCss.indexOf(":root {"), appCss.indexOf("html.wco {"))).toContain("--raised-row-selected: var(--surface-row-selected);");
+    expect(appCss.slice(appCss.indexOf("html.dark {"), appCss.indexOf("@media (resolution >= 1.5x)"))).toMatch(/--raised-row-selected: color-mix/);
     const over = (ink: string, surface: string, share: number) =>
       "#" + rgb(ink).map((c, i) => Math.round(c * share + rgb(surface)[i]! * (1 - share)).toString(16).padStart(2, "0")).join("");
     const themes = [
@@ -283,15 +286,20 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
       for (const appearance of ["light", "dark"] as const) {
         const decls = new Map(paletteDeclarations(theme[appearance], appearance));
         const ink = decls.get("--fg-primary")!;
+        const row = decls.get("--raised-row-selected")!;
+        // One grey for every chosen row in light. A theme whose grey is its card's own colour gets the tint instead.
+        if (appearance === "light" && theme.id !== "flat import") expect(row).toBe(decls.get("--surface-row-selected"));
+        else expect(row).toBe("rgb(" + rgb(ink).join(" ") + " / " + tint + ")");
         for (const token of ["--surface-card", "--surface-bevel-inner", "--surface-popover"]) {
           const surface = decls.get(token)!;
           const seen = (share: number) => contrast(over(ink, surface, share), surface);
+          const chosen = row.startsWith("#") ? row : over(ink, surface, tint);
           const at = theme.id + "." + appearance + " on " + token;
-          expect(seen(selected), at).toBeGreaterThanOrEqual(1.2);
-          expect(seen(selected), at).toBeGreaterThan(seen(hover) + 0.05);
+          expect(contrast(chosen, surface), at).toBeGreaterThanOrEqual(1.2);
+          expect(contrast(chosen, surface), at).toBeGreaterThan(seen(hover) + 0.05);
           expect(seen(hover), at).toBeGreaterThan(seen(rest) + 0.02);
           for (const label of [ink, decls.get("--fg-muted")!]) {
-            expect(contrast(label, over(ink, surface, selected)), at).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(label, chosen), at).toBeGreaterThanOrEqual(4.5);
           }
         }
       }
@@ -300,6 +308,51 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     for (const file of ["inbox/InboxDecisionCard.tsx", "inbox/InboxRequestCards.tsx", "components/chat/ComposerPendingUserInputPanel.tsx",
       "settings/memory/MemoryFileTree.tsx", "settings/bot/BotPicker.tsx", "settings/bot/ToolsCard.tsx"]) {
       expect(readWeb(file), file).not.toMatch(/--surface-row-selected|--goat2-row-selected|--goat2-selected-strong/);
+    }
+  });
+
+  it("keeps the label of a filled danger button readable at rest and under the pointer in every palette and in imported themes", () => {
+    const hex = (value: string) =>
+      value.startsWith("#") ? value : "#" + value.slice(4, -1).split(" ").map((c) => Number(c).toString(16).padStart(2, "0")).join("");
+    const appCss = readWeb("app.css");
+    const root = appCss.slice(appCss.indexOf(":root {"), appCss.indexOf("html.wco {"));
+    const dark = appCss.slice(appCss.indexOf("html.dark {"), appCss.indexOf("@media (resolution >= 1.5x)"));
+    // The default look, without a palette.
+    for (const block of [root, dark]) {
+      const value = (token: string) => new RegExp(token + ": (#[0-9A-F]{6});").exec(block)![1]!;
+      const fill = value("--signal-danger");
+      const toward = /--danger-fill-hover: color-mix\(in srgb, var\(--danger-fill\) 90%, (#[0-9A-F]{6})\);/.exec(block)![1]!;
+      const hover = "#" + rgb(fill).map((c, i) => Math.round(c * 0.9 + rgb(toward)[i]! * 0.1).toString(16).padStart(2, "0")).join("");
+      for (const state of [fill, hover]) expect(contrast(value("--fg-on-danger"), state)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(root).toContain("--danger-fill: var(--signal-danger);");
+    const reds = ["#ff7b86", "#b51d2b", "#e5484d", "#d64545", "#c65f5f", "#fecaca", "#7f1d1d", "#777777", "rgb(255 0 0 / 0.5)", "oklch(0.64 0.2 25)"];
+    const themes = [
+      { id: "stock", light: GOAT_LIGHT_THEME_COLORS, dark: GOAT_DARK_THEME_COLORS },
+      ...BUILT_IN_THEMES.map((theme) => ({
+        id: theme.id,
+        light: getThemeColorsForAppearance(theme, "light")!,
+        dark: getThemeColorsForAppearance(theme, "dark")!,
+      })),
+      ...reds.map((red) => ({
+        id: "import " + red,
+        light: { ...GOAT_LIGHT_THEME_COLORS, errorForeground: red },
+        dark: { ...GOAT_DARK_THEME_COLORS, errorForeground: red },
+      })),
+    ];
+    for (const theme of themes) {
+      for (const appearance of ["light", "dark"] as const) {
+        const decls = new Map(paletteDeclarations(theme[appearance], appearance));
+        for (const fill of ["--danger-fill", "--danger-fill-hover"]) {
+          expect(contrast(hex(decls.get("--fg-on-danger")!), hex(decls.get(fill)!)), theme.id + "." + appearance + " " + fill).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+    // Every filled danger button takes its label from the same token.
+    for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx", "settings/AccountDeletionDialog.tsx", "settings/AccountDeletionPendingCard.tsx",
+      "settings/memory/MemoryForgetDialog.tsx", "preview-sessions/PreviewSessionStack.tsx"]) {
+      expect(readWeb(file), file).toContain("--fg-on-danger");
+      expect(readWeb(file), file).not.toMatch(/bg-destructive text-white|--goat2-danger-strong/);
     }
   });
 

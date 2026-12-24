@@ -70,6 +70,11 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
     expect((luminance(color("--fg-faint")) + 0.05) / (current[4]! + 0.05)).toBeGreaterThanOrEqual(4.5);
     // Danger text stays WCAG AA (>= 4.5:1) on the lifted popover at every brightness level.
     expect((luminance(color("--goat2-danger")) + 0.05) / (current[5]! + 0.05), "danger on popover at " + level).toBeGreaterThanOrEqual(4.5);
+    // So does the label on a filled danger button, at rest and under the pointer.
+    for (const fill of ["--danger-fill", "--danger-fill-hover"]) {
+      const [low, high] = [luminance(color("--fg-on-danger")), luminance(color(fill))].sort((x, y) => x - y) as [number, number];
+      expect((high + 0.05) / (low + 0.05), fill + " at " + level).toBeGreaterThanOrEqual(4.5);
+    }
     // Lifted sidebar row states stay strictly ordered above the sidebar and well at every brightness level.
     const rowHover = luminance(color("--surface-row-hover"));
     const rowSelected = luminance(color("--surface-row-selected"));
