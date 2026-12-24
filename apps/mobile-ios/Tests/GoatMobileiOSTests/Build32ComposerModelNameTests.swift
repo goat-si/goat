@@ -145,6 +145,17 @@ final class Build32ComposerModelNameTests: XCTestCase {
         XCTAssertEqual(parts(Words(model: " ").phrase, true), [.provider, .chevron])
     }
 
+    /// The row cannot grow, so the button stops growing before the effort takes the room of the model.
+    func testTheButtonStopsGrowingWithTheText() throws {
+        func button(_ size: DynamicTypeSize) throws -> Data {
+            try Self.picture(ComposerRailPhraseView(phrase: Words().phrase, isExpanded: true).environment(\.dynamicTypeSize, size))
+        }
+        XCTAssertEqual(try button(.xxxLarge), try button(.accessibility5))
+        #if canImport(UIKit)
+        XCTAssertNotEqual(try button(.large), try button(.xxxLarge), "it does grow up to there")
+        #endif
+    }
+
     /// What is not written is still read out.
     func testVoiceOverReadsTheProviderTheAccountTheModelAndTheEffort() {
         XCTAssertEqual(Words(account: "work").phrase.accessibilityLabel, "Model Gemini Neon, Antigravity · work, effort High")

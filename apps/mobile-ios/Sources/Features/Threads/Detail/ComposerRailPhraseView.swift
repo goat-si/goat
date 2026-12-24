@@ -33,6 +33,8 @@ struct ComposerRailPhraseView: View {
             ForEach(Self.parts(of: phrase, isExpanded: isExpanded), id: \.self, content: view)
         }
         .padding(.horizontal, 6)
+        // Larger, the effort would take the room of the model in a row that cannot grow.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
         .contentShape(Rectangle())
     }

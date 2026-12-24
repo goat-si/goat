@@ -9,6 +9,7 @@ struct ThreadStatusGoalSection: View {
     let controls: ThreadGoalControls
     /// Why one of the buttons did not work.
     let error: String?
+    /// Pause or Resume was pressed. Clear asks first (`ThreadGoalControls`).
     let onPress: () -> Void
 
     private var copy: ThreadStatusCopy { ThreadStatusCopy(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) }
@@ -55,10 +56,7 @@ struct ThreadStatusGoalSection: View {
         EqualWidthButtonRow {
             if controls.canPause { ThreadStatusFilledButton(title: copy.pause) { await perform(.pauseGoal) } }
             if controls.canResume { ThreadStatusFilledButton(title: copy.resume) { await perform(.resumeGoal) } }
-            ThreadStatusFilledButton(title: copy.clear, isDanger: true) {
-                onPress()
-                controls.askToClear()
-            }
+            ThreadStatusFilledButton(title: copy.clear, isDanger: true) { controls.askToClear() }
         }
         .disabled(viewModel.turnControl.busyAction != nil)
         .opacity(viewModel.turnControl.busyAction == nil ? 1 : 0.5)

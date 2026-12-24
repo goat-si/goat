@@ -61,17 +61,36 @@ final class Build32GoalSheetTests: XCTestCase {
 
     /// Two buttons share the width only when the longer label fits its half.
     func testTheButtonsStandBelowEachOtherWhenTheLongerLabelDoesNotFitItsHalf() throws {
-        func height(_ first: CGFloat, _ second: CGFloat) -> CGFloat {
-            func button(_ width: CGFloat) -> some View { Color.gray.frame(width: width, height: 44).frame(maxWidth: .infinity) }
-            let row = EqualWidthButtonRow { button(first); button(second) }.frame(width: 208)
+        func height(_ widths: CGFloat..., in width: CGFloat? = 208) -> CGFloat {
+            let row = EqualWidthButtonRow {
+                ForEach(Array(widths.enumerated()), id: \.offset) { Color.gray.frame(width: $0.element, height: 44).frame(maxWidth: .infinity) }
+            }
+            .frame(width: width)
             #if canImport(UIKit)
-            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 208, height: 1_000)).height
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: width ?? .infinity, height: 1_000)).height
             #else
             return NSHostingView(rootView: row).fittingSize.height
             #endif
         }
         XCTAssertEqual(height(60, 100), 44, accuracy: 0.5)
         XCTAssertEqual(height(60, 120), 96, accuracy: 0.5, "both would fit side by side, but not with equal widths")
+        XCTAssertEqual(height(200), 44, accuracy: 0.5)
+        XCTAssertEqual(height(60, 60, 60), 44, accuracy: 0.5)
+        XCTAssertEqual(height(60, 60, 80), 148, accuracy: 0.5)
+        XCTAssertEqual(height(60, 120, in: nil), 44, accuracy: 0.5, "with all the room there is")
+    }
+
+    /// The goal and Persistence mode share one failure. It belongs to the button that was pressed.
+    func testAFailureStandsBelowTheButtonThatFailed() {
+        func place(_ goal: Bool, _ persistence: Bool, _ pressed: Bool) -> ThreadStatusSheet.ErrorPlace {
+            ThreadStatusSheet.errorPlace(hasGoal: goal, hasPersistence: persistence, pressedPersistence: pressed)
+        }
+        XCTAssertEqual(place(true, true, false), .goal)
+        XCTAssertEqual(place(true, true, true), .persistence)
+        XCTAssertEqual(place(true, false, true), .goal, "Persistence mode has ended")
+        XCTAssertEqual(place(false, true, true), .persistence)
+        XCTAssertEqual(place(false, true, false), .end)
+        XCTAssertEqual(place(false, false, true), .end)
     }
 
     /// Opt-in pictures in both palettes. Set GOAT_SNAPSHOT_DIR to write them.

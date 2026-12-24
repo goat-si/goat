@@ -33,8 +33,7 @@ struct ThreadStatusSheet: View {
                     if let persistence = viewModel.persistenceState { persistenceSection(persistence) }
                     agentsSection
                     if !floating.tasks.isEmpty { tasksSection }
-                    // Else it stands below the button that failed.
-                    if viewModel.turnControl.control.goal == nil, !showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
+                    if let error = actionError(at: .end) { errorText(error) }
                     if let error = floating.backgroundStopFailure { errorText("\(copy.stopFailed): \(error)") }
                     if let error = agents.stopFailure { errorText("\(copy.stopFailed): \(error)") }
                 }
@@ -55,7 +54,10 @@ struct ThreadStatusSheet: View {
         .presentationDetents([.medium, .large])
         .task { await agents.listen() }
         .confirmationDialog(copy.clearQuestion, isPresented: $goalControls.asksToClear, titleVisibility: .visible) {
-            Button(copy.clear, role: .destructive) { Task { await goalControls.clear() } }
+            Button(copy.clear, role: .destructive) {
+                pressedPersistence = false
+                Task { await goalControls.clear() }
+            }
             Button(copy.cancel, role: .cancel) {}
         } message: {
             Text(copy.clearMessage)
@@ -64,13 +66,24 @@ struct ThreadStatusSheet: View {
 
     // MARK: Goal
 
-    private var showsErrorInPersistence: Bool { pressedPersistence && viewModel.persistenceState != nil }
+    enum ErrorPlace { case goal, persistence, end }
+
+    /// Below the button that failed, and at the end when its section is gone.
+    nonisolated static func errorPlace(hasGoal: Bool, hasPersistence: Bool, pressedPersistence: Bool) -> ErrorPlace {
+        if hasPersistence, pressedPersistence { return .persistence }
+        return hasGoal ? .goal : .end
+    }
+
+    private func actionError(at place: ErrorPlace) -> String? {
+        let shown = Self.errorPlace(
+            hasGoal: viewModel.turnControl.control.goal != nil, hasPersistence: viewModel.persistenceState != nil, pressedPersistence: pressedPersistence
+        )
+        return shown == place ? viewModel.turnControl.actionError : nil
+    }
 
     private func goalSection(_ goal: ThreadProviderGoalSnapshot) -> some View {
         section(copy.goalTitle) {
-            ThreadStatusGoalSection(
-                goal: goal, viewModel: viewModel, controls: goalControls, error: showsErrorInPersistence ? nil : viewModel.turnControl.actionError
-            ) { pressedPersistence = false }
+            ThreadStatusGoalSection(goal: goal, viewModel: viewModel, controls: goalControls, error: actionError(at: .goal)) { pressedPersistence = false }
         }
     }
 
@@ -84,7 +97,7 @@ struct ThreadStatusSheet: View {
                 }
                 .disabled(viewModel.turnControl.busyAction != nil)
             }
-            if showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
+            if let error = actionError(at: .persistence) { errorText(error) }
         }
     }
 
