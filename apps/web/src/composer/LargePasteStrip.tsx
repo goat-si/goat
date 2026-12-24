@@ -5,7 +5,7 @@ import {
   formatComposerByteSize,
   summarizeComposerContextBudget,
 } from "@goat2/client";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -54,6 +54,7 @@ export function LargePasteStrip(props: {
   readonly onReplace?: ((id: string, next: LargePasteChip) => boolean) | undefined;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const {
     pastes,
     uploadItems = [],
@@ -127,7 +128,7 @@ export function LargePasteStrip(props: {
         >
           {pastes.map((paste) => {
             const expanded = activePreview?.id === paste.id;
-            const label = formatLargePasteLabel(paste.byteLength, paste.lineCount);
+            const label = formatLargePasteLabel(paste.byteLength, paste.lineCount, t);
             const upload = uploadByPasteId.get(paste.id);
             const fileName = paste.fileName || DEFAULT_PASTED_TEXT_FILENAME;
             const preview = paste.preview ?? "";
@@ -311,10 +312,10 @@ export function LargePasteStrip(props: {
               className={budget.draftOverLimit ? "font-medium text-destructive" : undefined}
             >
               {budget.draftOverLimit
-                ? t("composer.draftOverLimit", { max: budget.maxInputChars.toLocaleString() })
+                ? t("composer.draftOverLimit", { max: budget.maxInputChars.toLocaleString(locale) })
                 : t("composer.draftNearLimit", {
-                    count: budget.draftChars.toLocaleString(),
-                    max: budget.maxInputChars.toLocaleString(),
+                    count: budget.draftChars.toLocaleString(locale),
+                    max: budget.maxInputChars.toLocaleString(locale),
                   })}
             </span>
           ) : null}
