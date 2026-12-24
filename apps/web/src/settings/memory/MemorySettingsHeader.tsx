@@ -36,7 +36,7 @@ export interface MemorySettingsHeaderProps {
 function LoadingSkeleton() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div className="memory-skeleton" style={{ height: 46, borderRadius: 10, width: "100%" }} />
+      <div className="memory-skeleton" style={{ height: 46, borderRadius: "var(--radius-control)", width: "100%" }} />
       <div
         style={{
           display: "grid",
@@ -45,8 +45,8 @@ function LoadingSkeleton() {
           minHeight: 300,
         }}
       >
-        <div className="memory-skeleton" style={{ height: 300, borderRadius: 12 }} />
-        <div className="memory-skeleton" style={{ height: 300, borderRadius: 12 }} />
+        <div className="memory-skeleton" style={{ height: 300, borderRadius: "var(--radius-row)" }} />
+        <div className="memory-skeleton" style={{ height: 300, borderRadius: "var(--radius-row)" }} />
       </div>
     </div>
   );
@@ -128,7 +128,7 @@ export function MemorySettingsHeader({
                   gap: 6,
                   height: 30,
                   paddingInline: 10,
-                  borderRadius: 8,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   border: "1px solid var(--goat2-border-strong, #DADADA)",
                   backgroundColor: "var(--goat2-surface, #FFFFFF)",
                   cursor: "pointer",
@@ -173,7 +173,7 @@ export function MemorySettingsHeader({
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 10,
+            borderRadius: "var(--radius-control)",
             padding: "10px 14px",
             ...text(12, "var(--goat2-status-warn, #C27A0E)", 500),
           }}

@@ -173,7 +173,7 @@ export function MemoryFileTree({
             justifyContent: "space-between",
             gap: 8,
             padding: "6px 8px",
-            borderRadius: 7,
+            borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
             cursor: "pointer",
             backgroundColor: isSelected ? "var(--raised-row-selected)" : "transparent",
           }}
@@ -309,7 +309,7 @@ export function MemoryFileTree({
             data-memory-tree-empty=""
             style={{
               padding: "14px 10px",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               backgroundColor: "var(--surface-code-well)",
               display: "flex",
               flexDirection: "column",
@@ -338,7 +338,7 @@ export function MemoryFileTree({
                     gap: 6,
                     height: 28,
                     paddingInline: 10,
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     backgroundColor: INK,
                     color: "var(--goat2-primary-ink, #FFFFFF)",
                     cursor: creatingPage ? "default" : "pointer",
@@ -414,7 +414,7 @@ export function MemoryFileTree({
                     justifyContent: "space-between",
                     gap: 6,
                     padding: "5px 8px",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     cursor: "pointer",
                   }}
                 >
@@ -452,7 +452,7 @@ export function MemoryFileTree({
                     justifyContent: "space-between",
                     gap: 6,
                     padding: "5px 8px",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     cursor: "pointer",
                   }}
                 >
@@ -534,7 +534,7 @@ export function MemoryFileTree({
                               gap: 6,
                               margin: 0,
                               padding: "4px 8px",
-                              borderRadius: 6,
+                              borderRadius: "var(--radius-mark)",
                               cursor: "pointer",
                               textAlign: "left",
                               width: "100%",
@@ -604,7 +604,7 @@ export function MemoryFileTree({
                               gap: 6,
                               margin: 0,
                               padding: "4px 8px",
-                              borderRadius: 6,
+                              borderRadius: "var(--radius-mark)",
                               cursor: "pointer",
                               textAlign: "left",
                               width: "100%",
@@ -662,7 +662,7 @@ export function MemoryFileTree({
               alignItems: "center",
               gap: 6,
               padding: "6px 8px",
-              borderRadius: 7,
+              borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
               cursor: creatingPage ? "default" : "pointer",
               color: MUTED,
               opacity: creatingPage ? 0.55 : 1,
@@ -681,7 +681,7 @@ export function MemoryFileTree({
                 flexDirection: "column",
                 gap: 6,
                 padding: "8px",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 backgroundColor: "var(--surface-code-well)",
               }}
             >
@@ -696,7 +696,7 @@ export function MemoryFileTree({
                   boxSizing: "border-box",
                   height: 28,
                   padding: "0 28px 0 8px",
-                  borderRadius: 7,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
                   border: "1px solid var(--goat2-input-border, #D8DADF)",
                   backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
                   ...text(12, INK, 500),
@@ -723,7 +723,7 @@ export function MemoryFileTree({
                   boxSizing: "border-box",
                   height: 28,
                   padding: "0 8px",
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   border: "1px solid var(--goat2-border-strong, #DADADA)",
                   backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                   ...text(12, INK),
@@ -751,7 +751,7 @@ export function MemoryFileTree({
                     alignItems: "center",
                     height: 28,
                     paddingInline: 10,
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     backgroundColor: INK,
                     cursor: creatingPage || newPageName.trim().length === 0 ? "default" : "pointer",
                     opacity: creatingPage || newPageName.trim().length === 0 ? 0.5 : 1,
