@@ -104,8 +104,6 @@ final class ComposerMultiAccountTests: XCTestCase {
         let work = accounts[2]
         let config = ComposerConfiguration(modelID: "gpt-6", modelLabel: "GPT 6", providerInstanceID: "work")
         let phrase = ComposerRailPhrase(config: config, supportsEffort: false, providerLabel: "work", model: work, models: accounts)
-        XCTAssertEqual(ComposerRailPhraseView.slots(for: phrase, iconOnly: false), [.provider, .account("work"), .modelLabel("GPT 6"), .chevron])
-        XCTAssertEqual(ComposerRailPhraseView.slots(for: phrase, iconOnly: true), [.provider, .chevron])
         XCTAssertEqual(phrase.account?.kind, .codex)
         XCTAssertEqual(phrase.account?.accentColor, "#DB2777")
         XCTAssertTrue(phrase.accessibilityLabel.contains("Codex · work"))

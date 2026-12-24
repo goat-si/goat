@@ -10,7 +10,7 @@ import XCTest
 final class Build30StreamingFeedTests: XCTestCase {
     /// Looks at the feed once for each frame of the display.
     @MainActor
-    private final class FrameWatch: NSObject {
+    final class FrameWatch: NSObject {
         private(set) var frames = 0
         private(set) var blanks: [String] = []
         private(set) var mostMounted = 0
@@ -40,19 +40,19 @@ final class Build30StreamingFeedTests: XCTestCase {
         func stop() { link?.invalidate(); link = nil }
     }
 
-    private var screen: Build23Screen?
+    var screen: Build23Screen?
 
-    private func settle(_ seconds: TimeInterval) async throws {
+    func settle(_ seconds: TimeInterval) async throws {
         // discipline-allow: test-fixed-sleep real UIKit layout and display frames; no child process or deadline
         try await Task.sleep(for: .seconds(seconds))
     }
 
-    private static func all<View: UIView>(_ type: View.Type, in view: UIView) -> [View] {
+    static func all<View: UIView>(_ type: View.Type, in view: UIView) -> [View] {
         ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap { all(type, in: $0) }
     }
 
     /// The frames of the laid out rows in the visible area.
-    fileprivate static func mounted(in feed: UIScrollView) -> [String: CGRect] {
+    static func mounted(in feed: UIScrollView) -> [String: CGRect] {
         var rows: [String: CGRect] = [:]
         for marker in all(ThreadFeedRowMarkerView.self, in: feed) where marker.places?.isShown(marker.rowID) == true {
             rows[marker.rowID] = marker.convert(marker.bounds, to: feed)
@@ -61,13 +61,13 @@ final class Build30StreamingFeedTests: XCTestCase {
         return rows
     }
 
-    private var feed: UIScrollView? {
+    var feed: UIScrollView? {
         screen?.window.rootViewController.map { Self.all(UIScrollView.self, in: $0.view) }?
             .filter { !($0 is UITextView) && $0.bounds.width > 300 && $0.bounds.height > 200 }
             .max { $0.contentSize.height < $1.contentSize.height }
     }
 
-    private func watch(_ view: some View) async throws -> FrameWatch {
+    func watch(_ view: some View) async throws -> FrameWatch {
         let screen = Build23Screen(view)
         self.screen = screen
         try await settle(1)
@@ -175,7 +175,7 @@ final class Build30StreamingFeedTests: XCTestCase {
         check(watch)
     }
 
-    private func scrollUp(by distance: CGFloat) async throws {
+    func scrollUp(by distance: CGFloat) async throws {
         let feed = try XCTUnwrap(feed), start = feed.contentOffset.y
         feed.setContentOffset(CGPoint(x: 0, y: start - distance), animated: true)
         for step in 1...20 {
@@ -186,7 +186,7 @@ final class Build30StreamingFeedTests: XCTestCase {
         try await settle(0.5)
     }
 
-    private func topRow() throws -> (id: String, top: CGFloat) {
+    func topRow() throws -> (id: String, top: CGFloat) {
         let row = try XCTUnwrap(Self.mounted(in: XCTUnwrap(feed)).filter { $0.value.maxY > 0 }.min { $0.value.minY < $1.value.minY })
         return (row.key, row.value.minY)
     }

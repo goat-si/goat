@@ -147,6 +147,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public var attachments: [ThreadMessageAttachment]
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool
+    var origin = GoatBotRowOrigin()
 
     public init(
         id: String,
@@ -489,6 +490,8 @@ public struct GoatBotChatSnapshot: Sendable, Equatable {
     /// Pagination metadata from `HostFrame::Page`.
     public let hasMoreHistory: Bool
     public let oldestSeq: UInt64?
+    /// The rows are all there is from "oldestSeq" on, so they replace what is on screen from there.
+    var isWindow = false
     /// Running background tasks / child worker threads left running by the bot (even when `turnRunning == false`).
     public let activeWork: [GoatBotActiveWorkItem]
     /// Last-visited timestamp known before this visit began (for placing the `"New"` unread divider).
