@@ -98,7 +98,7 @@ it("survives an answer that comes after the asking thread has ended, as when the
   // Loaded here too: a worker that ends unloads its add-ons, which a quitting app does not do.
   const script = `const {Worker}=require("node:worker_threads");process.dlopen({exports:{}},process.argv[1]);
     const w=new Worker(${JSON.stringify(worker)},{eval:true,workerData:process.argv[1]});
-    w.once("message",async()=>{await w.terminate();setTimeout(()=>console.log(JSON.stringify("alive")),900)});`;
+    w.once("message",()=>void w.terminate());globalThis.open=new MessageChannel();open.port1.onmessage=()=>{};`;
   // Freed memory is overwritten, so a use after free ends the process instead of passing by luck.
-  assert.equal(runAddon(late, script, { MallocScribble: "1" }), "alive");
+  assert.equal(runAddon(late, script, { MallocScribble: "1", LATE_REPLY_ENDS: "1" }), "alive");
 });
