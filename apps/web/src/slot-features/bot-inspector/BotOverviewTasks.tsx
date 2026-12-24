@@ -10,7 +10,7 @@ import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../../host/card
 import { threadKey } from "../../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { duration, shortTime } from "../../lib/format.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import * as P from "../../paper/parts.tsx";
@@ -42,7 +42,7 @@ const SKELETON_ROWS = 3;
 /** Known structure, unknown content: rows shaped like task rows, static (no shimmer to stop under reduced motion). */
 function TasksSkeleton({ label }: { readonly label: string }) {
   const bar = (width: string, height: number) => (
-    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height, width }} />
+    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height, width }} />
   );
   return (
     <div className="bh-group-card" data-tasks-loading="" role="status" aria-label={label} aria-busy="true">
@@ -154,6 +154,7 @@ export function BotOverviewTasks({
   readonly onTaskMenu?: TaskRowMenu | undefined;
 }) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const copy = useBotHomeCopy();
   const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
@@ -329,7 +330,7 @@ export function BotOverviewTasks({
                   className="bh-group-row"
                   data-task={key}
                   data-task-status={bucket}
-                  aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
+                  aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests, locale)].filter(Boolean).join(", ")}
                   onClick={() => onOpenTask(key)}
                   onContextMenu={onTaskMenu ? (e) => { e.preventDefault(); onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: e.clientX, y: e.clientY }); } : undefined}
                   onKeyDown={onTaskMenu ? (e) => {

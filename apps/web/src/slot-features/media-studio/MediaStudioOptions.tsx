@@ -1,7 +1,7 @@
 // Media Studio options: the pickers the page's sidebar shows in full and the prompt bar opens as small menus (mode,
 // model, size = shape + resolution with one result line, quality, count, length, format, transparent background) plus
 // the reference / mask slots. One implementation, two placements. Every radio group moves with the arrow keys; a
-// control the model offers no choice for stays in place, dimmed, and says why on hover, on focus and in its label.
+// control the model offers no choice for stays in place as quiet text, and says why on hover, on focus and in its label.
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import {
@@ -350,7 +350,7 @@ export function RatioOptions({
   if (ratios.length === 0) return <UnavailableOption label={t("mediaGen.studio.shape")} />;
   const anyChecked = value !== null && ratios.includes(value);
   return (
-    <div className="ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.shape")} data-media-ratio-picker="" onKeyDown={radioGroupKeys(ratios, value, onPick)}>
+    <div className="goat2-segmented ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.shape")} data-media-ratio-picker="" onKeyDown={radioGroupKeys(ratios, value, onPick)}>
       {ratios.map((r, i) => (
         <button
           key={r}
@@ -359,7 +359,7 @@ export function RatioOptions({
           aria-checked={value === r}
           tabIndex={tabStop(value === r, i, anyChecked)}
           aria-label={formatMediaRatioLabel(r, t)}
-          className="ms-ratio"
+          className="goat2-segment ms-ratio"
           data-media-ratio={r}
           onClick={() => onPick(r, false)}
         >
@@ -398,7 +398,7 @@ export function ChoiceChips<V extends string | number>({
   if (options.length === 0) return <UnavailableOption label={label} reason={unavailableReason} />;
   const anyChecked = value !== null && options.includes(value);
   return (
-    <div className="ms-chips" role="radiogroup" aria-label={label} data-media-choice={name} onKeyDown={radioGroupKeys(options, value, onPick)}>
+    <div className="goat2-segmented ms-choice" data-fill="auto" role="radiogroup" aria-label={label} data-media-choice={name} onKeyDown={radioGroupKeys(options, value, onPick)}>
       {options.map((o, i) => {
         const note = hint?.(o) ?? null;
         const short = nameHint?.(o) ?? null;
@@ -413,7 +413,7 @@ export function ChoiceChips<V extends string | number>({
               aria-checked={value === o}
               aria-label={(typeof shown === "string" ? shown : String(o)) + ", " + short}
               tabIndex={tabStop(value === o, i, anyChecked)}
-              className="ms-pill"
+              className="goat2-segment"
               data-media-choice-value={String(o)}
               {...(note ? { "aria-description": note } : {})}
               onClick={() => onPick(o, false)}
@@ -429,7 +429,7 @@ export function ChoiceChips<V extends string | number>({
             role="radio"
             aria-checked={value === o}
             tabIndex={tabStop(value === o, i, anyChecked)}
-            className="ms-pill"
+            className="goat2-segment"
             data-media-choice-value={String(o)}
             {...(note ? { "aria-description": note } : {})}
             onClick={() => onPick(o, false)}
@@ -445,15 +445,15 @@ export function ChoiceChips<V extends string | number>({
 export const COUNT_OPTIONS: ReadonlyArray<number> = Array.from({ length: MEDIA_STUDIO_MAX_COUNT }, (_, i) => i + 1);
 
 /**
- * A picker the chosen model offers no choices for keeps its place: one dimmed Auto value that says the model sets it
+ * A picker the chosen model offers no choices for keeps its place: the quiet word Auto, which says the model sets it
  * on hover, on focus and in its accessible name, so the options column does not jump when the model changes.
  */
 export function UnavailableOption({ label, reason }: { readonly label: string; readonly reason?: string | undefined }) {
   const t = useWebT();
   const why = reason ?? t("mediaGen.studio.setByModel");
   return (
-    <div className="ms-chips" role="group" aria-label={label} data-media-option-unavailable="">
-      <HintButton type="button" className="ms-pill" aria-disabled="true" aria-label={t("mediaGen.studio.unavailableLabel", { option: label, reason: why })} hint={why}>
+    <div role="group" aria-label={label} data-media-option-unavailable="">
+      <HintButton type="button" className="ms-option-fact" aria-disabled="true" aria-label={t("mediaGen.studio.unavailableLabel", { option: label, reason: why })} hint={why}>
         {t("mediaGen.studio.auto")}
       </HintButton>
     </div>
@@ -555,7 +555,7 @@ export function mediaQualityHint(quality: string, t: T): string | null {
   }
 }
 
-/** Format and Transparent background: one chip grammar (PHIL-05), the toggle is a pressed chip. */
+/** Format and Transparent background: one chip grammar (PHIL-05), the toggle is a segment that is pressed or not. */
 export function FormatOptions({ studio }: { readonly studio: MediaStudioController }) {
   const t = useWebT();
   const transparentLabel = t("mediaGen.studio.transparent");
@@ -570,21 +570,23 @@ export function FormatOptions({ studio }: { readonly studio: MediaStudioControll
         format={(f) => mediaFormatLabel(f)}
         onPick={(f) => studio.setFormat(f)}
       />
-      <div className="ms-chips" data-media-transparent-row="">
+      <div data-media-transparent-row="">
         {studio.supportsTransparent ? (
-          <button
-            type="button"
-            className="ms-pill"
-            aria-pressed={studio.options.transparentBackground}
-            data-media-transparent=""
-            onClick={() => studio.setTransparent(!studio.options.transparentBackground)}
-          >
-            {transparentLabel}
-          </button>
+          <div className="goat2-segmented">
+            <button
+              type="button"
+              className="goat2-segment"
+              aria-pressed={studio.options.transparentBackground}
+              data-media-transparent=""
+              onClick={() => studio.setTransparent(!studio.options.transparentBackground)}
+            >
+              {transparentLabel}
+            </button>
+          </div>
         ) : (
           <HintButton
             type="button"
-            className="ms-pill"
+            className="ms-option-fact"
             aria-disabled="true"
             aria-label={t("mediaGen.studio.unavailableLabel", { option: transparentLabel, reason: t("mediaGen.studio.notOffered") })}
             hint={t("mediaGen.studio.notOffered")}

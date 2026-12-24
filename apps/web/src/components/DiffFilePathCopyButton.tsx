@@ -5,8 +5,11 @@ import { cn } from "../lib/utils";
 import { ANCHORED_COPY_TOAST_TIMEOUT_MS, showAnchoredCopyErrorToast } from "./ui/anchoredCopyToast";
 import { Button } from "./ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import "../i18n/groups/fileView.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export function DiffFilePathCopyButton({ filePath }: { filePath: string }) {
+  const t = useWebT();
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
     onError: (error) => showAnchoredCopyErrorToast(ref, error),
@@ -21,7 +24,7 @@ export function DiffFilePathCopyButton({ filePath }: { filePath: string }) {
             ref={ref}
             size="icon-micro"
             variant="ghost-muted"
-            aria-label="Copy file path"
+            aria-label={t("fileView.copy.filePath")}
             onClick={() => copyToClipboard(filePath, undefined)}
           />
         }
@@ -33,7 +36,7 @@ export function DiffFilePathCopyButton({ filePath }: { filePath: string }) {
         )}
       </TooltipTrigger>
       <TooltipPopup>
-        <p>{isCopied ? "Copied" : "Copy path"}</p>
+        <p>{isCopied ? t("files.preview.copied") : t("mediaGen.card.copyPath")}</p>
       </TooltipPopup>
     </Tooltip>
   );

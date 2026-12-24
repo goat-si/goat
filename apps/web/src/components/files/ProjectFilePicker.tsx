@@ -229,7 +229,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
           </div>
         ) : isOffline ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            {t("settings.machines.notConnected")}
+            {t("common.machinesNotConnected")}
           </div>
         ) : error ? (
           <div
@@ -311,7 +311,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
             ? t("files.openWorkspaceThread")
             : truncated
               ? t("files.truncatedMatches", { count: entries.length })
-              : t(entries.length === 1 ? "files.countOne" : "settings.memory.history.filesOther", { count: entries.length })}
+              : t(entries.length === 1 ? "files.countOne" : "common.memoryHistoryFilesOther", { count: entries.length })}
         </span>
         <span className="shrink-0">{t("files.keyboardHelp")}</span>
       </div>

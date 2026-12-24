@@ -1,6 +1,7 @@
 import { goatBotRowPullRequests } from "@goat2/client/bot-pull-request-chips";
 import { cn } from "~/lib/utils";
 import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { useWebT } from "../../i18n/index.ts";
 
 /** At most this many chips sit on a work row; the rest are counted. */
 const VISIBLE_PULL_REQUESTS = 2;
@@ -12,6 +13,7 @@ const VISIBLE_PULL_REQUESTS = 2;
 export function GoatBotPullRequestChips(props: {
   readonly row: Parameters<typeof goatBotRowPullRequests>[0];
 }) {
+  const t = useWebT();
   const { chips, more, moreLabel } = goatBotRowPullRequests(props.row, VISIBLE_PULL_REQUESTS);
   if (chips.length === 0 && moreLabel === null) return null;
   return (
@@ -50,7 +52,7 @@ export function GoatBotPullRequestChips(props: {
         <span className="shrink-0 text-muted-foreground">
           <span aria-hidden>{moreLabel}</span>
           <span className="sr-only">
-            {more === 1 ? "1 more pull request" : `${more} more pull requests`}
+            {more === 1 ? t("botHome.tasks.morePullRequestOne") : t("botHome.tasks.morePullRequests", { count: more })}
           </span>
         </span>
       )}

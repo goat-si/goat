@@ -11,7 +11,7 @@ import {
   type PastedTextChipMeta,
   type UnwrapPastedTextResult,
 } from "@goat2/client";
-import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
+import { getWebLocale, webT, type useWebT, type WebLocale } from "../i18n/index.ts";
 
 // Unified long-paste auto-collapse (>= 5 KiB UTF-8 or >= 25 lines) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
 // Core thresholds, metadata, smart bypasses, and reverse-state unwrap live in @goat2/client so Web and Mobile stay in parity.
@@ -45,9 +45,9 @@ export function formatPasteByteSize(bytes: number): string {
   return formatComposerByteSize(bytes);
 }
 
-export function formatLargePasteLabel(byteLength: number, lineCount: number): string {
+export function formatLargePasteLabel(byteLength: number, lineCount: number, t: ReturnType<typeof useWebT> = webT): string {
   const size = formatPasteByteSize(byteLength);
-  return webT(lineCount === 1 ? "composer.pastedTextOne" : "composer.pastedTextOther", { size, count: lineCount });
+  return t(lineCount === 1 ? "composer.pastedTextOne" : "composer.pastedTextOther", { size, count: lineCount });
 }
 
 /**

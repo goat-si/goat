@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 // P3-R for P3-A (owner exception 2026-11-30, PROVENANCE "adapted" row): v1's lifted MessagesTimeline.tsx takes one
 // optional rowsFilter prop, applied once after deriveMessagesTimelineRows. The lift also adds turn-memory rendering
 // for user messages and expanded work rows. Pin these exact adaptations and v1's work summary after filtering.
@@ -33,6 +34,13 @@ function withoutAdaptation(source: string): string {
     return s.replace(from, to);
   };
   let s = cut(source, "  useLayoutEffect,\n  useMemo,\n", "  useLayoutEffect,\n");
+  // Audit of the desktop parity work (2026-12-24): the turn fold's ink is not thinned, so it reads above 4.5:1.
+  s = cut(s, "text-work-log text-secondary-label tabular-nums", "text-work-log text-secondary-label/85 tabular-nums");
+  // The app's own reduced motion setting (hooks/usePrefersReducedMotion.ts) decides with the system's.
+  s = cut(s, 'import { usePrefersReducedMotion } from "~/hooks/usePrefersReducedMotion.ts";\nimport { prefersReducedMotion } from "~/lib/reducedMotion.ts";\n', 'import { useMediaQuery } from "~/hooks/useMediaQuery";\n');
+  s = cut(s, "  const reducedMotion = usePrefersReducedMotion();\n", '  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");\n');
+  s = cut(s, "    reducedMotion,\n", "    reducedMotion: prefersReducedMotion,\n");
+  s = cut(s, "animated: !prefersReducedMotion(),", 'animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,');
   // Stage 3 PR-3 (2026-12-11): verbatimModuleSyntax, so the type-only import says so.
   s = cut(s, 'import type { ExpandedImagePreview } from "./ExpandedImagePreview";\n', 'import { ExpandedImagePreview } from "./ExpandedImagePreview";\n');
   // Part 5 (2026-12-10): the changed-files card of a run that ended before any assistant text, under its end row.
@@ -441,12 +449,12 @@ describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
     expect(rows.filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["final"]);
   });
   it("contains only the documented adaptations to the lifted file", () => {
-    const stripped = withoutAdaptation(withClientRuntimeImports("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8")));
+    const stripped = withoutAdaptation(withClientRuntimeImports("MessagesTimeline.tsx", withEnglishInCode("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8"))));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);
   });
 
   it("rejects an unrecognized change to the lifted file", () => {
-    const source = withClientRuntimeImports("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8"));
+    const source = withClientRuntimeImports("MessagesTimeline.tsx", withEnglishInCode("MessagesTimeline.tsx", readFileSync(LIFTED, "utf8")));
     const changed = source.replace('import { WorkLogBlock } from "./WorkLog";', 'import { WorkLogBlock } from "./UnexpectedWorkLog";');
     expect(changed).not.toBe(source);
     expect(createHash("sha256").update(withoutAdaptation(changed)).digest("hex")).not.toBe(V1_SHA256);

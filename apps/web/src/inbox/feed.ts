@@ -81,7 +81,7 @@ function feedItem(
     id,
     source: "pending_request",
     from,
-    title: title.trim() || "Request",
+    title: title.trim() || webT("dock.request.header"),
     context: "",
     options: [],
     recommended: null,
@@ -293,11 +293,12 @@ function hostItemToPendingRequest(
   item: HostDecisionItem,
 ): { readonly kind: "approval"; readonly request: ThreadPendingApproval } | { readonly kind: "user_input"; readonly request: ThreadPendingUserInput } {
   const requestId = RuntimeRequestId.make(hostRequestIdOf(item));
-  const title = trimNonEmpty(item.title) ?? "Request";
+  const named = trimNonEmpty(item.title);
+  const title = named ?? webT("dock.request.header");
   const context = trimNonEmpty(item.context);
   if (item.kind === "approval" || item.pending?.approval !== undefined) {
     const prompt = trimNonEmpty(item.pending?.approval?.prompt);
-    const detail = title !== "Request" ? title : (prompt ?? context ?? title);
+    const detail = named !== undefined && named !== "Request" ? named : (prompt ?? context ?? title);
     const reason = context && context !== detail ? context : prompt && prompt !== detail ? prompt : undefined;
     // Never enable live approval actions when the Hub-forwarded summary lacks an authoritative
     // pending/dock requestId or is marked truncated (open-thread-only until live detail resolves).

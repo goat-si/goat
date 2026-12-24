@@ -3,16 +3,23 @@ import { ArrowRightIcon, CircleAlertIcon, MinimizeIcon as Minimize2Icon } from "
 import { cn } from "~/lib/utils";
 import type { TimelineRow } from "./timelineRowContext";
 import { ActivityShimmerOverlay } from "./TimelineRowParts";
+import "../../i18n/groups/threadView.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { webRich } from "../../i18n/webRich.tsx";
+import { compactionText } from "../../timeline/threadStateText.ts";
 
 export function ContextCompactionTimelineRow({
   row,
 }: {
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
+  const t = useWebT();
+  const locale = useWebLocale();
+  const title = compactionText(row.title ?? "Context compacted", locale);
   const label =
     row.title && row.label.startsWith("Context compacted")
-      ? row.title + row.label.slice("Context compacted".length)
-      : row.label;
+      ? title + row.label.slice("Context compacted".length)
+      : compactionText(row.label, locale);
   const content = (
     <span className="flex min-w-0 items-center gap-1.5">
       {row.failed ? (
@@ -21,11 +28,12 @@ export function ContextCompactionTimelineRow({
         <Minimize2Icon aria-hidden="true" className="size-3" />
       )}
       {row.tokenCounts ? (
-        <>
-          {row.title ?? "Context compacted"} {row.tokenCounts.before}
-          <ArrowRightIcon aria-hidden="true" className="size-3" />
-          {row.tokenCounts.after} tokens
-        </>
+        webRich(t("threadView.compactedTokens"), {
+          title,
+          before: row.tokenCounts.before,
+          arrow: <ArrowRightIcon aria-hidden="true" className="size-3" />,
+          after: row.tokenCounts.after,
+        })
       ) : (
         label
       )}

@@ -187,7 +187,7 @@ export function CheckpointRollbackDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="flex max-h-[60vh] min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-5 pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground">
             <span className="font-medium">{targetDetail}</span>
             {request.filesSummary && request.filesSummary.count > 0 ? (
               <span className="tabular-nums text-muted-foreground">
@@ -217,7 +217,7 @@ export function CheckpointRollbackDialog({
           {externalCount > 0 ? (
             <div
               data-checkpoint-external-edits=""
-              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-2 text-xs text-foreground"
+              className="rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-2 text-xs text-foreground"
             >
               <button
                 type="button"
@@ -255,7 +255,7 @@ export function CheckpointRollbackDialog({
             <p
               role="alert"
               data-checkpoint-rollback-active-warning=""
-              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
+              className="rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
             >
               {tr("rollback.warning.activeTurnDescription")}
             </p>

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { HostProvider } from './host/HostProvider'
+import { ThreadHeaderBreadcrumb } from './ThreadHeaderBreadcrumb'
 import { HostClient } from './host/client'
 import { memoryStorage } from './host/outbox'
 import { demoWorld } from './host/demoWorld'
@@ -58,3 +59,27 @@ for (const [width, height] of [[1280, 800], [900, 800]] as const) it(`keeps the 
   } finally { root.unmount(); client.close(); host.remove() }
 })
 
+// A narrow window (UX audit R12): with 66 to 121 px the project was cut to a letter or less, a stray "/" stood before
+// the title, and the title itself had 40 px.
+it('gives a narrow header to the title alone, and shows the project again once both fit', async () => {
+  const host = document.createElement('div'); document.body.append(host)
+  const root = createRoot(host)
+  try {
+    root.render(<ThreadHeaderBreadcrumb project="api-server" title="Refactor billing webhooks" />)
+    await vi.waitFor(() => expect(host.querySelector('[data-thread-header-title]')).not.toBeNull())
+    const measure = (width: number) => {
+      host.style.cssText = `display:flex;width:${width}px`
+      const nav = host.querySelector<HTMLElement>('nav')!
+      const crumbs = [...nav.querySelectorAll<HTMLElement>('li')]
+      return {
+        shown: crumbs.filter((crumb) => crumb.getBoundingClientRect().width > 0).map((crumb) => crumb.textContent),
+        title: Math.round(crumbs.at(-1)!.getBoundingClientRect().width),
+        opacity: getComputedStyle(nav).opacity,
+      }
+    }
+    for (const width of [66, 81, 121]) expect(measure(width)).toEqual({ shown: ['Refactor billing webhooks'], title: width, opacity: '1' })
+    expect(measure(171).shown).toEqual(['api-server', '/', 'Refactor billing webhooks'])
+    // With no room for the title either, the whole breadcrumb is transparent.
+    expect(measure(51).opacity).toBe('0')
+  } finally { root.unmount(); host.remove() }
+})

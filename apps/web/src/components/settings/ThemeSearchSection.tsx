@@ -33,6 +33,8 @@ import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
+import { useWebLocale } from "../../i18n/index.ts";
+import { localizeFixedMessage } from "../../settings/fixedMessages.ts";
 
 const SEARCH_FAILED = msg("Open VSX search failed.");
 const SUGGESTED_SEARCHES = ["Dracula", "Catppuccin", "Nord", "Tokyo Night"];
@@ -238,6 +240,7 @@ export function ThemeSearchSection({
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const webLocale = useWebLocale();
   const downloads = new Intl.NumberFormat(locale, {
     notation: "compact",
     maximumFractionDigits: 1,
@@ -394,7 +397,7 @@ export function ThemeSearchSection({
 
       {error ? (
         <Alert variant="error" role="status" aria-live="polite">
-          <AlertDescription>{error === SEARCH_FAILED ? m(SEARCH_FAILED) : error}</AlertDescription>
+          <AlertDescription>{error === SEARCH_FAILED ? m(SEARCH_FAILED) : localizeFixedMessage(error, webLocale)}</AlertDescription>
         </Alert>
       ) : null}
 

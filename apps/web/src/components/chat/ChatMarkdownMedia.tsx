@@ -25,7 +25,7 @@ import {
   isAbsoluteMediaPath,
   markdownImageSourceFragment,
 } from "@goat2/client";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 export { classifyMarkdownImageSource, isAbsoluteMediaPath, markdownImageSourceFragment };
 import { RotateCwIcon, TriangleAlertIcon } from "../solar";
@@ -41,6 +41,7 @@ import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
 import { trimEndChars } from "@goat2/client/linear-text";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery.ts";
+import "../../i18n/groups/threadView.ts";
 
 type ChatMarkdownAssetResource = AssetResource;
 
@@ -84,7 +85,7 @@ function resourceDisplayName(resource: ChatMarkdownAssetResource, alt: string): 
   if ("fileName" in resource && typeof resource.fileName === "string" && resource.fileName) {
     return resource.fileName;
   }
-  return alt || "Image";
+  return alt || webT("threadView.image");
 }
 
 function resourceMediaIdentity(
@@ -177,7 +178,7 @@ function ChatMarkdownImageSlot(props: {
           aria-label={t("chat.loadingImage")}
           data-markdown-media-state="loading"
           data-markdown-copy={props.copyMarkdown}
-          className="visible-animate-status-pulse inline-block! h-4 w-16 align-middle rounded bg-muted/60"
+          className="visible-animate-status-pulse inline-block! h-4 w-16 align-middle rounded-sm bg-muted/60"
         />
       );
     }
@@ -610,7 +611,7 @@ export function ChatMarkdownImageFallback(props: {
             type="button"
             disabled={props.retrying}
             onClick={props.onRetry}
-            className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-sm border border-border/70 bg-background px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           >
             <RotateCwIcon aria-hidden="true" className="size-2.5" />
             <span>{t(props.retrying ? "search.retrying" : "status.action.retry")}</span>

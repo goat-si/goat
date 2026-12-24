@@ -65,7 +65,7 @@ export function hubDisabledReasonText(reason: HubDisabledReason | null, webT: We
     case "control_plane_failed":
       return webT("settings.machines.hub.disabledControlPlaneFailed");
     case "reconnecting":
-      return webT("settings.machines.status.reconnecting");
+      return webT("common.machinesStatusReconnecting");
     case "host_controls_unavailable":
       return webT("settings.machines.hub.disabledControlsUnavailable");
     case "already_hub":
@@ -138,7 +138,7 @@ export function HubConfirmPanel({
       data-hub-confirm-panel={evaluation.mode}
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         boxShadow: "var(--goat2-border-strong, #D8D8D8) 0px 0px 0px 1px inset",
         display: "flex",
         flexDirection: "column",
@@ -155,7 +155,7 @@ export function HubConfirmPanel({
           role="note"
           style={{
             backgroundColor: "var(--surface-code-well)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             paddingBlock: 8,
             paddingInline: 10,
             ...mText(12, 17, INK, 500),
@@ -192,7 +192,7 @@ export function HubConfirmPanel({
           style={{
             all: "unset",
             alignItems: "center",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
             boxSizing: "border-box",
             cursor: busy ? "default" : "pointer",
@@ -214,7 +214,7 @@ export function HubConfirmPanel({
             all: "unset",
             alignItems: "center",
             backgroundColor: INK,
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             boxSizing: "border-box",
             cursor: busy ? "default" : "pointer",
             display: "inline-flex",
@@ -363,7 +363,7 @@ export function HubRecoveryBanner({
                 all: "unset",
                 alignItems: "center",
                 backgroundColor: INK,
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxSizing: "border-box",
                 cursor: "pointer",
                 display: "inline-flex",
@@ -384,7 +384,7 @@ export function HubRecoveryBanner({
                 all: "unset",
                 alignItems: "center",
                 backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 boxSizing: "border-box",
                 cursor: "pointer",
@@ -553,7 +553,7 @@ export function HubRoleSection({
               all: "unset",
               alignItems: "center",
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
               boxSizing: "border-box",
               cursor: canStepDown && !busy ? "pointer" : "default",
@@ -586,7 +586,7 @@ export function HubRoleSection({
               all: "unset",
               alignItems: "center",
               backgroundColor: evaluation.canSetAsHub ? INK : "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: evaluation.canSetAsHub
                 ? undefined
                 : "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",

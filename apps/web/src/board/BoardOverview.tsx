@@ -248,7 +248,7 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
   // Stale items (their authors left or finished) never count as needing the person.
   const actionable = actionableAttention(snapshot.attention);
   const summaries = projectOutcomeSummaries(shownOutcomes, view.events, actionable, members, cards, machine);
-  const tabs = projectChannelTabs(view.channels, view.events, actionable, frozenSeq ?? null);
+  const tabs = projectChannelTabs(view.channels, view.events, actionable, frozenSeq ?? null, t("board.all"));
   const selected = tabs.length > 2 && tabs.some(tab => tab.id === channel) ? channel : "all";
   const activeAttentionCount = attention.items.filter((item) => !item.held && !item.stale).length;
   const hasDangerAttention = attention.items.some((item) => !item.held && !item.stale && (item.reason === "emergency" || item.reason === "blocked"));

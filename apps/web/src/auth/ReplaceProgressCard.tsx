@@ -85,7 +85,7 @@ export function ReplaceProgressCard({ fleet, onRetire, hideArmed = false }: Repl
         gap: 12,
         wordBreak: "keep-all",
         padding: "16px 18px",
-        borderRadius: 12,
+        borderRadius: "var(--radius-row)",
         border: "1px solid var(--border-subtle, var(--goat2-border))",
         backgroundColor: "var(--surface-well, var(--goat2-surface))",
       }}

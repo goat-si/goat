@@ -48,14 +48,10 @@ export interface ThreadPendingUserInput {
   readonly dismissible: boolean;
 }
 
-export const FULL_ACCESS_OVERRIDE_QUESTION = "Why am I being asked this?";
-
-export function fullAccessOverrideExplanation(
+export function fullAccessOverrideExplanationKey(
   override: ProviderApprovalFullAccessOverride,
-): string {
-  return override === "ask_rule"
-    ? "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
-    : "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. GOAT can't turn these off, so check the request and approve it if it's what you expect.";
+): "threadView.fullAccessAskRule" | "threadView.fullAccessSafety" {
+  return override === "ask_rule" ? "threadView.fullAccessAskRule" : "threadView.fullAccessSafety";
 }
 
 // Moved to @goat2/client (Cut 2B) from v1 threadRequests.ts:313; seeds a question's initialAnswer into its draft.

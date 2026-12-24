@@ -9,6 +9,7 @@ import { useClient } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { HostErrorText } from "../i18n/HostErrorText.tsx";
 import { SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
@@ -34,7 +35,7 @@ function providerPill(provider: ForgeProviderStatus): {
 } {
   if (provider.status === "missing") return { tone: "muted", key: "missing" };
   if (provider.auth.status === "authenticated") return { tone: "ready", key: "authenticated" };
-  if (provider.auth.status === "unauthenticated") return { tone: "warn", key: "signedOut" };
+  if (provider.auth.status === "unauthenticated") return { tone: "needs", key: "signedOut" };
   return { tone: "muted", key: "unknown" };
 }
 
@@ -292,7 +293,7 @@ export function SourceControlSettingsMain({
 
           {!forgeBlocked && forgeError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-              {forgeError}
+              <HostErrorText message={forgeError} />
             </div>
           ) : null}
 

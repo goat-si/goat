@@ -114,8 +114,8 @@ function resolveMachineLabel(input: {
     input.card?.machine?.name?.trim() || input.card?.machine?.nodeId?.trim() || "";
   if (machineName) return machineName;
   if (input.demo) return webT("composer.demoHost");
-  if (input.connection === "closed") return webT("settings.machines.status.offline");
-  if (input.connection === "connecting") return webT("settings.machines.status.reconnecting");
+  if (input.connection === "closed") return webT("common.machinesStatusOffline");
+  if (input.connection === "connecting") return webT("common.machinesStatusReconnecting");
   return webT("composer.localMachine");
 }
 

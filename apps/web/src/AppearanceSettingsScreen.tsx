@@ -141,7 +141,7 @@ function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
           />
         </div>
         <div
-          className="h-3 w-full rounded"
+          className="h-3 w-full rounded-[max(1px,calc(var(--radius-mark)-6px+0.25rem))]"
           style={{
             backgroundColor: dark ? "#242424" : "#F3F3F3",
             border: `1px solid ${dark ? "rgb(255 255 255 / 10%)" : "#ECECEC"}`,
@@ -493,7 +493,7 @@ export function AppearanceSettingsScreen() {
                       <div className="flex items-center justify-between gap-2 px-0.5">
                         <span className="text-sm font-medium text-foreground">{option.label}</span>
                         {badge ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          <span className="rounded-[max(1px,calc(var(--radius-mark)-6px+0.25rem))] bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                             {badge}
                           </span>
                         ) : selected ? (
@@ -707,7 +707,7 @@ export function AppearanceSettingsScreen() {
                           name: custom.label,
                         })}
                         onClick={() => handleRemoveCustomTheme(custom.id)}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        className="shrink-0 rounded-[max(1px,calc(var(--radius-mark)-6px+0.25rem))] px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {webT("settings.appearance.palette.removeCustom")}
                       </button>

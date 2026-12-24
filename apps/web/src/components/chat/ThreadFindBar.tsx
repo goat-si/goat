@@ -17,6 +17,8 @@ import {
   type ThreadFindAnnouncement,
 } from "./threadFind";
 import { THREAD_DETAILS_CARD_GAP } from "./threadDetailsCardLayout";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface ThreadFindBarProps {
   readonly open: boolean;
@@ -42,6 +44,7 @@ interface ThreadFindBarProps {
 export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
 
 export function ThreadFindBar(props: ThreadFindBarProps) {
+  const t = useWebT();
   const inputRef = useRef<HTMLInputElement | null>(null);
   // An IME syllable being composed is shown but not searched: find searches it
   // once the composition commits, so each intermediate step does not repaint
@@ -75,8 +78,8 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
   if (hasQuery) {
     label = props.counting ? "1/…" : formatThreadFindCount(props.activeIndex, props.matchCount);
   }
-  if (props.status === "loading") label = "Searching…";
-  if (props.status === "error") label = "Search failed";
+  if (props.status === "loading") label = t("composer.pastedTextSearching");
+  if (props.status === "error") label = t("threadView.findFailed");
   const [storedAnnouncement, setAnnouncement] = useState<ThreadFindAnnouncement | null>(null);
   const announcement = nextThreadFindAnnouncement(storedAnnouncement, {
     navigationId: props.navigationId,
@@ -113,7 +116,7 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
         size="lg"
         onContextMenu={(event) => event.stopPropagation()}
         role="search"
-        aria-label="Find in thread"
+        aria-label={t("threadView.find")}
         aria-busy={props.status === "loading" || props.counting === true}
         className="w-full"
       >
@@ -123,8 +126,8 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           size="sm"
           className="min-w-0 flex-1"
           value={composing ?? props.query}
-          aria-label="Find in thread"
-          placeholder="Find in thread"
+          aria-label={t("threadView.find")}
+          placeholder={t("threadView.find")}
           maxLength={200}
           spellCheck={false}
           autoComplete="off"
@@ -149,13 +152,13 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           </span>
           {props.status === "error" ? (
             <Button size="xs" variant="ghost" onClick={props.onRetry}>
-              Retry
+              {t("status.action.retry")}
             </Button>
           ) : null}
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label="Previous match"
+            aria-label={t("browser.find.previous")}
             disabled={navigationDisabled}
             onClick={props.onPrevious}
           >
@@ -164,14 +167,14 @@ export function ThreadFindBar(props: ThreadFindBarProps) {
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label="Next match"
+            aria-label={t("browser.find.next")}
             disabled={navigationDisabled}
             onClick={props.onNext}
           >
             <ChevronDownIcon />
           </Button>
           {props.actions}
-          <Button size="icon-xs" variant="ghost" aria-label="Close find" onClick={props.onClose}>
+          <Button size="icon-xs" variant="ghost" aria-label={t("threadView.findClose")} onClick={props.onClose}>
             <XIcon />
           </Button>
         </InputGroupAddon>

@@ -5,7 +5,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
-import { useWebT, webT as translate } from "../i18n/index.ts";
+import { useWebLocale, useWebT, webT as translate } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isControlPlaneDegraded } from "./fleetControlMeta.ts";
 import {
@@ -33,6 +33,7 @@ import {
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
 import { FleetSummaryStrip, HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
 import { FleetVirtualList } from "./FleetVirtualList";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 const MONO = '"Geist Mono", ui-monospace, monospace';
 const SANS = '"SF Pro", system-ui, sans-serif';
@@ -69,11 +70,11 @@ const mono = (color: string, size = 12): CSSProperties => ({
   whiteSpace: "pre",
 });
 
-const clock = new Intl.DateTimeFormat(undefined, {
+const CLOCK_OPTIONS: Intl.DateTimeFormatOptions = {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-});
+};
 
 function Stat(props: {
   readonly dot: string;
@@ -136,6 +137,7 @@ function errorMessageOf(err: unknown): string {
 
 export function FleetAnalysis(props: FleetAnalysisProps) {
   const webT = useWebT();
+  const locale = useWebLocale();
   const { view, live } = props;
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
@@ -354,7 +356,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
         )}
         <div style={{ alignItems: "baseline", display: "flex", gap: 7 }}>
           <div style={label()}>{webT("fleet.analysis.sampled")}</div>
-          <div style={{ ...mono(INK), fontVariantNumeric: "tabular-nums" }}>{clock.format(view.observedAt)}</div>
+          <div style={{ ...mono(INK), fontVariantNumeric: "tabular-nums" }}>{uiDateTimeFormat(CLOCK_OPTIONS, locale).format(view.observedAt)}</div>
         </div>
         <div style={{ flexGrow: 1 }} />
         {props.tabs}
@@ -449,7 +451,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
               data-fleet-action-feedback=""
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 boxShadow: `${statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : RULE} 0px 0px 0px 1px inset`,
                 color: statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : DIM,
                 fontFamily: SANS,

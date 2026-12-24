@@ -20,6 +20,7 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "./desktop/snapShot.ts";
 import { useClient, useHostSelector } from "./host/HostProvider.tsx";
 import { newId } from "./host/client.ts";
+import "./i18n/groups/composerView.ts";
 import { webT } from "./i18n/index.ts";
 import { toastManager } from "./components/ui/toast";
 import {
@@ -317,23 +318,23 @@ export function useComposerAttachmentUploads({
             ...(options?.contentHash ? { contentHash: options.contentHash } : {}),
           };
       if (image && !prepare && !imageTypes.has(mimeType)) {
-        entry.error = `'${name}' is not a supported image type. Attach GIF, HEIC, HEIF, JPEG, PNG, or WebP images.`;
+        entry.error = webT("composerView.attachImageType", { name });
       } else if (image && !prepare && file.size > ATTACHMENT_IMAGE_MAX_BYTES) {
-        entry.error = `'${name}' is too large to attach, even after compression.`;
+        entry.error = webT("composerView.attachImageTooLarge", { name });
       } else if (!image && file.size > ATTACHMENT_FILE_MAX_BYTES) {
-        entry.error = `'${name}' exceeds the 50 MB attachment limit.`;
+        entry.error = webT("composerView.attachFileTooLarge", { name });
       } else if (file.size === 0) {
-        entry.error = `'${name}' is empty or could not be read.`;
+        entry.error = webT("composerView.attachEmpty", { name });
       } else if (count >= ATTACHMENTS_PER_INPUT_MAX) {
-        entry.error = `You can attach up to ${ATTACHMENTS_PER_INPUT_MAX} files per message.`;
+        entry.error = webT("composerView.attachMaxFiles", { count: ATTACHMENTS_PER_INPUT_MAX });
       } else if (
         imageLike &&
         imageBytes + (prepare ? Math.min(file.size, ATTACHMENT_IMAGE_MAX_BYTES) : file.size) >
           ATTACHMENT_IMAGE_BYTES_PER_INPUT_MAX
       ) {
-        entry.error = "Images can total at most 80 MB per message.";
+        entry.error = webT("composerView.attachImagesTotal");
       } else if (!available) {
-        entry.error = "Attachments are unavailable.";
+        entry.error = webT("composerView.attachUnavailable");
       } else {
         count++;
         if (imageLike) {
@@ -383,8 +384,8 @@ export function useComposerAttachmentUploads({
           preparing: false,
           error:
             result.reason === "unreadable"
-              ? `'${name}' could not be read as an image.`
-              : `'${name}' is too large to attach, even after compression.`,
+              ? webT("composerView.attachUnreadableImage", { name })
+              : webT("composerView.attachImageTooLarge", { name }),
         };
       } else {
         const prepared = result.file;

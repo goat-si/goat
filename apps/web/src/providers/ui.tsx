@@ -49,7 +49,7 @@ export function Button({ children, primary, danger, actionId, onClick, disabled,
         data-danger-button={isDanger ? "" : undefined}
         data-provider-action={actionId}
         data-provider-primary={primary ? "" : undefined}
-        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: 8, cursor: disabled ? "default" : "pointer",
+        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: "calc(var(--radius-control) - 2px)", cursor: disabled ? "default" : "pointer",
           opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
           ...(primary
             ? { backgroundColor: INK }
@@ -189,7 +189,7 @@ export function Logo({ icon, tile, size = 16, dark, accountIndex }: { icon: { dr
       ? <FallbackAgentGlyph size={size} color={fallbackColor} />
       : <ProviderGlyph driver={icon.driver} size={size} dark={dark} accountIndex={accountIndex} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
-  return <span style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted))", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
+  return <span style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted))", borderRadius: "calc(var(--radius-control) - 2px)", display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }
 
 /** One group of a card page: a quiet label 8px above its card, 24px below the group before it (DESIGN.md §2.1). */

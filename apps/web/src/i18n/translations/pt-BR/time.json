@@ -1,3 +1,16 @@
 {
-  "time.yesterday": "Ontem"
+  "time.ago": "há {duration}",
+  "time.expired": "Expirado",
+  "time.expiresIn": "Expira em {time}",
+  "time.expiresInAMoment": "Expira em instantes",
+  "time.justNow": "agora mesmo",
+  "time.now": "Agora",
+  "time.tomorrowAt": "amanhã às {time}",
+  "time.unit.d": "{count} d",
+  "time.unit.h": "{count} h",
+  "time.unit.m": "{count} min",
+  "time.unit.ms": "{count} ms",
+  "time.unit.s": "{count} s",
+  "time.yesterday": "Ontem",
+  "time.yesterdayAt": "ontem às {time}"
 }

@@ -1,13 +1,13 @@
-import { formatDiffCount } from "@goat2/client/diff-count";
 import type { PullRequestChangeBreakdown } from "@goat2/contracts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index";
 
-const KIND_LABELS = {
-  code: "Code",
-  tests: "Tests",
-  mocks: "Mocks",
-  generated: "Generated",
-  docs: "Docs",
-} satisfies Record<keyof NonNullable<PullRequestChangeBreakdown>, string>;
+const KIND_LABEL_KEYS = {
+  code: "threadPr.tab.code",
+  tests: "pullRequestPanel.kindTests",
+  mocks: "pullRequestPanel.kindMocks",
+  generated: "pullRequestPanel.kindGenerated",
+  docs: "providers.action.docs",
+} satisfies Record<keyof NonNullable<PullRequestChangeBreakdown>, WebTranslationKey>;
 
 type DiffTotals = { additions: number; deletions: number };
 
@@ -18,14 +18,15 @@ export function ChangeBreakdownGrid({
   breakdown: NonNullable<PullRequestChangeBreakdown>;
   total?: DiffTotals;
 }) {
+  const t = useWebT();
   return (
     <div className="grid grid-cols-[auto_auto_auto] justify-start gap-x-4 gap-y-1 py-0.5 font-mono tabular-nums">
-      {(Object.keys(KIND_LABELS) as Array<keyof typeof KIND_LABELS>).map((kind) => {
+      {(Object.keys(KIND_LABEL_KEYS) as Array<keyof typeof KIND_LABEL_KEYS>).map((kind) => {
         const { additions, deletions } = breakdown[kind];
         return additions === 0 && deletions === 0 ? null : (
           <BreakdownRow
             key={kind}
-            label={KIND_LABELS[kind]}
+            label={t(KIND_LABEL_KEYS[kind])}
             additions={additions}
             deletions={deletions}
           />
@@ -34,7 +35,7 @@ export function ChangeBreakdownGrid({
       {total ? (
         <>
           <div className="col-span-3 border-t border-border" />
-          <BreakdownRow label="Total" additions={total.additions} deletions={total.deletions} />
+          <BreakdownRow label={t("usage.tokens.totalColumn")} additions={total.additions} deletions={total.deletions} />
         </>
       ) : null}
     </div>
@@ -42,13 +43,14 @@ export function ChangeBreakdownGrid({
 }
 
 function BreakdownRow({ label, additions, deletions }: DiffTotals & { label: string }) {
+  const locale = useWebLocale();
   return (
     <>
       <span className="font-sans">{label}</span>
       <span className="text-right text-diff-addition-foreground">
-        +{formatDiffCount(additions)}
+        +{additions.toLocaleString(locale)}
       </span>
-      <span className="text-right text-diff-deletion">-{formatDiffCount(deletions)}</span>
+      <span className="text-right text-diff-deletion">-{deletions.toLocaleString(locale)}</span>
     </>
   );
 }

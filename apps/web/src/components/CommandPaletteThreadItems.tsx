@@ -47,6 +47,7 @@ import {
   ThreadRowTrailingStatus,
   ThreadSearchPullRequestNumber,
 } from "./ThreadStatusIndicators";
+import { useWebT } from "../i18n/index.ts";
 
 function useProviderEntryByEnvironmentAndInstanceId() {
   const { environments } = useEnvironments();
@@ -120,6 +121,7 @@ function useThreadActionItems(input: {
   readonly nowIso: string;
   readonly runThread: (thread: SidebarThreadSummary) => Promise<void>;
 }) {
+  const t = useWebT();
   const { activeThread, nowIso, runThread } = input;
   const threads = useThreadShells();
   const hiddenParents = usePaletteHiddenParentKeys();
@@ -157,7 +159,7 @@ function useThreadActionItems(input: {
           project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
           projectTitle={projectTitle ?? null}
           environmentLabel={
-            projectEnvironmentLocationById.get(thread.environmentId)?.label ?? "Remote"
+            projectEnvironmentLocationById.get(thread.environmentId)?.label ?? t("search.palette.remote")
           }
           branch={thread.branch}
           worktreePath={thread.worktreePath}

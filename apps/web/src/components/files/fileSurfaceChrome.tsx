@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
 
+import { useWebT } from "~/i18n/index";
+import "~/motion/microMotion.css";
+
 import { Spinner } from "~/components/ui/spinner";
 import { Button } from "~/components/ui/button";
 import { Toggle } from "~/components/ui/toggle";
@@ -114,16 +117,20 @@ export function FileSurfaceNotice(props: { readonly children: ReactNode }) {
 }
 
 export function FileSurfaceLoading(props: { readonly className?: string; readonly action?: ReactNode }) {
+  const t = useWebT();
   return (
     <div
       role="status"
-      aria-label="Loading file"
+      aria-busy="true"
+      aria-label={t("popout.surface.loading.file")}
       className={cn(
         "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
         props.className,
       )}
     >
-      <Spinner size="lg" />
+      <span data-goat-skeleton-delay="">
+        <Spinner size="lg" aria-hidden="true" />
+      </span>
       {props.action}
     </div>
   );
@@ -134,6 +141,7 @@ export function FileSurfaceFailure(props: {
   readonly message: string;
   readonly onRetry?: () => void;
 }) {
+  const t = useWebT();
   return (
     <div
       role="alert"
@@ -147,7 +155,7 @@ export function FileSurfaceFailure(props: {
           onClick={props.onRetry}
           className="rounded-md border border-input px-2.5 py-1 text-xs text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          Try again
+          {t("app.boot.retry")}
         </button>
       ) : null}
     </div>

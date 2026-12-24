@@ -276,7 +276,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           <div style={text(12, MUTED, 600)}>{tr("settings.connectors.botScopesTitle")}</div>
           <div
             style={{
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               backgroundColor: "var(--surface-code-well)",
               overflow: "hidden",
             }}
@@ -376,7 +376,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           height: 24,
                           maxWidth: 136,
                           padding: "0 9px",
-                          borderRadius: 999,
+                          borderRadius: "var(--radius-control)",
                           fontSize: 12,
                           fontWeight: grant?.allowedAccounts === undefined ? 600 : 500,
                           border:
@@ -385,11 +385,11 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                           backgroundColor:
                             grant?.allowedAccounts === undefined
-                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
+                              ? "var(--raised-row-selected)"
                               : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                           color:
                             grant?.allowedAccounts === undefined
-                              ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
+                              ? "var(--fg-primary, var(--goat2-ink, #15171B))"
                               : "var(--fg-muted, var(--goat2-muted, #363E49))",
                           cursor: !editable || cmd.busy ? "default" : "pointer",
                           whiteSpace: "nowrap",
@@ -425,7 +425,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               height: 24,
                               maxWidth: 168,
                               padding: "0 9px",
-                              borderRadius: 999,
+                              borderRadius: "var(--radius-control)",
                               fontSize: 12,
                               fontWeight: selected ? 600 : 500,
                               border: selected

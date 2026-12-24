@@ -1,6 +1,8 @@
 import { msg } from "gt-react";
 import type { AddProjectCloneFlow } from "./CommandPalette.logic";
 import { CommandFooterAction } from "./ui/command";
+import "../i18n/groups/palette.ts";
+import { useWebT } from "../i18n/index.ts";
 
 export function paletteFooterLabel(input: {
   isNew: boolean;
@@ -31,6 +33,7 @@ export function CommandPaletteFooter(input: {
   onOpen: () => Promise<void>;
   searching: boolean;
 }) {
+  const t = useWebT();
   return input.canOpen ? (
     <CommandFooterAction
       disabled={input.disabled}
@@ -38,9 +41,9 @@ export function CommandPaletteFooter(input: {
         void input.onOpen();
       }}
     >
-      {`Open in ${input.fileManagerName}`}
+      {t("palette.openIn", { app: input.fileManagerName })}
     </CommandFooterAction>
   ) : input.searching ? (
-    <span className="text-muted-foreground text-xs">Searching messages…</span>
+    <span className="text-muted-foreground text-xs">{t("palette.searchingMessages")}</span>
   ) : null;
 }

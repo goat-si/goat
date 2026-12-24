@@ -55,6 +55,8 @@ import {
   ThreadPullRequestMiniListItem,
   ThreadPullRequestsMiniList,
 } from "./ThreadPullRequestsMiniList";
+import "../i18n/groups/threadView.ts";
+import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 
 export { ThreadPullRequestsMiniList };
 
@@ -69,7 +71,7 @@ export interface PrStatusIndicator {
 }
 
 export interface TerminalStatusIndicator {
-  label: "Terminal process running";
+  label: string;
   colorClass: string;
   pulse: boolean;
 }
@@ -178,19 +180,19 @@ function resolveThreadPullRequestBadgePresentation({
     return {
       Icon: PullRequestGlyph.stack,
       toneClassName: aggregate.toneClassName,
-      label: `Stack of ${badge.layers} ${terminology.plural}, ${aggregate.label.toLowerCase()}`,
+      label: webT(terminology.shortLabel === "MR" ? "threadView.mrStackOf" : "threadView.prStackOf", { count: badge.layers, state: aggregate.label.toLowerCase() }),
       text: badge.layers,
     };
   }
   if (number === undefined || url === undefined) return null;
 
-  const tooltip = status?.tooltip ?? `${terminology.shortLabel} #${number}, status pending`;
+  const tooltip = status?.tooltip ?? webT("threadView.prPending", { name: terminology.shortLabel, number });
   if (badge?.kind === "pull-request" && badge.others > 0) {
     const aggregate = PULL_REQUEST_STATE_PRESENTATION[badge.state];
     return {
       Icon: aggregate.Icon,
       toneClassName: aggregate.toneClassName,
-      label: `${tooltip}, and ${badge.others} more linked; overall ${aggregate.label.toLowerCase()}`,
+      label: webT("threadView.prOthers", { pullRequest: tooltip, count: badge.others, state: aggregate.label.toLowerCase() }),
       text: `+${badge.others + 1}`,
     };
   }
@@ -536,7 +538,7 @@ export function terminalStatusFromRunningIds(
     return null;
   }
   return {
-    label: "Terminal process running",
+    label: webT("threadView.terminalRunning"),
     // PHIL-03: a running terminal is a neutral ink glyph; its shape and the pulse say it is live, not a hue.
     colorClass: "text-muted-foreground",
     pulse: true,
@@ -562,13 +564,14 @@ export function ThreadTerminalStatusButton({
   terminalIds: readonly string[];
   onThreadActivate: (threadRef: ScopedThreadRef) => void;
 }) {
+  const t = useWebT();
   const terminalId = terminalIds[0];
   if (terminalId === undefined) return null;
   const status = terminalStatusFromRunningIds(terminalIds);
   const label =
     terminalIds.length === 1
-      ? "1 terminal process running. Open terminal"
-      : `${terminalIds.length} terminal processes running. Open terminal`;
+      ? t("threadView.terminalOpenOne")
+      : t("threadView.terminalOpenOther", { count: terminalIds.length });
   return (
     <Tooltip>
       <TooltipTrigger
@@ -609,13 +612,14 @@ export function ThreadWorktreeIndicator({
   projectName?: string | null;
   thread: Pick<SidebarThreadSummary, "id" | "branch" | "worktreePath">;
 }) {
+  const t = useWebT();
   const worktreePath = thread.worktreePath?.trim();
   if (!worktreePath) {
     return null;
   }
 
   const name = projectFolderLabel(worktreePath, projectName);
-  const tooltip = `Worktree${name ? ": " + name : ""}${thread.branch ? " (" + thread.branch + ")" : ""}`;
+  const tooltip = `${t("threadView.worktree")}${name ? ": " + name : ""}${thread.branch ? " (" + thread.branch + ")" : ""}`;
 
   return (
     <Tooltip>
@@ -636,6 +640,18 @@ export function ThreadWorktreeIndicator({
   );
 }
 
+const STATUS_PILL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  "Pending Approval": "threadView.pillApproval",
+  "Awaiting Input": "threadView.pillInput",
+  "Guest Request": "threadView.pillGuest",
+  Working: "sidebar.sections.status.working",
+  Connecting: "threadView.pillConnecting",
+  Waiting: "sidebar.sections.status.waiting",
+  Failed: "sidebar.sections.status.failed",
+  "Plan Ready": "threadView.pillPlan",
+  Completed: "agents.group.completed",
+} satisfies Record<ThreadStatusPill["label"], WebTranslationKey>;
+
 export function ThreadStatusLabel({
   status,
   compact = false,
@@ -643,6 +659,9 @@ export function ThreadStatusLabel({
   status: Omit<ThreadStatusPill, "label"> & { label: string };
   compact?: boolean;
 }) {
+  const t = useWebT();
+  const key = STATUS_PILL_KEYS[status.label];
+  const label = key === undefined ? status.label : t(key);
   if (compact) {
     return (
       <Tooltip>
@@ -650,7 +669,7 @@ export function ThreadStatusLabel({
           render={
             <span
               role="img"
-              aria-label={status.label}
+              aria-label={label}
               className={`inline-flex size-3.5 shrink-0 items-center justify-center ${status.colorClass}`}
             />
           }
@@ -661,7 +680,7 @@ export function ThreadStatusLabel({
             }`}
           />
         </TooltipTrigger>
-        <TooltipPopup side="top">{status.label}</TooltipPopup>
+        <TooltipPopup side="top">{label}</TooltipPopup>
       </Tooltip>
     );
   }
@@ -672,7 +691,7 @@ export function ThreadStatusLabel({
         render={
           <span
             role="img"
-            aria-label={status.label}
+            aria-label={label}
             className={`inline-flex items-center gap-1 text-3xs ${status.colorClass}`}
           />
         }
@@ -682,9 +701,9 @@ export function ThreadStatusLabel({
             status.pulse ? "motion-safe:animate-status-pulse" : ""
           }`}
         />
-        <span className="hidden md:inline">{status.label}</span>
+        <span className="hidden md:inline">{label}</span>
       </TooltipTrigger>
-      <TooltipPopup side="top">{status.label}</TooltipPopup>
+      <TooltipPopup side="top">{label}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -696,6 +715,7 @@ export function ThreadRowLeadingStatus({
   thread: SidebarThreadSummary;
   snapshot?: ThreadChangeRequestSnapshot | undefined;
 }) {
+  const t = useWebT();
   const { leaseLiveStatus, rowRef } = useSidebarRowSubscriptionLease(false);
   // A new ref callback would detach and reattach the row, and each reattach sets lease state.
   const statusRef = useStableCallback((node: HTMLSpanElement | null) =>
@@ -783,7 +803,7 @@ export function ThreadRowLeadingStatus({
       {pendingLink ? (
         <PullRequestGlyph.pullRequest
           className="size-3 text-muted-foreground"
-          aria-label={`${changeRequestTerminologyForUrl(pendingLink.url).shortLabel} #${pendingLink.number}, status pending`}
+          aria-label={t("threadView.prPending", { name: changeRequestTerminologyForUrl(pendingLink.url).shortLabel, number: pendingLink.number })}
         />
       ) : null}
       {threadStatus ? <ThreadStatusLabel status={threadStatus} /> : null}
@@ -792,6 +812,7 @@ export function ThreadRowLeadingStatus({
 }
 
 export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSummary }) {
+  const t = useWebT();
   const runningTerminalIds = useThreadRunningTerminalIds({
     environmentId: thread.environmentId,
     threadId: thread.id,
@@ -800,7 +821,7 @@ export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSumma
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const isRemoteThread = thread.environmentId !== primaryEnvironmentId;
   const remoteEnvLabel = environment?.label ?? null;
-  const threadEnvironmentLabel = isRemoteThread ? (remoteEnvLabel ?? "Remote") : null;
+  const threadEnvironmentLabel = isRemoteThread ? (remoteEnvLabel ?? t("threadView.remote")) : null;
   const remoteMachine = resolveEnvironmentMachineKind(environment?.serverConfig ?? null);
   const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds);
 
@@ -834,7 +855,7 @@ export function ThreadRowTrailingStatus({ thread }: { thread: SidebarThreadSumma
           <TooltipTrigger
             render={
               <span
-                aria-label={threadEnvironmentLabel ?? "Remote"}
+                aria-label={threadEnvironmentLabel ?? t("threadView.remote")}
                 className="inline-flex items-center justify-center"
               />
             }
