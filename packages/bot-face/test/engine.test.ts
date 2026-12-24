@@ -504,6 +504,34 @@ describe("states", () => {
     expect(opened.hop).toBeGreaterThan(100);
   });
 
+  it("never repeat the move that a state opened with or a person asked for", () => {
+    const repeats = (played: readonly (readonly [string, number])[]) => played.filter(([name], i) => i > 0 && name === played[i - 1]![0]);
+    for (let bot = 0; bot < 200; bot++) {
+      const called = make("working", "goat", 96, "thr-" + bot);
+      run(called, 20 + (bot % 40));
+      expect(repeats(moves(called, () => {
+        called.setState("waiting");
+        run(called, 8);
+      })), "waiting, thr-" + bot).toEqual([]);
+
+      const done = make("working", "cat", 96, "thr-" + bot);
+      run(done, 5);
+      done.setState("finished");
+      const celebration = moves(done, () => run(done, 4));
+      const rest = moves(done, () => {
+        done.setState("idle");
+        run(done, 20);
+      });
+      expect(repeats([celebration.at(-1)!, ...rest]), "idle, thr-" + bot).toEqual([]);
+
+      const asked = make("idle", "goat", 96, "thr-" + bot);
+      expect(repeats(moves(asked, () => {
+        asked.play("nod");
+        run(asked, 20);
+      })), "asked, thr-" + bot).toEqual([]);
+    }
+  });
+
   it("give two bots a different order and the same bot the same one", () => {
     const path = (seed: string) => {
       const face = make("idle", "goat", 96, seed);
