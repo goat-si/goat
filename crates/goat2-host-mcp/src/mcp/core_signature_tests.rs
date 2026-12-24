@@ -22,6 +22,44 @@ fn core_signature_paths_exclude_unavailable_paths_and_fit_budget() {
     );
 }
 
+/// The arguments a coordinator needs on its first call are named where it looks first.
+#[test]
+fn common_paths_name_the_arguments_a_first_call_needs() {
+    let sigs = core_signatures(registry());
+    let of = |path: &str| {
+        sigs.iter()
+            .find(|s| s.starts_with(&format!("({path} ")))
+            .unwrap_or_else(|| panic!("{path} is not listed"))
+            .clone()
+    };
+    assert_eq!(
+        of("thread.launch"),
+        "(thread.launch :title :host? :projectId? :modelSelection? :runtimeMode? :workspaceStrategy? :message? ...)"
+    );
+    assert_eq!(
+        of("host.status"),
+        "(host.status :host? :placement? :compact? ...)"
+    );
+    assert_eq!(
+        of("provider.list"),
+        "(provider.list :search? :host? :allHosts? :compact?)"
+    );
+    assert_eq!(
+        of("thread.status"),
+        "(thread.status :threadId? :threadIds? :host?)"
+    );
+    // Every pinned argument exists on its path, so a renamed one cannot stay advertised.
+    for (path, pinned) in PINNED_OPTIONALS {
+        let entry = entry(path).unwrap_or_else(|| panic!("missing {path}"));
+        for key in *pinned {
+            assert!(
+                entry["inputSchema"]["properties"].get(*key).is_some(),
+                "{path} has no {key}"
+            );
+        }
+    }
+}
+
 #[test]
 fn html_preview_is_blocked_in_plan_even_with_read_effect() {
     assert!(!plan_mode_allows_path(
