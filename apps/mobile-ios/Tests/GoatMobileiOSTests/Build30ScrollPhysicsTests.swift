@@ -119,12 +119,12 @@ final class Build30ScrollPhysicsTests: XCTestCase {
                     "id": "call\(step)", "type": "command_execution", "command": "echo \(step)", "status": "completed", "aggregatedOutput": "ok", "exitCode": 0,
                 ])
                 screen.add("item.completed", run: "live", item: [
-                    "id": "say\(step)", "type": "assistant_message", "messageId": "say\(step)", "text": Build30ThreadScreen.reply(300),
+                    "id": "say\(step)", "type": "assistant_message", "messageId": "say\(step)", "text": "\(step)번째 단계를 확인했습니다.",
                 ])
             }
             await screen.refresh()
             try await screen.settle(0.8)
-            _ = try await screen.drag(by: -60, times: 45)
+            if turns > 0 { _ = try await screen.drag(by: -30, times: 25) } else { _ = try await screen.drag(by: -30, times: 12) }
             try await screen.settle(0.3)
             let feed = try XCTUnwrap(screen.feed), before = screen.look()
             screen.add("item.completed", run: "live", item: [
@@ -138,9 +138,37 @@ final class Build30ScrollPhysicsTests: XCTestCase {
             try await screen.settle(0.8)
             let after = screen.look()
             print("B30 fold \(turns) before=\(before.rows.keys.sorted()) after=\(after.rows.keys.sorted()) offset=\(feed.contentOffset.y) height=\(feed.contentSize.height)")
-            XCTAssertTrue(after.rows.keys.contains { $0 == "ask" || $0 == "answer" || $0.hasPrefix("run-fold") || $0.hasPrefix("say") }, "\(turns): \(after.rows.keys.sorted())")
+            XCTAssertTrue(after.rows.keys.contains { $0 == "ask" || $0 == "answer" || $0.hasPrefix("run-fold") }, "\(turns): \(after.rows.keys.sorted())")
             XCTAssertGreaterThanOrEqual(feed.contentOffset.y, -feed.adjustedContentInset.top - 1)
             XCTAssertGreaterThanOrEqual(screen.distanceFromEnd, -1)
+            screen.close()
+        }
+    }
+
+    /// A long reply is read while it streams, and is saved under its own ID. The second time the next reply starts first.
+    func testAReplyThatIsSavedKeepsItsReader() async throws {
+        for startsNext in [false, true] {
+            let screen = try await show(8), text = Build30ThreadScreen.reply(6_000), units = text.utf16.count
+            screen.add("run.started", run: "live")
+            screen.add("item.completed", run: "live", item: ["id": "ask", "type": "user_message", "messageId": "ask", "text": "계속해 줘"])
+            await screen.refresh()
+            screen.vm.applyStreamingDelta(text, offsetUTF16: 0, itemID: "a1")
+            try await screen.settle(0.6)
+            _ = try await screen.drag(by: -60, times: 50)
+            try await screen.settle(0.3)
+            let before = try XCTUnwrap(screen.look().rows["streaming-tail"])
+            XCTAssertLessThan(before, -1_000, "in the middle of \(units) letters")
+            if startsNext {
+                screen.vm.applyStreamingDelta("다음 답변", offsetUTF16: 0, itemID: "a2")
+                try await screen.settle(0.2)
+            }
+            screen.add("item.completed", run: "live", item: ["id": "a1", "type": "assistant_message", "messageId": "a1", "text": text])
+            if !startsNext { screen.vm.finalizeStreamingTail() }
+            await screen.refresh()
+            try await screen.settle(0.5)
+            print("B30 saved next=\(startsNext) before=\(before) after=\(screen.look().rows)")
+            XCTAssertEqual(try XCTUnwrap(screen.look().rows["a1"], "\(startsNext)"), before, accuracy: 60, "\(startsNext)")
+            XCTAssertFalse(screen.vm.scrollState.isPinnedToBottom)
             screen.close()
         }
     }

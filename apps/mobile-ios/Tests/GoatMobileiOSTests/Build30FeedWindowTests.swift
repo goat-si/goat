@@ -107,6 +107,41 @@ final class Build30FeedWindowTests: XCTestCase {
         XCTAssertLessThanOrEqual(ThreadFeedRowFrame.top(keeping: 900, viewport: 700, before: first, after: folded), 0)
     }
 
+    /// A long reply is read while it streams. When it is saved it has another ID, and nothing else on screen stays.
+    func testASavedReplyKeepsItsReader() {
+        let before = frames([("ask", 9_900), ("streaming-tail", 5_000)])
+        for below in [[], [("thinking", CGFloat(28))]] {
+            let place = ThreadFeedRowFrame.place(
+                keeping: 12_500, viewport: 700, before: before, after: frames([("ask", 9_900), ("reply-1", 5_030)] + below), arrived: ["reply-1", "thinking"], lost: nil
+            )
+            XCTAssertEqual(place.top, 12_500)
+            XCTAssertNil(place.lost)
+        }
+    }
+
+    /// The next reply takes the streamed row before the first one is saved.
+    func testAReaderReturnsToTheirReplyOnceItIsSaved() {
+        let next = frames([("ask", 9_900), ("streaming-tail", 40)])
+        let gone = ThreadFeedRowFrame.place(
+            keeping: 12_500, viewport: 700, before: frames([("ask", 9_900), ("streaming-tail", 5_000)]), after: next, arrived: [], lost: nil
+        )
+        XCTAssertEqual(gone.lost, .init(into: 2_600, height: 5_000))
+        let saved = ThreadFeedRowFrame.place(
+            keeping: gone.top, viewport: 700, before: next, after: frames([("ask", 9_900), ("work", 48), ("reply-1", 5_000), ("streaming-tail", 60)]),
+            arrived: ["work", "reply-1"], lost: gone.lost
+        )
+        XCTAssertEqual(saved.top, 9_948 + 2_600)
+        XCTAssertNil(saved.lost)
+    }
+
+    func testAFoldedTurnIsNotTakenForTheRowThatWasRead() {
+        let place = ThreadFeedRowFrame.place(
+            keeping: 2_500, viewport: 700, before: frames([("ask", 1_000), ("work", 3_000)]), after: frames([("ask", 1_000), ("fold", 48), ("answer", 900)]),
+            arrived: ["fold", "answer"], lost: nil
+        )
+        XCTAssertEqual(place.top, 650, "the end of the question, the fold and the answer")
+    }
+
     func testARowThatFoldsUpAboveTheReaderTakesThemToItsEnd() {
         let top = ThreadFeedRowFrame.top(
             keeping: 2_500, viewport: 700, before: frames([("a", 1_000), ("group", 3_000), ("b", 200)]), after: frames([("a", 1_000), ("group", 48), ("b", 200)])

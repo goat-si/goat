@@ -19,6 +19,9 @@ final class ThreadFeedOffsetKeeper {
     /// Changes when other rows are to be laid out.
     private var windowRevision = 0
     @ObservationIgnored private var rows: [ThreadFeedRow] = []
+    @ObservationIgnored private var rowIDs: Set<String> = []
+    /// The rows that came with the last change of the feed.
+    @ObservationIgnored private var arrived: Set<String> = []
     /// Whether the feed is to stay at its end.
     @ObservationIgnored var follows: @MainActor () -> Bool = { true }
 
@@ -28,6 +31,11 @@ final class ThreadFeedOffsetKeeper {
     /// The rows to lay out, and the height of what is above and below them.
     func layout(_ rows: [ThreadFeedRow], all: Bool) -> (range: Range<Int>, above: CGFloat, below: CGFloat) {
         _ = windowRevision
+        let ids = Set(rows.map(\.id))
+        if ids != rowIDs {
+            arrived = rowIDs.isEmpty ? [] : ids.subtracting(rowIDs)
+            rowIDs = ids
+        }
         self.rows = rows
         onRows?()
         #if canImport(UIKit)
@@ -61,6 +69,13 @@ final class ThreadFeedOffsetKeeper {
     /// The reader moved the feed up since it was last at its end. Growth moves the end away and is no such move.
     @ObservationIgnored private(set) var readerWentUp = false
     @ObservationIgnored private var lastOffset: CGFloat = 0
+    /// The content height that belongs to `lastOffset`. SwiftUI cuts the offset by itself when the content gets shorter, before
+    /// the rows are laid out. That is no move of the reader, and where they were counts.
+    @ObservationIgnored private var lastHeight: CGFloat = 0
+    /// The lowest place the feed was at, without what a pull goes past the end.
+    @ObservationIgnored private var lowest: CGFloat = 0
+    /// What the reader was in the middle of when its row went away. The saved reply brings it back within a refresh or two.
+    @ObservationIgnored private var lost: (place: ThreadFeedRowFrame.LostPlace, until: ContinuousClock.Instant)?
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var isLayingOut = false
     @ObservationIgnored private var coverLater = false
@@ -96,6 +111,7 @@ final class ThreadFeedOffsetKeeper {
         self.scroll = scroll
         frames = []
         lastOffset = scroll.contentOffset.y
+        lastHeight = scroll.contentSize.height
         observations = [
             scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.scrolled() } },
             scroll.observe(\.contentInset) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } },
@@ -129,15 +145,21 @@ final class ThreadFeedOffsetKeeper {
         } else {
             holdRow(from: old)
         }
+        lastOffset = scroll.contentOffset.y
+        lastHeight = scroll.contentSize.height
         cover()
     }
 
     private func holdRow(from old: [ThreadFeedRowFrame]) {
         guard let scroll else { return }
         let insets = scroll.adjustedContentInset
-        let offset = ThreadFeedRowFrame.top(
-            keeping: scroll.contentOffset.y + insets.top, viewport: viewport, before: old, after: frames
-        ) - insets.top
+        let clock = ContinuousClock.now
+        if let lost, lost.until < clock { self.lost = nil }
+        let next = ThreadFeedRowFrame.place(
+            keeping: (readerMoves ? scroll.contentOffset.y : lastOffset) + insets.top, viewport: viewport, before: old, after: frames, arrived: arrived, lost: lost?.place
+        )
+        if next.lost != lost?.place { lost = next.lost.map { ($0, clock.advanced(by: .seconds(5))) } }
+        let offset = next.top - insets.top
         // Only a reader's own bounce may stand outside of the content.
         move(to: readerMoves ? offset : max(-insets.top, min(offset, end)))
     }
@@ -153,6 +175,7 @@ final class ThreadFeedOffsetKeeper {
     func showEnd() {
         target = nil
         stopFling()
+        lost = nil
         readerWentUp = false
         if window.showEnd(of: rows, viewport: viewport) {
             windowRevision += 1
@@ -174,6 +197,7 @@ final class ThreadFeedOffsetKeeper {
     /// Brings a row to the screen, laying it out first if need be.
     func show(_ rowID: String, at edge: Edge) {
         stopFling()
+        lost = nil
         if let frame = frames.first(where: { $0.rowID == rowID }), window.ids.contains(rowID) {
             target = nil
             move(to: offset(for: frame, edge))
@@ -202,14 +226,18 @@ final class ThreadFeedOffsetKeeper {
     }
 
     private func scrolled() {
-        guard !isMoving, let scroll else { return }
+        guard !isMoving, let scroll, readerMoves || abs(scroll.contentSize.height - lastHeight) < 0.5 else { return }
         let offset = scroll.contentOffset.y
+        let end = end
+        lost = nil
         if offset >= end - ChatFeedEnd.tolerance {
             readerWentUp = false
-        } else if offset < lastOffset, !scroll.isDecelerating {
-            // A fling goes on in the direction of its drag, and what comes back from beyond the end is a bounce.
+            lowest = end
+        } else if offset < lastOffset, !scroll.isDecelerating || offset < lowest - 48 {
+            // Without a finger the feed also comes back from a bounce, but never far above the end it had.
             readerWentUp = true
         }
+        lowest = max(lowest, min(offset, end))
         lastOffset = offset
         if scroll.isTracking { target = nil }
         cover()

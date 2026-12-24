@@ -148,24 +148,49 @@ struct ThreadFeedRowFrame: Equatable {
     let minY: CGFloat
     let maxY: CGFloat
 
-    /// Where the top of the screen has to be after a new layout, so that the reader still sees what they saw. Both lists go from
-    /// top to bottom.
+    var height: CGFloat { maxY - minY }
+
+    /// The reader was this far inside a row of this height, and the row is gone.
+    struct LostPlace: Equatable {
+        let into: CGFloat
+        let height: CGFloat
+
+        /// The same text under another ID is as high as it was, give or take what stands below it.
+        func isIn(_ row: ThreadFeedRowFrame) -> Bool { row.height > into && abs(row.height - height) <= 60 + height / 10 }
+    }
+
     static func top(keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self]) -> CGFloat {
+        place(keeping: top, viewport: viewport, before: before, after: after, arrived: [], lost: nil).top
+    }
+
+    /// Where the top of the screen has to be after a new layout, so that the reader still sees what they saw. Both lists go from
+    /// top to bottom. `arrived` are the rows the feed did not have before. A streamed reply is one when it is saved, because it gets
+    /// its own ID then. When the next reply takes the streamed row first, the place is `lost` until the saved one comes.
+    static func place(
+        keeping top: CGFloat, viewport: CGFloat, before: [Self], after: [Self], arrived: Set<String>, lost: LostPlace?
+    ) -> (top: CGFloat, lost: LostPlace?) {
+        let new = arrived.isEmpty ? [] : after.filter { arrived.contains($0.rowID) }
+        if let lost, let row = new.first(where: lost.isIn) { return (row.minY + lost.into, nil) }
         let now = Dictionary(after.map { ($0.rowID, $0) }) { first, _ in first }
         let bottom = top + viewport
         let shown = before.filter { $0.maxY > top && $0.minY < bottom }
-        guard !shown.isEmpty else { return top }
+        guard let first = shown.first else { return (top, lost) }
         // The end of a row, with half a screen for what follows it.
         func end(of row: Self) -> CGFloat { max(row.minY, row.maxY - viewport / 2) }
         if let old = shown.first(where: { now[$0.rowID] != nil }), let row = now[old.rowID] {
             let moved = top + row.minY - old.minY
-            // A row that folded up above the reader takes them back to its end.
-            return row.maxY > moved ? moved : end(of: row)
+            if row.maxY > moved { return (moved, lost) }
         }
+        // The row under the reader folded up or is gone.
+        let place = first.minY < top ? LostPlace(into: top - first.minY, height: first.height) : nil
+        if let place, let row = new.first(where: place.isIn) { return (row.minY + place.into, nil) }
+        if let row = now[first.rowID] { return (end(of: row), place ?? lost) }
         // All that was on screen is gone, as when a turn folds up. What stood above it shows where that was, with the fold below
         // it. A row further down says nothing about the place.
-        if let above = before.last(where: { $0.maxY <= top && now[$0.rowID] != nil }), let row = now[above.rowID] { return end(of: row) }
-        if let below = before.first(where: { $0.minY >= bottom && now[$0.rowID] != nil }), let row = now[below.rowID] { return row.minY - viewport / 2 }
-        return top
+        if let above = before.last(where: { $0.maxY <= top && now[$0.rowID] != nil }), let row = now[above.rowID] { return (end(of: row), place ?? lost) }
+        if let below = before.first(where: { $0.minY >= bottom && now[$0.rowID] != nil }), let row = now[below.rowID] {
+            return (row.minY - viewport / 2, place ?? lost)
+        }
+        return (top, place ?? lost)
     }
 }
