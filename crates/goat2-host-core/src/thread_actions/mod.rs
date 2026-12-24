@@ -707,6 +707,14 @@ impl Host {
         receipt_id: &str,
         max_bot_tabs: usize,
     ) -> Result<ThreadCard, Refusal> {
+        // Held until the thread is back: a disconnect waits for it and then finds the thread.
+        let _change = self.purge_changes().await;
+        if self.purge_unfinished() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "A connector is being disconnected. Restore this conversation once that is done.",
+            ));
+        }
         let host = self.clone();
         let receipt_id = receipt_id.to_owned();
         let peek_dir = host.inner.opts.data_dir.clone();

@@ -15,6 +15,16 @@ const KEEP_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// Saved outputs kept per folder.
 const KEEP_FILES: usize = 64;
 
+/// The folder that keeps the saved outputs of `thread`.
+pub fn thread_folder(data_dir: &Path, thread: &str) -> PathBuf {
+    let name: String = thread
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(80)
+        .collect();
+    data_dir.join("tool-output").join(name)
+}
+
 /// Where a whole text was saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedOutput {

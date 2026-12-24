@@ -137,6 +137,9 @@ impl Actor {
                     self.deleted = true;
                     let _ = reply.send(Ok(()));
                 }
+                Msg::StopForPurge { clear, reply } => {
+                    let _ = reply.send(self.stop_for_purge(clear).await);
+                }
                 // Only sent after Msg::Delete (handled above for a deleted actor).
                 Msg::Forget => {}
                 Msg::AcquireForkHead {

@@ -92,8 +92,26 @@ Common patterns for `goat_screen_run` cells against `screen.tab()`, `screen.app(
 - Steps you have already decided in one app window (`click`, `right_click`, `type`, `setValue`, `press`, `scroll`, `drag`, `menu`, `selectText`) form one GOAT-side group (up to 16 calls per target) when started together and awaited once:
   `await Promise.all(ids.map((id) => app.click({ id })))`, with each `id` read from the latest observe.
 - A string target matches the element's accessible name, which is not always the symbol on the control. macOS rows read `[n] Role "title" = "value" (description) [id=…]`; Calculator's 2 key reads `[38] AXButton (2) [id=Two]`, so `app.click({ id: "Two" })` names it exactly. When a row lists `id=`, prefer `{ id }`.
-- GOAT preflights the group and dispatches individual driver calls in order. Read every result; with strict input guards on, later group members stop after a failure.
+- GOAT preflights the group and sends it in order, with a run of keys in one driver call. Read every result; later group members stop after a failure.
 - Await sequentially (for example in a `for` loop) only when a later step depends on an earlier step's result.
+
+## Mixed batches (`app.batch`)
+
+- Use `await app.batch(steps, { settle, observeDiff })` for 1 to 25 steps you have already decided in one window of this machine, such as a form:
+  `await app.batch([{ method: "setValue", target: 4, value: "Ada" }, { method: "click", target: { name: "Save" } }, { method: "menu", path: ["File", "Close"] }], { settle: true, observeDiff: true })`.
+- Steps: `click`, `rightClick`, `type`, `setValue`, `press`, `scroll`, `menu`, `selectText`, each with that method's own fields (`target`, `text`, `value`, `key`, `path`, `direction`, `amount`, ...). Targets are elements, never points.
+- GOAT checks every step before it sends the first one. A batch throws with nothing sent when a step fills a secret, copies, cuts or pastes, types into a password field, asks for foreground delivery, or presses a shortcut that quits, locks or switches apps. Send such a step as a call of its own.
+- It stops at the first step that fails. `steps` holds one result per step (`not_run` for those it did not reach) and `completedSteps` says how many ran before the stop. Never repeat a step whose result does not say `nothingSent: true`: observe, then continue from there.
+- `settle: true` waits until the window stops changing, and `observeDiff: true` returns one `app.observe()` as `observation` (or `observationError` when that read failed; the steps still ran).
+- A step that seemed to do nothing (`suspected_noop`) or a value the app did not take also ends the batch, so a click does not follow a field that stayed empty. Take a whole `app.observe()` before the batch: after a filtered or cut read GOAT cannot check a value the driver left `unverifiable`. Only inside a run of `press` steps can later keys still go out.
+- When the first step's element went stale and nothing was sent, GOAT can read the window once, find the elements again and send the batch once more. Any other stale step ends the batch: observe and continue from there.
+
+## Controls with the same label (`rowAnchor`, `nearLabel`)
+
+- `app.click({ name: "Delete", rowAnchor: "Bob" })` names the Delete button on the row that shows "Bob". `app.click({ name: "Edit", nearLabel: "Phone" })` names the Edit button nearest "Phone"; it has to be at least 8 points nearer than the next one, or the only one of the close ones in the label's column.
+- The text must match a whole label (any letter case) that appears once in the window. Take a full `app.observe()` first: a filtered or cut read cannot prove which control is meant. After `waitForSettle` or `settle: true` observe again first, or pass `observeDiff: true`.
+- When an earlier step can change a list, such as typing into its filter, name the later targets in that list with `rowAnchor`: a number follows the control that looks the same.
+- When no single control is proven, the call is refused as `ambiguous_target` with nothing sent. They work in every app call that takes an element except `drag` and secret fills, and not on tabs.
 
 ## Modifiers, held keys, foreground, and text selection
 

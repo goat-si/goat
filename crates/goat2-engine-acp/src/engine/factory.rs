@@ -267,6 +267,16 @@ impl EngineFactory for AcpEngineFactory {
         self.fork_native(spec).await
     }
 
+    async fn remove_session(
+        &self,
+        removal: goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        let flavor = self.for_target(Some(&removal.target))?.flavor.clone();
+        tokio::task::spawn_blocking(move || flavor.remove_session(&removal))
+            .await
+            .map_err(|e| EngineError::Transport(format!("removing the session: {e}")))?
+    }
+
     fn screen_approval_identity(&self) -> bool {
         self.flavor.screen_approval_identity()
     }

@@ -305,6 +305,77 @@ pub fn rewrite_hot(
     result
 }
 
+/// Replace a sealed segment under its own name by what `write_lines` writes. Durable on return; on
+/// an error the old segment stays.
+pub fn rewrite(
+    seg: &Segment,
+    fsync: bool,
+    write_lines: impl FnOnce(&mut dyn Write) -> crate::Result<()>,
+) -> crate::Result<()> {
+    let dir = seg.path.parent().unwrap_or(Path::new("."));
+    let partial = unique_partial(dir, &file_name(seg.first, seg.last));
+    let result = (|| -> crate::Result<()> {
+        let out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)?;
+        let mut encoder = zstd::stream::write::Encoder::new(out, LEVEL)?;
+        encoder.include_checksum(true)?;
+        write_lines(&mut encoder)?;
+        let out = encoder.finish()?;
+        if fsync {
+            out.sync_all()?;
+        }
+        drop(out);
+        crate::fsutil::rename_durable(&partial, &seg.path)?;
+        if fsync {
+            sync_dir(dir)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+/// Replace `goat.jsonl` by what `write` writes (header included), after `before_rename` agreed.
+/// Durable on return, with the new length. An error says whether the new file is in place already.
+pub fn replace_hot(
+    dir: &Path,
+    fsync: bool,
+    write: impl FnOnce(&mut io::BufWriter<File>, &Path) -> crate::Result<()>,
+    before_rename: impl FnOnce() -> crate::Result<()>,
+) -> Result<u64, (bool, crate::StoreError)> {
+    let path = dir.join(LOG_FILE);
+    let partial = unique_partial(dir, LOG_FILE);
+    let prepared = (|| -> crate::Result<u64> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)?;
+        let mut out = io::BufWriter::new(file);
+        write(&mut out, &partial)?;
+        let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+        if fsync {
+            file.sync_all()?;
+        }
+        let len = file.metadata()?.len();
+        drop(file);
+        before_rename()?;
+        crate::fsutil::rename_durable(&partial, &path)?;
+        Ok(len)
+    })();
+    let len = prepared.map_err(|error| {
+        let _ = fs::remove_file(&partial);
+        (false, error)
+    })?;
+    if fsync {
+        sync_dir(dir).map_err(|error| (true, error.into()))?;
+    }
+    Ok(len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
