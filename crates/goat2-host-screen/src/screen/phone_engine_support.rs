@@ -456,7 +456,7 @@ pub(super) fn map_receipt(
                     Effect::NotSent,
                 ));
             }
-            Err(refusal(raw))
+            Err(super::refusals::surface_refusal(raw, &receipt.detail))
         }
         (CommandVerdict::Refused, ActionEffect::Done) => {
             Err(unknown_phone_error("refused_after_done"))

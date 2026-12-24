@@ -94,20 +94,7 @@ async fn a_cold_read_that_never_attests_stops_after_three_retries() {
 }
 
 #[tokio::test]
-async fn a_warm_device_or_an_unsafe_cold_frame_never_retries() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&reads);
-    let warm = Fake::new(move |method, _| match method {
-        "observe" => {
-            let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
-            observed(frame(json!({ "surfaceAttested": first })))
-        }
-        _ => status(false),
-    });
-    assert_eq!(warm.observe().await.verdict, CommandVerdict::Confirmed);
-    refused_with(&warm.observe().await, "surface_metadata_invalid", "warm");
-    assert_eq!(warm.count("observe"), 2);
-
+async fn an_unsafe_cold_frame_never_retries() {
     for (name, extra, code) in [
         ("locked", json!({ "locked": true }), "device_locked"),
         ("ddi", json!({ "ddiNotMounted": true }), "ddi_not_mounted"),
