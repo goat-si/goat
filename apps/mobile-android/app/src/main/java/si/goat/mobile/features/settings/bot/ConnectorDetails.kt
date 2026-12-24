@@ -50,8 +50,6 @@ internal data class ConnectorDetails(
     val defaultWriteTier: ToolApprovalTier? = null,
     val accounts: Map<String, List<ConnectorAccount>> = emptyMap(),
     val instructions: Map<String, String> = emptyMap(),
-    /** Null when the computer does not say. */
-    val githubConnected: Boolean? = null,
     /** ConnectAppsInput.googleConnectionsOpen of the same answer. */
     val googleConnectionsOpen: Boolean = false,
 ) {
@@ -75,7 +73,6 @@ internal data class ConnectorDetails(
                     connector.optString("id") to connector.optJSONArray("accounts").objects().mapNotNull(ConnectorAccount::parse)
                 },
                 instructions = connectors.associate { it.optString("id") to if (it.isNull("customInstructions")) "" else it.optString("customInstructions") },
-                githubConnected = root.optJSONArray("channels").objects().firstOrNull { it.optString("platform") == "github" }?.optBoolean("connected"),
             )
         }
 

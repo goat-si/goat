@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "浏览目录",
   "settings.connectors.openChannelSettings": "配置 {name} 渠道",
   "settings.connectors.openChannels": "打开频道",
-  "settings.connectors.openSourceControl": "打开源代码管理",
-  "settings.connectors.openSourceControlSettings": "打开 {name} 的源代码管理设置",
   "settings.connectors.pendingApprovalsTitle": "待所有者审批",
   "settings.connectors.placement.localHost": "本地主机",
   "settings.connectors.placement.machineBound": "设备：{machine}",

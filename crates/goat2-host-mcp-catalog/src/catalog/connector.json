@@ -13,7 +13,7 @@
       "properties": {
         "includeCatalog": {
           "type": "boolean",
-          "description": "Include Wave 1 starter catalog presets in the response."
+          "description": "Include Wave 1 starter catalog presets in the response. GitHub is not one: it is built in, with sign-in under Settings > Source Control."
         }
       }
     },
@@ -206,7 +206,7 @@
     "path": "connector.install",
     "name": "goat_connector_install",
     "summary": "Draft a connector install (enabled=false) and request human-only approval",
-    "description": "Register a connector in PendingApproval state (always enabled=false) with a single human-only preview approval card. Hard-refused (install_requires_user_decision) during turns with untrusted/indirect provenance. Local control plane only.",
+    "description": "Register a connector in PendingApproval state (always enabled=false) with a single human-only preview approval card. Hard-refused (install_requires_user_decision) during turns with untrusted/indirect provenance. Not for GitHub, which is built in: sign-in is under Settings > Source Control. Local control plane only.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Guarded by host TurnProvenanceGuard and human-only immutable approval_hash.",

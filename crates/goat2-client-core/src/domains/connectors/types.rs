@@ -88,7 +88,6 @@ pub enum ConnectAppAction {
     ManageOnComputer,
     /// Open the page of this channel.
     OpenChannel,
-    OpenSourceControl,
 }
 
 /// Topic of an app. `Other` holds apps whose topic is not known.
@@ -134,7 +133,7 @@ pub enum ConnectAppKind {
     CatalogApp,
     /// Added by a person or a bot, outside the catalog.
     CustomApp,
-    /// Slack, Discord, Telegram, GitHub.
+    /// Slack, Discord, Telegram.
     Channel,
 }
 

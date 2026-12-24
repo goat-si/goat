@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "Explorar catálogo",
   "settings.connectors.openChannelSettings": "Configurar canal {name}",
   "settings.connectors.openChannels": "Abrir canais",
-  "settings.connectors.openSourceControl": "Abrir controle de código",
-  "settings.connectors.openSourceControlSettings": "Abrir configurações de controle de código para {name}",
   "settings.connectors.pendingApprovalsTitle": "Aprovações pendentes",
   "settings.connectors.placement.localHost": "Host local",
   "settings.connectors.placement.machineBound": "Máquina: {machine}",

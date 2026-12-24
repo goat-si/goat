@@ -7,8 +7,8 @@ use crate::provenance::{
 };
 use crate::scope::{BotScopeEvaluator, ScopeDecision};
 use goat2_contracts::{
-    BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorCatalogCategory,
-    ConnectorHintKind, ConnectorPlacement, ConnectorTierSpec,
+    BotConnectorBindings, BotConnectorGrant, ConnectorAccessLevel, ConnectorHintKind,
+    ConnectorPlacement, ConnectorTierSpec,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -872,21 +872,17 @@ fn phase_c_c4_frozen_manifest_base64_attachments_alias_classification_and_corrup
     assert!(reopened.registry.is_corrupt("broken"));
 }
 
+/// GitHub is signed in to under Settings > Source Control. App Connections never lists it as one
+/// more app to connect, and a client that still asks to install it is told where it lives.
 #[test]
-fn github_is_builtin_source_control_not_duplicate_external_mcp() {
+fn github_is_source_control_and_never_a_connector() {
     let catalog = starter_catalog();
-    let gh = catalog
-        .iter()
-        .find(|e| e.id == "github")
-        .expect("github entry must exist in starter catalog as built-in");
-    assert_eq!(gh.category, ConnectorCatalogCategory::FirstPartyChannel);
-    assert_eq!(
-        gh.auth_mode,
-        goat2_contracts::ConnectorAuthMode::FirstPartyChannel
+    assert!(catalog.iter().all(|e| e.id != "github"));
+    assert!(
+        catalog
+            .iter()
+            .all(|e| e.channel_platform.as_deref() != Some("github"))
     );
-    assert!(!gh.oauth_supported);
-    assert!(!gh.requires_app_registration);
-    assert!(gh.default_url.is_none());
     assert!(
         catalog.iter().all(|e| !e
             .default_url
@@ -903,10 +899,9 @@ fn github_is_builtin_source_control_not_duplicate_external_mcp() {
         Err(RegistryError::NotInstallable(id)) if id == "github"
     ));
     let snap = svc.snapshot("local".to_owned(), true, None);
-    let gh_summary = snap
-        .channels
-        .iter()
-        .find(|c| c.platform == "github")
-        .expect("snapshot channels must include built-in github summary");
-    assert_eq!(gh_summary.settings_path, "/settings/source-control");
+    let platforms: Vec<&str> = snap.channels.iter().map(|c| c.platform.as_str()).collect();
+    assert_eq!(platforms, ["slack", "discord", "telegram"]);
+
+    // The ID stays reserved: the MCP gateway keeps treating a server of that name as managed.
+    assert!(crate::catalog::find_catalog_entry("github").is_some());
 }

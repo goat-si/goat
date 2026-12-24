@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth の state 値</string>
     <string name="b23_conn_auth_code">認可コード</string>
     <string name="b23_conn_complete_sign_in">サインインを完了</string>
-    <string name="b23_conn_cta_source_control">ソース管理を開く</string>
     <string name="b23_conn_cta_channels">チャンネルを開く</string>
     <string name="b23_conn_built_in">組み込み</string>
     <string name="b23_conn_not_connected">未接続</string>
