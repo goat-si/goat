@@ -80,6 +80,7 @@ import {
 import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { BranchPicker } from "./BranchPicker";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { noteDraftWorkspacePick } from "../lib/draftWorkspacePicks";
@@ -984,14 +985,21 @@ export function BranchToolbarBranchSelector({
                 displayMode === "panel" && THREAD_DETAILS_PANEL_ICON_CLASS,
               )}
             />
-            <ComposerContextLabel displayMode={displayMode}>
-              <MiddleTruncate
-                value={triggerLabel}
-                variant={displayMode === "panel" ? "cap-aligned" : "default"}
-                className="w-full"
-                aria-hidden
-              />
-            </ComposerContextLabel>
+            {displayMode === "panel" ? (
+              <ComposerContextLabel displayMode={displayMode}>
+                <MiddleTruncate value={triggerLabel} variant="cap-aligned" className="w-full" aria-hidden />
+              </ComposerContextLabel>
+            ) : (
+              // The strip cuts this label when it is short of room, so hovering it shows the whole text.
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
+                  <ComposerContextLabel>
+                    <MiddleTruncate value={triggerLabel} showTitle={false} className="w-full" aria-hidden />
+                  </ComposerContextLabel>
+                </TooltipTrigger>
+                <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
+              </Tooltip>
+            )}
             {displayMode !== "panel" ? <ChevronDownIcon className="size-3 shrink-0" /> : null}
           </ComboboxTrigger>
         </span>
