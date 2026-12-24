@@ -74,6 +74,10 @@ pub(super) fn follow(path: &str) -> Option<String> {
         match part.as_str() {
             "" | "." => continue,
             ".." => {
+                // Some folders of a Mac's data volume are the ones at the root, and so is the folder above them.
+                if plain(at.to_str()?).starts_with("/system/volumes/") {
+                    return None;
+                }
                 at.pop();
                 continue;
             }
@@ -160,6 +164,7 @@ mod tests {
         }
         assert_eq!(follow("/x/../proc/self/cwd"), None);
         assert_eq!(follow("/DEV/fd/3"), None);
+        assert_eq!(follow("/System/Volumes/Data/private/../../x"), None);
         assert_eq!(follow("/process/x").as_deref(), Some("/process/x"));
         // The file itself agrees where it exists.
         std::fs::write(at("deep/../file"), "x").unwrap();

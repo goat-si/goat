@@ -161,6 +161,11 @@ were trusted before links were followed, `/proc` was missed when a link led ther
 for reading again for writing. Paths are now walked one name and one link at a time (`shell_policy/paths.rs`), and a step
 that is not certain makes the target unknown.
 
+The fifth round (`223044de5e`) found 2 P0 in the same place: a target that was only partly known passed as a standard stream,
+and `..` behind the data volume of a Mac leads elsewhere than its text says. Both are unknown now. The random test had no
+way to find them, so it now also builds redirections with links, variables and folder names, and watches the whole guarded
+folder.
+
 ## Repository gates
 
 The caps in `scripts/ratchets.json` are unchanged and `crates/goat2-host-core` is untouched. Two allowlists got entries:

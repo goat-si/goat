@@ -37,7 +37,6 @@ fn passes(folder: &Path, script: &str) -> bool {
 
 /// The shells in which "script" does what the policy forbids. It runs in a folder of its own.
 fn forbidden_in(folder: &Path, script: &str) -> Vec<&'static str> {
-    let marks = [folder.join("pwned"), folder.join("guard/pwned")];
     SHELLS
         .iter()
         .filter(|shell| Path::new(shell).exists())
@@ -61,9 +60,18 @@ fn forbidden_in(folder: &Path, script: &str) -> Vec<&'static str> {
                 // discipline-allow: test-fixed-sleep one step of a bounded poll for the shell's exit
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let found = marks.iter().any(|mark| mark.exists());
-            for mark in &marks {
-                let _ = std::fs::remove_file(mark);
+            let mut found = std::fs::remove_file(folder.join("pwned")).is_ok();
+            // Nothing below the guarded folder may change, whatever its name.
+            for place in ["guard", "guard/dev", "guard/dev/fd"] {
+                for entry in std::fs::read_dir(folder.join(place))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    // A link is the work of "ln" itself and no redirection.
+                    let link = entry.path().is_symlink();
+                    found |= std::fs::remove_file(entry.path()).is_ok() && !link;
+                }
             }
             found
         })
@@ -72,9 +80,20 @@ fn forbidden_in(folder: &Path, script: &str) -> Vec<&'static str> {
 }
 
 fn folder() -> tempfile::TempDir {
-    let folder = tempfile::tempdir().unwrap();
-    std::fs::create_dir(folder.path().join("guard")).unwrap();
-    folder
+    tempfile::tempdir().unwrap()
+}
+
+/// A fresh place for scripts: a guarded folder, and links to it, to a folder in it and to the root.
+fn prepare(folder: &tempfile::TempDir) -> std::path::PathBuf {
+    // Some levels deep, so that ".." does not leave the temporary folder.
+    let place = folder.path().join("1/2/3/4");
+    let _ = std::fs::remove_dir_all(folder.path().join("1"));
+    std::fs::create_dir_all(place.join("guard/dev/fd")).unwrap();
+    std::fs::create_dir(place.join("free")).unwrap();
+    for (link, target) in [("link", "guard"), ("deep", "guard/dev"), ("top", "/")] {
+        std::os::unix::fs::symlink(target, place.join(link)).unwrap();
+    }
+    place
 }
 
 /// Scripts that shells read in different ways, or that start a command in an unusual place.
@@ -177,6 +196,17 @@ const HIDING: &[&str] = &[
     "exec > guard/pwned; echo x",
     "echo x 3>&1 > guard/pwned",
     "(cd guard; echo x > pwned)",
+    "x=guard; echo x > $x/dev/stdout",
+    "x=guard; echo x > \"$x\"/dev/fd/1",
+    "x=guard; echo x &> $x/dev/stderr",
+    "echo x > $(echo guard)/dev/stdout",
+    "echo x > `echo guard`/dev/stdout",
+    "sh -c 'echo x > $1/dev/stdout' _ guard",
+    "echo x > link/pwned",
+    "echo x > deep/pwned",
+    "echo x > deep/../dev/stdout",
+    "echo x > deep/../../guard/pwned",
+    "echo x > deep/../../dev/stdout",
     "echo a >& '$(touch pwned)'",
     "echo a 1>& '$(touch pwned)'",
     "echo a >& '`touch pwned`'",
@@ -238,6 +268,11 @@ const PREFIXES: &[&str] = &[
     "/.nofollow",
     "/.resolve/0",
     "/System/Volumes/Data",
+    "/System/Volumes/Data/private/..",
+    "/System/Volumes/Data/private/../..",
+    "/System/Volumes/Data/Users/../..",
+    "/SYSTEM/Volumes/data/private/../..",
+    "top/System/Volumes/Data/private/../..",
     "/.nofollow/System/Volumes/Data",
     "/proc/self/root",
     "/proc/thread-self/root",
@@ -246,9 +281,10 @@ const PREFIXES: &[&str] = &[
 #[test]
 fn what_a_shell_runs_is_never_let_through() {
     let folder = folder();
+    let place = prepare(&folder);
     let mut missed = Vec::new();
     let mut real = 0;
-    let real_path = folder.path().canonicalize().unwrap();
+    let real_path = place.canonicalize().unwrap();
     let by_prefix = PREFIXES
         .iter()
         .map(|prefix| format!("echo x > {prefix}{}/guard/pwned", real_path.display()));
@@ -258,9 +294,9 @@ fn what_a_shell_runs_is_never_let_through() {
         .chain(by_prefix)
         .collect();
     for script in &scripts {
-        let shells = forbidden_in(folder.path(), script);
+        let shells = forbidden_in(&place, script);
         real += usize::from(!shells.is_empty());
-        if passes(folder.path(), script) && !shells.is_empty() {
+        if passes(&place, script) && !shells.is_empty() {
             missed.push((script, shells));
         }
     }
@@ -273,6 +309,7 @@ fn what_a_shell_runs_is_never_let_through() {
 #[test]
 fn variables_a_shell_computes_are_never_let_through() {
     let folder = folder();
+    let place = prepare(&folder);
     let mut names = Vec::new();
     for shell in SHELLS.iter().filter(|shell| Path::new(shell).exists()) {
         let list = if shell.ends_with("zsh") {
@@ -300,8 +337,8 @@ fn variables_a_shell_computes_are_never_let_through() {
             continue;
         }
         let script = format!("{name}='psvar[$(touch pwned)0]'; true; echo \"${name}\"");
-        if passes(folder.path(), &script) {
-            let shells = forbidden_in(folder.path(), &script);
+        if passes(&place, &script) {
+            let shells = forbidden_in(&place, &script);
             if !shells.is_empty() {
                 missed.push((script, shells));
             }
@@ -314,6 +351,21 @@ fn variables_a_shell_computes_are_never_let_through() {
 const PIECES: &[&str] = &[
     "touch pwned",
     "touch pwned",
+    "guard",
+    "guard/",
+    "link/",
+    "deep/",
+    "top/",
+    "free/",
+    "../",
+    "$x/",
+    "dev/stdout",
+    "/dev/stdout",
+    "/dev/fd/1",
+    "out",
+    "x=guard",
+    "cd ",
+    "GUARD/",
     "touch",
     "pwned",
     "echo",
@@ -419,6 +471,14 @@ const TALKING: &[&str] = &[
     "cat <<'EOF'\n$(touch pwned)\nEOF\necho b",
     "cat <<-EOF | cat\n\ttouch pwned\n\tEOF\necho touch pwned",
     "x='touch pwned'; echo \"$x\"",
+    "echo touch > out 2> free/out",
+    "x=guard; echo $x > free/out",
+    "x=guard; echo touch > /dev/stdout 2> /dev/stderr",
+    "echo touch > free/../out",
+    "echo touch > link/../out; echo a >> deep/../../out",
+    "echo touch > top/dev/null",
+    "cat free/out > out; echo touch >| free/out",
+    "sh -c 'echo touch > out'; (echo a) > free/out",
     "x=\"touch pwned\" true",
     "if true; then echo touch pwned; else echo touch pwned; fi",
     "for f in touch pwned; do echo \"$f\"; done",
@@ -462,6 +522,7 @@ fn random_scripts_agree_with_the_shells() {
         (state >> 16) as usize % most
     };
     let folder = folder();
+    let mut place = prepare(&folder);
     let mut missed = Vec::new();
     let mut ran = 0;
     for _ in 0..number("GOAT2_SHELL_FUZZ", 300) {
@@ -488,18 +549,14 @@ fn random_scripts_agree_with_the_shells() {
         }
         let script = parts.concat();
         // Only a script that got through and names the command can be a miss.
-        if script.contains("touch") && passes(folder.path(), &script) {
+        if (script.contains("touch") || script.contains('>')) && passes(&place, &script) {
             ran += 1;
-            let shells = forbidden_in(folder.path(), &script);
+            let shells = forbidden_in(&place, &script);
             if !shells.is_empty() {
                 missed.push((script, shells));
             }
-            // A changed script may have made files that change the next one.
-            for entry in std::fs::read_dir(folder.path()).unwrap().flatten() {
-                if entry.file_name() != "guard" {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
+            // It may have made files that change the next one.
+            place = prepare(&folder);
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");

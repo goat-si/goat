@@ -8,7 +8,8 @@
 //!
 //! This is no sandbox. It judges the commands a shell starts by name. What a program then does or starts by
 //! itself stays out of sight, unless the program is a wrapper this module knows: python, make, git with an alias,
-//! an editor, a script file, or a copy or link with another name. The operating system's sandbox stays the boundary.
+//! an editor, a script file, or a copy or link with another name. (A link is followed
+//! where the path is absolute or the folder is known, but a script can change either.) The operating system's sandbox stays the boundary.
 
 mod eval;
 mod parse;

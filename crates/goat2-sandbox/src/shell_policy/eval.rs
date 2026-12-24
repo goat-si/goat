@@ -464,11 +464,12 @@ impl<'a> Judge<'a> {
                 Some(cwd) if !self.moved => cwd.to_str().map(|cwd| format!("{cwd}/{target}")),
                 _ => None,
             };
-            let (targets, certain) = if is_output_stream(target) && !self.reads {
-                (vec![target.to_owned()], true)
-            } else {
-                absolute.as_deref().map_or((Vec::new(), false), spellings)
-            };
+            let (targets, certain) =
+                if redirect.target.fixed && is_output_stream(target) && !self.reads {
+                    (vec![target.to_owned()], true)
+                } else {
+                    absolute.as_deref().map_or((Vec::new(), false), spellings)
+                };
             for (at, rule) in policy.redirects.iter().enumerate() {
                 if !rule.reads && redirect.direction != Direction::Write {
                     continue;
