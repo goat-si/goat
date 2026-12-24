@@ -230,6 +230,9 @@ pub(super) fn phone_hello_for_live_view(
     hello
         .capabilities
         .push(goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY.to_owned());
+    hello
+        .capabilities
+        .push(goat2_contracts::ARCHIVED_PAGES_CAPABILITY.to_owned());
     if push {
         hello
             .capabilities

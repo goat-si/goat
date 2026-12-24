@@ -22,9 +22,9 @@ fn enforces_css_parse_error_on_malformed_and_disallowed_at_rules() {
         ".a { color: \"unclosed; }",
         "/* unclosed comment",
         ".a { color: red; } </style><script>alert(1)</script>",
-        "@import url('/api/assets/a.css');",
+        "@import url('data:text/css,a');",
         "@charset \"utf-8\";",
-        "@namespace svg url('/api/assets/ns');",
+        "@namespace svg url('data:,ns');",
         "@font-face { font-family: x; }",
         ".a, , .b { color: #111; }",
         ".a { missing-colon }",
@@ -44,7 +44,7 @@ fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass()
         ".a { background: url(https://evil.example/a.png); }",
         ".a { background: url(http://evil.example/a.png); }",
         ".a { background: url(//evil.example/a.png); }",
-        ".a { background: url(data:image/svg+xml;base64,PHN2Zz4=); }",
+        ".a { background: url(/api/assets/a.png); }",
         ".a { background: url(javascript:alert(1)); }",
         ".a { background: \\75\\72\\6c(https://evil.example/a.png); }",
         ".a { background: u\\72 l('https://evil.example/a.png'); }",
@@ -70,8 +70,10 @@ fn enforces_disallowed_resource_url_including_escape_vendor_and_comment_bypass()
         );
     }
 
-    // Local /api/assets/ URL is allowed.
-    let ok = sanitize_css(".banner { background-image: url('/api/assets/bg-1.png'); }");
+    // Only data: values and #id are allowed.
+    let ok = sanitize_css(
+        ".banner { background-image: url('data:image/svg+xml,<svg><g fill=%22url(#a)%22/></svg>'); background: url(#b); }",
+    );
     assert!(ok.is_ok(), "{ok:?}");
 }
 
@@ -257,6 +259,43 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
         "div { --text-sm: 0px; --text-base: 0px; }",
         "p, span { letter-spacing: -999px; line-height: 0; }",
         "div { --custom-token: 0px; }",
+        "div { box-shadow: var(--c, url(\"data:,(\")) 0 0 0 9999px; }",
+        "div { box-shadow: var(--c, url('data:,(')) 0 0 0 9999px; }",
+        // Wide borders of nested elements push Stop out of the window.
+        "div { border: 5px solid #fff; }",
+        "div { border-width: 16px; }",
+        // A variable could be the length.
+        "div { border: var(--w) solid #fff; }",
+        "div { border: 1px var(--a) var(--b); }",
+        "div { border-width: var(--w); }",
+        "div { outline-width: var(--w); }",
+        "div { box-shadow: 0 0 var(--w) #000; }",
+        "div { box-shadow: 0 0 0 1px #000, 0 0 0 var(--w); }",
+        "div { text-shadow: 0 0 var(--w); }",
+        "div { letter-spacing: var(--w); }",
+        "div { line-height: var(--w); }",
+        "div { box-shadow: var(--c, 0 0 0 9999px); }",
+        "div { --tint: var(--c) 0 0 0 9999px; }",
+        "div { --tint: var(--c, 0 0 0 9999px); }",
+        // Spellings that could hide the length from the check.
+        "div { border: var(--c, url(\"data:,!important\")) 500px solid; }",
+        "div { box-shadow: var(--c, url(\"data:,!important\")) 0 0 0 9999px; }",
+        "div { border: var(--w)solid red; }",
+        "div { box-shadow: 0 0 0 var(--w)red; }",
+        "div { box-shadow: var(--n,0)var(--n,0)var(--n,0)var(--w); }",
+        "div { line-height: 150%; }",
+        // Text and icons nobody could see.
+        "div { color: oklab(from transparent l a b); }",
+        "div { color: rgb(from transparent r g var(--c)); }",
+        "div { color: transparent ! important; }",
+        "div { color: color-mix(in oklch, transparent, transparent); }",
+        "div { color: color-mix(in oklch, #fff 5%, #fff 5%); }",
+        "div { color: color-mix(in oklch, #fff, color-mix(in oklch, #fff, transparent)); }",
+        "div { color: var(--c, transparent); }",
+        "div { color: rgb(var(--c) / 0); }",
+        "div { color: rgba(var(--r), 0, 0, 0.1); }",
+        "div { stroke: none; }",
+        ":root { --app-theme-text: color-mix(in oklch, #fff, transparent); }",
     ] {
         let Err(err) = sanitize_css(payload) else {
             panic!("expected rejection for: {payload}");
@@ -268,6 +307,14 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
         );
     }
 
+    for escaped in [
+        "div { border: var(--a\\22 ,red) 500px solid; }",
+        "div { background-color: \\72 ed; }",
+    ] {
+        let err = sanitize_css(escaped).unwrap_err();
+        assert_eq!(err.code, CssSanitizerErrorCode::CssParseError, "{escaped}");
+    }
+
     // Legitimate bounded borders, shadows, typography, and color custom properties still pass.
     let ok = sanitize_css(
         ":root { --accent: #0169cc; --surface-tint: color-mix(in oklch, #0169cc 10%, transparent); } \
@@ -275,4 +322,17 @@ fn rejects_round2_visual_overlay_transparent_and_tailwind_token_bypasses() {
                  letter-spacing: 0.02em; line-height: 1.5; color: #0d0d0d; background-color: #ffffff; }",
     );
     assert!(ok.is_ok(), "{ok:?}");
+    for css in [
+        ".a { border: 4px solid var(--line); outline: thin solid var(--line); }",
+        ".a { box-shadow: var(--shade); }",
+        ".a { box-shadow: 0 2px 8px 0 var(--shade), 0 0 0 1px #000; text-shadow: 0 1px 2px var(--shade); }",
+        ".a { color: var(--ink); stroke: currentColor; fill: none; }",
+        ".a { color: color-mix(in oklch, var(--ink) 80%, #fff); }",
+        ".a { color: rgb(from var(--ink) r g b); }",
+        ".a { color: #0d0d0d !important; border: 1px solid #333 ! IMPORTANT; }",
+        ":root { --app-theme-text: color-mix(in oklch, #fff 90%, #000); --tint: linear-gradient(#111 10%, #222); }",
+    ] {
+        let ok = sanitize_css(css);
+        assert!(ok.is_ok(), "{css}: {ok:?}");
+    }
 }

@@ -95,12 +95,11 @@ fn caller() -> Caller {
 }
 
 async fn call(host: &Host, path: &str, args: Value) -> Value {
-    match host
-        .mcp()
-        .dispatch_extra(&caller(), path, args)
-        .await
-        .unwrap()
-    {
+    call_as(host, &caller(), path, args).await
+}
+
+async fn call_as(host: &Host, caller: &Caller, path: &str, args: Value) -> Value {
+    match host.mcp().dispatch_extra(caller, path, args).await.unwrap() {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("{path}: {other:?}"),
     }
@@ -691,14 +690,20 @@ async fn ui_artifact_version_pins_publish_and_enforce_cap() {
     next_where(&mut feed, |f| f["type"] == "artifact_updated").await;
     let missing = command(&mut ws, pin(999, true)).await;
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
+    // The artifact has no maker thread, so over MCP only a thread of the owner that exists here may update it.
+    let started = command(&mut ws, json!({"type":"start_thread","reqId":"thread","clientRequestId":"thread","kind":"user","title":"Editor","modelSelection":{"instanceId":"codex","model":"test-model"}})).await;
+    let editor = Caller {
+        thread_id: ThreadId::new(started["value"]["threadId"].as_str().expect("a thread id")),
+        ..caller()
+    };
     for version in 1..=25 {
         if version > 1 {
-            call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":version-1,"text":format!("version {version}"),"clientRequestId":format!("update-{version}")})).await;
+            call_as(&host, &editor, "artifact.update", json!({"artifactId":id,"expectedVersion":version-1,"text":format!("version {version}"),"clientRequestId":format!("update-{version}")})).await;
         }
         let result = command(&mut ws, pin(version, true)).await;
         assert_eq!(result["ok"], true, "{result}");
     }
-    call(&host, "artifact.update", json!({"artifactId":id,"expectedVersion":25,"text":"version 26","clientRequestId":"update-26"})).await;
+    call_as(&host, &editor, "artifact.update", json!({"artifactId":id,"expectedVersion":25,"text":"version 26","clientRequestId":"update-26"})).await;
     let refused = command(&mut ws, pin(26, true)).await;
     assert_eq!(
         refused["error"]["reason"], "pinned_version_limit_exceeded",

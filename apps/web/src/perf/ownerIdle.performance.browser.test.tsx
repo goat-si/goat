@@ -73,8 +73,13 @@ it('stays idle when no work runs', async () => {
   const prof = await profile.stop()
   const d = delta(before, after)
   const perSecond = (n: number) => Math.round(n / (elapsed / 1000) * 10) / 10
+  const rates = { timeouts: perSecond(wakes.timeout - w0.timeout), intervals: perSecond(wakes.interval - w0.interval), frames: perSecond(wakes.raf - w0.raf) }
   console.log('Q5 IDLE ' + JSON.stringify({ seconds: Math.round(elapsed / 1000), cpuPercent: Math.round(d.taskMs / elapsed * 1000) / 10, ...d,
-    timeoutsPerSecond: perSecond(wakes.timeout - w0.timeout), intervalsPerSecond: perSecond(wakes.interval - w0.interval), framesPerSecond: perSecond(wakes.raf - w0.raf),
+    timeoutsPerSecond: rates.timeouts, intervalsPerSecond: rates.intervals, framesPerSecond: rates.frames,
     cards: Object.keys(client.getSnapshot().state.cards).length, elements: document.getElementsByTagName('*').length }) + '\n  top: ' + prof.top.join(' ; ') + '\n  callers: ' + (prof.callers ?? []).join(' ; '))
+  // A frame loop runs at 60 or more a second and a poll at one or more. An idle view measured 0, 0 and 0.1.
+  expect(rates.frames).toBeLessThan(1)
+  expect(rates.intervals).toBeLessThan(1)
+  expect(rates.timeouts).toBeLessThan(2)
 })
 

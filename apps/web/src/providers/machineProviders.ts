@@ -5,6 +5,7 @@
 // new-thread machine picker already uses (NewThreadMachinePicker.tsx).
 import { useEffect, useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
+import { visibleTimeout } from "../lib/visibleInterval.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
 import { sanitizeProviderEntries } from "./sanitize.ts";
@@ -30,12 +31,12 @@ export function useMachineProviders(machine: MachineRef | null | undefined): Mac
   useEffect(() => {
     if (!machine || !connected) return;
     let active = true;
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    let cancelRetry: (() => void) | undefined;
     // A failed read keeps its reason shown and is read again, so a machine that comes back unlocks what it locked.
     const done = (value: MachineProviders) => {
       if (!active) return;
       setHeld({ client, nodeId: machine.nodeId, value });
-      if (value.error !== null) retry = setTimeout(read, MACHINE_PROVIDERS_RETRY_MS);
+      if (value.error !== null) cancelRetry = visibleTimeout(read, MACHINE_PROVIDERS_RETRY_MS);
     };
     const read = () => {
       client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
@@ -44,7 +45,7 @@ export function useMachineProviders(machine: MachineRef | null | undefined): Mac
       }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : webT("providers.machineModelsFailed") }));
     };
     read();
-    return () => { active = false; clearTimeout(retry); };
+    return () => { active = false; cancelRetry?.(); };
   }, [client, nodeId, connected]);
   return held && held.client === client && held.nodeId === nodeId ? held.value : NONE;
 }

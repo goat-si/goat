@@ -4,6 +4,7 @@
 // waits for or lost another computer also offers the ways on without it (MeshJoinRecoveryLadder.tsx).
 import "./recessedOnboarding.css";
 import { useState, useSyncExternalStore } from "react";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { QRCodeSvg } from "../components/ui/qr-code.tsx";
 import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -52,22 +53,22 @@ export interface AccountMeshJoinPanelProps {
 
 let fallbackClockNowMs = Date.now();
 const fallbackClockListeners = new Set<() => void>();
-let fallbackClockTimer: ReturnType<typeof setInterval> | null = null;
+let stopFallbackClock: (() => void) | null = null;
 
 function subscribeFallbackClock(listener: () => void): () => void {
   fallbackClockListeners.add(listener);
   if (fallbackClockListeners.size === 1) {
     fallbackClockNowMs = Date.now();
-    fallbackClockTimer = setInterval(() => {
+    stopFallbackClock = visibleInterval(() => {
       fallbackClockNowMs = Date.now();
       for (const l of fallbackClockListeners) l();
     }, 1000);
   }
   return () => {
     fallbackClockListeners.delete(listener);
-    if (fallbackClockListeners.size === 0 && fallbackClockTimer !== null) {
-      clearInterval(fallbackClockTimer);
-      fallbackClockTimer = null;
+    if (fallbackClockListeners.size === 0) {
+      stopFallbackClock?.();
+      stopFallbackClock = null;
     }
   };
 }
