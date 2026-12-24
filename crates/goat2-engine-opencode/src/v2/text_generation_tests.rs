@@ -704,6 +704,11 @@ async fn a_schema_failure_is_tried_again_at_most_three_times() {
             4,
             ended(json!({"finish": "unknown", "rawFinish": "schema_enforcement_failed"})),
         ),
+        // The execution then fails with an error that says nothing.
+        (
+            4,
+            ended(json!({"finish": "schema_enforcement_failed", "generic": true})),
+        ),
     ] {
         let fixture = Fixture::new().await;
         fixture.mock.state.lock().unwrap().password = Some(PASSWORD.into());
@@ -720,7 +725,10 @@ async fn a_schema_failure_is_tried_again_at_most_three_times() {
             for _ in 0..failures {
                 fixture.shared.prompted.notified().await;
                 fixture.emit(kind, own(data.clone()));
-                if kind == "session.step.ended" {
+                if data["generic"] == true {
+                    let error = json!({"error": {"type": "unknown", "message": "SECRET"}});
+                    fixture.emit("session.execution.failed", own(error));
+                } else if kind == "session.step.ended" {
                     fixture.emit("session.execution.succeeded", own(json!({})));
                 }
             }

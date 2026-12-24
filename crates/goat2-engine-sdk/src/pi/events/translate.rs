@@ -445,11 +445,12 @@ impl Translator {
                 }
             }
             "agent_error" => {
-                self.failure = Some(super::super::failure::safe(
+                self.failure = Some(super::super::failure::safe_answer(
                     s(record, "error")
                         .or_else(|| s(record, "message"))
                         .or_else(|| s(record, "errorMessage")),
                     "Pi agent error.",
+                    self.progress,
                 ));
             }
             "agent_settled" if !self.finished => {

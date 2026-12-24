@@ -12,6 +12,8 @@ use std::str::CharIndices;
 const MAX_COMMAND_BYTES: usize = 256 * 1024;
 /// `sh -c "sh -c ..."` is followed this deep.
 const MAX_SHELL_DEPTH: u8 = 4;
+/// Stands in a word for the text of a `$( )`.
+const SUBSTITUTION: &str = "$()";
 
 /// What a command's exit status proves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +205,8 @@ impl<'a> Lexer<'a> {
                 }
                 '"' => self.double_quotes()?,
                 '\x60' => {
-                    self.push('$');
+                    self.in_word = true;
+                    self.word.push_str(SUBSTITUTION);
                     self.skip_backticks()?;
                 }
                 '$' => self.dollar()?,
@@ -267,7 +270,7 @@ impl<'a> Lexer<'a> {
                 },
                 '$' => self.dollar()?,
                 '\x60' => {
-                    self.word.push('$');
+                    self.word.push_str(SUBSTITUTION);
                     self.skip_backticks()?;
                 }
                 c => self.word.push(c),
@@ -277,10 +280,12 @@ impl<'a> Lexer<'a> {
 
     /// `$name` and `${name}` stay in the word; the text of a `$( )` does not decide the status.
     fn dollar(&mut self) -> Result<(), Unread> {
-        self.push('$');
         if self.eat('(') {
+            self.in_word = true;
+            self.word.push_str(SUBSTITUTION);
             return self.skip_parens(1);
         }
+        self.push('$');
         if self.eat('{') {
             self.word.push('{');
             loop {

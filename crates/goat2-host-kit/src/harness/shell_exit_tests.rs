@@ -20,6 +20,7 @@ fn a_plain_check_and_a_list_that_stops_on_failure_are_direct() {
             "set -euo pipefail; cargo build; cargo test | tail -5",
             "set -o pipefail && cargo test 2>&1 | tee log",
             "bash -o pipefail -c 'cargo test | tail'",
+            "bash --norc -o pipefail -c 'cargo test | tail'",
             "timeout 60 bash -lc 'cargo test'",
             "cargo test || exit 1",
             "cargo test || { echo failed; exit 1; }",
@@ -87,6 +88,7 @@ fn a_fallback_that_always_succeeds_hides_the_check() {
             "cargo test || { echo failed; exit $?; }",
             "eval \"cargo test || true\"",
             "set -e; cargo test || true; echo done",
+            "(cargo test || exit 1; echo ok) || echo failed",
             "cargo test || true; exit ${PIPESTATUS[0]}",
         ],
         ExitProof::Masked(ExitMask::AlwaysTrue),
@@ -150,6 +152,26 @@ fn a_status_that_may_belong_to_something_else_is_only_unproven() {
         ("`cargo test || true`", ExitDoubt::Unread),
         ("$(cargo test || true)", ExitDoubt::Unread),
         ("echo passed", ExitDoubt::Unread),
+        (
+            "set -e; { set +e; cargo test; }; cargo clippy",
+            ExitDoubt::Dropped,
+        ),
+        (
+            "{ set -e; cargo test; cargo clippy; } && ls",
+            ExitDoubt::Dropped,
+        ),
+        ("cargo test; { echo ok; exit 0; }; :", ExitDoubt::Dropped),
+        ("exit &", ExitDoubt::Unread),
+        ("{ exit; } &", ExitDoubt::Unread),
+        ("exit 0; cargo test", ExitDoubt::Unread),
+        (
+            "fail=0; cargo test || fail=1; cargo clippy || fail=1; exit $fail",
+            ExitDoubt::Dropped,
+        ),
+        ("cargo test; rc=$?; rc=0; exit $rc", ExitDoubt::Dropped),
+        ("cd a || cargo test", ExitDoubt::Fallback),
+        ("set -e | cat; cargo test; cargo clippy", ExitDoubt::Dropped),
+        ("out=$(cargo test 2>&1); echo \"$out\"", ExitDoubt::Unread),
         ("(cargo test || exit 1); cargo clippy", ExitDoubt::Dropped),
         (
             "make list | cargo test; exit ${PIPESTATUS[0]}",
@@ -178,6 +200,9 @@ fn a_kept_status_is_the_checks_own() {
     all(
         &[
             "cargo test > log; rc=$?; tail log; exit $rc",
+            "cargo test > log 2>&1; rc=$?; grep error log | head -5; exit $rc",
+            "cargo test > log; rc=$?; (tail log | cat) && rm log; exit $rc",
+            "cargo test | tee log || rc=${PIPESTATUS[0]}; exit $rc",
             "cargo test > log; rc=$?; tail log; exit \"${rc}\"",
             "cargo test | tee log; exit ${PIPESTATUS[0]}",
             "cargo test | tee log; rc=${PIPESTATUS[0]}; echo $rc; exit $rc",

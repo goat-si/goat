@@ -3,7 +3,7 @@
 //! One walk over the nodes. Every construct answers how it ends and whether a check inside it can fail
 //! without the construct showing it.
 
-use super::{ExitDoubt, ExitMask, ExitProof, Node, Op, Unread, proof_at};
+use super::{ExitDoubt, ExitMask, ExitProof, Node, Op, SUBSTITUTION, Unread, proof_at};
 
 /// `( ( ( ... ) ) )` is followed this deep.
 const MAX_GROUP_DEPTH: usize = 64;
@@ -37,9 +37,8 @@ enum Ends {
 }
 
 /// A status put into a variable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Saved {
-    name: String,
     /// The first command of the pipeline (`PIPESTATUS[0]`), not the last.
     pipe: bool,
     /// `check || rc=$?`: of the same list. Otherwise of the list before.
@@ -59,15 +58,24 @@ struct Part {
     kept_issue: Option<ExitProof>,
     /// A failure leaves the shell (`check || exit 1`).
     leaves: bool,
+    /// Nothing after it runs: it always leaves the shell.
+    last: bool,
     /// A failure inside does not stop a shell with `set -e`.
     unwatched: bool,
     saved: Option<Saved>,
+    /// A variable that gets a value here.
+    sets: Option<String>,
     /// The variable of a lone `exit $name`.
     exits_with: Option<String>,
+    /// It only shows or tidies up.
     aftercare: bool,
 }
 
 impl Part {
+    fn harmless(&self) -> bool {
+        self.aftercare || !self.check
+    }
+
     fn new(ends: Ends, check: bool) -> Self {
         Self {
             ends,
@@ -76,8 +84,10 @@ impl Part {
             issue: None,
             kept_issue: None,
             leaves: false,
+            last: false,
             unwatched: false,
             saved: None,
+            sets: None,
             exits_with: None,
             aftercare: false,
         }
@@ -116,6 +126,14 @@ fn beside_a_check(issue: ExitProof) -> ExitProof {
 struct Shell {
     errexit: bool,
     pipefail: bool,
+    /// Before `&&` or `||`, where `set -e` does nothing even when it is set in there.
+    guarded: bool,
+}
+
+impl Shell {
+    fn stops_on_failure(self) -> bool {
+        self.errexit && !self.guarded
+    }
 }
 
 struct Walk<'n> {
@@ -136,7 +154,11 @@ pub(super) fn judge(nodes: &[Node], shells: u8, pipefail: bool, errexit: bool) -
             at: 0,
             shells,
         };
-        let mut shell = Shell { errexit, pipefail };
+        let mut shell = Shell {
+            errexit,
+            pipefail,
+            guarded: false,
+        };
         walk.sequence(nodes.len(), &mut shell)
     };
     match walk(nodes) {
@@ -208,7 +230,7 @@ impl Walk<'_> {
             items.push(Item {
                 part,
                 background: separator == Some(Op::Background),
-                errexit: shell.errexit,
+                errexit: shell.stops_on_failure(),
             });
             self.at = (self.at + 1).min(end);
             self.skip_breaks(end);
@@ -234,19 +256,24 @@ impl Walk<'_> {
 
     fn pipeline(&mut self, end: usize, shell: &mut Shell) -> Result<Part, Unread> {
         let first_at = self.at;
+        let before = *shell;
         let mut part = self.element(end, shell)?;
         if self.op(end) != Some(Op::Pipe) {
             return Ok(part);
         }
+        // Each part of a pipeline runs in a shell of its own.
+        *shell = before;
         // Text fed into the check needs no status of its own.
         let mut hidden = part.check && !self.feeds_text(first_at);
         let mut kept = part.issue;
         let mut issue = part.issue;
         let mut check = part.check;
+        let mut harmless = part.harmless();
         while self.op(end) == Some(Op::Pipe) {
             self.at += 1;
             self.skip_breaks(end);
-            part = self.element(end, shell)?;
+            part = self.element(end, &mut before.clone())?;
+            harmless &= part.harmless();
             issue = worst(issue, part.issue);
             check |= part.check;
             // `PIPESTATUS[0]` says nothing about a later check.
@@ -263,6 +290,7 @@ impl Walk<'_> {
         let mut whole = Part::new(if shell.pipefail { Ends::Own } else { part.ends }, check);
         whole.issue = issue;
         whole.kept_issue = kept;
+        whole.aftercare = harmless;
         Ok(whole)
     }
 
@@ -286,11 +314,16 @@ impl Walk<'_> {
                 let (close, guarded) = self.groups[self.at];
                 self.at += 1;
                 let mut inner = *shell;
-                inner.errexit &= !guarded;
+                inner.guarded |= guarded;
                 let mut part = self.sequence(close, &mut inner)?;
                 if *subshell {
                     part.leaves = false;
+                    part.last = false;
                     part.loose = part.check;
+                } else {
+                    // `set` in braces also holds after them.
+                    shell.pipefail = inner.pipefail;
+                    shell.errexit = inner.errexit;
                 }
                 // `PIPESTATUS` would be the one of a pipeline inside.
                 part.kept_issue = part.issue;
@@ -299,6 +332,7 @@ impl Walk<'_> {
                     part.kept_issue = worst(part.issue, Some(doubt));
                 }
                 part.saved = None;
+                part.sets = part.sets.filter(|_| !subshell);
                 part.exits_with = None;
                 self.at = close + 1;
                 Ok(part)
@@ -310,7 +344,7 @@ impl Walk<'_> {
 
 /// `left && right`
 fn both(left: Part, right: Part) -> Part {
-    if left.ends == Ends::Fails {
+    if left.ends == Ends::Fails || left.last {
         return left; // `right` never runs
     }
     let soft = |issue: Option<ExitProof>, other: bool| {
@@ -334,17 +368,21 @@ fn both(left: Part, right: Part) -> Part {
     part.issue = worst(left_issue, right_issue);
     part.kept_issue = worst(worst(left_issue, left.kept_issue), right.kept_issue);
     part.loose = left.loose || right.loose;
+    part.aftercare = left.harmless() && right.harmless();
+    part.sets = right.sets.or(left.sets);
     part.unwatched = left.check || left.unwatched || right.unwatched;
     part
 }
 
 /// `left || right`
 fn either(left: Part, right: Part) -> Part {
-    if left.ends == Ends::Zero || !left.loose && left.leaves {
+    if left.ends == Ends::Zero || left.last || !left.loose && left.leaves {
         return left; // `right` never runs
     }
     let mut part = Part::new(left.ends, left.check || right.check);
     part.loose = left.loose;
+    part.aftercare = left.harmless() && right.harmless();
+    part.sets = right.sets.clone().or(left.sets);
     part.issue = left.issue;
     part.kept_issue = left.issue;
     match right.ends {
@@ -360,12 +398,18 @@ fn either(left: Part, right: Part) -> Part {
         Ends::Zero => {
             part.ends = Ends::Zero;
             part.unwatched = true;
-            if let Some(saved) = right.saved.filter(|saved| !saved.pipe) {
-                part.issue = worst(part.issue, Some(ExitProof::Unproven(ExitDoubt::Dropped)));
-                part.saved = Some(Saved {
+            if right.sets.is_some() {
+                // `check || failed=1` may still be looked at later.
+                if left.loose {
+                    part.issue = worst(part.issue, Some(ExitProof::Unproven(ExitDoubt::Dropped)));
+                }
+                part.saved = right.saved.map(|saved| Saved {
                     here: true,
                     ..saved
                 });
+                if part.saved.as_ref().is_some_and(|saved| saved.pipe) {
+                    part.kept_issue = left.kept_issue;
+                }
             } else if left.loose {
                 part.issue = worst(part.issue, Some(ExitProof::Masked(ExitMask::AlwaysTrue)));
             }
@@ -374,7 +418,8 @@ fn either(left: Part, right: Part) -> Part {
             part.ends = Ends::Own;
             part.unwatched = true;
             part.loose |= right.loose;
-            if left.loose {
+            // Either one may be the one that ran.
+            if left.loose || right.check {
                 part.raise(ExitProof::Unproven(ExitDoubt::Fallback));
             }
             part.issue = worst(part.issue, right.issue);
@@ -392,16 +437,15 @@ fn kept(items: &[Item]) -> Option<(usize, bool)> {
     let last = items.len().checked_sub(1)?;
     let name = items[last].part.exits_with.as_deref()?;
     if name == "?" || name == "PIPESTATUS[0]" {
-        return Some((last.checked_sub(1)?, name != "?"));
+        let before = last.checked_sub(1)?;
+        // After an assignment both are the assignment's own.
+        let assigned = items[before].part.sets.is_some();
+        return (!assigned).then_some((before, name != "?"));
     }
-    let (at, saved) = items[..last]
+    let at = items[..last]
         .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(at, item)| {
-            let saved = item.part.saved.as_ref()?;
-            (saved.name == name).then_some((at, saved))
-        })?;
+        .rposition(|item| item.part.sets.as_deref() == Some(name))?;
+    let saved = items[at].part.saved.as_ref()?;
     if saved.here {
         Some((at, true))
     } else {
@@ -410,6 +454,14 @@ fn kept(items: &[Item]) -> Option<(usize, bool)> {
 }
 
 fn conclude(items: &[Item]) -> Result<Part, Unread> {
+    // Nothing after a plain `exit` runs.
+    let items = match items
+        .iter()
+        .position(|item| item.part.last && !item.background)
+    {
+        Some(exit) => &items[..=exit],
+        None => items,
+    };
     let last = items.len().checked_sub(1).ok_or(Unread)?;
     if last == 0 && !items[0].background {
         return Ok(items[0].part.clone());
@@ -417,8 +469,19 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
     let kept = kept(items);
     let decisive = kept.map_or(last, |(at, _)| at);
     let ends = match items[last].part.ends {
-        Ends::Previous => items[last - 1].part.ends,
+        Ends::Previous => last
+            .checked_sub(1)
+            .map_or(Ends::Own, |before| items[before].part.ends),
         ends => ends,
+    };
+    // A failure that leaves early never reaches the last part.
+    let leaves_early = |item: &Item| {
+        item.part.check && (item.part.leaves || (item.errexit && !item.part.unwatched))
+    };
+    let ends = if ends == Ends::Zero && items[..last].iter().any(leaves_early) {
+        Ends::Own
+    } else {
+        ends
     };
     let mut whole = Part::new(ends, false);
     let mut check_after = false;
@@ -429,7 +492,7 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
             Some((decisive, true)) if decisive == at => part.kept_issue,
             _ => part.issue,
         };
-        if kept.is_some() && at > decisive && (part.aftercare || !part.check) {
+        if kept.is_some() && at > decisive && part.harmless() {
             continue;
         }
         if at != decisive {
@@ -449,12 +512,15 @@ fn conclude(items: &[Item]) -> Result<Part, Unread> {
     }
     whole.check = check_after;
     whole.loose = items.iter().any(|item| item.part.loose);
+    whole.aftercare = items.iter().all(|item| item.part.harmless());
+    whole.sets = items.iter().rev().find_map(|item| item.part.sets.clone());
     for issue in issues.into_iter().rev() {
         whole.issue = worst(whole.issue, issue);
     }
     whole.kept_issue = whole.issue;
     whole.unwatched = items[last].part.unwatched;
-    whole.leaves = items[last].part.leaves && items[last].part.exits_with.is_some();
+    whole.last = items[last].part.last;
+    whole.leaves = whole.last && items[last].part.leaves;
     Ok(whole)
 }
 
@@ -510,7 +576,7 @@ fn command(words: &[String], shell: &mut Shell, shells: u8) -> Result<Part, Unre
                     &run[1..].join(" "),
                     shells + 1,
                     shell.pipefail,
-                    shell.errexit,
+                    shell.stops_on_failure(),
                 ))
             } else {
                 nested_script(run).map(|script| {
@@ -526,16 +592,24 @@ fn command(words: &[String], shell: &mut Shell, shells: u8) -> Result<Part, Unre
 }
 
 fn assignment(words: &[String]) -> Part {
-    let mut part = Part::new(Ends::Zero, false);
-    part.saved = words.iter().find_map(|word| {
-        let (name, value) = word.split_once('=')?;
-        let value = variable(value)?;
-        matches!(value, "?" | "PIPESTATUS[0]").then(|| Saved {
-            name: name.to_owned(),
-            pipe: value != "?",
-            here: false,
-        })
-    });
+    // The status is the substitution's, and what is in it is not read.
+    let mut part = if words.iter().any(|word| word.contains(SUBSTITUTION)) {
+        Part::doubtful(ExitDoubt::Unread)
+    } else {
+        Part::new(Ends::Zero, false)
+    };
+    for word in words {
+        let Some((name, value)) = word.split_once('=') else {
+            continue;
+        };
+        part.sets = Some(name.to_owned());
+        part.saved = variable(value)
+            .filter(|value| matches!(*value, "?" | "PIPESTATUS[0]"))
+            .map(|value| Saved {
+                pipe: value != "?",
+                here: false,
+            });
+    }
     part
 }
 
@@ -550,6 +624,7 @@ fn exit(run: &[String]) -> Part {
         },
     };
     part.leaves = part.ends != Ends::Zero;
+    part.last = true;
     let name = code.map_or("?", |code| variable(code).unwrap_or_default());
     part.exits_with = Some(name.to_owned());
     part
@@ -562,8 +637,11 @@ fn set(run: &[String], shell: &mut Shell) {
             Some(b'+') => false,
             _ => continue,
         };
-        if word.starts_with("--") {
+        if word == "--" {
             return;
+        }
+        if word.starts_with("--") {
+            continue;
         }
         if word.contains('e') {
             shell.errexit = on;
@@ -595,6 +673,7 @@ fn nested_script(words: &[String]) -> Option<Script<'_>> {
     let flag = args.iter().position(|w| is_flag(w) && w.contains('c'))?;
     let mut state = Shell {
         errexit: false,
+        guarded: false,
         pipefail: args.get(flag + 1).is_some_and(|w| w == "pipefail"),
     };
     // The same letters as `set`.

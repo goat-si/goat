@@ -129,8 +129,7 @@ Same model and effort as the plan audit, read-only, with the parser compiled alo
 - **P1, honest evidence refused** when a failure handler holds a pipe (`check || { grep x log | head; exit 1; }`).
 - **P1, a masked check accepted** in an earlier list under `set -e`.
   Both had one cause: the judge read a flat list of tokens. It is now `shell_exit/judge.rs`, which follows groups, lists, pipelines and
-  `set` the way the shell nests them. A fuzz run against `bash` (8,000 random commands with one failing check at a time) found
-  no `Direct` verdict that hid a failure among 3,136. It also found four defects of the first rewrite, now fixed: `((` read as
+  `set` the way the shell nests them. A fuzz run against `bash` (random commands with one failing check at a time) found four defects of the first rewrite, now fixed: `((` read as
   arithmetic, an `exit` that leaves only a subshell, `PIPESTATUS` after a group, and `set -e` inside a pipeline before `&&`.
   The fuzz script is not part of the repository.
 - **P1, an invented `toolCallId`** for Claude prompts that no tool call asked for. An id now counts only when the request carries it as its own.
@@ -140,6 +139,19 @@ Same model and effort as the plan audit, read-only, with the parser compiled alo
 - **P2, kept on purpose.** `parentToolCallId` is part of the contract the lane was asked for. No allowed engine names a parent call yet, so it stays absent.
 - **P3.** Fixed: evidence beside a harmless pipe or fallback, checks after a kept status, `pipefail` set after the pipe, the attempt number of a
   billing retry. Left: refused rows live in the cursor state, at most 200 per log file.
+
+### Code review: round 2 FAIL (0 P0, 2 P1), on `1cab9f9b3a`
+
+Round 1 was closed. The new judge refused two honest shapes, both fixed.
+
+- **P1** `check || failed=1; ...; exit $failed` was refused as a mask. An assignment after `||` is now only a doubt.
+- **P1** a tidy-up pipe after a kept status (`rc=$?; grep error log | head; exit $rc`) was refused. Pipelines, groups and lists of tidy-up commands
+  now count as tidying up.
+- **P2 and P3, fixed.** `exit &` no longer panics. `bash --norc -o pipefail` is read. The text of a `$( )` that is stored in a variable is a doubt. A later
+  plain assignment replaces a saved status. Pi's `agent_error` knows earlier work. The one-shot case of a named step before a generic error has a test.
+- The fuzz generator now also writes assignments, `set`, `cd` and `exit` in the middle of a command, which found five more contrived shapes, all fixed. Its
+  last run had 12,000 commands and about 3,900 `Direct` verdicts, none of which hid a failure. About 2% of the `Masked` verdicts did not
+  reproduce in `bash`. Those read so far were writes into a closed pipe, code that never runs and invalid arithmetic.
 
 ### Merge of `goat2` (`2dabcb1fe3`)
 
