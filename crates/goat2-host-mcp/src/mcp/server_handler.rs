@@ -121,7 +121,15 @@ impl ServerHandler for CircuitGuardedService {
         let result = crate::auth::ACTIVE_OUTSIDE_CLIENT
             .scope(outside, async move {
                 let caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                let asked = json!({"threadId": thread});
                 let mut raw = host.thread_replies_read(&caller, thread).await;
+                // Reads as the tool of the same name does, which is screened where tools answer.
+                if let SurfaceResult::Ok { value, .. } = &mut raw {
+                    let whole = std::mem::take(value);
+                    *value = host
+                        .screen_tool_result(&grant, "thread.replies_read", &asked, whole)
+                        .await;
+                }
                 redact_surface_result_client_tokens(&mut raw);
                 remote_mcp_policy::redact_surface_result_remote_tokens(&mut raw);
                 match raw {

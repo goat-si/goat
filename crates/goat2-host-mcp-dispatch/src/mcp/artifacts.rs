@@ -20,6 +20,7 @@ use crate::core::commands::artifact_ui::{
     announce_write, blocking, committed, invalid, project_or_thread_project, promote_with_key,
     refusal, store_refusal, written,
 };
+use crate::core::google_ai_transfer::TransferRefusal;
 
 pub use goat2_host_ports::mcp::artifacts::*;
 
@@ -90,21 +91,42 @@ pub(crate) async fn handle_host(
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
         "artifact.delete" => delete(host, &store, caller, args).await,
-        "artifact.rename" => rename(host, &store, args).await,
+        "artifact.rename" => rename(host, &store, caller, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
     Some(answer.unwrap_or_else(|refused| refused))
 }
 
+/// The caller's words go into an artifact that reads as its owner thread's, so the owner must be
+/// allowed them and is marked first. Without an owner nobody could be marked.
+async fn admit_words(
+    host: &Host,
+    store: &ArtifactStore,
+    caller: &Caller,
+    id: &ArtifactId,
+) -> Result<(), SurfaceResult> {
+    if !host.may_hold_workspace_data(&caller.thread_id) {
+        return Ok(());
+    }
+    let (store, id) = (store.clone(), id.clone());
+    let owner = blocking(move || store.get(&id).map_err(store_refusal))
+        .await?
+        .thread_id
+        .ok_or(TransferRefusal::Unavailable)?;
+    Ok(host.admit_into_thread(&owner, [&caller.thread_id])?)
+}
+
 /// `artifact.rename`: the same title rules and `artifact_updated` as the UI's `artifact_rename`.
 async fn rename(
     host: &Host,
     store: &ArtifactStore,
+    caller: &Caller,
     args: Value,
 ) -> Result<SurfaceResult, SurfaceResult> {
     let args: ArtifactRenameArgs = decode(args)?;
     let id = artifact_id(&args.artifact_id)?;
+    admit_words(host, store, caller, &id).await?;
     let store = store.clone();
     let detail = committed(
         host,
@@ -165,6 +187,7 @@ async fn update(
         expected_version: a.expected_version,
         edit,
     };
+    admit_words(host, store, caller, &req.artifact_id).await?;
     let store = store.clone();
     committed(host, move || store.update(req), announce_write)
         .await

@@ -335,7 +335,7 @@ pub(super) async fn previous_run(host: &Host, id: &ThreadId) -> StoreResult<Opti
 }
 
 /// A completed parent's live wait may have consumed results before its last finish.
-async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool) {
+pub(super) async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: bool) {
     let mut after = Vec::new();
     let Ok(Some(mut events)) = scan_back(host, parent, move |event| {
         let event = event?;
@@ -412,9 +412,17 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                 {
                     continue;
                 }
-                let title = child.map(|c| c.title).unwrap_or_default();
+                // The parent was not given this child's words, so not its title either.
+                let withheld = outcome.summary == super::workspace_relay::WITHHELD;
+                let title = child
+                    .filter(|_| !withheld)
+                    .map(|c| c.title)
+                    .unwrap_or_default();
                 // Wait until the wake input is written before going on.
                 let input = wake_input(&outcome, &title);
+                if withheld {
+                    host.note_withheld(parent, &input.client_request_id);
+                }
                 // Queued, never refused: a thread held by its terminal UI runs it once the UI exits.
                 if let Err(refusal) =
                     super::commands::ask(host, parent, |tx| Msg::Wake(input, tx)).await

@@ -603,9 +603,11 @@ async fn run(
     }
     // Its text is the first message there, and that machine would not know what it holds.
     if host.may_hold_workspace_data(&record.thread_id) {
-        return Err(Stopped::Failed(format!(
-            "The conversation was not sent: {HOLDS_DATA}."
-        )));
+        return Err(if asked_before {
+            unconfirmed(&name)
+        } else {
+            Stopped::Failed(format!("The conversation was not sent: {HOLDS_DATA}."))
+        });
     }
     let frame: ClientFrame = serde_json::from_value(work.start)
         .map_err(|e| format!("The saved start is unreadable: {e}"))?;
@@ -613,16 +615,20 @@ async fn run(
         Ok(thread) => Ok(thread),
         Err(failure) if failure.unknown || asked_before => {
             tracing::warn!(thread = %record.thread_id, target = %record.target.node_id, message = %failure.message, "offload: start outcome unknown");
-            // The same words each time, so the thread is told once.
-            Err(Stopped::Unknown(format!(
-                "This thread was moved to {name}, but {name} did not confirm that it continues there. GOAT keeps asking for a while. Look on {name} before you restore this thread and continue here."
-            )))
+            Err(unconfirmed(&name))
         }
         Err(failure) => Err(Stopped::Failed(format!(
             "{name} did not start the continuation: {}",
             failure.message
         ))),
     }
+}
+
+/// The same words each time, so the thread is told once.
+fn unconfirmed(name: &str) -> Stopped {
+    Stopped::Unknown(format!(
+        "This thread was moved to {name}, but {name} did not confirm that it continues there. GOAT keeps asking for a while. Look on {name} before you restore this thread and continue here."
+    ))
 }
 
 /// Runs of the thread so far.

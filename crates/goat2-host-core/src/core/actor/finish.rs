@@ -904,9 +904,13 @@ impl Actor {
                 }
                 return;
             }
+            let wake = wake_input(&outcome, &child_title);
+            if !admitted {
+                self.host.note_withheld(&self.id, &wake.client_request_id);
+            }
             let _ = self
                 .accept_with_ceiling(
-                    wake_input(&outcome, &child_title),
+                    wake,
                     Vec::new(),
                     false,
                     None,

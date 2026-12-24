@@ -308,3 +308,90 @@ async fn a_tool_an_engine_reports_marks_a_new_thread() {
     assert_eq!(r.host.workspace_data_of(&id), Ok(set(&["gmail"])));
     r.host.shutdown().await;
 }
+
+/// A wait that went on in the background answers in a new input, which names no source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_wait_brings_no_words_its_caller_may_not_have() {
+    let r = rig(None).await;
+    let mail = thread(&r.host, "thr_mail", &["gmail"], None);
+    let caller = thread(&r.host, "thr_caller", &[], None);
+    let result = || json!({"outcome": "replied", "replyText": "words of a mail"});
+    r.host.wake_wait_completion(&caller, &mail, result()).await;
+    let said = log(&r, &caller);
+    assert!(said.contains(WITHHELD) && !said.contains("words of a mail"));
+    assert_eq!(r.host.workspace_data_of(&caller), Ok(set(&[])));
+
+    consent(&r.host, "gmail", true);
+    r.host.wake_wait_completion(&caller, &mail, result()).await;
+    assert!(log(&r, &caller).contains("words of a mail"));
+    assert_eq!(r.host.workspace_data_of(&caller), Ok(set(&["gmail"])));
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workers_question_reaches_only_a_parent_that_may_have_it() {
+    let r = rig(None).await;
+    let parent = thread(&r.host, "thr_parent", &[], None);
+    let worker = ThreadId::new("thr_worker");
+    let mut record = crate::test_store::created();
+    record.engine.provider_instance_id = "codex".into();
+    record.engine.model_selection.instance_id = "codex".into();
+    record.engine.cwd = "/tmp".into();
+    record.parent =
+        Some(serde_json::from_value(json!({"threadId": parent, "byItemId": "item_1"})).unwrap());
+    record.google_workspace_connectors = Some(vec!["gmail".into()]);
+    r.host.create(&worker, record).unwrap();
+    let ask_parent = async |id: &str| {
+        let request: goat2_contracts::RequestOpened = serde_json::from_value(json!({
+            "requestId": id, "kind": "decision", "summary": "words of a mail"
+        }))
+        .unwrap();
+        let opened = LogEvent::RequestOpened(request.clone());
+        r.host.append(&worker, vec![opened]).unwrap();
+        let item = crate::bot::decisions::item_id(&worker, &request);
+        crate::bot::routing::opened(r.host.clone(), worker.clone(), request).await;
+        crate::bot::routing::route(&r.host, &item).is_some()
+    };
+    assert!(!ask_parent("req-1").await, "the question is the person's");
+    assert!(!log(&r, &parent).contains("words of a mail"));
+    assert_eq!(r.host.workspace_data_of(&parent), Ok(set(&[])));
+
+    consent(&r.host, "gmail", true);
+    assert!(ask_parent("req-2").await);
+    assert!(log(&r, &parent).contains("words of a mail"));
+    assert_eq!(r.host.workspace_data_of(&parent), Ok(set(&["gmail"])));
+    r.host.shutdown().await;
+}
+
+/// The host stopped after it recorded a left-out result and before it woke the parent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_still_tells_the_parent_that_a_left_out_child_ended() {
+    let r = rig(None).await;
+    let child = thread(&r.host, "thr_child", &["gmail"], None);
+    let parent = thread(&r.host, "thr_parent", &[], None);
+    let lines = vec![
+        serde_json::from_value(
+            json!({"type": "run.started", "runId": "run_1", "inputIds": [], "generation": 1}),
+        )
+        .unwrap(),
+        LogEvent::ChildReported(goat2_contracts::ChildReported {
+            child_thread_id: child.clone(),
+            child_run_id: Some("run_child".into()),
+            status: ChildResultStatus::Completed,
+            summary: WITHHELD.into(),
+            child_cursor: ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        }),
+    ];
+    r.host.append(&parent, lines).unwrap();
+    crate::core::settle::rewake_lost_wait_results(&r.host, &parent, false).await;
+    let lines = r.host.inner.store.read_after(&parent, 0).unwrap();
+    let woken = lines.iter().any(|line| {
+        matches!(&line.event, LogEvent::InputAccepted(input) if input.text.contains(WITHHELD))
+    });
+    assert!(woken, "the parent hears that the child ended");
+    assert_eq!(r.host.workspace_data_of(&parent), Ok(set(&[])));
+    r.host.shutdown().await;
+}

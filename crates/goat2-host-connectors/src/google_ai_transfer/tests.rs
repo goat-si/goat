@@ -558,3 +558,42 @@ fn a_title_that_describes_a_tool_names_no_server() {
     item.item.title = Some("Read Gmail tests".into());
     assert!(connectors_in_line(&line, &KnownServers::new()).is_empty());
 }
+
+#[test]
+fn only_a_server_the_engine_brought_itself_counts_as_unchecked() {
+    let known = KnownServers::from([("team-box".to_owned(), BTreeSet::from(["google-drive"]))]);
+    let of = |tool: &str, server: &str| {
+        let input = if server.is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({"server": server})
+        };
+        let line = tool_line(tool, input);
+        let goat2_contracts::LogEvent::ItemCompleted(item) = &line.event else {
+            panic!("a tool line");
+        };
+        unchecked_connectors_in_item(&item.item, &known)
+    };
+    // The gateway answers for these, refused calls included.
+    for (tool, server) in [
+        ("mcp__gmail_goat__search_threads", ""),
+        ("gmail_goat.search_threads", ""),
+        ("mcp_gmail_goat_search_threads", ""),
+        ("mcp__team-box_goat__read", ""),
+        ("ReadMcpResourceTool", "gmail_goat"),
+        ("ListMcpResourcesTool", "team-box_goat"),
+        ("mcp__goat__goat_call", "gmail"),
+        ("goat_call", "gmail"),
+    ] {
+        assert!(of(tool, server).is_empty(), "{tool} {server}");
+    }
+    for (tool, server, connector) in [
+        ("mcp__gmail__search_threads", "", "gmail"),
+        ("mcp__goat-gmail__search_threads", "", "gmail"),
+        ("mcp__my-goat-gmail__search_threads", "", "gmail"),
+        ("ReadMcpResourceTool", "gmail", "gmail"),
+        ("ListMcpResourcesTool", "team-box", "google-drive"),
+    ] {
+        assert_eq!(of(tool, server), set(&[connector]), "{tool} {server}");
+    }
+}

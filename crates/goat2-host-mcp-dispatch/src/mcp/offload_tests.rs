@@ -707,3 +707,22 @@ async fn a_restarted_host_ends_an_unsent_move_and_continues_a_sent_one() {
         ended.message
     );
 }
+
+/// The target may run already, so the source is not given back as if nothing had left.
+#[tokio::test]
+async fn data_found_after_a_lost_start_leaves_the_move_unconfirmed() {
+    let source = source().await;
+    let target = Target::new(&source);
+    let (saved, mut record) = fresh(&source);
+    prepare(&source.host, &saved, &mut record, &target)
+        .await
+        .unwrap();
+    record.phase = ThreadOffloadPhase::Starting;
+    source
+        .host
+        .note_workspace_data(&source.thread, &["gmail".to_owned()].into())
+        .unwrap();
+    let ended = run(&source.host, &saved, &mut record, &target).await;
+    assert!(matches!(ended, Err(Stopped::Unknown(_))));
+    assert!(target.starts.lock().unwrap().is_empty());
+}
