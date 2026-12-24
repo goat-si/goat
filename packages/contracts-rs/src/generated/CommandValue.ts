@@ -77,6 +77,7 @@ import type { MachineInvite } from "./MachineInvite.ts";
 import type { MachineJoinResult } from "./MachineJoinResult.ts";
 import type { MachineNewThreadOptions } from "./MachineNewThreadOptions.ts";
 import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
+import type { MarkReadManyResult } from "./MarkReadManyResult.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
@@ -826,4 +827,8 @@ threadOffload?: ThreadOffloadResult,
 /**
  * Result of `cloud_agent`.
  */
-cloudAgent?: CloudAgentResult, };
+cloudAgent?: CloudAgentResult,
+/**
+ * Result of mark_read_many.
+ */
+markReadMany?: MarkReadManyResult, };

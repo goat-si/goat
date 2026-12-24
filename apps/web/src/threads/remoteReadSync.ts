@@ -2,6 +2,8 @@
 // desktop, phone and reloads all see the same read state. When that machine cannot take the read right now (offline,
 // or an older GOAT 2 without remote read state), the read stays on this device, the person is told once per machine,
 // and the read is sent again until the machine has it.
+import { MARK_READ_MANY_MAX } from "@goat2/contracts-rs";
+import { sendReadMarkBatch } from "@goat2/client/read-marks";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
@@ -11,7 +13,7 @@ export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
 /** A read that could not land now is tried again after this long (and whenever its machine's cards change). */
 export const REMOTE_READ_RETRY_MS = 30_000;
-/** Remote read marks on the way at once, across threads and machines: each opens a Pen stream to its machine. */
+/** Commands with remote read marks on the way at once, across machines: each opens a Pen stream to its machine. */
 export const MAX_REMOTE_READS_IN_FLIGHT = 4;
 
 interface RemoteReadCard {
@@ -32,6 +34,9 @@ export function classifyRemoteReadFailure(error: NonNullable<CommandResult["erro
   if (error.reason === "remote_outdated") return "local_only";
   return REFUSED_CODES.has(error.code) ? "failed" : "pending";
 }
+
+/** The command that carries a machine's batch, as RemoteReadSync names it. */
+const batchOf = (nodeId: string) => "batch:" + nodeId;
 
 export function remoteReadNotice(failure: RemoteReadFailure, machineName: string): string {
   switch (failure) {
@@ -54,7 +59,10 @@ export function remoteReadNotice(failure: RemoteReadFailure, machineName: string
 export class RemoteReadSync {
   private readonly confirmed = new Map<string, number>();
   private readonly refused = new Map<string, number>();
-  private readonly sending = new Set<string>();
+  /** Threads on the way, with the command that carries each one (the thread's own key, or its machine's batch). */
+  private readonly sending = new Map<string, string>();
+  /** Machines that do not take mark_read_many: their reads go one by one. */
+  private readonly unbatched = new Set<string>();
   private readonly failedAt = new Map<string, number>();
   private readonly machineFailedAt = new Map<string, number>();
   private readonly outdated = new Set<string>();
@@ -72,13 +80,30 @@ export class RemoteReadSync {
     return failed === undefined || now - failed >= REMOTE_READ_RETRY_MS;
   }
 
-  /** How many more sends may start now. */
+  /** How many more commands may start now. */
   room(): number {
-    return Math.max(0, MAX_REMOTE_READS_IN_FLIGHT - this.sending.size);
+    return Math.max(0, MAX_REMOTE_READS_IN_FLIGHT - new Set(this.sending.values()).size);
   }
 
-  begin(key: string): void {
-    this.sending.add(key);
+  begin(key: string, command: string = key): void {
+    this.sending.set(key, command);
+  }
+
+  /** Whether this machine's reads may go as one batch. */
+  batches(nodeId: string): boolean {
+    return !this.unbatched.has(nodeId);
+  }
+
+  /** One batch per machine at a time: reads made meanwhile collect for the next one. */
+  batchOnTheWay(nodeId: string): boolean {
+    for (const command of this.sending.values()) if (command === batchOf(nodeId)) return true;
+    return false;
+  }
+
+  /** The machine did not take the batch and marked nothing: its reads are pending again, one by one from now on. */
+  batchRefused(nodeId: string, keys: readonly string[]): void {
+    this.unbatched.add(nodeId);
+    for (const key of keys) this.sending.delete(key);
   }
 
   /** The machine took the read up to seq: a later outage is told again. */
@@ -138,24 +163,90 @@ export function sendRemoteRead(
   });
 }
 
+export interface PendingRemoteRead<C extends RemoteReadCard = RemoteReadCard> {
+  readonly key: string;
+  readonly card: C;
+  readonly seq: number;
+}
+
+/** Which reads may go now: one command per read, or with `batch` one per machine for up to MARK_READ_MANY_MAX. */
+class RemoteReadPick<C extends RemoteReadCard> {
+  readonly reads: Array<PendingRemoteRead<C>> = [];
+  private readonly perMachine = new Map<string, number>();
+  private readonly sync: RemoteReadSync;
+  private readonly batch: boolean;
+  private room: number;
+  constructor(sync: RemoteReadSync, batch: boolean) {
+    this.sync = sync;
+    this.batch = batch;
+    this.room = sync.room();
+  }
+
+  /** No later read can go either. */
+  full(): boolean { return this.room === 0 && !this.batch; }
+
+  add(key: string, card: C, nodeId: string, seq: number): void {
+    const batched = this.batch && this.sync.batches(nodeId);
+    const taken = this.perMachine.get(nodeId) ?? 0;
+    if (!batched || taken === 0) {
+      if (this.room === 0 || (batched && this.sync.batchOnTheWay(nodeId))) return;
+      this.room -= 1;
+    } else if (taken === MARK_READ_MANY_MAX) return;
+    this.perMachine.set(nodeId, taken + 1);
+    this.reads.push({ key, card, seq });
+  }
+}
+
+/** The picked reads as commands: one machine's reads together where it takes a batch, else one each. */
+export function remoteReadCommands<C extends RemoteReadCard>(reads: ReadonlyArray<PendingRemoteRead<C>>, sync: RemoteReadSync, batch: boolean): Array<Array<PendingRemoteRead<C>>> {
+  const commands = new Map<string, Array<PendingRemoteRead<C>>>();
+  for (const read of reads) {
+    const nodeId = read.card.machine?.nodeId ?? "";
+    const id = batch && sync.batches(nodeId) ? batchOf(nodeId) : "read:" + read.key;
+    const command = commands.get(id);
+    if (command) command.push(read); else commands.set(id, [read]);
+  }
+  return [...commands.values()];
+}
+
+/** Sends one machine's reads as one mark_read_many. A machine that does not take it gets single reads on the next pass. */
+export async function sendRemoteReads(
+  client: RemoteReadClient,
+  sync: RemoteReadSync,
+  reads: readonly PendingRemoteRead[],
+  notify: (message: string) => void,
+  now: () => number = Date.now,
+): Promise<void> {
+  const [first] = reads;
+  const machine = first?.card.machine;
+  if (!first || !machine) return;
+  if (reads.length === 1) return sendRemoteRead(client, sync, first.key, first.card, first.seq, notify, now);
+  for (const { key } of reads) sync.begin(key, batchOf(machine.nodeId));
+  const errors = await sendReadMarkBatch(client, reads.map(({ card, seq }) => ({ threadId: card.id, seq })), { nodeId: machine.nodeId, name: machine.name });
+  if (errors === "refused") { sync.batchRefused(machine.nodeId, reads.map(({ key }) => key)); return; }
+  reads.forEach(({ key, seq }, i) => {
+    const error = errors[i];
+    if (error === null) { sync.synced(key, machine.nodeId, seq); return; }
+    const notice = sync.failed(key, machine, classifyRemoteReadFailure(error), now(), seq);
+    if (notice !== null) notify(notice);
+  });
+}
+
 /** Remote reads made on this device that their machine has not confirmed (cards keyed as the store keys them). */
 export function pendingRemoteReads<C extends RemoteReadCard>(
   cards: Readonly<Record<string, C>>,
   positions: Readonly<Record<string, { readonly seq: number }>>,
   sync: RemoteReadSync,
   now: number,
-): Array<{ readonly key: string; readonly card: C; readonly seq: number }> {
-  const out: Array<{ key: string; card: C; seq: number }> = [];
-  let room = sync.room();
+  batch = false,
+): Array<PendingRemoteRead<C>> {
+  const pick = new RemoteReadPick<C>(sync, batch);
   for (const [key, card] of Object.entries(cards)) {
-    if (room === 0) break;
+    if (pick.full()) break;
     const position = positions[key];
-    if (card.machine && position && sync.needsSync(key, card, position, now)) {
-      out.push({ key, card, seq: position.seq });
-      room -= 1;
-    }
+    if (card.machine && position && sync.needsSync(key, card, position, now)) pick.add(key, card, card.machine.nodeId, position.seq);
   }
-  return out;
+  return pick.reads;
 }
 
 /** Per-consumer index: preserve store order, while evaluating transient send state on every pass. */
@@ -175,7 +266,7 @@ export function createPendingRemoteReads(positions: Readonly<Record<string, { re
     }
     keys = [...candidates.keys()];
   };
-  return (cards: Readonly<Record<string, ThreadCard>>, sync: RemoteReadSync, now: number) => {
+  return (cards: Readonly<Record<string, ThreadCard>>, sync: RemoteReadSync, now: number, batch = false) => {
     if (cards !== previous) {
       const changes = previous && changedCardKeys(previous, cards);
       if (!changes || changes.some((key) => !order.has(key) || !Object.hasOwn(cards, key))) rebuild(cards);
@@ -191,17 +282,13 @@ export function createPendingRemoteReads(positions: Readonly<Record<string, { re
       }
     } else if (!isPublishedReplacement(cards)) rebuild(cards);
     previous = cards;
-    const out: Array<{ key: string; card: ThreadCard; seq: number }> = [];
-    let room = sync.room();
+    const pick = new RemoteReadPick<ThreadCard>(sync, batch);
     for (const key of keys) {
-      if (room === 0) break;
+      if (pick.full()) break;
       const card = cards[key];
       const position = positions[key];
-      if (card && position && sync.needsSync(key, card, position, now)) {
-        out.push({ key, card, seq: position.seq });
-        room--;
-      }
+      if (card?.machine && position && sync.needsSync(key, card, position, now)) pick.add(key, card, card.machine.nodeId, position.seq);
     }
-    return out;
+    return pick.reads;
   };
 }

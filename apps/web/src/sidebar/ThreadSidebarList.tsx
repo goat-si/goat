@@ -124,6 +124,7 @@ export interface ThreadSidebarListProps {
   readonly onAddProject?: () => void;
   readonly onError: (message: string) => void;
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  readonly onMarkManyRead?: (threadIds: readonly string[]) => Promise<readonly boolean[]>;
   readonly onMarkUnread?: ((threadId: string) => void) | undefined;
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
   readonly projects?: ReadonlyArray<WireProject>;
@@ -701,6 +702,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   };
   const canMarkAllRead = priorityRows.some((row) => markable(row) || hasFoldedUnseen(row));
   const canClearRead = priorityRows.some((row) => clearable(row) || (hasFoldedUnseen(row) && ownRank(row) === null));
+  const readKey = (thread: EnvironmentThreadShell) => threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine);
   const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
     const counts = releasingKeys.current;
     for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -716,7 +718,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         releasedKeys.current.delete(key);
         setReleaseVersion((v) => v + 1);
       },
-      visit: async (thread) => ((await props.onMarkRead(threadKey(thread.id as string, cardByKeyRef.current.get(keyOf(thread))?.machine))) ? "visited" : "failed"),
+      visit: async (thread) => ((await props.onMarkRead(readKey(thread))) ? "visited" : "failed"),
+      visitMany: props.onMarkManyRead && ((threads) => props.onMarkManyRead?.(threads.map(readKey)) ?? Promise.resolve([])),
     }).finally(() => {
       props.takePendingCards();
       for (const key of plan.releaseKeys) {

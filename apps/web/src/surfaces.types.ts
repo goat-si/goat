@@ -159,6 +159,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onError: (message: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  /** Marks many threads read at once (Mark all as read); false for each that could not be marked. */
+  readonly onMarkManyRead?: (threadIds: readonly string[]) => Promise<readonly boolean[]>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
   /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;

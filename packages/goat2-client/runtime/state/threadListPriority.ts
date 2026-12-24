@@ -275,14 +275,20 @@ export async function markPriorityRead<
   readonly release: (keys: readonly string[]) => void;
   readonly restore: (key: string) => void;
   readonly visit: (thread: T) => Promise<"visited" | "skipped" | "failed">;
+  /** Visits every row at once; false for a row whose visit failed. Used for more than one row. */
+  readonly visitMany?: ((threads: readonly T[]) => Promise<readonly boolean[]>) | undefined;
 }): Promise<void> {
   input.release(input.plan.releaseKeys);
-  for (const thread of input.plan.markRead) {
-    if ((await input.visit(thread)) === "failed") {
-      const key = keyOf(thread);
-      input.restore(input.plan.restoreKeyByKey?.get(key) ?? key);
-    }
+  const restore = (thread: T) => {
+    const key = keyOf(thread);
+    input.restore(input.plan.restoreKeyByKey?.get(key) ?? key);
+  };
+  if (input.visitMany && input.plan.markRead.length > 1) {
+    const visited = await input.visitMany(input.plan.markRead);
+    input.plan.markRead.forEach((thread, i) => { if (visited[i] !== true) restore(thread); });
+    return;
   }
+  for (const thread of input.plan.markRead) if ((await input.visit(thread)) === "failed") restore(thread);
 }
 
 /**

@@ -4,7 +4,8 @@ import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlComma
 import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad, releaseOlderLines, type HostState } from "../hostStore.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ReadMark, ThreadId } from "@goat2/contracts-rs";
+import { sendReadMarks } from "../readMarks.ts";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
 import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
 import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
@@ -283,6 +284,10 @@ export abstract class HostClientThreads extends HostClientCommands {
   // Host capabilities read from host_status (fields documented in state.ts); null while no status has arrived.
   /** host_status remoteMarkRead: false on an older host that would mark a same-id local thread instead. */
   remoteMarkRead(): boolean | null { return this.hostFlags.remoteMarkReadSupported; }
+  /** host_status markReadMany: one command marks many threads of one machine. */
+  markReadMany(): boolean { return this.hostFlags.markReadMany; }
+  /** Marks this host's threads read in as few commands as it takes; each one's error, or null when marked. */
+  markThreadsRead(marks: readonly ReadMark[]) { return sendReadMarks(this, marks, this.hostFlags.markReadMany); }
   /** host_status remoteThreadCommands: change_thread, queue edits, rename, settle/snooze/pin (REMOTE_THREAD_OPS). */
   remoteThreadCommands(): boolean | null { return this.hostFlags.remoteThreadCommandsSupported; }
   /** host_status remoteSkills: a remote thread's skills are read from its machine. */

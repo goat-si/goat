@@ -55,6 +55,20 @@ pub enum ThreadCommandKind {
     Branch,
 }
 
+impl ThreadCommandKind {
+    /// The capability a kind needs when its refusal only names the machine to update. The other
+    /// kinds have a flag and a message of their own. After a refused mark_read_many the client
+    /// sends single marks.
+    pub fn capability(self) -> Option<&'static str> {
+        match self {
+            Self::MarkReadMany => Some(crate::peer::MESH_CAP_UI_MARK_READ_MANY),
+            Self::RemoteVault => Some(crate::peer::MESH_CAP_REMOTE_VAULT),
+            Self::Offload => Some(crate::peer::MESH_CAP_UI_OFFLOAD),
+            _ => None,
+        }
+    }
+}
+
 /// Person controls that also require ManageThreads on the owner, before receipt lookup.
 pub fn requires_manage_threads(frame: &ClientFrame) -> bool {
     matches!(

@@ -37,6 +37,7 @@ import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextThreadRedirect } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
+import { isReadConfirmed, markManyRead } from "./markManyRead.ts";
 import { ReadVisits, excerptKey, type ReadPosition } from "./readState.ts";
 import {
   clearThreadManualUnread,
@@ -95,8 +96,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
-/** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
-const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
 const MAIN_COMPOSER_SELECTORS = [
   '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
@@ -210,7 +209,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
     // Only the host saying it does not serve read state lets the local position stand; offline (the client's
     // not_connected) and any other failure is a failed read, so the previous position comes back.
-    const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
+    const confirmed = r.ok || (r.error != null && isReadConfirmed(r.error));
     const next = visits.settle(id, gen, confirmed, position);
     if (next.restore) setPosition(id, next.position);
     if (!confirmed && wasManuallyUnread) markThreadUnread(id);
@@ -595,7 +594,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             if (sidebarOverlay) onDismissOverlay?.();
           }}
           onError={setSidebarError}
-          onMarkRead={markRead} />
+          onMarkRead={markRead}
+          onMarkManyRead={(ids) => markManyRead({ ids, cards: client.getSnapshot().state.cards, ui: () => uiRef.current, setUi, visits, send: (marks) => client.markThreadsRead(marks) })} />
         </SidebarOrganizeProvider>
       </V1Boundary>
       {mux.terminalsDock}
