@@ -30,6 +30,7 @@ static int hold(const char *path) {
         return 1;
     }
     // The test stops the holder. This is for a test that was killed itself.
+    // discipline-allow: test-fixed-sleep the test ends this program by its process id
     sleep(300);
     // Used after the wait, so the canary stays in memory.
     return canary[0] == 0;

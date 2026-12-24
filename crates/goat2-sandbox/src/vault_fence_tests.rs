@@ -83,13 +83,17 @@ impl Home {
         }
     }
 
-    /// The plan without the parts every plan has: the read-only install folder, the terminal folder and the pins.
+    /// The plan without the parts every plan has: the read-only install folder, the terminal folder, the pins and what
+    /// this machine has at the fixed places outside the home folder.
     fn steps(&self, policy: &VaultFencePolicy) -> Vec<FenceMount> {
+        let of_machine = machine_places();
         let mut mounts = self.plan(policy).unwrap().mounts;
         mounts.retain(|step| match step {
             FenceMount::Pin { .. } => false,
             FenceMount::Protect { path } => *path != self.install[0],
-            FenceMount::Hide { path, .. } => *path != self.terminal[0],
+            FenceMount::Hide { path, .. } => {
+                *path != self.terminal[0] && !of_machine.contains(path)
+            }
             _ => true,
         });
         mounts
@@ -111,6 +115,18 @@ impl Home {
 
 pub(crate) fn hide(path: PathBuf, kind: HiddenKind) -> FenceMount {
     FenceMount::Hide { path, kind }
+}
+
+/// The sockets and devices at fixed places that exist here, resolved. A desktop has the folder of its X11 server, for
+/// example, and a build machine often has nothing.
+fn machine_places() -> Vec<PathBuf> {
+    (places::service_sockets(None, None).into_iter())
+        .chain(places::input_paths(None, None, None).unwrap())
+        .filter_map(|path| match paths::find(&path).unwrap() {
+            paths::Found::At(path) | paths::Found::BrokenLink(path) => Some(path),
+            paths::Found::Missing => None,
+        })
+        .collect()
 }
 
 fn cover(path: &Path) -> FenceMount {
@@ -910,6 +926,17 @@ fn sockets_and_secrets_outside_the_data_folder_are_hidden_one_by_one() {
         home.pins(&policy),
         ["", ".local", "run", ".local/state"].map(|path| (path.to_owned(), false))
     );
+}
+
+#[test]
+fn what_this_machine_has_at_the_fixed_places_is_hidden() {
+    let home = Home::new();
+    let plan = home.plan(&home.policy(&home.dir(".goat2"))).unwrap();
+    for path in machine_places() {
+        let is_hidden = |step: &FenceMount| matches!(step, FenceMount::Hide { path: hidden, .. } if *hidden == path);
+        assert!(plan.mounts.iter().any(is_hidden), "{path:?}");
+        assert!(plan.hidden.iter().any(|hidden| hidden.path == path));
+    }
 }
 
 #[test]

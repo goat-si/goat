@@ -848,6 +848,82 @@ fn a_session_that_works_below_the_second_name_is_refused() {
     assert_refused(&ran, FenceUnavailable::SecondMount);
 }
 
+/// Not every machine has these sockets and devices. In a namespace of its own this test puts its files at the real
+/// places, and it mounts the whole disk a second time beside many other mounts, as a container service does.
+#[test]
+fn system_places_are_covered_on_a_machine_with_many_mounts() {
+    let fixture = Fixture::new();
+    if !namespaces_work() {
+        return;
+    }
+    let base = fixture.home.parent().unwrap();
+    let (dev, run, disk) = (base.join("dev"), base.join("run"), base.join("disk"));
+    write(&dev.join("null"), "");
+    write(&dev.join("uinput"), "canary");
+    write(&run.join("containerd/containerd.sock"), "canary");
+    write(&run.join("podman/podman.sock"), "canary");
+    let _docker = UnixListener::bind(run.join("docker.sock")).unwrap();
+    std::fs::create_dir(&disk).unwrap();
+    let mut mounts = vec![
+        (PathBuf::from("/dev/null"), dev.join("null")),
+        (dev.clone(), "/dev".into()),
+        (run.clone(), "/run".into()),
+    ];
+    for i in 0..150 {
+        let again = fixture.home.join(format!("many/{i}"));
+        std::fs::create_dir_all(&again).unwrap();
+        mounts.push((fixture.data.join("worktrees"), again));
+    }
+    mounts.push(("/".into(), disk.clone()));
+
+    let mut reads: Vec<String> = Vec::new();
+    // The real place, where the files come from, and both on the second disk.
+    let second = |path: &Path| disk.join(path.strip_prefix("/").unwrap());
+    for (place, source) in [(Path::new("/dev"), &dev), (Path::new("/run"), &run)] {
+        for dir in [place.into(), source.clone(), second(place), second(source)] {
+            let dir = dir.display();
+            if place.ends_with("dev") {
+                reads.push(format!("grep -q canary {dir}/uinput"));
+            } else {
+                reads.push(format!("grep -q canary {dir}/containerd/containerd.sock"));
+                reads.push(format!("grep -q canary {dir}/podman/podman.sock"));
+                reads.push(format!("test -S {dir}/docker.sock"));
+            }
+        }
+    }
+    reads.push(format!(
+        "grep -q canary {}/settings.json",
+        second(&fixture.data).display()
+    ));
+    let script = |lines: &[String]| -> String {
+        (lines.iter().enumerate())
+            .map(|(i, line)| format!("( {line} ) 2>/dev/null && echo {i}\n"))
+            .chain(["cat file; echo ' end'\n".to_owned()])
+            .collect()
+    };
+    let work = fixture.data.join("worktrees/w1");
+
+    let mut control = Command::new("/bin/sh");
+    control.args(["-c", &script(&reads)]).current_dir(&work);
+    mount_again(&mut control, &mounts);
+    let output = control.output().unwrap();
+    let all: String = (0..reads.len()).map(|i| format!("{i}\n")).collect();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{all}shown end\n"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let args = ["--", "/bin/sh", "-c", &script(&reads)];
+    let ran = fixture.start(&fixture.policy(), &args, |command| {
+        command.current_dir(&work);
+        mount_again(command, &mounts);
+    });
+    let ran = ran.unwrap();
+    assert_eq!(ran.stdout, "shown end\n", "{reads:#?}{}", ran.stderr);
+}
+
 /// A missing startup file can still be created on Linux, which is a documented limit.
 #[test]
 fn startup_files_cannot_be_changed() {

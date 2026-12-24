@@ -64,7 +64,9 @@ impl Fixture {
             if let Some(pid) = text.strip_suffix('\n') {
                 return pid.parse().unwrap();
             }
+            // discipline-allow: test-wall-clock upper limit of a poll for the child's own sign that it runs
             assert!(Instant::now() < deadline, "the child never started");
+            // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -85,6 +87,7 @@ async fn gone(pid: i32) -> bool {
         if Instant::now() > deadline {
             return false;
         }
+        // discipline-allow: test-fixed-sleep pause between two polls, bounded by the deadline above
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     true
