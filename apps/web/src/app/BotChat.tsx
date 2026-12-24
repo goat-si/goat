@@ -658,6 +658,10 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       }}
     />
   ) : null;
+  // The history is on its way and nothing of the chat is known yet. A chat with a first line, a message being sent or a
+  // turn starting shows its timeline at once. The placeholder lies over the empty timeline, which stays mounted.
+  const historyPending = view !== undefined && !view.caughtUp && !view.subscriptionError && snap.connection === "open"
+    && view.lines.length === 0 && outbox.length === 0 && pending.length === 0 && !startingTurn;
   const transcript =
     chatKey && !timelineMounted ? (
       <BotTranscriptSkeleton />
@@ -667,7 +671,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       <V1Boundary
         data-bot-timeline={chatKey}
         data-transcript=""
-        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, width: "100%" }}
+        style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
       >
         <V1ThreadTimeline
           threadId={chatKey}
@@ -710,6 +714,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
         />
+        {historyPending ? <div style={{ display: "flex", inset: 0, pointerEvents: "none", position: "absolute" }}><BotTranscriptSkeleton /></div> : null}
       </V1Boundary>
       </BotChatTranscriptLayer>
     ) : emptyStateNode ?? (
