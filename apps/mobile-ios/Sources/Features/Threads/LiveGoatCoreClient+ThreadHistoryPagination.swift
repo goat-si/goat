@@ -289,7 +289,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             do {
                 if let persisted = try loadPersistedThreadBaseline(environmentID: envID, threadID: rawThreadID), !persisted.payloadJSON.isEmpty {
                     threadOpens.noteSaved(scoped, at: Self.savedDate(ofPage: persisted.payloadJSON))
-                    return historyPages.mergeLatestPageParsed(scopedThreadID: scoped, pageJSON: persisted.payloadJSON)
+                    return historyPages.mergeLatestPageParsed(scopedThreadID: scoped, pageJSON: persisted.payloadJSON, isSaved: true)
                 }
             } catch { GoatCoreLog.warning("ConversationCache.loadThreadBaseline failed for \(scoped): \(error)") }
         }
@@ -336,7 +336,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         return ThreadHistoryPageMerger.encodeMergedPageJSON(
             lines: lines, hasMore: isWhole ? page.hasMore : true, threadID: threadID, foldedTurns: page.foldedTurns,
             inheritedSegments: isWhole ? page.inheritedSegments : [], inheritedNextCursor: isWhole ? page.inheritedNextCursor : nil,
-            inheritedStatus: isWhole ? page.inheritedStatus : nil
+            inheritedStatus: isWhole ? page.inheritedStatus : nil, epoch: page.epoch
         )
     }
 
@@ -361,7 +361,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
             lines: parsed.lines, hasMore: parsed.hasMore, threadID: rawThreadID,
             foldedTurns: parsed.foldedTurns, inheritedSegments: parsed.inheritedSegments,
-            inheritedNextCursor: parsed.inheritedNextCursor, inheritedStatus: parsed.inheritedStatus
+            inheritedNextCursor: parsed.inheritedNextCursor, inheritedStatus: parsed.inheritedStatus, epoch: parsed.epoch
         ) ?? pageJSON
         return (encoded, parsed.hasMore, parsed.oldestSeq)
     }
@@ -414,7 +414,9 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             summaryMachineIDOverride: overrideID, rawThreadID: target.wireThreadID, wireThreadID: target.wireThreadID,
             scoped: target.cacheScopedID, isOffline: false, parsedPage: page
         )
-        return ThreadHistoryPageResult(detail: detail, loadedLineCount: loadedLineCount, hasMoreHistory: page.hasMore, oldestHistorySeq: page.oldestSeq)
+        return ThreadHistoryPageResult(
+            detail: detail, loadedLineCount: loadedLineCount, hasMoreHistory: page.shownHasMore, oldestHistorySeq: page.shownOldestSeq
+        )
     }
 
     func buildThreadDetailSnapshot(
@@ -429,8 +431,13 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             ?? (envID != transportEnvID ? bridge.activeMarkdownSnapshot(environmentID: envID, threadID: resolvedWireID) : nil)
             ?? remoteMachineNodeID.flatMap { $0 != envID ? bridge.activeMarkdownSnapshot(environmentID: $0, threadID: resolvedWireID) : nil }
             ?? (resolvedWireID != rawThreadID ? bridge.activeMarkdownSnapshot(environmentID: transportEnvID, threadID: rawThreadID) : nil)
-        let inheritedLines = LiveGoatCoreClientProjections.extractInheritedHistoryLines(fromSegments: parsedPage.inheritedSegments)
-        let projected = LiveGoatCoreClientProjections.projectThreadPage(lines: parsedPage.lines, inheritedLines: inheritedLines, activeMarkdownOverride: activeMarkdown)
+        let card = frames.threadList.lifecycleRecord(forScopedID: scoped)
+        let shownLines = parsedPage.shownLines(
+            currentRunID: card?.activeRunID ?? LiveGoatCoreClientFeedProjection.lastRunID(in: parsedPage.lines),
+            waitsForAnswer: card.map { $0.openAsks > 0 || $0.needsInput || $0.hasOpenApprovalOrOtherRequest } ?? false
+        )
+        let inheritedLines = LiveGoatCoreClientProjections.extractInheritedHistoryLines(fromSegments: parsedPage.shownInheritedSegments)
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(lines: shownLines, inheritedLines: inheritedLines, activeMarkdownOverride: activeMarkdown)
         let hydratedMessages = hydrateCachedAttachmentPreviews(environmentID: transportEnvID, messages: projected.messages)
         let requestTargetEnvID = remoteMachineNodeID ?? envID
         for msg in hydratedMessages {
@@ -455,11 +462,14 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         let availableModels = resolvedAvailableModels(transportEnvID: transportEnvID, remoteMachineNodeID: remoteMachineNodeID)
         let liveLifecycle = frames.threadList.lifecycleRecord(forScopedID: summary.id) ?? frames.threadList.lifecycleRecord(forScopedID: scoped)
         let config = resolveComposerConfig(scoped: scoped, cardMeta: cardMeta, lines: parsedPage.lines, availableModels: availableModels, appliedSeq: liveLifecycle?.appliedSeq ?? projected.maxSeq)
-        let isStreaming = (projected.sawRunLifecycle && !projected.hasOpenRun) ? false : (projected.hasOpenRun || summary.runState == .running || hydratedMessages.contains(where: \.isStreaming))
+        // Across a hole the lines do not say whether a turn goes on: it can have started or ended in there. The machine's card does.
+        let logDecides = parsedPage.behind == nil || summary.runState != .running
+        let isStreaming = (projected.sawRunLifecycle && !projected.hasOpenRun && logDecides) ? false : (projected.hasOpenRun || summary.runState == .running || hydratedMessages.contains(where: \.isStreaming))
         let rawFeed = LiveGoatCoreClientFeedProjection.projectFeedSource(
-            lines: parsedPage.lines, inheritedLines: inheritedLines, foldedTurns: parsedPage.foldedTurns,
+            lines: shownLines, inheritedLines: inheritedLines, foldedTurns: parsedPage.foldedTurns,
             messages: hydratedMessages, isStreamingActive: isStreaming, threadID: resolvedWireID,
-            runningTools: isOffline ? [] : frames.botSettings.runtimeStore.runningToolItems(environmentID: requestTargetEnvID, rawThreadID: resolvedWireID)
+            runningTools: isOffline ? [] : frames.botSettings.runtimeStore.runningToolItems(environmentID: requestTargetEnvID, rawThreadID: resolvedWireID),
+            activeRun: card?.activeRunID.map { ($0, cardMeta?.activeRunStartedAt) }
         )
         let queueAndHold = LiveGoatCoreClientProjections.extractQueueAndHoldState(from: parsedPage.lines)
         for resend in queueAndHold.openResendRequests {
@@ -474,7 +484,7 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             sideChatAllowed: !isOffline && (cardMeta?.sideChatOfThreadID ?? summary.sideChatOfThreadID) == nil,
             feed: hydrateCachedAttachmentPreviews(environmentID: transportEnvID, feed: rawFeed),
             workspaceRoot: cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot,
-            hasMoreHistory: parsedPage.hasMore, oldestHistorySeq: parsedPage.oldestSeq,
+            hasMoreHistory: parsedPage.shownHasMore, oldestHistorySeq: parsedPage.shownOldestSeq,
             hostQueuedInputs: queueAndHold.queuedInputs,
             hostQueueRevision: liveLifecycle?.queueRevision ?? queueAndHold.queueRevision,
             heldNativeTurnID: liveLifecycle?.heldNativeTurnID ?? queueAndHold.heldNativeTurnID,

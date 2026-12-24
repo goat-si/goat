@@ -35,7 +35,8 @@ enum LiveGoatCoreClientFeedProjection {
         messages: [ThreadMessageItem],
         isStreamingActive: Bool,
         threadID: String = "",
-        runningTools: [LiveRunningToolItem] = []
+        runningTools: [LiveRunningToolItem] = [],
+        activeRun: (id: String, startedAt: Date?)? = nil
     ) -> ThreadFeedSource? {
         let rawEntries = inheritedEntries + LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
         guard !rawEntries.isEmpty || !runningTools.isEmpty else { return nil }
@@ -238,6 +239,14 @@ enum LiveGoatCoreClientFeedProjection {
         let liveTools = runningTools.filter { tool in
             if let rid = tool.runID, finishedRunIDs.contains(rid) { return false }
             return tool.completedSeq.map { $0 > pageEndSeq } ?? true
+        }
+        if activeRunID == nil, isStreamingActive, let rid = activeRun?.id ?? lastRunID(in: unsortedEntries), !finishedRunIDs.contains(rid) {
+            // The page starts after this run's `run.started` line. Without a current run all of its work would fold away.
+            activeRunID = rid
+            latestRunID = rid
+            latestRunStart = (activeRun?.id == rid ? activeRun?.startedAt : nil) ?? firstDate(ofRun: rid, in: rawEntries) ?? lastKnownDate
+            latestRunEnd = nil
+            latestRunStatus = .running
         }
         if activeRunID == nil, let rid = liveTools.first(where: { $0.completedSeq == nil && $0.runID != nil })?.runID {
             // The page starts after this run's `run.started` line.

@@ -149,14 +149,14 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
     func testARunFollowedLiveKeepsTheHistoryBeforeIt() async throws {
         let log = PagedLog(SlowNetHost.messages(1...400))
         let (_, vm) = try await open(log)
-        for head in stride(from: 450, through: 900, by: 50) {
+        for head in stride(from: 450, through: 1_500, by: 50) {
             log.append(SlowNetHost.messages(head - 49...head))
             await vm.refreshInPlace(afterSave: false, isAsked: true)
         }
-        XCTAssertLessThan(vm.messages.count, 400, "a thread nobody scrolled up keeps a short window")
+        XCTAssertLessThanOrEqual(vm.messages.count, 800, "a thread nobody scrolled up keeps a limited window")
         XCTAssertTrue(vm.hasMoreHistory, "what left the window is still on the machine")
         await scrollUp(vm)
-        XCTAssertEqual(numbers(vm), Array(1...900))
+        XCTAssertEqual(numbers(vm), Array(1...1_500))
     }
 
     func testALongForkPagesThroughItsOwnMessagesIntoItsParent() async throws {
@@ -176,7 +176,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         log.fork(from: Self.parentLine)
         let (_, vm) = try await open(log)
         XCTAssertEqual(vm.messages.first?.body, "Before the fork")
-        for head in stride(from: 70, through: 620, by: 50) {
+        for head in stride(from: 70, through: 1_220, by: 50) {
             log.append(SlowNetHost.messages(head - 49...head))
             await vm.refreshInPlace(afterSave: false, isAsked: true)
         }
@@ -185,7 +185,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         XCTAssertTrue(vm.hasMoreHistory)
         await scrollUp(vm)
         XCTAssertEqual(vm.messages.first?.body, "Before the fork")
-        XCTAssertEqual(numbers(vm), Array(1...620))
+        XCTAssertEqual(numbers(vm), Array(1...1_220))
     }
 
     // MARK: Pages that are not an ordinary page
@@ -319,7 +319,7 @@ final class Build26ScrollUpPaginationTests: XCTestCase {
         host.bridge.setLog(SlowNetHost.messages(1...1_500))
         host.bridge.holdsOlderPages = true
         await vm.refreshInPlace(afterSave: false, isAsked: true)
-        XCTAssertEqual(numbers(vm), Array(1_401...1_500), "the new messages do not wait for the older ones")
+        XCTAssertEqual(numbers(vm), Array(501...900) + Array(1_401...1_500), "the new messages do not wait for the ones between, and the older ones stay")
         return (host, vm)
     }
 
