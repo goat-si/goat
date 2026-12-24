@@ -6,6 +6,7 @@ pub mod approval_identity;
 pub mod capabilities;
 pub mod client_terminals;
 pub mod context_limits;
+pub mod disposable;
 pub mod elicitation;
 pub mod engine;
 pub mod flavor;

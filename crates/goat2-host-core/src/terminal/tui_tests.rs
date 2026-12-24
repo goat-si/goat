@@ -1066,7 +1066,7 @@ async fn a_child_report_queued_while_the_tui_holds_the_parent_runs_when_it_exits
                 summary: "child done".into(),
                 cursor: ThreadCursor { epoch, seq: 1 },
             },
-            delivered_in_wait: false,
+            only_if_running: false,
         },
     ));
     line(&mut events, |event| {

@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.ffi.DirectThreadBaselineCacheUniFfi
 import si.goat.mobile.core.ffi.NativeOutboxEntryRecord
 import si.goat.mobile.core.models.GoatCoreLog
@@ -128,7 +129,7 @@ internal class LiveGoatCoreClientMachineCleanup(
     }
 
     private fun clearThreads(environmentId: String) {
-        for ((scopedId, flow) in runtime.threadFlows.entries.toList()) {
+        for ((scopedId, flow) in runtime.threadFlows.entries.copyWhileShared()) {
             if (HostScopedThreadId.parse(scopedId).environmentId != environmentId) continue
             runtime.streamingDeltaFlows.remove(scopedId)
             runtime.latestSeqByThread.remove(scopedId)

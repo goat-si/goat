@@ -3,9 +3,11 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { EMPTY_ARTIFACT_RECORD, artifactsScopeKey, type ArtifactRecordView, type ArtifactsFeed } from "../host/artifacts.ts";
+import { EMPTY_ARTIFACT_RECORD, EMPTY_ARTIFACT_WINDOW, artifactsScopeKey, type ArtifactPageSource, type ArtifactRecordView, type ArtifactWindowView, type ArtifactsFeed } from "../host/artifacts.ts";
 import { useArtifactsFeed } from "./api.ts";
 import { internMachine } from "./artifactMachines.ts";
+
+export { useArtifactsFeed };
 
 const NO_RECORD = () => EMPTY_ARTIFACT_RECORD;
 
@@ -32,6 +34,34 @@ export function useArtifactRecord(client: HostClient | null, machine: MachineRef
     setKept(source);
   }
   return useSyncExternalStore(source.subscribe, source.read, NO_RECORD);
+}
+
+const NO_WINDOW = () => EMPTY_ARTIFACT_WINDOW;
+
+/** What useSyncExternalStore reads for one window; a new one releases the window and holds it again. */
+function windowSource(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null) {
+  const held = client !== null && pages !== null;
+  return {
+    client, machine, key: pages?.key ?? null,
+    subscribe: (changed: () => void) => (held ? client.holdArtifactWindow(machine, pages, changed) : () => {}),
+    read: () => (held ? client.artifactWindow(machine, pages) : EMPTY_ARTIFACT_WINDOW),
+    loadMore: () => { if (held) client.loadMoreArtifacts(machine, pages); },
+  };
+}
+
+/**
+ * A window on one machine's artifacts, live while the calling view is mounted (null: none yet, nothing is asked), and
+ * loadMore, which reads its next page or again the one that failed. Only the first page is read without it.
+ */
+export function useArtifactWindow(client: HostClient | null, machine: MachineRef | null, pages: ArtifactPageSource | null): { readonly view: ArtifactWindowView; readonly loadMore: () => void } {
+  const owner = machine ? internMachine(machine) : null;
+  const [kept, setKept] = useState(() => windowSource(client, owner, pages));
+  let source = kept;
+  if (source.client !== client || source.machine !== owner || source.key !== (pages?.key ?? null)) {
+    source = windowSource(client, owner, pages);
+    setKept(source);
+  }
+  return { view: useSyncExternalStore(source.subscribe, source.read, NO_WINDOW), loadMore: source.loadMore };
 }
 
 /**

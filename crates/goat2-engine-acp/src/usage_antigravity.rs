@@ -202,6 +202,40 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// A count in a bucket: a whole number, or its digits in a string (how 64-bit numbers are written).
+fn count(bucket: &Value, key: &str) -> Option<u64> {
+    let value = bucket.get(key)?;
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
+/// The used percentage of a bucket, with its counts for the label when it has no fraction. The window
+/// contract has no count fields, so the label is where they stay readable.
+fn bucket_use(bucket: &Value) -> Option<(f64, String)> {
+    if let Some(fraction) = bucket
+        .get("remaining_fraction")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+    {
+        return Some(((1.0 - fraction.clamp(0.0, 1.0)) * 100.0, String::new()));
+    }
+    let remaining = count(bucket, "remaining")?;
+    match count(bucket, "limit") {
+        // The plan has none of this quota, which is not the same as having used it up.
+        Some(0) => None,
+        Some(limit) => {
+            let used = limit.saturating_sub(remaining) as f64 / limit as f64 * 100.0;
+            Some((used, format!(" ({remaining} of {limit} left)")))
+        }
+        // How much was used is not known; only an empty bucket says it.
+        None => {
+            let used = if remaining == 0 { 100.0 } else { 0.0 };
+            Some((used, format!(" ({remaining} left)")))
+        }
+    }
+}
+
 /// The usage windows in the JSON `agy -p /usage --output-format json` printed. None when the
 /// answer is not the usage command (a model turn ran, or the CLI failed) or names no window.
 pub fn usage_windows(output: &Value) -> Option<Vec<ProviderUsageWindow>> {
@@ -224,11 +258,7 @@ pub fn usage_windows(output: &Value) -> Option<Vec<ProviderUsageWindow>> {
             let Some(id) = text(bucket, "id") else {
                 continue;
             };
-            let Some(remaining) = bucket
-                .get("remaining_fraction")
-                .and_then(Value::as_f64)
-                .filter(|v| v.is_finite())
-            else {
+            let Some((used_percent, count)) = bucket_use(bucket) else {
                 continue;
             };
             let (kind, mins, window_label) = match text(bucket, "window") {
@@ -250,10 +280,10 @@ pub fn usage_windows(output: &Value) -> Option<Vec<ProviderUsageWindow>> {
                 .and_then(normalize_rfc3339);
             let window = ProviderUsageWindow {
                 id: id.to_owned(),
-                label: format!("{family} · {window_label}"),
+                label: format!("{family} · {window_label}{count}"),
                 kind,
                 model_ids: None,
-                used_percent: (1.0 - remaining.clamp(0.0, 1.0)) * 100.0,
+                used_percent,
                 resets_at,
                 window_duration_mins: mins,
                 exhausted: None,
@@ -580,6 +610,53 @@ mod tests {
             ("not an object", json!("usage")),
         ] {
             assert_eq!(usage_windows(&output), None, "{case}");
+        }
+    }
+
+    #[test]
+    fn buckets_with_counts_and_no_fraction_are_kept() {
+        let used = |mut bucket: Value| {
+            let mut output = recorded();
+            bucket["id"] = json!("b");
+            bucket["name"] = json!("Requests");
+            output["command"]["data"]["groups"] = json!([{"name": "G", "buckets": [bucket]}]);
+            usage_windows(&output).map(|w| (w[0].used_percent, w[0].label.clone(), w[0].exhausted))
+        };
+        let window = |percent: f64, label: &str| Some((percent, label.to_owned(), None));
+        for (bucket, expected) in [
+            (
+                json!({"remaining": 12, "limit": 48}),
+                window(75.0, "G · Requests (12 of 48 left)"),
+            ),
+            (
+                json!({"remaining": "12", "limit": "48"}),
+                window(75.0, "G · Requests (12 of 48 left)"),
+            ),
+            (
+                json!({"remaining": 0, "limit": 48}),
+                window(100.0, "G · Requests (0 of 48 left)"),
+            ),
+            (
+                json!({"remaining": 50, "limit": 48}),
+                window(0.0, "G · Requests (50 of 48 left)"),
+            ),
+            (
+                json!({"remaining": 0}),
+                window(100.0, "G · Requests (0 left)"),
+            ),
+            (
+                json!({"remaining": 7}),
+                window(0.0, "G · Requests (7 left)"),
+            ),
+            (
+                json!({"remaining_fraction": 0.5, "remaining": 1, "limit": 48}),
+                window(50.0, "G · Requests"),
+            ),
+            (json!({"remaining": 0, "limit": 0}), None),
+            (json!({"remaining": -1, "limit": 48}), None),
+            (json!({"limit": 48}), None),
+        ] {
+            assert_eq!(used(bucket.clone()), expected, "{bucket}");
         }
     }
 
