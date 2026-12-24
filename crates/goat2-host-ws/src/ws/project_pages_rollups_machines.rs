@@ -49,6 +49,14 @@ pub(super) struct Taken {
     pub(super) caught_up: bool,
 }
 
+/// What a wait on the machines ended with.
+pub(super) enum Heard {
+    Cards(RemoteEvent),
+    Rows,
+    /// Some card events were missed.
+    Missed,
+}
+
 fn changed(change: &CardChange) -> Option<&Arc<ThreadCard>> {
     match change {
         CardChange::Changed(card) => Some(card),
@@ -80,22 +88,19 @@ impl Machines {
         self.views.clear();
     }
 
-    /// The hub's next event; None when some were missed. Never resolves without machines.
-    pub(super) async fn next(machines: &mut Option<Self>) -> Option<RemoteEvent> {
-        match machines {
-            None => std::future::pending().await,
-            Some(machines) => match machines.rx.recv().await {
-                Ok(event) => Some(event),
-                Err(broadcast::error::RecvError::Lagged(_)) => None,
+    /// The hub's next card event or, when `rows` is set, a change of its group rows. One wait for both, because each
+    /// needs its receiver mutably. Never resolves without machines.
+    pub(super) async fn next(machines: &mut Option<Self>, rows: bool) -> Heard {
+        let Some(Self { rx, rows_rx, .. }) = machines else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            event = rx.recv() => match event {
+                Ok(event) => Heard::Cards(event),
+                Err(broadcast::error::RecvError::Lagged(_)) => Heard::Missed,
                 Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
             },
-        }
-    }
-
-    pub(super) async fn rows_changed(machines: &mut Option<Self>) {
-        match machines {
-            Some(machines) if machines.rows_rx.changed().await.is_ok() => {}
-            _ => std::future::pending().await,
+            Ok(()) = rows_rx.changed(), if rows => Heard::Rows,
         }
     }
 

@@ -1,5 +1,6 @@
 // The zero-idle cards subscription, group pages and group reads on the UI socket.
 use super::*;
+use goat2_contracts::ThreadStatus;
 use goat2_mesh::remote::{Feed, RemoteCards};
 use goat2_mesh::rollups::RollupFrame;
 use std::num::NonZeroUsize;

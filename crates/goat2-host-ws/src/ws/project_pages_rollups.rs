@@ -6,8 +6,8 @@
 //! client never saw costs no frame.
 
 use super::*;
-use goat2_contracts::{GROUP_ROLLUP_ROWS_MAX, GroupRollupSummary};
-use goat2_host_store::store::{RollupIndex, RollupRows, Rollups};
+use goat2_contracts::{GROUP_ROLLUP_ROWS_MAX, GroupRollupSummary, ThreadCard};
+use goat2_host_store::{RollupIndex, RollupRows, Rollups};
 use goat2_thread_store::rollups::{activity_ms, card_is_top_level, card_is_urgent};
 
 #[path = "project_pages_rollups_machines.rs"]
@@ -15,7 +15,7 @@ mod machines;
 #[path = "project_pages_rollups_reads.rs"]
 mod reads;
 
-use machines::Machines;
+use machines::{Heard, Machines};
 pub(super) use reads::{group_page, mark_group_read, peer_rows, serve_peer};
 
 /// Changed rows of one machine go out at most this often.
@@ -243,15 +243,15 @@ pub(super) async fn feed(
                     Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                event = Machines::next(&mut feed.machines) => match event {
-                    Some(event) => feed.remote(event),
-                    None => lagged = true,
+                heard = Machines::next(&mut feed.machines, waiting) => match heard {
+                    Heard::Cards(event) => feed.remote(event),
+                    Heard::Rows => feed.rows_soon(),
+                    Heard::Missed => lagged = true,
                 },
                 changed = rollups_rx.changed(), if waiting => {
                     if changed.is_err() { break; }
                     feed.rows_soon();
                 }
-                () = Machines::rows_changed(&mut feed.machines), if waiting => feed.rows_soon(),
                 () = sleep_or_never(rows_due) => feed.rows(),
                 () = sleep_or_never(held_until) => flush_push(&feed.tx, &feed.sub_id, &mut feed.client, None),
             }
