@@ -8,7 +8,7 @@
 use goat2_contracts::McpServerConfig;
 use goat2_host_ports::connectors::provenance::private_output::{
     PrivateOutputStatus, adjacency, collect_known_thread_ids, connected_component,
-    is_google_workspace_source, names_google_workspace_tool,
+    is_google_workspace_source, linked_threads, names_google_workspace_tool,
 };
 use goat2_host_ports::core::google_ai_transfer::names_configured_server;
 
@@ -18,7 +18,7 @@ impl Host {
     fn thread_links(&self) -> Vec<(String, String)> {
         let mut links = Vec::new();
         self.inner.store.any_card(&mut |card| {
-            links.extend(linked(card).map(|to| (card.id.as_str().to_owned(), to)));
+            links.extend(linked_threads(card).map(|to| (card.id.as_str().to_owned(), to)));
             false
         });
         links
@@ -74,7 +74,7 @@ impl Host {
                 self.inner.store.any_card(&mut |card| {
                     let id = card.id.as_str().to_owned();
                     known.insert(id.clone());
-                    for to in linked(card) {
+                    for to in linked_threads(card) {
                         known.insert(to.clone());
                         links.push((id.clone(), to));
                     }
@@ -142,30 +142,11 @@ impl Actor {
             && let Some(svc) = self.host.inner.mcp.connectors()
             && let Some(card) = self.host.inner.store.card(&self.id)
         {
-            let reports_to: Vec<String> = linked(&card).collect();
+            let reports_to: Vec<String> = linked_threads(&card).collect();
             svc.mark_private_output(
                 std::iter::once(self.id.as_str()).chain(reports_to.iter().map(String::as_str)),
             );
         }
         status.blocks_memory()
     }
-}
-
-/// The threads a card names as its parent, launcher, fork source and side chat owner. Content moves
-/// both ways over each: tasks and history down, results and merge-backs up.
-fn linked(card: &ThreadCard) -> impl Iterator<Item = String> + use<> {
-    [
-        card.parent
-            .as_ref()
-            .map(|p| p.thread_id.as_str().to_owned()),
-        card.launched_by
-            .as_ref()
-            .map(|l| l.thread_id.as_str().to_owned()),
-        card.forked_from
-            .as_ref()
-            .map(|f| f.thread_id.as_str().to_owned()),
-        card.side_chat_of.as_ref().map(|t| t.as_str().to_owned()),
-    ]
-    .into_iter()
-    .flatten()
 }

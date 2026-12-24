@@ -1,7 +1,7 @@
 # Google Workspace AI-transfer policy, enforced by the host
 
-Status: CHECK. All eight slices are built. The first review of the finished diff failed with ten P1
-findings. They are fixed, and a second review checks the result. Work class C4.
+Status: CHECK. All eight slices are built. Two reviews of the finished diff failed, with ten
+and then five P1 findings. All are fixed, and a last review checks the result. Work class C4.
 Base: `bd137fffd7ce9f511e8278e1b5246780856409d6` (`goat2`).
 
 ## Goal
@@ -173,6 +173,14 @@ so the marker would change nothing for them and was not built.
   Accepted: confirmed by the coordinator thread on 2026-12-23. The PR body must state it.
 - The first tool result that names many older threads reads each of their logs once.
 - A goal resumed after an account change is refused until a new message restarts the session.
+- After a confirmed disconnect the mark stays on a chat whose Google data was removed. The chat still
+  needs consent, or another provider than a blocked one.
+- A person's consent for a connector stays stored when that connector is disconnected.
+- `decision.answer` marks the asking chat before the answer is checked for validity.
+- `bot.create`, `bot.update` and `connector.set_instructions` can carry text a person approved into other
+  chats. They are not screened.
+- Cloud agents (`cloud_agent`) have no working driver yet, and only a person can start one. A driver
+  must ask this policy before it sends a chat's text.
 - OpenCode 2 stays blocked until its real provider response is captured.
 
 ## Small additions
@@ -198,12 +206,29 @@ One PR, one commit per slice, each with tests that fail before the change.
 
 The PR is not ready until all eight are in, because a partial set would look enforced and still leak.
 
+## With the confirmed disconnect
+
+The Google disconnect work landed on `goat2` first. `WsHost::google_ai_transfer_enforced()` now answers true
+when the host has the connector records it checks against. Together with the purge and a client that shows
+the disconnect preview, this makes `googleDisconnectPurgeSupported` true, and such a client may offer new
+Google connections. At the gateway the transfer check runs before the disconnect record is written, so a
+refused call never makes a chat part of a later deletion.
+
 ## Out of scope
 
 `apps/web`, `apps/mobile-*`, `sign_in_scopes()`, OAuth flow and discovery, memory harvester exclusions,
 `gateway_tiers.rs` log scrubbing.
 
 ## Audit log
+
+- Final diff, round 2 (2026-12-24, new independent reviewer, read only, at `fa59f9ab52`): FAIL, no P0 and
+  five P1. It closed all ten findings of round 1. New: a wait that went on in the background, a worker's
+  question to its parent, the `goat://threads/<id>/replies` resource and an edit of another chat's
+  artifact were not screened, and a refused resource read on Claude marked an ordinary chat. All are
+  fixed. Every new test was run against the old code first and failed there.
+- Also fixed from its P2 notes: a parent is told that a child ended when its words were left out and the
+  waiter was gone or the host restarted, a move with a lost start answer stays unconfirmed, and an
+  engine's own server named `goat-gmail` is recognised.
 
 - Final diff, round 1 (2026-12-24, independent reviewer, read only, at `018f0e661d`): FAIL, no P0 and
   ten P1. Hub moves and thread offload lost the mark, peer search and local answers or queue edits were
@@ -231,7 +256,6 @@ The PR is not ready until all eight are in, because a partial set would look enf
   `cargo test -p goat2-host-connectors` 52 passed, 16 of them new. `cargo test -p goat2-contracts` with
   `--test generated --test roundtrip --test golden_fixtures --test frozen_v1` 62 passed.
   `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean for both crates.
-- Nothing enforces the policy yet: no host code calls the classifier or the store.
 - Slice 1, probe field and provider facts, run on 2026-12-23: `goat2-engine-opencode` 496 passed,
   `goat2-engine-sdk` 202 passed (its `--lib` tests need `cargo build -p goat2-engine-sdk --bins` first),
   `gemini_api` in `goat2-engine-api` 3 passed, `transfer_facts` in `goat2-host-engines` 7 passed.

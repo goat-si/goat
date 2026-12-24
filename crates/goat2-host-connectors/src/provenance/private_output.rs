@@ -103,6 +103,25 @@ pub fn can_return_content(payload: Option<&Value>, resumes_stream: bool) -> bool
     }
 }
 
+/// The threads a card names as its parent, launcher, fork source and side chat owner. Content moves
+/// both ways over each: tasks and history down, results and merge-backs up.
+pub fn linked_threads(card: &goat2_contracts::ThreadCard) -> impl Iterator<Item = String> + use<> {
+    [
+        card.parent
+            .as_ref()
+            .map(|p| p.thread_id.as_str().to_owned()),
+        card.launched_by
+            .as_ref()
+            .map(|l| l.thread_id.as_str().to_owned()),
+        card.forked_from
+            .as_ref()
+            .map(|f| f.thread_id.as_str().to_owned()),
+        card.side_chat_of.as_ref().map(|t| t.as_str().to_owned()),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// Both directions of each link.
 pub fn adjacency(links: Vec<(String, String)>) -> std::collections::HashMap<String, Vec<String>> {
     let mut near: std::collections::HashMap<String, Vec<String>> = Default::default();
