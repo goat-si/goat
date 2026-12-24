@@ -3,6 +3,8 @@ package si.goat.mobile.features.threads.detail
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -157,31 +159,37 @@ internal fun ThreadWorkSheetContent(
     }
 }
 
+/** The goal's state, its buttons and its numbers come first: the text of a goal can be several screens long. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GoalSection(goal: ThreadGoal, isWorking: Boolean, isEnabled: Boolean, showsActions: Boolean, onControl: (GoalControlAction) -> Unit) {
     val colors = GoatTheme.colors
     val resources = LocalContext.current.resources
     WorkSection(ThreadGoalCopy.title(resources, goal, isWorking)) {
-        if (goal.objective.isNotBlank()) {
-            SelectionContainer { Text(goal.objective.trim(), style = PendingBodyStyle, color = colors.foreground, modifier = Modifier.testTag("thread_work_goal_text")) }
+        if (showsActions) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (goal.canPause) GoatPillButton(stringResource(R.string.b26_goal_pause), enabled = isEnabled, onClick = { onControl(GoalControlAction.PAUSE) })
+                if (goal.canResume && !isWorking) GoatPillButton(stringResource(R.string.b26_goal_resume), enabled = isEnabled, onClick = { onControl(GoalControlAction.RESUME) })
+                GoatPillButton(stringResource(R.string.b26_goal_clear), enabled = isEnabled, destructive = true, onClick = { onControl(GoalControlAction.CLEAR) })
+            }
         }
         val facts = listOfNotNull(
             ThreadGoalCopy.tokens(goal, withBudget = true)?.let { R.string.b26_sheet_tokens to it },
             ThreadGoalCopy.time(resources, goal)?.let { R.string.b26_sheet_time to it },
             goal.checks?.takeIf { it > 0L }?.let { R.string.b26_sheet_checks to it.toString() },
         )
-        facts.forEach { (label, value) ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(label), style = PendingNoteStyle, color = colors.foregroundMuted)
-                Text(value, style = PendingNoteStyle, color = colors.foreground)
+        if (facts.isNotEmpty()) {
+            FlowRow(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                facts.forEach { (label, value) ->
+                    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(stringResource(label), style = PendingNoteStyle, color = colors.foregroundMuted, modifier = Modifier.alignByBaseline())
+                        Text(value, style = PendingNoteStyle, color = colors.foreground, modifier = Modifier.alignByBaseline())
+                    }
+                }
             }
         }
-        if (showsActions) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (goal.canPause) GoatPillButton(stringResource(R.string.b26_goal_pause), enabled = isEnabled, onClick = { onControl(GoalControlAction.PAUSE) })
-                if (goal.canResume && !isWorking) GoatPillButton(stringResource(R.string.b26_goal_resume), enabled = isEnabled, onClick = { onControl(GoalControlAction.RESUME) })
-                GoatPillButton(stringResource(R.string.b26_goal_clear), enabled = isEnabled, onClick = { onControl(GoalControlAction.CLEAR) })
-            }
+        if (goal.objective.isNotBlank()) {
+            SelectionContainer { Text(goal.objective.trim(), style = PendingBodyStyle, color = colors.foreground, modifier = Modifier.testTag("thread_work_goal_text")) }
         }
     }
 }

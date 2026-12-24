@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -99,6 +100,12 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
 
     /** The size of the control named [label], in dp. */
     fun sizeOf(label: String): Pair<Float, Float> = control(label).size.let { it.width / activity.resources.displayMetrics.density to it.height / activity.resources.displayMetrics.density }
+
+    /** Where [label] is in the window, in dp. */
+    fun boundsOf(label: String): Rect = nodes().first { it.shows(label) }.boundsInWindow.let {
+        val density = activity.resources.displayMetrics.density
+        Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
+    }
 
     /** Moves the first list that scrolls by [pixels]. */
     fun scrollBy(pixels: Float) {
