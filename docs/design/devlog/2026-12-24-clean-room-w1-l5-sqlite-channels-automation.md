@@ -160,3 +160,37 @@ Round 2 (same reviewer, commit `454c6ac7dd`): go, no P0, no P1. All four are clo
 - When an agent's Stop reached a start first, a person's Stop of the same run can lose its queue hold in a very narrow order of events.
 
 To keep `goat2-host-core/src` from growing, the capability refusals in `ui_control.rs` became one table. The messages are the same.
+
+## Verification
+
+Final code commit `7a7cc4acb6`. Commits after it change this file only. `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
+
+| Check | Result |
+|---|---|
+| `goat2-host-kit`, `goat2-host-channels`, all lib tests | 447 and 502 pass |
+| `goat2-host-scheduler`, all lib tests | 161 pass |
+| Client cache, client core, contracts, peer, all lib tests | 62, 751, 261 and 93 pass |
+| `goat2-host-core`, selected (stop, schedules, remote control, dedupe) | 153 pass |
+| `goat2-host-mcp-dispatch`, selected (starts, stops, schedules) | 70 pass |
+| `goat2-host-ports`, selected (routines, command lock, keys) | 146 pass |
+| `goat2-host-ws`, selected (phone) | 147 pass |
+| Nine store crates, selected (shared folder, ledgers, journals, proactive) | 349 pass |
+| Contract integration tests that touch the changed types | 490 pass in 81 files |
+| Clippy, 22 changed crates, `--all-targets -D warnings` | clean |
+| `cargo fmt --all --check`, `check-layers.py --manifests` | clean |
+| `check:ratchets`, `check:parity`, `check:i18n`, frontend layers, regex, discipline | pass, no cap or allowlist changed |
+| Web and `contracts-rs` typecheck | clean |
+| Web unit tests of the changed areas | 629 pass |
+| Web browser tests of the changed cards, with the installed Chrome | pass, checked in Light and Dark |
+
+With the review fixes switched off, the two new Stop tests and the client cache test fail.
+The other new tests were written with their code and were not run against the base first.
+
+NOT RUN:
+
+- A real shared folder. Tests mark a local folder as shared, and the mount table parser is tested on sample tables.
+- macOS and Windows builds. The `statfs` lookup and the Windows open flags are not compiled here.
+- The real Telegram and Slack services. Tests use fake servers.
+- `goat2-host` integration tests. They compile under Clippy and were not run.
+- The full workspace test suite and the full web suite, because of the 16 GB of memory on this machine.
+- CI. This machine may not push.
