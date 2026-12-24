@@ -3,6 +3,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { Toast } from "~/popup/base-ui/toast.ts";
 import {
   useEffect,
+  useLayoutEffect,
   useState,
   type CSSProperties,
   type ComponentPropsWithoutRef,
@@ -29,9 +30,11 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import {
   buildVisibleToastLayout,
   hasVisibleToastAction,
+  resolveToastOverflow,
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
+import { watchToastPlacement, type ToastPlacement } from "./toastPlacement";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 
@@ -126,6 +129,12 @@ function errorDescriptionClampClass(type: unknown, description: unknown): string
   return "line-clamp-4";
 }
 
+const toastScrollClass = {
+  always:
+    "h-[calc(var(--toast-room)+var(--toast-bleed))] overflow-x-hidden overflow-y-auto overscroll-contain",
+  expanded:
+    "data-expanded:h-[calc(var(--toast-room)+var(--toast-bleed))] data-expanded:overflow-x-hidden data-expanded:overflow-y-auto data-expanded:overscroll-contain",
+} as const;
 const toastCornerDismissClass = "absolute z-20 -top-1.5 -right-1.5";
 const toastCornerOrbClass = cn(
   "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/60 bg-popover text-muted-foreground shadow-sm outline-none",
@@ -448,18 +457,6 @@ function ToastBodyContent({
   );
 }
 
-type ToastPosition =
-  | "top-left"
-  | "top-center"
-  | "top-right"
-  | "bottom-left"
-  | "bottom-center"
-  | "bottom-right";
-
-interface ToastProviderProps extends Toast.Provider.Props {
-  position?: ToastPosition;
-}
-
 function useActiveThreadRefFromRoute(): ScopedThreadRef | null {
   const routeTarget = useThreadRouteTarget();
   const activeDraftSession = useComposerDraftStore((store) =>
@@ -556,23 +553,45 @@ function ThreadToastVisibleAutoDismiss({
   return null;
 }
 
-function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
+/** Follows the place for toasts while one is shown and does nothing otherwise. */
+function useToastPlacement(active: boolean): ToastPlacement | null {
+  const [placement, setPlacement] = useState<ToastPlacement | null>(null);
+  // oxlint-disable-next-line goat/react-effect-budget -- Measures what toasts must leave free before they paint.
+  useLayoutEffect(() => {
+    if (!active) return;
+    return watchToastPlacement((next) =>
+      setPlacement((current) =>
+        current !== null &&
+        current.left === next.left &&
+        current.top === next.top &&
+        current.width === next.width &&
+        current.room === next.room
+          ? current
+          : next,
+      ),
+    );
+  }, [active]);
+  return placement;
+}
+
+function ToastProvider({ children, ...props }: Toast.Provider.Props) {
   return (
     <Toast.Provider toastManager={toastManager} {...props}>
       {children}
-      <Toasts position={position} />
+      <Toasts />
     </Toast.Provider>
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function Toasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
-  const isTop = position.startsWith("top");
   const visibleToasts = toasts.filter((toast) =>
     shouldRenderThreadScopedToast(toast.data, activeThreadRef),
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
+  const placement = useToastPlacement(visibleToasts.length > 0);
+  const overflow = resolveToastOverflow(visibleToastLayout, placement?.room ?? Infinity);
 
   useEffect(() => {
     const activeToastIds = new Set(toasts.map((toast) => toast.id));
@@ -587,18 +606,21 @@ function Toasts({ position }: { position: ToastPosition }) {
     <Toast.Portal data-slot="toast-portal">
       <Toast.Viewport
         className={cn(
-          "fixed z-toast mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
-          "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",
-          "data-[position*=bottom]:bottom-(--toast-inset)",
-          "data-[position*=left]:left-(--toast-inset)",
-          "data-[position*=right]:right-(--toast-inset)",
-          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2",
+          // --toast-bleed keeps the corner button and the shadow inside the box when it scrolls.
+          "fixed z-toast [--toast-bleed:--spacing(2)]",
+          "top-[calc(var(--toast-top)-var(--toast-bleed))] left-[calc(var(--toast-left)-var(--toast-bleed))] w-[calc(var(--toast-width)+var(--toast-bleed)*2)]",
+          overflow === "always" && toastScrollClass.always,
+          overflow === "expanded" && toastScrollClass.expanded,
         )}
-        data-position={position}
+        data-overflow={overflow ?? undefined}
         data-slot="toast-viewport"
         style={
           {
             "--toast-frontmost-height": `${visibleToastLayout.frontmostHeight}px`,
+            "--toast-left": `${placement?.left ?? 0}px`,
+            "--toast-top": `${placement?.top ?? 0}px`,
+            "--toast-width": `${placement?.width ?? 0}px`,
+            "--toast-room": `${placement?.room ?? 0}px`,
           } as CSSProperties
         }
       >
@@ -613,15 +635,8 @@ function Toasts({ position }: { position: ToastPosition }) {
           return (
             <Toast.Root
               className={cn(
-                "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-xl text-popover-foreground shadow-(--shadow-popover) [transition:transform_.18s_cubic-bezier(.22,1,.36,1),opacity_.18s] motion-reduce:transition-none",
-                "data-[position*=right]:right-0 data-[position*=right]:left-auto",
-                "data-[position*=left]:right-auto data-[position*=left]:left-0",
-                "data-[position*=center]:right-0 data-[position*=center]:left-0",
-                "data-[position*=top]:top-0 data-[position*=top]:bottom-auto data-[position*=top]:origin-top",
-                "data-[position*=bottom]:top-auto data-[position*=bottom]:bottom-0 data-[position*=bottom]:origin-bottom",
-                "after:absolute after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
-                "data-[position*=top]:after:top-full",
-                "data-[position*=bottom]:after:bottom-full",
+                "dropdown-glass absolute top-(--toast-bleed) left-(--toast-bleed) z-[calc(9999-var(--toast-index))] w-(--toast-width) origin-top overflow-visible select-none rounded-xl text-popover-foreground shadow-(--shadow-popover) [transition:transform_.18s_cubic-bezier(.22,1,.36,1),opacity_.18s] motion-reduce:transition-none",
+                "after:absolute after:top-full after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
                 visibleIndex > 0
                   ? "not-data-expanded:[--toast-calc-height:var(--toast-frontmost-height)] data-expanded:[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]"
                   : "[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]",
@@ -630,28 +645,17 @@ function Toasts({ position }: { position: ToastPosition }) {
                 visibleIndex > 0
                   ? "not-data-expanded:h-(--toast-calc-height) data-expanded:h-auto"
                   : "h-auto",
-                "data-[position*=top]:[--toast-calc-offset-y:calc(var(--toast-offset-y)+var(--toast-index)*var(--toast-gap)+var(--toast-swipe-movement-y))]",
-                "data-[position*=bottom]:[--toast-calc-offset-y:calc(var(--toast-offset-y)*-1+var(--toast-index)*var(--toast-gap)*-1+var(--toast-swipe-movement-y))]",
-                "data-[position*=top]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--toast-peek))+(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
-                "data-[position*=bottom]:transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)-(var(--toast-index)*var(--toast-peek))-(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
-                "data-limited:opacity-0",
-                "data-position:data-expanded:transform-[translateX(var(--toast-swipe-movement-x))_translateY(var(--toast-calc-offset-y))]",
-                "data-[position*=top]:data-starting-style:transform-[translateY(calc(-100%-var(--toast-inset)))]",
-                "data-[position*=bottom]:data-starting-style:transform-[translateY(calc(100%+var(--toast-inset)))]",
-                "data-[position*=top]:data-[position*=right]:data-starting-style:transform-[translateX(calc(100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-ending-style:opacity-0",
-                "data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(100%+var(--toast-inset)))]",
-                "data-[position*=top]:data-[position*=right]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateX(calc(100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-ending-style:data-[swipe-direction=left]:transform-[translateX(calc(var(--toast-swipe-movement-x)-100%-var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-swipe-movement-y)-100%-var(--toast-inset)))]",
-                "data-ending-style:data-[swipe-direction=down]:transform-[translateY(calc(var(--toast-swipe-movement-y)+100%+var(--toast-inset)))]",
-                "data-expanded:data-ending-style:data-[swipe-direction=left]:transform-[translateX(calc(var(--toast-swipe-movement-x)-100%-var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-expanded:data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
-                "data-expanded:data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-swipe-movement-y)-100%-var(--toast-inset)))]",
-                "data-expanded:data-ending-style:data-[swipe-direction=down]:transform-[translateY(calc(var(--toast-swipe-movement-y)+100%+var(--toast-inset)))]",
+                "[--toast-calc-offset-y:calc(var(--toast-offset-y)+var(--toast-index)*var(--toast-gap)+var(--toast-swipe-movement-y))]",
+                "transform-[translateX(var(--toast-swipe-movement-x))_translateY(calc(var(--toast-swipe-movement-y)+(var(--toast-index)*var(--toast-peek))+(var(--toast-shrink)*var(--toast-calc-height))))_scale(var(--toast-scale))]",
+                "data-expanded:transform-[translateX(var(--toast-swipe-movement-x))_translateY(var(--toast-calc-offset-y))]",
+                // A toast over the limit waits behind the front one, so it adds nothing to a scrolling stack.
+                "data-limited:opacity-0 data-expanded:data-limited:transform-none",
+                // Toasts fade where they stand: sliding in would cross the top bar or the sidebar.
+                "data-starting-style:opacity-0 data-ending-style:opacity-0",
+                "data-ending-style:data-[swipe-direction=left]:transform-[translateX(calc(var(--toast-swipe-movement-x)-100%-var(--toast-bleed)))_translateY(var(--toast-calc-offset-y))]",
+                "data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-bleed)))_translateY(var(--toast-calc-offset-y))]",
+                "data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-calc-offset-y)-100%-var(--toast-bleed)))]",
               )}
-              data-position={position}
               key={toast.id}
               style={
                 {
@@ -659,13 +663,7 @@ function Toasts({ position }: { position: ToastPosition }) {
                   "--toast-offset-y": `${offsetY}px`,
                 } as CSSProperties
               }
-              swipeDirection={
-                position.includes("center")
-                  ? [isTop ? "up" : "down"]
-                  : position.includes("left")
-                    ? ["left", isTop ? "up" : "down"]
-                    : ["right", isTop ? "up" : "down"]
-              }
+              swipeDirection={["left", "right", "up"]}
               toast={toast}
             >
               <ThreadToastVisibleAutoDismiss
@@ -821,7 +819,6 @@ export type { StackedThreadToastOptions } from "./toastHelpers";
 
 export {
   ToastProvider,
-  type ToastPosition,
   toastManager,
   AnchoredToastProvider,
   anchoredToastManager,
