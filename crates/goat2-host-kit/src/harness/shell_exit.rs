@@ -75,7 +75,10 @@ enum Op {
 enum Node {
     Command(Vec<String>),
     Op(Op),
-    Open,
+    /// `(` starts a shell of its own, `{` does not.
+    Open {
+        subshell: bool,
+    },
     Close,
 }
 
@@ -83,15 +86,15 @@ struct Unread;
 
 /// What the exit status of `command` proves.
 pub fn exit_proof(command: &str) -> ExitProof {
-    proof_at(command, 0, false)
+    proof_at(command, 0, false, false)
 }
 
-fn proof_at(command: &str, depth: u8, pipefail: bool) -> ExitProof {
+fn proof_at(command: &str, depth: u8, pipefail: bool, errexit: bool) -> ExitProof {
     if command.len() > MAX_COMMAND_BYTES || depth >= MAX_SHELL_DEPTH {
         return ExitProof::Unproven(ExitDoubt::Unread);
     }
     match Lexer::new(command).nodes() {
-        Ok(nodes) => judge(&nodes, depth, pipefail),
+        Ok(nodes) => judge::judge(&nodes, depth, pipefail, errexit),
         Err(Unread) => ExitProof::Unproven(ExitDoubt::Unread),
     }
 }
@@ -153,7 +156,7 @@ impl<'a> Lexer<'a> {
         } else if std::mem::take(&mut self.redirect) {
             // A file name or descriptor, no argument.
         } else if self.words.is_empty() && word == "{" {
-            self.nodes.push(Node::Open);
+            self.nodes.push(Node::Open { subshell: false });
         } else if self.words.is_empty() && word == "}" {
             self.nodes.push(Node::Close);
         } else {
@@ -230,10 +233,14 @@ impl<'a> Lexer<'a> {
                 '(' if self.in_word || !self.words.is_empty() => return Err(Unread),
                 '(' if self.eat('(') => {
                     self.push('0');
-                    self.skip_parens(2)?;
+                    self.skip_parens(1)?;
+                    // Without `))` this was a group in a group.
+                    if !self.eat(')') {
+                        return Err(Unread);
+                    }
                     self.end_word();
                 }
-                '(' => self.nodes.push(Node::Open),
+                '(' => self.nodes.push(Node::Open { subshell: true }),
                 ')' => {
                     self.end_command();
                     self.nodes.push(Node::Close);
@@ -378,326 +385,8 @@ impl<'a> Lexer<'a> {
     }
 }
 
-// ---------------------------------------------------------------- judging
-
-/// One `;`, newline or `&` separated part, as a range of nodes.
-struct List {
-    start: usize,
-    end: usize,
-    background: bool,
-}
-
-const CONTROL_WORDS: [&str; 12] = [
-    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "function",
-];
-/// Commands whose own status nobody checks.
-const SETUP: [&str; 16] = [
-    "cd", "export", "set", "source", ".", "pushd", "popd", "unset", "ulimit", "umask", "trap",
-    "alias", "shopt", "sleep", "local", "declare",
-];
-const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
-
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && !name.as_bytes()[0].is_ascii_digit()
-    })
-}
-
-/// The command without its `NAME=value` prefix.
-fn program(words: &[String]) -> &[String] {
-    let skip = words.iter().take_while(|w| is_assignment(w)).count();
-    &words[skip..]
-}
-
-/// Ends with 0 whatever happened before it.
-fn always_succeeds(words: &[String]) -> bool {
-    match program(words) {
-        [first, ..] if matches!(first.as_str(), "true" | ":" | "echo" | "printf") => true,
-        [first, code] if matches!(first.as_str(), "exit" | "return") => code == "0",
-        _ => false,
-    }
-}
-
-/// Ends with a failure: `exit 1`, `false`, or `exit` with the failed status.
-fn always_fails(words: &[String]) -> bool {
-    match program(words) {
-        [first] => matches!(first.as_str(), "false" | "exit" | "return"),
-        [first, code] if matches!(first.as_str(), "exit" | "return") => {
-            code == "$?" || code.parse::<u8>().is_ok_and(|c| c != 0)
-        }
-        _ => false,
-    }
-}
-
-fn is_setup(words: &[String]) -> bool {
-    program(words)
-        .first()
-        .is_none_or(|w| SETUP.contains(&w.as_str()))
-}
-
-/// An open `(` or `{` while the nodes are read.
-#[derive(Default)]
-struct Group {
-    at: usize,
-    /// It holds a check; a `;` ended one; another command followed that.
-    check: bool,
-    ended_check: bool,
-    dropped: bool,
-}
-
-fn judge(nodes: &[Node], depth: u8, mut pipefail: bool) -> ExitProof {
-    let mut errexit = false;
-    let mut lists = Vec::new();
-    // For each node, the command that decides a group's status (the one before its end).
-    let mut group_last: Vec<Option<usize>> = vec![None; nodes.len()];
-    let mut open: Vec<Group> = Vec::new();
-    let mut last_command = None;
-    let mut start = 0;
-    let mut doubt = None;
-    for (at, node) in nodes.iter().enumerate() {
-        match node {
-            Node::Command(words) => {
-                last_command = Some(at);
-                if let Some(group) = open.last_mut() {
-                    group.dropped |= group.ended_check;
-                    group.check |= !is_setup(words) && !always_succeeds(words);
-                }
-                let words = program(words);
-                let first = words.first().map(String::as_str).unwrap_or_default();
-                if CONTROL_WORDS.contains(&first) {
-                    return ExitProof::Unproven(ExitDoubt::Unread);
-                }
-                if first == "!" {
-                    doubt = Some(ExitDoubt::Negated);
-                }
-                if first == "set" {
-                    for pair in words.windows(2) {
-                        if pair[1] == "pipefail" && pair[0].ends_with('o') {
-                            pipefail = pair[0].starts_with('-');
-                        }
-                    }
-                    for flags in words.iter().skip(1).filter(|w| w.contains('e')) {
-                        if flags.starts_with('-') {
-                            errexit = true;
-                        } else if flags.starts_with('+') {
-                            errexit = false;
-                        }
-                    }
-                }
-            }
-            Node::Open => open.push(Group {
-                at,
-                ..Group::default()
-            }),
-            Node::Close => {
-                let Some(group) = open.pop() else {
-                    return ExitProof::Unproven(ExitDoubt::Unread);
-                };
-                group_last[group.at] = last_command;
-                // What runs after `||` is no check: only how it ends matters.
-                let fallback = group.at > 0 && nodes[group.at - 1] == Node::Op(Op::Or);
-                if group.dropped && !fallback && !errexit {
-                    doubt.get_or_insert(ExitDoubt::Dropped);
-                }
-            }
-            Node::Op(Op::Semi | Op::Background) if !open.is_empty() => {
-                if let Some(group) = open.last_mut() {
-                    group.ended_check |= group.check;
-                }
-            }
-            Node::Op(op @ (Op::Semi | Op::Background)) => {
-                lists.push(List {
-                    start,
-                    end: at,
-                    background: *op == Op::Background,
-                });
-                start = at + 1;
-            }
-            Node::Op(_) => {}
-        }
-    }
-    if !open.is_empty() {
-        return ExitProof::Unproven(ExitDoubt::Unread);
-    }
-    lists.push(List {
-        start,
-        end: nodes.len(),
-        background: false,
-    });
-    let commands = |list: &List| {
-        nodes[list.start..list.end].iter().filter_map(|n| match n {
-            Node::Command(words) => Some(words.as_slice()),
-            _ => None,
-        })
-    };
-    lists.retain(|list| commands(list).next().is_some());
-    let Some(last) = lists.len().checked_sub(1) else {
-        return ExitProof::Unproven(ExitDoubt::Unread);
-    };
-
-    // The list whose status the command ends with, and whether its pipeline status is kept.
-    let mut decisive = last;
-    let mut pipe_status = false;
-    if let Some(kept) = kept_status(&lists, &commands) {
-        (decisive, pipe_status) = kept;
-    } else {
-        while decisive > 0 && commands(&lists[decisive]).all(always_succeeds) {
-            decisive -= 1;
-        }
-        if decisive != last && !errexit {
-            doubt.get_or_insert(ExitDoubt::Dropped);
-        }
-    }
-    let list = &lists[decisive];
-    if let Some(mask) = mask_of(nodes, list, &group_last, pipefail || pipe_status) {
-        return match mask {
-            Ok(mask) => ExitProof::Masked(mask),
-            Err(doubt) => ExitProof::Unproven(doubt),
-        };
-    }
-    for words in commands(list) {
-        if let Some((script, inner_pipefail)) = nested_script(words) {
-            let inner = proof_at(script, depth + 1, inner_pipefail);
-            if inner != ExitProof::Direct {
-                return inner;
-            }
-        }
-    }
-    if list.background {
-        doubt.get_or_insert(ExitDoubt::Background);
-    }
-    let checks_dropped = lists[..decisive]
-        .iter()
-        .any(|l| commands(l).any(|w| !is_setup(w) && !always_succeeds(w)));
-    if checks_dropped && !errexit {
-        doubt.get_or_insert(ExitDoubt::Dropped);
-    }
-    doubt.map_or(ExitProof::Direct, ExitProof::Unproven)
-}
-
-/// `check; rc=$?; ...; exit $rc` ends with the check's status: its list, and whether the pipeline's own
-/// status was kept.
-fn kept_status<'n, I: Iterator<Item = &'n [String]>>(
-    lists: &[List],
-    commands: &impl Fn(&List) -> I,
-) -> Option<(usize, bool)> {
-    let last = lists.len().checked_sub(1)?;
-    let [exit, code] = program(commands(&lists[last]).last()?) else {
-        return None;
-    };
-    let name = code
-        .strip_prefix('$')
-        .filter(|_| matches!(exit.as_str(), "exit" | "return"))?;
-    let name = name
-        .strip_prefix('{')
-        .and_then(|n| n.strip_suffix('}'))
-        .unwrap_or(name);
-    if name == "?" || name.starts_with("PIPESTATUS") {
-        return Some((last.checked_sub(1)?, name != "?"));
-    }
-    let set_at = lists[..last].iter().rposition(|list| {
-        commands(list).any(|w| {
-            w.iter()
-                .any(|w| w.strip_prefix(name).is_some_and(|v| v.starts_with("=$")))
-        })
-    })?;
-    let value = commands(&lists[set_at])
-        .flatten()
-        .find_map(|w| w.strip_prefix(name)?.strip_prefix("=$"))?;
-    if value == "?" || value.starts_with("{PIPESTATUS") {
-        Some((set_at.checked_sub(1)?, value != "?"))
-    } else {
-        None
-    }
-}
-
-/// The mask (or the doubt a fallback leaves) of one list.
-fn mask_of(
-    nodes: &[Node],
-    list: &List,
-    group_last: &[Option<usize>],
-    pipefail: bool,
-) -> Option<Result<ExitMask, ExitDoubt>> {
-    // Read backwards: whether everything after a node only succeeds.
-    let mut only_success_after = true;
-    let mut fallback = None;
-    let mut at = list.end;
-    while at > list.start {
-        at -= 1;
-        match &nodes[at] {
-            Node::Command(words) => {
-                let after_pipe = at > list.start && nodes[at - 1] == Node::Op(Op::Pipe);
-                let after_or = at > list.start && nodes[at - 1] == Node::Op(Op::Or);
-                if after_pipe && !pipefail && !fed_by_text(nodes, list, at) {
-                    return Some(Ok(ExitMask::Pipe));
-                }
-                if after_or && !always_fails(words) {
-                    if always_succeeds(words) && only_success_after {
-                        return Some(Ok(ExitMask::AlwaysTrue));
-                    }
-                    fallback = Some(Err(ExitDoubt::Fallback));
-                }
-                only_success_after &= always_succeeds(words);
-            }
-            Node::Open => {
-                let before = at.checked_sub(1).filter(|b| *b >= list.start);
-                match before.map(|b| &nodes[b]) {
-                    Some(Node::Op(Op::Or)) => {
-                        let last = group_last[at].and_then(|i| match &nodes[i] {
-                            Node::Command(words) => Some(words.as_slice()),
-                            _ => None,
-                        });
-                        if last.is_some_and(always_succeeds) {
-                            return Some(Ok(ExitMask::AlwaysTrue));
-                        }
-                        if !last.is_some_and(always_fails) {
-                            fallback = Some(Err(ExitDoubt::Fallback));
-                        }
-                    }
-                    Some(Node::Op(Op::Pipe)) if !pipefail => return Some(Ok(ExitMask::Pipe)),
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    fallback
-}
-
-/// The pipeline before `at` only feeds text (`echo x | check`): the last command is the check.
-fn fed_by_text(nodes: &[Node], list: &List, at: usize) -> bool {
-    let Some(from) = at.checked_sub(2).filter(|f| *f >= list.start) else {
-        return false;
-    };
-    let first = from == list.start || nodes[from - 1] != Node::Op(Op::Pipe);
-    match &nodes[from] {
-        Node::Command(words) => {
-            first
-                && program(words).first().is_some_and(|w| {
-                    matches!(w.as_str(), "echo" | "printf" | "cat" | "yes" | "true")
-                })
-        }
-        _ => false,
-    }
-}
-
-/// The script of `bash -c "..."`, also behind `env`, `timeout` and the like.
-fn nested_script(words: &[String]) -> Option<(&str, bool)> {
-    let shell = words.iter().position(|w| {
-        let name = w.rsplit('/').next().unwrap_or(w);
-        SHELLS.contains(&name)
-    })?;
-    let args = &words[shell + 1..];
-    let flag = args
-        .iter()
-        .position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))?;
-    let pipefail = args[..=flag].iter().any(|w| w == "pipefail")
-        || args.get(flag + 1).is_some_and(|w| w == "pipefail");
-    let script = args[flag + 1..].iter().find(|w| *w != "pipefail")?;
-    Some((script, pipefail))
-}
+#[path = "shell_exit/judge.rs"]
+mod judge;
 
 #[cfg(test)]
 #[path = "shell_exit_tests.rs"]

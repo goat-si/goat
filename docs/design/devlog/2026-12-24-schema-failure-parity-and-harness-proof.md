@@ -122,6 +122,25 @@ These amendments replace the matching parts of D1 to D9 above.
 - **A15, made while building.** The only new column is `events.credential_header_id`, added by a guarded `ALTER TABLE`. The pin is set for runs the host
   records itself. Scanned logs do not say which account they belong to, so their rows have none.
 
+### Code review: round 1 FAIL (0 P0, 3 P1), on `1e57b80564`
+
+Same model and effort as the plan audit, read-only, with the parser compiled alone and compared with `bash`.
+
+- **P1, honest evidence refused** when a failure handler holds a pipe (`check || { grep x log | head; exit 1; }`).
+- **P1, a masked check accepted** in an earlier list under `set -e`.
+  Both had one cause: the judge read a flat list of tokens. It is now `shell_exit/judge.rs`, which follows groups, lists, pipelines and
+  `set` the way the shell nests them. A fuzz run against `bash` (8,000 random commands with one failing check at a time) found
+  no `Direct` verdict that hid a failure among 3,136. It also found four defects of the first rewrite, now fixed: `((` read as
+  arithmetic, an `exit` that leaves only a subshell, `PIPESTATUS` after a group, and `set -e` inside a pipeline before `&&`.
+  The fuzz script is not part of the repository.
+- **P1, an invented `toolCallId`** for Claude prompts that no tool call asked for. An id now counts only when the request carries it as its own.
+- **P2, all fixed.** The hint says to continue once the turn showed text or finished a tool. A schema failure named by the last step is kept
+  when the execution's own error is generic, in live turns and one-shot generations. `eval` is followed, and a program that comes from a substitution is
+  unproven. The OpenCode 1 error event and the recovery of a step have tests.
+- **P2, kept on purpose.** `parentToolCallId` is part of the contract the lane was asked for. No allowed engine names a parent call yet, so it stays absent.
+- **P3.** Fixed: evidence beside a harmless pipe or fallback, checks after a kept status, `pipefail` set after the pipe, the attempt number of a
+  billing retry. Left: refused rows live in the cursor state, at most 200 per log file.
+
 ### Order
 
 1. Shared rules (D1, D4 merge), then host-kit primitives (D6) and contracts (D7).

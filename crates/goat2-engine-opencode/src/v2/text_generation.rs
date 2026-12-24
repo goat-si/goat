@@ -564,7 +564,15 @@ async fn on_event(turn: &Turn<'_>, event: &Value, texts: &mut Texts) -> Option<O
             Some(StepFailure::Error) => Err(transport(NO_TEXT)),
             None => Ok(texts.joined()),
         }),
-        Some("session.execution.failed") => Some(Err(classify(data.get("error"), NO_TEXT))),
+        Some("session.execution.failed") => {
+            let error = classify(data.get("error"), NO_TEXT);
+            let unnamed = error == transport(NO_TEXT);
+            Some(Err(if unnamed && texts.step == Some(StepFailure::Schema) {
+                schema_failed()
+            } else {
+                error
+            }))
+        }
         Some("session.execution.interrupted") => Some(Err(transport(STOPPED))),
         _ => None,
     }

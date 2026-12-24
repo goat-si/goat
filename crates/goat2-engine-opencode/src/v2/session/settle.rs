@@ -243,7 +243,9 @@ impl Inner {
                 set_detached(st, id, child);
             }
         }
-        let (outcome, failed_step) = turn.projection.settle_step_end(outcome);
+        let (outcome, failed_step) = turn
+            .projection
+            .settle_step_end(outcome, !turn.completed_tools.is_empty());
         let finish_outcome = match &outcome {
             TurnOutcome::Done => FinishOutcome::Done,
             TurnOutcome::Failed { .. } => FinishOutcome::Failed,

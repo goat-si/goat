@@ -105,7 +105,7 @@ impl Translator {
                 }
             }
             "message_end" if s(&record["message"], "role") == Some("assistant") => {
-                self.partial_answer = self
+                self.progress |= self
                     .streams
                     .values()
                     .any(|item| !item.reasoning && !item.text.trim().is_empty());
@@ -115,7 +115,7 @@ impl Translator {
                     self.failure = Some(super::super::failure::safe_answer(
                         s(m, "errorMessage"),
                         "Pi reported a model error.",
-                        self.partial_answer,
+                        self.progress,
                     ));
                 }
                 if s(m, "stopReason") == Some("aborted") {
@@ -127,6 +127,7 @@ impl Translator {
                     return out;
                 };
                 let phase = s(record, "type").unwrap_or("");
+                self.progress |= phase == "tool_execution_end";
                 if phase == "tool_execution_start" {
                     self.tools.insert(
                         id.into(),
@@ -426,7 +427,7 @@ impl Translator {
                     let message = super::super::failure::safe_answer(
                         s(record, "finalError"),
                         "Pi auto-retry failed.",
-                        self.partial_answer,
+                        self.progress,
                     );
                     let attempt = record
                         .get("attempt")

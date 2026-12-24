@@ -137,15 +137,15 @@ pub(super) fn safe(text: Option<&str>, fallback: &str) -> String {
     safe_answer(text, fallback, false)
 }
 
-/// [safe] for an answer that failed, `partial` when some of its text is already shown.
-pub(super) fn safe_answer(text: Option<&str>, fallback: &str, partial: bool) -> String {
+/// [safe] for an answer that failed, `progress` when the turn already showed text or used a tool.
+pub(super) fn safe_answer(text: Option<&str>, fallback: &str, progress: bool) -> String {
     match text.and_then(category) {
         Some(Category::Auth) => AUTH_TEXT,
         Some(Category::UsageLimit) => USAGE_TEXT,
         Some(Category::Billing) => BILLING_TEXT,
         Some(Category::ModelNotFound) => MODEL_TEXT,
         Some(Category::SchemaEnforcement) => {
-            return goat2_engine_api::schema_failure_message("Pi", partial);
+            return goat2_engine_api::schema_failure_message("Pi", progress);
         }
         None if text.is_some_and(crate::inline_image::too_large) => {
             return crate::inline_image::SizeError::Payload.to_string();

@@ -92,3 +92,19 @@ fn an_empty_thinking_delta_is_a_sign_of_life_with_and_without_secrets() {
         assert!(t.translate(&delta("text_delta"), "turn").is_empty());
     }
 }
+
+#[test]
+fn a_tool_that_already_ran_asks_to_continue_and_a_new_turn_forgets_it() {
+    let mut t = translator(&[]);
+    let fail = json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":TEXT}});
+    let settled = json!({"type":"agent_settled"});
+    t.start_turn();
+    for phase in ["tool_execution_start", "tool_execution_end"] {
+        t.translate(&json!({"type":phase,"toolCallId":"c","toolName":"bash","args":{"command":"make"},"result":{"content":[]}}), "one");
+    }
+    t.translate(&fail, "one");
+    assert!(reason(&t.translate(&settled, "one")).contains("Ask it to continue"));
+    t.start_turn();
+    t.translate(&fail, "two");
+    assert!(reason(&t.translate(&settled, "two")).contains("Send the message again"));
+}

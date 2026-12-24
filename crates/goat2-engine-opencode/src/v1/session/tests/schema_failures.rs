@@ -193,3 +193,30 @@ async fn only_a_retry_the_account_cannot_pay_for_is_reported() {
     assert_eq!(retries, [(turn, Some("payment_required".to_owned()))]);
     h.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_error_event_that_names_the_failure_is_typed_and_knows_earlier_work() {
+    for (worked, says) in [
+        (false, "Send the message again"),
+        (true, "Ask it to continue"),
+    ] {
+        let h = start().await;
+        h.turn("hold").await;
+        h.busy().await;
+        let session = h.engine_ref();
+        if worked {
+            // An earlier step ran a tool; the failing one said nothing yet.
+            h.answer("a1", &h.last_prompt_id()).await;
+            h.send("message.part.updated", json!({"sessionID": session, "part": {"id": "t1", "sessionID": session, "messageID": "a1", "type": "tool", "callID": "c1", "tool": "bash", "state": {"status": "completed", "input": {"command": "make deploy"}, "output": "", "title": "x", "time": {"start": 1, "end": 2}}}})).await;
+            h.answer("a2", &h.last_prompt_id()).await;
+        }
+        h.send("session.error", json!({"sessionID": session, "error": {"name": "UnknownError", "data": {"message": "SECRET: the model stopped (schema_enforcement_failed)"}}})).await;
+        let reason = reason_of(h.sink.finished().await);
+        assert!(reason.contains(says), "{reason}");
+        let errors = h.sink.items("error");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["failure"]["code"], "schema_enforcement_failed");
+        assert!(!errors[0].to_string().contains("SECRET"));
+        h.shutdown().await;
+    }
+}

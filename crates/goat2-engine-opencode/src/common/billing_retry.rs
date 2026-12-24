@@ -8,6 +8,7 @@ use goat2_contracts::{ProviderFailure, ProviderFailureClass, ProviderRetry};
 use serde_json::Value;
 
 use super::failures::{FailureCategory, safe_failure};
+use crate::seam::Sink;
 
 /// Codes of the providers behind OpenCode that name an unpaid account or an exhausted quota.
 /// `account_rate_limit` and `free_tier_limit` are left out: both reset.
@@ -21,8 +22,16 @@ const BILLING_CODES: [&str; 7] = [
     "payment_required",
 ];
 
-/// The failure and attempt of a retry `status` (or error) that no retry can fix.
-pub(crate) fn billing_retry(status: &Value) -> Option<(ProviderFailure, ProviderRetry)> {
+/// Tells the host about such a retry.
+pub(crate) fn report(sink: &dyn Sink, turn_id: &str, status: &Value, event: &Value) {
+    if let Some((failure, retry)) = billing_retry(status, event) {
+        sink.provider_retry(turn_id, failure, retry);
+    }
+}
+
+/// The failure and attempt of a retry `status` (or error) that no retry can fix. `event` may count the
+/// attempts beside it.
+fn billing_retry(status: &Value, event: &Value) -> Option<(ProviderFailure, ProviderRetry)> {
     let objects = || {
         [
             Some(status),
@@ -52,6 +61,7 @@ pub(crate) fn billing_retry(status: &Value) -> Option<(ProviderFailure, Provider
     let code = named.or_else(unpaid)?;
     let attempt = status
         .get("attempt")
+        .or_else(|| event.get("attempt"))
         .and_then(Value::as_u64)
         .and_then(|attempt| u32::try_from(attempt).ok())
         .unwrap_or(1)
@@ -91,7 +101,7 @@ mod tests {
                 "billing_error",
             ),
         ] {
-            let (failure, retry) = billing_retry(&status).unwrap();
+            let (failure, retry) = billing_retry(&status, &Value::Null).unwrap();
             assert_eq!(failure.code.as_deref(), Some(code));
             assert_eq!(failure.retryable, Some(false));
             assert_eq!(
@@ -107,7 +117,7 @@ mod tests {
             json!({"message": "insufficient_quota"}),
             json!(null),
         ] {
-            assert_eq!(billing_retry(&status), None, "{status}");
+            assert_eq!(billing_retry(&status, &Value::Null), None, "{status}");
         }
     }
 }

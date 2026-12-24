@@ -46,26 +46,30 @@ impl Turn {
         }
     }
 
-    /// Why the last step this turn owns failed, and its message.
-    fn failed_step(&self) -> Option<(StepFailure, &str)> {
-        let step = self
-            .step_ends
+    /// Why the last step this turn owns failed.
+    fn failed_step(&self) -> Option<StepFailure> {
+        self.step_ends
             .values()
             .filter(|step| self.usage_owners.get(&step.message) == Some(&true))
-            .max_by_key(|step| step.order)?;
-        Some((step.failure?, &step.message))
+            .max_by_key(|step| step.order)?
+            .failure
     }
 
-    /// Whether part of the answer in `message` is already shown.
-    fn shows_text_of(&self, message: &str) -> bool {
-        self.roles.get(message).map(String::as_str) == Some("assistant")
-            && self.parts.values().any(|part| {
-                text(part, "type") == Some("text")
-                    && text(part, "messageID") == Some(message)
-                    && !truthy(part.get("ignored"))
-                    && !truthy(part.get("synthetic"))
-                    && text(part, "text").is_some_and(|body| !body.trim().is_empty())
-            })
+    /// Whether the turn already showed text or finished a tool: sending it again could repeat work.
+    fn has_progress(&self) -> bool {
+        self.parts.values().any(|part| {
+            let shown = text(part, "type") == Some("text")
+                && !truthy(part.get("ignored"))
+                && !truthy(part.get("synthetic"))
+                && text(part, "text").is_some_and(|body| !body.trim().is_empty());
+            let worked = text(part, "type") == Some("tool")
+                && part
+                    .get("state")
+                    .and_then(|state| text(state, "status"))
+                    .is_some_and(|status| matches!(status, "completed" | "error"));
+            let message = text(part, "messageID").unwrap_or("");
+            (shown || worked) && self.roles.get(message).map(String::as_str) == Some("assistant")
+        })
     }
 }
 
@@ -76,23 +80,17 @@ impl Inner {
         if outcome != TurnOutcome::Done {
             return outcome;
         }
-        let Some((failure, message)) = turn.failed_step() else {
+        let Some(failure) = turn.failed_step() else {
             return outcome;
         };
-        let reason = failure.message(turn.shows_text_of(message));
+        let reason = failure.message(turn.has_progress());
         self.step_failure_item(turn, failure, &reason);
         TurnOutcome::Failed { reason }
     }
 
     /// A `session.error` that names the schema failure: reports it and returns its message.
     pub(super) fn schema_failure(&self, turn: &Turn) -> String {
-        let newest = turn
-            .parts
-            .values()
-            .last()
-            .and_then(|part| text(part, "messageID"));
-        let message =
-            StepFailure::Schema.message(newest.is_some_and(|message| turn.shows_text_of(message)));
+        let message = StepFailure::Schema.message(turn.has_progress());
         self.step_failure_item(turn, StepFailure::Schema, &message);
         message
     }

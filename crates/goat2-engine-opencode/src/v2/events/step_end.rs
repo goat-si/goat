@@ -57,13 +57,23 @@ impl Projection {
         }
     }
 
-    /// Whether part of the newest answer is already shown.
-    pub(in crate::v2) fn partial_answer(&self) -> bool {
-        self.texts.values().any(|state| {
-            state.kind == TextKind::Text
-                && state.message == self.step.message
-                && !state.text.trim().is_empty()
-        })
+    /// The message of a schema failure. `worked` says that the turn finished a tool.
+    pub(in crate::v2) fn schema_message(&self, worked: bool) -> String {
+        StepFailure::Schema.message(self.has_progress(worked))
+    }
+
+    /// Whether the last step named a schema failure (the execution's own error may not).
+    pub(in crate::v2) fn step_named_schema_failure(&self) -> bool {
+        self.step.failure == Some(StepFailure::Schema)
+    }
+
+    /// Whether the turn already showed text or used a tool: sending it again could repeat work.
+    fn has_progress(&self, worked: bool) -> bool {
+        worked
+            || self
+                .texts
+                .values()
+                .any(|state| state.kind == TextKind::Text && !state.text.trim().is_empty())
     }
 
     /// The outcome with the last step's end taken into account, and the failure to report. Called
@@ -71,10 +81,11 @@ impl Projection {
     pub(in crate::v2) fn settle_step_end(
         &mut self,
         outcome: TurnOutcome,
+        worked: bool,
     ) -> (TurnOutcome, Option<StepFailure>) {
         match self.step.failure {
             Some(failure) if outcome == TurnOutcome::Done => {
-                let reason = failure.message(self.partial_answer());
+                let reason = failure.message(self.has_progress(worked));
                 (TurnOutcome::Failed { reason }, Some(failure))
             }
             _ => (outcome, None),

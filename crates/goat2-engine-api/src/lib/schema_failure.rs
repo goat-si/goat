@@ -64,10 +64,11 @@ pub fn schema_failure_step(retries_used: u32, partial_text: bool) -> SchemaFailu
     }
 }
 
-/// The message of a live turn that ended this way.
-pub fn schema_failure_message(engine: &str, partial_text: bool) -> String {
-    let next = if partial_text {
-        "The text so far is kept. Ask it to continue."
+/// The message of a live turn that ended this way. `progress` says that it already showed text or used a
+/// tool, so sending the message again could repeat work.
+pub fn schema_failure_message(engine: &str, progress: bool) -> String {
+    let next = if progress {
+        "The work so far is kept. Ask it to continue."
     } else {
         "Send the message again to retry."
     };

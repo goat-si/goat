@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     common::{
-        billing_retry::billing_retry,
+        billing_retry,
         failures::{
             FailureCategory, FailureSignal, account_signal, extract_reset_at_from_text,
             extract_reset_at_from_value, failure_category, safe_failure,
@@ -666,9 +666,7 @@ impl Inner {
     /// Classify `session.status` retry frames for usage limits and retain any explicit reset time.
     fn record_status_retry(&self, turn: &mut super::state::Turn, properties: &Value) {
         let status = properties.get("status").unwrap_or(&Value::Null);
-        if let Some((failure, retry)) = billing_retry(status) {
-            self.sink.provider_retry(&turn.id, failure, retry);
-        }
+        billing_retry::report(self.sink.as_ref(), &turn.id, status, status);
         let status_code = status
             .get("statusCode")
             .or_else(|| status.get("status"))

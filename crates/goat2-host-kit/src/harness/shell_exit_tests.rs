@@ -26,6 +26,16 @@ fn a_plain_check_and_a_list_that_stops_on_failure_are_direct() {
             "cargo test || (echo failed; false)",
             "cargo test || { tail log; exit 1; }",
             "(cd crates; cargo test)",
+            "cargo test > log 2>&1 || { grep -n error log | head -20; exit 1; }",
+            "cargo test > log 2>&1 || (grep -n error log | head -20; exit 1)",
+            "cargo test || exit $?",
+            "cargo test || exit 1; cargo clippy",
+            "cargo test || { echo failed; exit 1; }; cargo clippy",
+            "set -e; cargo test; cargo clippy",
+            "set -e\ncargo test\necho done",
+            "bash -ec 'cargo test; cargo clippy'",
+            "eval 'cargo test'",
+            "cargo test &&\n cargo clippy",
             "echo '{}' | jq -e .",
             "cat a.json | node check.js",
             "cargo test # || true",
@@ -73,6 +83,11 @@ fn a_fallback_that_always_succeeds_hides_the_check() {
             "bash -c 'cargo test || true'",
             "env A=1 /bin/sh -ec \"cargo test || true\"",
             "cargo test || true # really",
+            "cargo test || { echo failed; exit; }",
+            "cargo test || { echo failed; exit $?; }",
+            "eval \"cargo test || true\"",
+            "set -e; cargo test || true; echo done",
+            "cargo test || true; exit ${PIPESTATUS[0]}",
         ],
         ExitProof::Masked(ExitMask::AlwaysTrue),
     );
@@ -91,6 +106,8 @@ fn a_pipe_without_pipefail_hides_the_check() {
             "cargo test | { tail; }",
             "set -o pipefail; set +o pipefail; cargo test | tail",
             "bash -lc 'cargo test | tail'",
+            "cargo build && cargo test | tail -5",
+            "cargo test | tail; set -o pipefail",
         ],
         ExitProof::Masked(ExitMask::Pipe),
     );
@@ -106,6 +123,43 @@ fn a_status_that_may_belong_to_something_else_is_only_unproven() {
         ("{ cargo test || true; cargo clippy; }", ExitDoubt::Fallback),
         ("cargo test || cargo test --offline", ExitDoubt::Fallback),
         ("rm -f x || true && cargo test", ExitDoubt::Fallback),
+        // `set -e` does not see a failure that a fallback or a pipe hides.
+        (
+            "set -euo pipefail\ncargo test || true\ncargo clippy",
+            ExitDoubt::Fallback,
+        ),
+        (
+            "set -e\ncargo test | tail -5\ncargo clippy",
+            ExitDoubt::Dropped,
+        ),
+        (
+            "set -e; cargo test && echo ok; cargo clippy",
+            ExitDoubt::Dropped,
+        ),
+        (
+            "set -e; (cargo test; cargo clippy) && echo ok",
+            ExitDoubt::Dropped,
+        ),
+        ("git log | head -3 && cargo test", ExitDoubt::Dropped),
+        ("cargo test && { rm tmp || true; }", ExitDoubt::Fallback),
+        (
+            "cargo fmt --check; rc=$?; cargo test; exit $rc",
+            ExitDoubt::Dropped,
+        ),
+        ("cargo test || rc=$?; tail log", ExitDoubt::Dropped),
+        ("`cargo test || true`", ExitDoubt::Unread),
+        ("$(cargo test || true)", ExitDoubt::Unread),
+        ("echo passed", ExitDoubt::Unread),
+        ("(cargo test || exit 1); cargo clippy", ExitDoubt::Dropped),
+        (
+            "make list | cargo test; exit ${PIPESTATUS[0]}",
+            ExitDoubt::Dropped,
+        ),
+        ("((cargo test) || true; cargo clippy)", ExitDoubt::Unread),
+        (
+            "set -eo pipefail; { cd a; cargo test | tail && echo ok; }; :",
+            ExitDoubt::Dropped,
+        ),
         ("cargo test &", ExitDoubt::Background),
         ("! grep -q TODO src", ExitDoubt::Negated),
         ("if cargo test; then echo ok; fi", ExitDoubt::Unread),
@@ -127,11 +181,15 @@ fn a_kept_status_is_the_checks_own() {
             "cargo test > log; rc=$?; tail log; exit \"${rc}\"",
             "cargo test | tee log; exit ${PIPESTATUS[0]}",
             "cargo test | tee log; rc=${PIPESTATUS[0]}; echo $rc; exit $rc",
+            "rc=0; cargo test > log || rc=$?; tail log; exit $rc",
         ],
         ExitProof::Direct,
     );
     all(
-        &["cargo test | tee log; rc=$?; exit $rc"],
+        &[
+            "cargo test | tee log; rc=$?; exit $rc",
+            "cargo test | tee log; exit ${PIPESTATUS[1]}",
+        ],
         ExitProof::Masked(ExitMask::Pipe),
     );
 }
@@ -140,7 +198,7 @@ fn a_kept_status_is_the_checks_own() {
 fn hostile_input_of_any_shape_is_read_once() {
     // Quadratic work on these would take minutes: each is close to the size limit.
     for unit in [
-        "a||{ ", "a|", "$((", "\"$(", "<<a ", "a;", "( ", "[[ ", "\x60\\",
+        "a||{ ", "a|", "(a);", "a||(b);", "a&&", "$((", "\"$(", "<<a ", "a;", "( ", "[[ ", "\x60\\",
     ] {
         let text = unit.repeat(MAX_COMMAND_BYTES / unit.len());
         assert_ne!(exit_proof(&text), ExitProof::Direct, "{unit}");

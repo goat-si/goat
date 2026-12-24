@@ -50,6 +50,12 @@ async fn a_schema_failure_fails_the_turn_with_its_own_error() {
             json!({"finish": "error"}),
             Some(json!({"type": "unknown", "message": format!("SECRET ({named}); try again")})),
         ),
+        (
+            "step beside a generic error",
+            false,
+            json!({"finish": named}),
+            Some(json!({"type": "unknown", "message": "SECRET"})),
+        ),
     ] {
         let fake = Fake::new().await;
         let (sink, session) = open(&fake).await;
@@ -166,13 +172,48 @@ async fn only_a_retry_the_account_cannot_pay_for_is_reported() {
     fake.emit("session.execution.retrying", json!({"sessionID": me(), "error": {"type": "provider", "status": 429, "message": "upgrade your plan"}}));
     fake.emit(
         "session.execution.retrying",
-        json!({"sessionID": me(), "error": unpaid}),
+        json!({"sessionID": me(), "attempt": 4, "error": unpaid}),
     );
     fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
     assert!(sink.wait_until(|s| !s.finished().is_empty()).await);
     let retries = sink.of("provider_retry");
     assert_eq!(retries.len(), 1, "{retries:?}");
     assert_eq!(retries[0]["failure"]["code"], "insufficient_quota");
+    assert_eq!(retries[0]["retry"]["attempt"], 4);
     assert!(!format!("{retries:?}").contains("SECRET"));
     session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_run_and_recovered_history_replace_what_an_older_step_said() {
+    use crate::v2::events::Projection;
+    let failed = json!({"id": "e1", "type": "session.step.ended", "data": step(json!({"finish": "schema_enforcement_failed"}))});
+    let done = goat2_engine_api::TurnOutcome::Done;
+    let history =
+        |id: &str, finish: Value| json!({"type": "assistant", "id": id, "finish": finish});
+    for (name, fails) in [
+        ("kept", true),
+        ("new run", false),
+        ("newer answer", false),
+        ("same answer", true),
+        ("same answer, read again as good", false),
+    ] {
+        let sink = RecordingSink::new();
+        let mut projection = Projection::new(sink, "turn");
+        assert!(projection.handle(&failed).is_ok());
+        match name {
+            "new run" => projection.begin_run(),
+            "newer answer" => {
+                projection.recover_step(&[history("m2", json!(null)), history("m", json!(null))]);
+            }
+            "same answer" => projection.recover_step(&[history("m", json!(null))]),
+            "same answer, read again as good" => {
+                projection.recover_step(&[history("m", json!("stop"))]);
+            }
+            _ => {}
+        }
+        let (outcome, failure) = projection.settle_step_end(done.clone(), false);
+        assert_eq!(outcome != done, fails, "{name}");
+        assert_eq!(failure.is_some(), fails, "{name}");
+    }
 }

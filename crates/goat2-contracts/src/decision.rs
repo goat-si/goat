@@ -168,7 +168,8 @@ fn tool_call_of(item: &TurnItem) -> Option<String> {
         _ => return None,
     };
     let names_a_call = match native.driver.as_str() {
-        "claudeAgent" => true,
+        // Claude's tool requests carry the call's id as their own; its other prompts never do.
+        "claudeAgent" => id == request_id.as_str(),
         // OpenCode names its own request when the call is unknown.
         "opencode" => id != request_id.as_str(),
         _ => false,
