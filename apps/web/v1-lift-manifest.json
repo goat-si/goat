@@ -1574,6 +1574,7 @@
   "src/forge/PrTemplatePicker.tsx",
   "src/forge/PublishRepositoryDialog.browser.test.tsx",
   "src/forge/PublishRepositoryDialog.tsx",
+  "src/forge/PullRequestsViewMenu.tsx",
   "src/forge/PullsScreen.browser.test.tsx",
   "src/forge/PullsSearch.browser.test.tsx",
   "src/forge/RequiredChecks.browser.test.tsx",
