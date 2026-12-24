@@ -1,0 +1,13 @@
+{
+  "desktop.sandbox.blocked": "GOAT is on a drive that does not allow the sandbox helper to run. Move the GOAT folder to another drive, for example your home folder, and open it there.",
+  "desktop.sandbox.description": "GOAT is running without Chromium's sandbox, so a malicious web page could reach your files and other apps.",
+  "desktop.sandbox.lostInUpdate": "The last update replaced the sandbox helper you had set up. Run this command in a terminal. Then quit GOAT and open it again.",
+  "desktop.sandbox.missing": "The sandbox helper is missing from the GOAT folder. Download GOAT again to restore it.",
+  "desktop.sandbox.notSetUp": "To turn it on, run this command in a terminal. Then quit GOAT and open it again.",
+  "desktop.sandbox.openPages": "Open Web Pages",
+  "desktop.sandbox.pageRefused": "Not opened because the browser sandbox is off. Reload to be asked again, or turn the sandbox on in Settings › Security & System",
+  "desktop.sandbox.question": "Open web pages without sandbox protection?",
+  "desktop.sandbox.questionDetail": "GOAT is running without Chromium's sandbox, so a malicious web page could reach your files and other apps. Settings › Security & System shows how to turn it on. GOAT asks this once.",
+  "desktop.sandbox.ready": "The sandbox helper is set up. Quit GOAT and open it again to turn the sandbox on.",
+  "desktop.sandbox.title": "The browser sandbox is off"
+}
