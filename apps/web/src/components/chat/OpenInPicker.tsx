@@ -330,7 +330,7 @@ export const OpenInPicker = memo(function OpenInPicker({
       e.preventDefault();
       const label = editorLabelForPlatform(preferredEditor, navigator.platform);
       void openInEditor(preferredEditor).then((opened) => {
-        if (opened) announce(`Opened in ${label}`);
+        if (opened) announce(webT("chat.openIn.opened", { editor: label }));
       });
     };
     window.addEventListener("keydown", handler, true);
@@ -345,17 +345,22 @@ export const OpenInPicker = memo(function OpenInPicker({
     openInEditor,
     preferredEditor,
     remote.mode,
+    webT,
   ]);
   // Derive after the shortcut effect to preserve the editor list's compiler cache.
   const options = resolveOpenInOptions(navigator.platform, effectiveEditors);
   const primaryOption = options.find(({ value }) => value === preferredEditor) ?? null;
-  const primaryLabel = isPanel ? `Open in ${primaryOption?.label ?? "editor"}` : "Open";
+  const primaryLabel = isPanel
+    ? primaryOption
+      ? webT("chat.openIn.app", { editor: primaryOption.label })
+      : webT("chat.openIn.editor")
+    : webT("chat.openIn.short");
 
   const unavailableReason =
     remote.mode === "remote-unavailable"
-      ? `No SSH route to ${environmentLabel}`
+      ? webT("chat.openIn.noRoute", { machine: environmentLabel })
       : remote.mode === "remote-links" && options.length === 0
-        ? `Open from a computer to edit on ${environmentLabel}`
+        ? webT("chat.openIn.fromComputer", { machine: environmentLabel })
         : null;
 
   const editorItems = (
@@ -368,7 +373,7 @@ export const OpenInPicker = memo(function OpenInPicker({
         <>
           {options.length === 0 && (
             <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
-              No installed editors found
+              {webT("chat.openIn.none")}
             </MenuItem>
           )}
           {options.map(({ label, Icon, value, kind }) => (
@@ -393,7 +398,7 @@ export const OpenInPicker = memo(function OpenInPicker({
           ))}
           {remote.mode === "remote-links" && !remoteHintSeen && (
             <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
-              Opens over SSH. Needs your key on {environmentLabel}
+              {webT("chat.openIn.sshHint", { machine: environmentLabel })}
             </MenuItem>
           )}
         </>
@@ -411,7 +416,7 @@ export const OpenInPicker = memo(function OpenInPicker({
             onClick={() => openInEditor(preferredEditor)}
           >
             <primaryOption.Icon className={cn("size-4", getOpenInIconClass(primaryOption.kind))} />
-            <MenuItemLabel>Open in {primaryOption.label}</MenuItemLabel>
+            <MenuItemLabel>{webT("chat.openIn.app", { editor: primaryOption.label })}</MenuItemLabel>
             {openFavoriteEditorShortcutLabel && (
               <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
             )}
@@ -420,7 +425,7 @@ export const OpenInPicker = memo(function OpenInPicker({
         <MenuSub>
           <MenuSubTrigger density="touch" disabled={isHostEditorDenied}>
             <SquareArrowOutUpRightIcon className="size-4" />
-            <MenuItemLabel>Open in…</MenuItemLabel>
+            <MenuItemLabel>{webT("chat.openIn.menu")}</MenuItemLabel>
           </MenuSubTrigger>
           <MenuSubPopup>{editorItems}</MenuSubPopup>
         </MenuSub>
@@ -428,7 +433,7 @@ export const OpenInPicker = memo(function OpenInPicker({
     );
   }
 
-  const primaryControlLabel = compact ? "Open file in preferred editor" : primaryLabel;
+  const primaryControlLabel = compact ? webT("chat.openIn.preferred") : primaryLabel;
   const primaryControl = (
     <ThreadDetailsControl
       aria-label={primaryControlLabel}
@@ -467,7 +472,7 @@ export const OpenInPicker = memo(function OpenInPicker({
 
   return (
     <ActionGroup
-      aria-label="Open in editor"
+      aria-label={webT("chat.openIn.editor")}
       role="group"
       {...(isPanel
         ? { className: THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS, ref: panelAnchorRef }
@@ -490,7 +495,7 @@ export const OpenInPicker = memo(function OpenInPicker({
                 disabled={isHostEditorDenied}
                 render={
                   <ThreadDetailsControl
-                    aria-label="Choose editor"
+                    aria-label={webT("chat.openIn.choose")}
                     data-toolbar-control=""
                     size={isPanel ? "sm" : "icon-xs"}
                     variant={isPanel ? "ghost" : "outline"}
@@ -506,7 +511,7 @@ export const OpenInPicker = memo(function OpenInPicker({
               className={isPanel ? THREAD_DETAILS_PANEL_CHEVRON_CLASS : "size-4"}
             />
           </TooltipTrigger>
-          <TooltipPopup side="top">Choose editor</TooltipPopup>
+          <TooltipPopup side="top">{webT("chat.openIn.choose")}</TooltipPopup>
         </Tooltip>
         <MenuPopup
           align="end"
