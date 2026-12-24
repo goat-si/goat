@@ -15,6 +15,8 @@ describe("stripInlineMarks", () => {
     ["\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\n:mark[c]", "\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\nc"],
     ["Text\n\n    :mark[code]\n\n:mark[text]", "Text\n\n    :mark[code]\n\ntext"],
     ["- One\n\n    :mark[in the list]{rank=2}", "- One\n\n    in the list"],
+    ["- One\n\n  \`\`\`\n  :mark[code]\n  \`\`\`\n- :mark[two]", "- One\n\n  \`\`\`\n  :mark[code]\n  \`\`\`\n- two"],
+    ["\`\`\`a\`\`\` span\n:mark[b]", "\`\`\`a\`\`\` span\nb"],
     ["Over :mark[two\nlines]{rank=1}", "Over two\nlines"],
     ["Plain [text](url) at 10:30", "Plain [text](url) at 10:30"],
   ])("%j", (text, expected) => {

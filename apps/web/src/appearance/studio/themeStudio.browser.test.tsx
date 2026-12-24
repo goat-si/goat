@@ -15,6 +15,7 @@ import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppear
 import { __resetThemeStoreForTests } from "../../hooks/useTheme.ts";
 import { getAppearancePaletteState, setThemePreview, shownCustomTheme } from "../../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../../appearanceThemeImport.ts";
+import { applyThemeCss } from "../../themeCss.ts";
 import { APPEARANCE_GUARD_TAG } from "../AppearanceGuard.tsx";
 import { applyThemeBackground } from "../themeBackground.ts";
 import { saveStudioTheme, startingTheme } from "./studioModel.ts";
@@ -193,7 +194,10 @@ it("changes neither the mode nor the host while JSON is typed, and saves no text
   await vi.waitFor(() => expect(host.querySelector("[data-studio-status]")!.textContent).toContain("dark mode only"));
   expect(JSON.stringify(fake.getAppearance())).toBe(before);
   expect(localStorage.getItem("goat2:theme")).toBe(mode);
-  expect(saveButton(host).disabled).toBe(false);
+  // Nobody can keep a look they have not seen.
+  expect(saveButton(host).disabled).toBe(true);
+  write(editor, JSON.stringify({ label: "Day", appearance: "light", colors: { canvas: "#ffffff", text: "#101010" } }));
+  await vi.waitFor(() => expect(saveButton(host).disabled).toBe(false));
   write(editor, "{ not json");
   await vi.waitFor(() => expect(host.querySelector("[data-studio-json-error]")).not.toBeNull());
   expect(saveButton(host).disabled).toBe(true);
@@ -204,13 +208,14 @@ it("leaves the saved theme as it was when the new image does not arrive", async 
   const url = "/api/appearance/themes/custom-goat-copy/background?v=1";
   const saved = { ...draft(), backgroundImage: { fileName: "a.png", mimeType: "image/png", url } };
   expect(await saveStudioTheme(saved, undefined)).toMatchObject({ ok: true });
-  const before = JSON.stringify(fake.getAppearance().customThemes);
+  const themes = () => fake.getAppearance().customThemes?.map(({ updatedAt: _saved, ...theme }) => theme);
+  const before = themes();
   vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "full", message: "No space left" } }), { status: 507 }));
   cleanup.push(() => vi.restoreAllMocks());
   const file = await png("red");
   const image = { file, url: URL.createObjectURL(file) };
   expect(await saveStudioTheme({ ...saved, label: "Renamed" }, image)).toEqual({ ok: false, reason: "No space left" });
-  expect(JSON.stringify(fake.getAppearance().customThemes)).toBe(before);
+  expect(themes()).toEqual(before);
   // A new theme does not stay behind without its image.
   expect(await saveStudioTheme({ ...saved, id: "custom-new" }, image)).toMatchObject({ ok: false });
   await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual([saved.id]));
@@ -231,4 +236,29 @@ it("ends its own question for an agent's theme, and keeps the draft", async () =
   expect(shownCustomTheme()?.id).toBe("agent-ink");
   expect(host.querySelector<HTMLButtonElement>("[data-studio-save]")!.disabled).toBe(true);
   expect(host.querySelector<HTMLInputElement>('[data-studio-color="canvas"] input[type="color"]')!.value).toBe("#fff4e0");
+});
+
+it("leaves Stop, Approve and the studio as they are under CSS made to hide every button", async () => {
+  const host = document.createElement("div");
+  const button = '<button data-slot="button"><svg viewBox="0 0 8 8"><path d="M0 0h8v8z"/></svg>Go</button>';
+  const stop = button.replace('data-slot="button"', 'data-slot="button" data-composer-primary-action=""');
+  host.innerHTML = `${stop}<div data-chat-composer-top-drawer="true">${button}</div><div data-theme-studio="">${button}</div><p>${button}</p>`;
+  document.body.append(host);
+  cleanup.push(() => {
+    host.remove();
+    void applyThemeCss(undefined);
+  });
+  const looks = () =>
+    [...host.querySelectorAll("button")].map((node) => {
+      const { color, backgroundColor, borderColor } = getComputedStyle(node);
+      return [color, backgroundColor, borderColor, getComputedStyle(node.querySelector("path")!).fill].join(" ");
+    });
+  const before = looks();
+  await applyThemeCss(
+    `[data-slot="button"]{color:var(--app-theme-canvas);background:transparent;border-color:transparent;box-shadow:none}
+     [data-slot="button"] svg *{fill:var(--app-theme-canvas)} [data-slot="button"] *{color:#123456}`,
+  );
+  const after = looks();
+  expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+  expect(after[3]).not.toBe(before[3]);
 });

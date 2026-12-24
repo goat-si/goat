@@ -4,7 +4,7 @@
 // GOAT protects.
 import { generate, lexer, parse, walk, type CssNode, type Declaration, type Selector } from "css-tree";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
-import { THEME_CSS_SELECTORS } from "./themeCssSelectors.ts";
+import { THEME_CSS_SELECTORS, THEME_PROTECTED_PARTS } from "./themeCssSelectors.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 import { contrastRatio, parseColorToRgba } from "./cssColorParse.ts";
@@ -30,6 +30,9 @@ class ThemeCssProblemError extends Error {
 }
 
 const SCOPE = "[data-goat-theme-root]";
+const PROTECTED = THEME_PROTECTED_PARTS.join(",");
+// Added to what each rule matches. :where() leaves the rule as strong as its author wrote it.
+const UNPROTECTED = `:where(:not(:is(${PROTECTED}),:is(${PROTECTED}) *))`;
 const words = (text: string) => new Set(text.split(/\s+/).filter(Boolean));
 
 // Selectors earlier themes use that GOAT no longer documents.
@@ -64,10 +67,17 @@ const MEDIA_WORDS = words(`screen all and not only or prefers-color-scheme prefe
 const COLOR_VARIABLES = new Set(
   THEME_COLOR_ROLES.map((role) => `--app-theme-${role.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`),
 );
+const LEGACY_PSEUDO = words("before after first-line first-letter");
 const MAX_DEPTH = 4;
 // Text, icons and their strokes must be seen, so their color has to be one the guard can read, or a color GOAT defines.
 const INK = words("color fill stroke");
-const INK_VARIABLE = /^--(?:app-theme-[\w-]+|fg-[\w-]+|signal-[\w-]+|(?:[\w-]+-)?foreground|accent|primary|ring|theme-mark-[\w-]+)$/;
+// The roles text and icons use, and the pairs that have to stay readable when one stylesheet sets both.
+const INK_ROLE = /(?:text|foreground|placeholder|--app-theme-accent)$/;
+const ROLE_PAIRS = [
+  ["--app-theme-text", "--app-theme-canvas"],
+  ["--app-theme-message-action-foreground", "--app-theme-message-action"],
+  ["--app-theme-accent-foreground", "--app-theme-accent"],
+] as const;
 const MIN_INK_ALPHA = 0.2;
 const MIN_RULE_CONTRAST = 3;
 
@@ -110,37 +120,47 @@ function scopedSelector(selector: Selector): string {
   return `${SCOPE} ${text}`;
 }
 
-/** Whether a text or icon color is certain to be visible: read in full, or mixed only from colors that are. */
+const amount = (node: CssNode | undefined): number | null =>
+  node?.type === "Percentage" ? Number(node.value) / 100 : node?.type === "Number" ? Number(node.value) : null;
+
+/** Whether a text or icon color is certain to be visible: opaque enough itself, or mixed only from colors that are. */
 function isVisibleInk(node: CssNode): boolean {
-  if (node.type === "Function" && node.name.toLowerCase() === "var") {
-    const name = node.children.first;
-    return node.children.size === 1 && name?.type === "Identifier" && INK_VARIABLE.test(name.name);
-  }
-  if (node.type === "Function" && node.name.toLowerCase() === "color-mix") {
-    const parts = node.children.toArray();
-    const from = parts.findIndex((part) => part.type === "Operator" && part.value === ",");
-    const mixed = parts.slice(from + 1).filter((part) => part.type !== "Operator");
-    // Two percentages may add up to less than 100, which makes the mix translucent.
-    const shares = mixed.filter((part) => part.type === "Percentage");
-    const colors = mixed.filter((part) => part.type !== "Percentage");
-    return from > 0 && shares.length < 2 && colors.length === 2 && colors.every(isVisibleInk);
-  }
   const text = generate(node).toLowerCase();
+  if (node.type === "Function") {
+    const name = node.name.toLowerCase();
+    const parts = node.children.toArray();
+    if (name === "var") return parts.length === 1 && !text.includes("transparent");
+    if (name === "color-mix") {
+      const mixed = parts.slice(parts.findIndex((part) => part.type === "Operator") + 1).filter((part) => part.type !== "Operator");
+      const shares = mixed.flatMap((part) => (part.type === "Percentage" ? [amount(part) ?? 0] : []));
+      const colors = mixed.filter((part) => part.type !== "Percentage");
+      // Two shares that add up to less than the whole make the mix translucent.
+      const whole = shares.length < 2 || shares.reduce((sum, share) => sum + share, 0) >= 0.5;
+      return whole && colors.length === 2 && colors.every(isVisibleInk);
+    }
+    const color = parseColorToRgba(text);
+    if (color) return color.a >= MIN_INK_ALPHA;
+    const slash = parts.findIndex((part) => part.type === "Operator" && part.value === "/");
+    return COLOR_FUNCTIONS.has(name) && (slash < 0 || (amount(parts[slash + 1]) ?? 0) >= MIN_INK_ALPHA);
+  }
   const color = parseColorToRgba(text);
-  if (color) return color.a >= MIN_INK_ALPHA;
-  return node.type === "Identifier" && text !== "transparent" && text !== "none" && lexer.match("<color>", text).error === null;
+  return color ? color.a >= MIN_INK_ALPHA : node.type === "Identifier" && text !== "transparent";
+}
+
+function declaredColor(declarations: readonly CssNode[], ...names: readonly string[]) {
+  const found = declarations.findLast((node) => node.type === "Declaration" && names.includes(node.property.toLowerCase()));
+  return found?.type === "Declaration" ? { found, color: parseColorToRgba(generate(found.value)) } : null;
 }
 
 /** A rule that sets text and its background together has to keep the text readable. */
-function checkRuleContrast(declarations: readonly CssNode[]): void {
-  const colorOf = (...names: string[]) => {
-    const found = declarations.findLast((node) => node.type === "Declaration" && names.includes(node.property.toLowerCase()));
-    return found?.type === "Declaration" ? { found, color: parseColorToRgba(generate(found.value)) } : null;
-  };
-  const text = colorOf("color");
-  const fill = colorOf("background-color", "background");
-  if (text?.color && fill?.color && fill.color.a >= 0.5 && contrastRatio(text.color, fill.color) < MIN_RULE_CONTRAST)
-    fail("hidden", text.found);
+function checkRuleContrast(declarations: readonly CssNode[], root: boolean): void {
+  const pairs = root ? ROLE_PAIRS.map(([ink, fill]) => [ink, [fill]] as const) : [["color", ["background-color", "background"]] as const];
+  for (const [ink, fills] of pairs) {
+    const text = declaredColor(declarations, ink);
+    const fill = declaredColor(declarations, ...fills);
+    if (text?.color && fill?.color && fill.color.a >= 0.5 && contrastRatio(text.color, fill.color) < MIN_RULE_CONTRAST)
+      fail("hidden", text.found);
+  }
 }
 
 const LENGTH_LIMITS: Readonly<Record<string, readonly [min: number, max: number]>> = {
@@ -182,10 +202,11 @@ function checkValue(declaration: Declaration, colorsOnly: boolean): void {
     },
   });
   const text = generate(value);
-  if (INK.has(name)) {
-    const inherits = ["inherit", "currentcolor", "unset", "revert", "revert-layer"].includes(text.toLowerCase());
+  if (INK.has(name) || INK_ROLE.test(name)) {
     const [only, ...more] = value.children.toArray();
-    if (!inherits && (more.length > 0 || !only || !isVisibleInk(only))) fail("hidden", declaration);
+    // An icon drawn with strokes has no fill.
+    const unfilled = name === "fill" && text.toLowerCase() === "none";
+    if (!unfilled && (more.length > 0 || !only || text.toLowerCase() === "none" || !isVisibleInk(only))) fail("hidden", declaration);
   }
   if (name === "line-height" && !/^(?:normal|(?:[12](?:\.\d+)?|3)|(?:1[2-9]|[2-5]\d|6[0-4])px|var\(.+\))$/.test(text))
     fail("hidden", declaration);
@@ -235,7 +256,7 @@ function checkedRules(parent: CssNode, depth: number): string[] {
     const selectors = root ? SCOPE : list.map((selector) => scopedSelector(selector as Selector)).join(",");
     const block = rule.block.children.toArray();
     const declarations = block.map((node) => checkedDeclaration(node, root));
-    checkRuleContrast(block);
+    checkRuleContrast(block, root);
     rules.push(`${selectors}{${declarations.join(";")}}`);
   });
   return rules;
@@ -259,6 +280,27 @@ export function sanitizeThemeCss(css: string): string {
     },
   });
   return checkedRules(ast, 0).join("\n");
+}
+
+/** Checked CSS as the page gets it: no rule applies to a protected part or inside one (themeCssSelectors.ts). */
+export function exemptProtectedParts(checked: string): string {
+  const ast = parse(checked, { parseCustomProperty: true });
+  walk(ast, (rule) => {
+    if (rule.type !== "Rule" || rule.prelude.type !== "SelectorList") return;
+    rule.prelude.children.forEach((selector) => {
+      if (selector.type !== "Selector" || generate(selector) === SCOPE) return;
+      const parts = selector.children.toArray();
+      // The exemption goes on what the rule matches, before a pseudo-element.
+      const subject = parts.findLastIndex((part) => part.type === "Combinator") + 1;
+      const pseudo = parts.findIndex(
+        (part, index) =>
+          index >= subject && (part.type === "PseudoElementSelector" || (part.type === "PseudoClassSelector" && LEGACY_PSEUDO.has(part.name))),
+      );
+      parts.splice(pseudo < 0 ? parts.length : pseudo, 0, { type: "Raw", value: UNPROTECTED });
+      selector.children.fromArray(parts);
+    });
+  });
+  return generate(ast);
 }
 
 /** What the guard refuses first, with its place in the text. Null when the whole stylesheet is accepted. */

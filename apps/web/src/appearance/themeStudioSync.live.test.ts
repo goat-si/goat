@@ -142,8 +142,12 @@ it("never sends an image address only this device can open, and keeps the image 
 });
 
 it("moves to an older, empty host without sending CSS it refuses, and loses nothing", async () => {
-  await connect(true);
+  const newer = await connect(true);
   addImportedCustomTheme({ ...STUDIO, backgroundImage: HOSTED_IMAGE });
+  await vi.waitFor(() => expect(stored(newer)).toHaveLength(1));
+  // The newer host answers with the CSS, which says nothing about the next host.
+  newer.pushAppearance({ ...newer.getAppearance(), themeMode: "light" });
+  await vi.waitFor(() => expect(getAppearancePaletteState().customThemes[0]?.css).toBe(NEW_CSS));
   for (const close of open.splice(0)) close();
   const older = new FakeHost(demoWorld(), { connect: "open" });
   (older as unknown as { appearanceUpdateRefusal: unknown }).appearanceUpdateRefusal = { message: "css", cssIncludes: "border-radius" };
@@ -159,4 +163,14 @@ it("keeps what another window of this device stored", () => {
   localStorage.setItem("goat2:theme-device-extras", JSON.stringify({ "custom-a": { css: "a" }, "custom-b": { css: "b" } }));
   setDeviceThemeExtras("custom-c", { css: "c" });
   expect(Object.keys(JSON.parse(localStorage.getItem("goat2:theme-device-extras")!))).toEqual(["custom-a", "custom-b", "custom-c"]);
+});
+
+it("lets a part go that was taken away on a host with the Theme Studio", async () => {
+  setDeviceThemeExtras(STUDIO.id, { css: NEW_CSS, marks: { shape: "plate" } });
+  const fake = await connect(true);
+  const { css: _css, backgroundImage: _image, variantMarks: _variant, ...marked } = STUDIO;
+  fake.pushAppearance({ ...fake.getAppearance(), customThemes: [{ ...marked, updatedAt: "2026-12-24T00:00:00.000Z" }] as never });
+  await vi.waitFor(() => expect(getAppearancePaletteState().customThemes).toHaveLength(1));
+  expect(getAppearancePaletteState().customThemes[0]).not.toHaveProperty("css");
+  expect(localStorage.getItem("goat2:theme-device-extras")).toBeNull();
 });

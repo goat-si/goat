@@ -2,3 +2,19 @@
 import { THEME_CSS_HOOKS } from "@goat2/shared/themeCssHooks";
 
 export const THEME_CSS_SELECTORS: readonly string[] = THEME_CSS_HOOKS.map((hook) => hook.selector);
+
+/**
+ * Controls a person needs whatever the theme: Send and Stop, every request that waits for an answer, and the way back from a
+ * theme. No rule of theme CSS applies to them or inside them. They follow the theme's color roles only.
+ */
+export const THEME_PROTECTED_PARTS: readonly string[] = [
+  "[data-composer-primary-action]",
+  "[data-chat-composer-top-drawer]",
+  "[data-secret-request-card]",
+  "[data-browser-permission-dock]",
+  "[data-connector-approval-card]",
+  "[data-inbox-approval-card]",
+  "[data-inbox-question-card]",
+  "[data-theme-studio]",
+  "[data-appearance-reset-button]",
+];

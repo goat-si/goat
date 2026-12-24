@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findThemeCssProblem, sanitizeThemeCss, THEME_CSS_MAX_LENGTH } from "./themeCssSanitizer.ts";
+import { exemptProtectedParts, findThemeCssProblem, sanitizeThemeCss, THEME_CSS_MAX_LENGTH } from "./themeCssSanitizer.ts";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
 describe("theme CSS sanitizer", () => {
@@ -108,8 +108,8 @@ describe("text and icons stay visible", () => {
     "color: lab(50% 0 0 / 0)",
     "color: var(--color-transparent)",
     "color: var(--app-theme-text, transparent)",
+    "color: oklab(0.5 0 0 / 0.1)",
     "stroke: none",
-    "fill: none",
     "fill: transparent",
     "color: #888; background: #888",
     "color: #fff; background-color: #fefefe",
@@ -119,6 +119,12 @@ describe("text and icons stay visible", () => {
 
   it.each([
     "color: red",
+    "fill: none",
+    "color: initial",
+    "color: lab(50% 0 0)",
+    "color: oklab(0.5 0 0 / 0.9)",
+    "color: var(--secondary-label)",
+    "color: color-mix(in srgb, red 40%, blue 60%)",
     "color: currentColor",
     "color: inherit",
     "color: #112233cc",
@@ -130,5 +136,33 @@ describe("text and icons stay visible", () => {
     "color: #111; background: transparent",
   ])("accepts %s", (declarations) => {
     expect(findThemeCssProblem(`[data-slot="button"] { ${declarations} }`)).toBeNull();
+  });
+});
+
+describe("a stylesheet's own color roles", () => {
+  it.each([
+    ":root { --app-theme-accent: transparent }",
+    ":root { --app-theme-text: rgb(0 0 0 / 1%) }",
+    ":root { --app-theme-text: #fff; --app-theme-canvas: #fefefe }",
+    ":root { --app-theme-message-action: #fff; --app-theme-message-action-foreground: #fff }",
+  ])("refuses %s", (css) => {
+    expect(findThemeCssProblem(css)?.code).toBe("hidden");
+  });
+  it("accepts a translucent surface and readable text", () => {
+    expect(findThemeCssProblem(":root { --app-theme-canvas: #fff; --app-theme-text: #111; --app-theme-border: rgb(0 0 0 / 8%) }")).toBeNull();
+  });
+});
+
+describe("protected parts", () => {
+  const exempt = (css: string) => exemptProtectedParts(sanitizeThemeCss(css)).replace(/:where\(:not\(:is\(.*?\) \*\)\)/g, "<unprotected>");
+  it.each([
+    ['[data-slot="button"] svg *{stroke:red}', '[data-goat-theme-root] [data-slot="button"] svg *<unprotected>{stroke:red}'],
+    [".chat-markdown a::before{color:red}", "[data-goat-theme-root] .chat-markdown a<unprotected>::before{color:red}"],
+    [":root{--app-theme-text:#111}", "[data-goat-theme-root]{--app-theme-text:#111}"],
+  ])("%s", (css, painted) => {
+    expect(exempt(css)).toBe(painted);
+  });
+  it("covers each selector of a list, inside @media too", () => {
+    expect(exempt("@media (hover){.chat-markdown,[data-mark-rank]:hover{color:red}}").match(/<unprotected>/g)).toHaveLength(2);
   });
 });

@@ -52,7 +52,7 @@ import {
   type ImportedThemePalette,
 } from "./appearanceThemeImport.ts";
 import { SERVER_SNAPSHOT, type AppearancePaletteSnapshot, type HostAppearanceSyncStatus } from "./appearance/paletteSnapshot.ts";
-import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forHost, noteHostCss, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
+import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forgetHostCss, forHost, noteHostCss, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import {
   readStoredEnvironmentTheme,
@@ -464,9 +464,7 @@ function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearance
   const nextCustomThemes: ImportedThemePalette[] = [];
   for (const record of remote.customThemes ?? []) {
     const converted = recordToImportedTheme(record, "native-json");
-    if (!converted) continue;
-    noteHostCss(converted.id, converted.css);
-    nextCustomThemes.push(withDeviceExtras(converted));
+    if (converted) nextCustomThemes.push(withDeviceExtras(converted, state.studioSupported));
   }
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
   return {
@@ -917,6 +915,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
         const reviewSupported = (status as { readonly appearanceReview?: unknown }).appearanceReview === true;
         const studioSupported = (status as { readonly themeStudio?: unknown }).themeStudio === true;
         if (reviewSupported !== state.reviewSupported || studioSupported !== state.studioSupported) {
+          if (studioSupported !== state.studioSupported) forgetHostCss();
           setState({ ...state, reviewSupported, studioSupported });
         }
         const becameSupported = !capabilitySupported && advertised;
@@ -951,7 +950,8 @@ export function connectAppearanceHost(client: HostClient): () => void {
     if (activePort === port) {
       activePort = null;
       hostUnsupported = false;
-      state = { ...state, hostSyncStatus: "local" };
+      state = { ...state, hostSyncStatus: "local", studioSupported: false };
+      forgetHostCss();
       emit();
     }
   };

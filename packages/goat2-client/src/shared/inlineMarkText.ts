@@ -1,6 +1,7 @@
 const OPENER = ":mark[";
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+// Inside a list a fence is indented with its item. Backticks later on the line make it a code span.
+const FENCE = /^\s*(`{3,}(?![^`]*`)|~{3,})/;
 const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s/;
 
 /** The lines of code blocks: fenced ones, and indented ones outside a list. */

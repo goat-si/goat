@@ -197,8 +197,6 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
           setSaving(false);
           setResult(answer);
           if (!answer.ok) return preview(kept);
-          const mode = modeToShowTheme(kept.theme, resolvedTheme);
-          if (mode) setAppearanceMode(mode);
           show(fresh());
         });
       },
@@ -211,7 +209,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     setTrial(true);
   };
 
-  // A theme with colors for one mode only shows in that mode, which changes with Keep.
+  // A theme with colors for one mode only shows in that mode. Nobody can keep a look they have not seen.
   const otherMode = modeToShowTheme(draft.theme, resolvedTheme);
   const status = problem
     ? problemText(problem, webT)
@@ -340,10 +338,13 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         </p>
         <div className="flex items-center gap-2">
           <Input size="sm" className="min-w-0 flex-1" aria-label={webT("themeStudio.name")} maxLength={80} disabled={saving} value={draft.theme.label} onChange={(event) => edit({ ...draft.theme, label: event.target.value })} />
-          <Button type="button" variant="ghost" size="compact" disabled={!draft.dirty || trial || saving} onClick={() => show(fresh())}>
+          <Button type="button" variant="ghost" size="compact" disabled={!draft.dirty || trial || saving} onClick={() => {
+              setJsonBroken(false);
+              show(fresh());
+            }}>
             {webT("themeStudio.discard")}
           </Button>
-          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || unreadJson || themeReview !== null || trial || saving} onClick={save}>
+          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || unreadJson || otherMode !== null || themeReview !== null || trial || saving} onClick={save}>
             {webT("themeStudio.save")}
           </Button>
         </div>

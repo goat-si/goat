@@ -193,32 +193,28 @@ export async function saveStudioTheme(draft: ImportedThemePalette, image: Pendin
     // An image this device kept for an older host moves to the host now.
     const moved = image === undefined && hasDeviceImage(draft) ? await readDeviceBackground(draft.id) : null;
     const upload = image?.file ?? moved;
-    let theme = upload || image === null ? withoutImage(draft) : draft;
-    const place = async (file: Blob) => {
-      const saved = await putThemeBackground(draft.id, file);
-      theme = { ...theme, backgroundImage: { ...saved, ...(opacity === undefined ? {} : { opacity }) } };
-    };
-    const saveTheme = async () => (await addImportedCustomThemeThroughHost(theme)) === "saved";
-    // A theme the host has gets its image first, so an upload that fails leaves it as it was.
-    const known = getAppearancePaletteState().customThemes.some((item) => item.id === draft.id);
-    if (upload && known) await place(upload);
-    if (!(await saveTheme())) return { ok: false, reason: null };
-    if (upload && !known) {
-      // The image route takes only a theme the host has. A new theme goes away again when its image does not arrive.
+    // The image route takes only a theme the host has, so the theme goes first, still with its saved image.
+    const before = getAppearancePaletteState().customThemes.find((item) => item.id === draft.id);
+    const plain = upload || image === null ? withoutImage(draft) : draft;
+    const savedImage = upload && before && !hasDeviceImage(before) ? before.backgroundImage : undefined;
+    const save = async (theme: ImportedThemePalette) => (await addImportedCustomThemeThroughHost(theme)) === "saved";
+    if (!(await save(savedImage ? { ...plain, backgroundImage: savedImage } : plain))) return { ok: false, reason: null };
+    if (upload) {
       let placed = false;
       try {
-        await place(upload);
-        placed = await saveTheme();
+        const saved = await putThemeBackground(draft.id, upload);
+        placed = await save({ ...plain, backgroundImage: { ...saved, ...(opacity === undefined ? {} : { opacity }) } });
       } finally {
-        if (!placed) removeImportedCustomTheme(draft.id);
+        // Without its image the change is not what the person kept, so the theme goes back to what it was.
+        if (!placed) await (before ? save(before) : removeImportedCustomTheme(draft.id));
       }
       if (!placed) return { ok: false, reason: null };
     }
     // The theme no longer names a removed image. A file left behind on the host changes nothing on screen.
-    if (image === null) await deleteThemeBackground(theme.id).catch(() => {});
-    setDeviceThemeExtras(theme.id, null);
-    if (moved) await deleteDeviceBackground(theme.id).catch(() => {});
-    setActiveThemePalette(theme.id);
+    if (image === null) await deleteThemeBackground(draft.id).catch(() => {});
+    setDeviceThemeExtras(draft.id, null);
+    if (moved) await deleteDeviceBackground(draft.id).catch(() => {});
+    setActiveThemePalette(draft.id);
     return { ok: true, device: false };
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : null };

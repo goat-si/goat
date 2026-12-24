@@ -43,9 +43,16 @@ export function setDeviceThemeExtras(id: string, extras: DeviceThemeExtras | nul
   }
 }
 
-/** A theme as the host has it, with this device's parts where the host has none. */
-export function withDeviceExtras(theme: ImportedThemePalette): ImportedThemePalette {
-  const extras = all()[theme.id];
+/** A theme as the host answered with it, with this device's parts where the host has none. */
+export function withDeviceExtras(theme: ImportedThemePalette, studioSupported: boolean): ImportedThemePalette {
+  if (!studioSupported) noteHostCss(theme.id, theme.css);
+  let extras = all()[theme.id];
+  if (extras && studioSupported && (theme.css || theme.marks || theme.variantMarks)) {
+    // The host has the theme's newer parts now. What it lacks was taken away on purpose, except this device's image.
+    const { backgroundImage } = extras;
+    extras = backgroundImage && !theme.backgroundImage ? { backgroundImage } : undefined;
+    setDeviceThemeExtras(theme.id, extras ?? null);
+  }
   if (!extras) return theme;
   return { ...(typeof extras.css === "string" ? { css: extras.css } : {}), ...readThemeExtras(extras), ...theme };
 }
@@ -61,6 +68,11 @@ const takenCss = new Map<string, string>();
 export function noteHostCss(id: string, css: string | undefined): void {
   if (css === undefined) takenCss.delete(id);
   else takenCss.set(id, css);
+}
+
+/** Another host is connected, or the same one was updated: what it takes is not known yet. */
+export function forgetHostCss(): void {
+  takenCss.clear();
 }
 
 /** What a host may be sent of a theme. Any part left out is kept on this device first. */

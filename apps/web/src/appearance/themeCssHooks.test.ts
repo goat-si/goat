@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { THEME_CSS_HOOKS } from "@goat2/shared/themeCssHooks";
 import { THEME_COLOR_ROLES } from "../lib/themePalettes.ts";
+import { THEME_PROTECTED_PARTS } from "../lib/themeCssSelectors.ts";
 import { findThemeCssProblem } from "../lib/themeCssSanitizer.ts";
 import { studioRole } from "./studio/studioModel.ts";
 import { expect, it } from "vitest";
@@ -40,6 +41,12 @@ const files = [...sources(web), ...sources(shared)];
 
 it.each(THEME_CSS_HOOKS.map((hook) => hook.selector))("%s is written by a shipped component", (selector) => {
   const pattern = written(selector);
+  expect(files.filter((file) => pattern.test(file.text)).map((file) => file.name)).not.toEqual([]);
+});
+
+it.each(THEME_PROTECTED_PARTS)("the protected part %s is written by a shipped component", (selector) => {
+  // The studio's own attribute is a constant (studio/inspector.ts).
+  const pattern = selector === "[data-theme-studio]" ? /STUDIO_ATTRIBUTE = "data-theme-studio"/ : written(selector);
   expect(files.filter((file) => pattern.test(file.text)).map((file) => file.name)).not.toEqual([]);
 });
 
