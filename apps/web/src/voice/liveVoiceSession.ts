@@ -626,6 +626,8 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
     onRemoteStream: (stream) => {
       if (typeof Audio !== "undefined") activeAudioElement = adoptAssistantAudioElement(new Audio(), stream);
     },
+    // While the event socket is away the host may be out of reach too: onReattach looks at the peer again.
+    onFailed: () => (activeSocket === null || activeSocket.readyState === WebSocket.OPEN) && handleSocketClosed(gen),
   });
   if (gen !== activeGeneration) {
     stopMediaStream(created?.media ?? null);
@@ -637,11 +639,6 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   // The person may have muted while the microphone was opening: the tracks follow the current choice at once.
   applyMicMute();
   activePeer = created.peer;
-  created.peer.onconnectionstatechange = () => {
-    // While the event socket is away the host may be out of reach too: onReattach looks at the peer again.
-    const attached = activeSocket === null || activeSocket.readyState === WebSocket.OPEN;
-    if (attached && created.peer.connectionState === "failed") handleSocketClosed(gen);
-  };
   activeDataChannel = created.dataChannel;
   return created.sdpOffer;
 }

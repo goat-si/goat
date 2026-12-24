@@ -123,6 +123,22 @@ is folded in below. Where this section differs from the plan above, this section
   the public entry of `@goat2/client/live-transcript` and shipped in that chunk. Their one test now imports them directly: 20,742 B, ceiling unchanged.
 - A socket that opened just after the kill switch was set during a reattach stayed open. It is closed now (regression test failed first).
 
+## Code review (round 1) and fixes
+
+Independent review at `6e193ca02e3`: Opus 5.6 (high), read-only, NO-GO with 1 P1, 3 P2, 4 P3. No way was found to send anything other than the
+text on the card. Each fix below has a regression test that failed first, except where noted.
+
+- R1 (P1): a reattached call could stay silent and say "Listening", because only the event socket was restored. The page now watches the audio
+  connection. When it fails the call gets a new session, at once if the host is attached, or as soon as the host can be reached again.
+- R2 (P2): the turn watch kept its old value while nobody listened, so session-bound speech after the first turn change was refused.
+- R3 (P2): the kill switch is watched for the whole session, also while its socket is away, and a ticket request ends after 10 s.
+- R4 (P2, open): a page that is newer than its host uses v2 there too. On a host without this change a sideband failure still ends a Codex call, an
+  OpenAI call can decline or open a host job but not approve it, and an abandoned start holds the microphone for up to 15 s. The page has no version signal to tell
+  such a host apart. The kill switch returns the page to v1.
+- R5 (P3): the page refuses the same hidden characters as the host, so the model hears of it at once. The set gained blank letters and soft hyphens.
+- R6 (P3, no test of its own): an action without words is left out of the card instead of shown as a raw code.
+- R7 (P3): a close that follows a sideband failure before the answer no longer cuts the wait for the answer.
+
 ## Visual change
 
 `LiveActivityCard.tsx` keeps its layout, sizes and styles, and no CSS changed. A host job that waits for the person now uses the approval form that client

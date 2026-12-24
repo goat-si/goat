@@ -368,6 +368,7 @@ describe("microphone at the start of a WebRTC call", () => {
         isMuted: () => muted,
         openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
         onRemoteStream: () => {},
+        onFailed: () => {},
       });
       muted = true;
       open();

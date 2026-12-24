@@ -42,6 +42,8 @@ export async function createLiveWebRtcOffer(options: {
   /** Opens the microphone, or null where the browser has none to offer. The session owns that call. */
   readonly openMicrophone: () => Promise<MediaStream | null>;
   readonly onRemoteStream: (stream: MediaStream) => void;
+  /** The audio path is gone for good. The browser does not repair it. */
+  readonly onFailed: () => void;
 }): Promise<LiveWebRtcOffer | null> {
   if (typeof RTCPeerConnection === "undefined") return null;
   const peer = new RTCPeerConnection();
@@ -51,6 +53,9 @@ export async function createLiveWebRtcOffer(options: {
     peer.ontrack = (event) => {
       const stream = event.streams[0];
       if (stream) options.onRemoteStream(stream);
+    };
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === "failed") options.onFailed();
     };
     media = await options.openMicrophone();
     if (media) {
