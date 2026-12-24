@@ -13,6 +13,7 @@ import {
 } from "../solarEntry.ts";
 import {
   buildNativeAppDeepLink,
+  hostedTimeText,
   retryHostedConnection,
   sortHostsOnlineFirst,
   type HostedHostEntry,
@@ -82,7 +83,7 @@ const SECONDARY_BTN: CSSProperties = {
 const ICON_BADGE: CSSProperties = {
   width: 36,
   height: 36,
-  borderRadius: 10,
+  borderRadius: "var(--radius-control)",
   color: INK,
   display: "inline-flex",
   alignItems: "center",
@@ -190,7 +191,7 @@ export function AllHostsOfflineScreen({
                     <span>
                       {host.online
                         ? tr("hosted.hostOnline")
-                        : tr("hosted.hostLastSeen", { time: host.lastSeenLabel })}
+                        : tr("hosted.hostLastSeen", { time: hostedTimeText(host.lastSeenLabel, tr) })}
                     </span>
                   </div>
                 </li>
@@ -285,7 +286,7 @@ export function AllHostsOfflineScreen({
                 style={{
                   display: "block",
                   padding: "7px 10px",
-                  borderRadius: 8,
+                  borderRadius: "calc(var(--radius-control) - 2px)",
                   border: `1px solid ${BORDER}`,
                   backgroundColor: BEVEL_INNER,
                   color: INK,

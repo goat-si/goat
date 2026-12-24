@@ -1070,6 +1070,16 @@
             }
           ]
         },
+        "sidebarRowSlots": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidebarRowSlots"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "sidebarStyle": {
           "anyOf": [
             {
@@ -2019,6 +2029,11 @@
         "denied"
       ],
       "type": "string"
+    },
+    "BackgroundOpacity": {
+      "description": "`backgroundImage.opacity`: 0 to 1.",
+      "format": "double",
+      "type": "number"
     },
     "BackgroundProcessSummary": {
       "description": "Compact in-memory summary of a host-managed background process currently running for a thread.\nNever persisted to disk; overlaid on `ThreadCard` by the owning host while active.",
@@ -11775,6 +11790,17 @@
         "appearance": {
           "type": "string"
         },
+        "backgroundImage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeBackgroundImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The theme's picture on this host. The host owns it; clients may set only its opacity."
+        },
         "colors": {
           "additionalProperties": {
             "type": "string"
@@ -11793,6 +11819,17 @@
         },
         "label": {
           "type": "string"
+        },
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the theme paints inline marks. Without it a mark is plain text."
         },
         "updatedAt": {
           "type": "string"
@@ -11816,25 +11853,47 @@
       ],
       "type": "object"
     },
+    "EnvironmentThemeVariant": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The colors of one appearance of a theme, and how it paints inline marks there. Reads as its color map.",
+      "properties": {
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the theme's own `marks`, field by field."
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentThemeVariants": {
       "description": "Optional light/dark color role variants for an environment theme.",
       "properties": {
         "dark": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "light": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -16395,6 +16454,201 @@
       ],
       "type": "string"
     },
+    "InlineMarkColor": {
+      "description": "A hex color.",
+      "pattern": "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "InlineMarkIntensity": {
+      "description": "Which ranks are painted. The look of a rank never depends on it.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No rank.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Rank 1.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Ranks 1 and 2.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkRankColors": {
+      "description": "The color of a rank whose tone is neutral, by its number.",
+      "properties": {
+        "1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarkShape": {
+      "description": "How a painted mark is drawn.",
+      "oneOf": [
+        {
+          "const": "highlighter",
+          "description": "A fill behind the words, square at the ends.",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "A fill with small rounded corners.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "A line under the words. The text keeps its color.",
+          "type": "string"
+        },
+        {
+          "const": "pill",
+          "description": "A fill with round ends and an outline.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Plain text, for every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkToneColors": {
+      "description": "The color of each tone. `neutral` is the color of a rank that has none of its own.",
+      "properties": {
+        "danger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "good": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neutral": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarksThemeConfig": {
+      "description": "How a theme paints inline marks (`marks` of a theme, or of one of its variants). Every field is optional: what a\ntheme leaves out comes from the built-in look.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent is `low`."
+        },
+        "ranks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkRankColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape of rank 1. Ranks 2 and 3 are always underlined, so nothing outshines the conclusion. Absent is\n`highlighter`."
+        },
+        "tones": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkToneColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "InputAccepted": {
       "description": "`input.accepted`: an input entered the thread's mailbox.",
       "properties": {
@@ -17320,6 +17574,17 @@
               "type": "null"
             }
           ]
+        },
+        "fullItem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the item was too large for its line even without that text or output (#7241): the\nline then keeps the start and end of each long text around a marker with the bytes left\nout, and the first entries of each long list. This blob holds the whole item as JSON, with\nwhat `blob` holds left out of it as on the line."
         },
         "item": {
           "$ref": "#/$defs/TurnItem",
@@ -24152,8 +24417,12 @@
     },
     "ProjectCardPage": {
       "additionalProperties": false,
-      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`). A null cursor marks the end.",
+      "description": "Coverage for ordinary project roots on one machine, or for the quiet threads one thread\nlaunched (`parentThreadId`), or for archived threads (`archived`). A null cursor marks the end,\nexcept on the archived count of a first answer, whose pages start without one.",
       "properties": {
+        "archived": {
+          "description": "This page counts archived threads ([ARCHIVED_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "before": {
           "type": [
             "string",
@@ -24191,7 +24460,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "subagents": {
+          "description": "This page counts the finished subagents of `parentThreadId`, not its launched threads\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadCount": {
+          "description": "Unread threads among the held ones of this launch page, including those held under another\nheld thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a\nperson or an unread failure, so those counts need only the cards a client has. Omitted when zero.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -34767,6 +35047,30 @@
         }
       ]
     },
+    "SidebarRowItem": {
+      "description": "One item of a sidebar thread row, with an optional width after a colon.",
+      "enum": [
+        "projectIcon",
+        "projectName",
+        "title",
+        "title:truncate",
+        "title:wrap",
+        "environment",
+        "environment:wide",
+        "environment:compact",
+        "branch",
+        "branch:wide",
+        "branch:compact",
+        "terminals",
+        "subagents",
+        "pullRequest",
+        "issues",
+        "agents",
+        "time",
+        "spacer"
+      ],
+      "type": "string"
+    },
     "SidebarRowLayout": {
       "description": "`layout.sidebarRowLayout`: thread rows in the sidebar. `slim` one line, `compact` two lines for active and\npinned threads and one for settled ones, `card` two-line cards for every thread. The person's own sidebar row\nsetting wins over it when that setting is not its default.",
       "enum": [
@@ -34775,6 +35079,51 @@
         "card"
       ],
       "type": "string"
+    },
+    "SidebarRowLine": {
+      "description": "A line [SidebarRowSlots::keep] names.",
+      "enum": [
+        "middle",
+        "bottom"
+      ],
+      "type": "string"
+    },
+    "SidebarRowSlots": {
+      "additionalProperties": false,
+      "description": "`layout.sidebarRowSlots`: which items a sidebar thread row draws on its three lines, left to right.\nEach item appears at most once, except `spacer` (at most [MAX_SIDEBAR_ROW_SPACERS], never hidden). The title\ncan never be hidden. `keep` names lines that stay even when nothing on them has a value. Empty is the default row.",
+      "properties": {
+        "bottom": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowLine"
+          },
+          "type": "array"
+        },
+        "middle": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        },
+        "top": {
+          "items": {
+            "$ref": "#/$defs/SidebarRowItem"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "SidebarStyle": {
       "description": "`layout.sidebarStyle`: sidebar row spacing.",
@@ -37572,6 +37921,46 @@
         "running",
         "exited",
         "error"
+      ],
+      "type": "string"
+    },
+    "ThemeBackgroundImage": {
+      "description": "A theme's background picture, kept on this host only. `url` is relative to the host and carries the random\nkey that opens it, so it works in CSS and in an image element without a header.",
+      "properties": {
+        "fileName": {
+          "description": "The host's own name for the file (`bg_<32 hex>.<ext>`), never the name of the uploaded one.",
+          "type": "string"
+        },
+        "mimeType": {
+          "$ref": "#/$defs/ThemeBackgroundMime"
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundOpacity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "fileName",
+        "mimeType",
+        "url"
+      ],
+      "type": "object"
+    },
+    "ThemeBackgroundMime": {
+      "description": "Types a background picture may have, decided from its bytes.",
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
       ],
       "type": "string"
     },
@@ -43879,11 +44268,15 @@
           "$ref": "#/$defs/HostAdmission"
         },
         "appearanceReview": {
-          "description": "This host knows appearance layout slots, theme history and the agent theme review\n(`layout`, `themeHistory`, `themeReview` on the appearance value, `themeAction` on\n`update_appearance`). On a phone connection it also means the phone may read the\nappearance (`orchestration:read`), receive `appearance_updated`, and answer a review\n(`settings:write`, `themeAction` only). Omitted when false, as an older host sends.",
+          "description": "This host knows layout slots, theme history and the agent theme review. On a phone connection the\nphone may also read the appearance (`orchestration:read`), receive `appearance_updated` and answer a\nreview (`settings:write`, `themeAction` only). Omitted when false.",
           "type": "boolean"
         },
         "appearanceSync": {
-          "description": "This host keeps this machine's appearance settings for its local windows (`read_appearance`,\n`update_appearance`, `appearance_updated`; Settings > Appearance saves to\n`<dataDir>/settings/client.json`). Clients send those frames only when this is true. Sent to local\nUI connections only; omitted when false, as a host before this field sends.",
+          "description": "This host keeps this machine's appearance settings (`read_appearance`, `update_appearance`,\n`appearance_updated`). Sent to local UI connections only; omitted when false.",
+          "type": "boolean"
+        },
+        "archivedPages": {
+          "description": "[crate::ARCHIVED_PAGES_CAPABILITY]: `projectPage.archived`. Omitted when false.",
           "type": "boolean"
         },
         "artifacts": {
@@ -43998,11 +44391,15 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "This host rolls up and pages quiet launched threads per launcher across local and linked remote\nmachines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "[crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]: `crossMachineLaunchChildren`. Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
           "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
+          "type": "boolean"
+        },
+        "descendantPages": {
+          "description": "[crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.",
           "type": "boolean"
         },
         "desktopApps": {
@@ -44021,7 +44418,7 @@
           "type": "boolean"
         },
         "fleetThreadPages": {
-          "description": "This host serves cursor-paged all-threads / per-machine listing across the fleet\n(capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.",
+          "description": "[crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`. Omitted when false.",
           "type": "boolean"
         },
         "fleetUsage": {
@@ -44068,7 +44465,7 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "launchPages": {
-          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "description": "[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`. Omitted when false.",
           "type": "boolean"
         },
         "machineCheck": {
@@ -44142,7 +44539,7 @@
           "type": "array"
         },
         "push": {
-          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`subscribe_cards.options`). Omitted when false.",
+          "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {
@@ -44244,7 +44641,7 @@
           "type": "boolean"
         },
         "remoteSettings": {
-          "description": "This host routes machine-targeted settings and provider frames (`subscribe_settings`,\n`subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance`, `refresh_providers`) to the named Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
+          "description": "Routes `subscribe_settings`, `subscribe_providers`, `update_settings`, `set_provider_instance`,\n`delete_provider_instance` and `refresh_providers` with a `machine` to that Pen peer. Omitted when\nfalse (older hosts drop unknown `machine` fields and would apply writes locally).",
           "type": "boolean"
         },
         "remoteSideChatFork": {
@@ -44352,6 +44749,10 @@
         },
         "tailnetPeers": {
           "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
+          "type": "boolean"
+        },
+        "themeStudio": {
+          "description": "This host takes `update_appearance.layout` and serves `/api/appearance/themes/*`. Omitted when false.",
           "type": "boolean"
         },
         "threadFind": {
@@ -45012,6 +45413,10 @@
         "type": {
           "const": "card_page",
           "type": "string"
+        },
+        "update": {
+          "description": "Merge `pages` into the ones held, each by its scope, and keep the others. A page with\nnothing remaining ends its scope. Sent at any time after a `foldDescendants`\nsubscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [

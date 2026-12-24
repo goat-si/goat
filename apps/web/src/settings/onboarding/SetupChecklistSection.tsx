@@ -455,7 +455,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
             style={{
               backgroundColor: "transparent",
               border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-              borderRadius: 6,
+              borderRadius: "var(--radius-mark)",
               color: "var(--fg-primary, var(--goat2-ink, #0F0F10))",
               cursor: "pointer",
               fontFamily: FONT,

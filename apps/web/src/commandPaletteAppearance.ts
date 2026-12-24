@@ -3,19 +3,20 @@
 // palette's chunk (P14-4a).
 import { MonitorIcon, MoonIcon, SunIcon } from "~/components/solar";
 import { stackedThreadToast, toastManager } from "./components/ui/toast";
+import { webT } from "./i18n/index.ts";
 
 export const APPEARANCE_OPTIONS = [
-  { mode: "system", label: "System", icon: MonitorIcon },
-  { mode: "light", label: "Light", icon: SunIcon },
-  { mode: "dark", label: "Dark", icon: MoonIcon },
+  { mode: "system", labelKey: "rail.account.themeSystem", icon: MonitorIcon },
+  { mode: "light", labelKey: "search.palette.light", icon: SunIcon },
+  { mode: "dark", labelKey: "rail.account.themeDark", icon: MoonIcon },
 ] as const;
 
 export function notifyThemeSaveFailure(): void {
   toastManager.add(
     stackedThreadToast({
       type: "error",
-      title: "Couldn't save theme selection",
-      description: "Try again.",
+      title: webT("search.palette.themeSaveFailed"),
+      description: webT("pullRequestPanel.retryHint"),
     }),
   );
 }

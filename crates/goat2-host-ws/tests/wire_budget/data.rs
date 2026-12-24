@@ -44,6 +44,7 @@ pub fn item(thread: &str, run: &str, id: &str, body: Value) -> LogEvent {
         item: serde_json::from_value(value).expect("turn item"),
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 

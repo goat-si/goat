@@ -1534,6 +1534,17 @@ jobs:
             }
             trap cleanup_win_install EXIT
 
+            # The user PATH as the registry holds it: setup adds one entry, the uninstall takes it away, the rest stays.
+            user_path() {
+              # shellcheck disable=SC2016
+              pwsh -NoProfile -NonInteractive -Command '
+                $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+                [Console]::Out.Write([Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment").GetValue("Path", "", $raw))
+              '
+            }
+            path_before="$(user_path)"
+            path_before="${path_before%;}"
+
             # shellcheck disable=SC2016
             GOAT2_SETUP_EXE="$win_setup_exe" GOAT2_INSTALL_DIR="$win_install_dir" \
               pwsh -NoProfile -NonInteractive -Command '
@@ -1548,6 +1559,12 @@ jobs:
             "$install_dir/resources/bin/goat2.exe" --help >/dev/null
             "$install_dir/resources/bin/goat2.exe" --version
             "$install_dir/resources/bin/hc.exe" --version
+            "$install_dir/resources/cli/goat2" --version
+            cmd //c "$win_install_dir\\resources\\cli\\goat2.cmd" --version
+            if [ "$(user_path)" != "${path_before:+$path_before;}$win_install_dir\\resources\\cli" ]; then
+              echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
+              exit 1
+            fi
             # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
@@ -1587,6 +1604,11 @@ jobs:
               '
             if [ -e "$install_dir/resources/bin/goat2-host.exe" ]; then
               echo "::error::NSIS silent uninstall left installed files behind in $install_dir"
+              exit 1
+            fi
+            path_after="$(user_path)"
+            if [ "${path_after%;}" != "$path_before" ]; then
+              echo "::error::NSIS silent uninstall did not give back the user PATH"
               exit 1
             fi
             rm -rf "$install_dir"

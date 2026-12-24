@@ -1,6 +1,10 @@
 import type { DevicePlatform } from "@goat2/contracts";
 import type { CSSProperties } from "react";
 import type { DeviceScreenSize } from "~/device/stream.ts";
+import "../i18n/groups/surfaceView.ts";
+import { webT, type useWebT } from "../i18n/index.ts";
+
+type WebT = ReturnType<typeof useWebT>;
 
 export function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null, isTablet: boolean): number {
   if (!screen) return isTablet ? 3 / 4 : platform === "ios" ? 9 / 19.5 : 9 / 20;
@@ -59,13 +63,13 @@ export function resolvePhoneUnavailableReason(options: {
   readonly phoneUnavailable: boolean;
   readonly mjpegUrl: string | null;
   readonly axOverlay: boolean;
-}): string | null {
+}, t: WebT = webT): string | null {
   if (options.isDuo && !options.supportsHingeAngle) {
-    return "iPhone Duo 3D requires newer device support. Update GOAT on this machine.";
+    return t("surfaceView.duo3dUpdate");
   }
-  if (options.phoneUnavailable) return "3D is unavailable on this browser";
-  if (options.mjpegUrl) return "3D requires the H.264 stream";
-  if (options.axOverlay) return "Turn off accessibility frames to use 3D";
+  if (options.phoneUnavailable) return t("surfaceView.unavailable3d");
+  if (options.mjpegUrl) return t("surfaceView.needsH264");
+  if (options.axOverlay) return t("surfaceView.turnOffFrames");
   return null;
 }
 

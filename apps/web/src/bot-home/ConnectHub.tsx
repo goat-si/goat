@@ -136,27 +136,27 @@ function multiChannelStatus(
       const only = channels.connectedPlatforms[0];
       const platformKey: WebTranslationKey =
         only === "discord"
-          ? "settings.channels.platform.discord"
+          ? "common.channelsPlatformDiscord"
           : only === "telegram"
-            ? "settings.channels.platform.telegram"
-            : "settings.channels.platform.slack";
-      return { text: webT("settings.channels.hub.connectedOne", { platform: webT(platformKey) }), dot: "on" };
+            ? "common.channelsPlatformTelegram"
+            : "common.channelsPlatformSlack";
+      return { text: webT("common.channelsHubConnectedOne", { platform: webT(platformKey) }), dot: "on" };
     }
-    return { text: webT("settings.channels.hub.connectedMany", { count: channels.connectedCount }), dot: "on" };
+    return { text: webT("common.channelsHubConnectedMany", { count: channels.connectedCount }), dot: "on" };
   }
   switch (channels.status) {
     case "connecting":
-      return { text: webT("settings.channels.hub.connecting"), dot: "unknown" };
+      return { text: webT("common.channelsHubConnecting"), dot: "unknown" };
     case "reconnecting":
-      return { text: webT("settings.channels.hub.reconnecting"), dot: "unknown" };
+      return { text: webT("common.channelsHubReconnecting"), dot: "unknown" };
     case "error":
-      return { text: webT("settings.channels.hub.error"), dot: "off" };
+      return { text: webT("common.channelsHubError"), dot: "off" };
     case "off":
-      return { text: webT("settings.channels.hub.off"), dot: "off" };
+      return { text: webT("common.channelsHubOff"), dot: "off" };
     case "not_set_up":
       return slack.kind === "ready" && slack.status !== "not_set_up"
         ? slackStatus(slack, copy)
-        : { text: webT("settings.channels.hub.notSetUp"), dot: "off" };
+        : { text: webT("common.channelsHubNotSetUp"), dot: "off" };
   }
 }
 

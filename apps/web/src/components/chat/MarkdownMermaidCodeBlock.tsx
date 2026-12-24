@@ -6,6 +6,8 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { findRevealRef, MarkdownFindContext } from "./markdownFindContext";
+import "../../i18n/groups/threadView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 // P14-4a: the diagram renderer (and DOMPurify with it) is its own chunk. It already suspends inside the Suspense below
 // while pele loads, so its chunk shows the same invisible placeholder for that moment and nothing new.
@@ -26,6 +28,7 @@ export function MarkdownMermaidCodeBlock({
   onExpand: (imageUrl: string) => void;
   children: ReactNode;
 }) {
+  const t = useWebT();
   const [showCode, setShowCode] = useState(false);
   // Switching views remounts the toolbar, so the toggle hands focus to its replacement.
   const refocusToggle = useRef(false);
@@ -38,7 +41,7 @@ export function MarkdownMermaidCodeBlock({
   const revealSource = () => setShowCode(true);
   const sourceRevealRef = findRevealRef(revealSource);
   const showDiagram = !showCode && !isStreaming && code.trim().length > 0;
-  const toggleLabel = showCode ? "Show diagram" : "Show code";
+  const toggleLabel = showCode ? t("threadView.showDiagram") : t("threadView.showCode");
   return (
     <MarkdownCodeBlock
       code={code}

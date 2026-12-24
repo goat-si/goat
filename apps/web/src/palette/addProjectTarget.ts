@@ -162,7 +162,7 @@ export function fleetMachineStatusSummary(environmentId: string, isPrimary: bool
           ? webT("newThread.machine.overloaded")
           : row.health === "elevated"
             ? webT("newThread.machine.underLoad")
-            : webT("settings.machines.status.online"),
+            : webT("common.machinesStatusOnline"),
       ];
       if (row.attention > 0) parts.push(webT("newThread.machine.needsYouCount", { count: row.attention }));
       if (row.running > 0) parts.push(webT("fleet.status.runningCount", { count: row.running }));

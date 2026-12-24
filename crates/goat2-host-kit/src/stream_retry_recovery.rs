@@ -98,6 +98,7 @@ pub fn cut_off_stream_item(
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     })
 }
 
@@ -144,6 +145,7 @@ impl PreservedPartial {
             },
             engine_locator: None,
             blob: None,
+            full_item: None,
         }
     }
 }

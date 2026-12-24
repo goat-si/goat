@@ -11,9 +11,13 @@ import {
   startBrowserRecording,
   stopBrowserRecording,
 } from "./browserRecording";
+import { previewCaptureErrorText } from "./previewCaptureErrorText";
 import { revealInFileExplorerLabel } from "../components/preview/fileExplorerLabel";
 import type { PreviewBridge } from "../components/preview/previewBridge";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+
+const captureErrorText = (error: unknown): string =>
+  previewCaptureErrorText(error) ?? (error instanceof Error ? error.message : webT("settings.archived.errorGeneric"));
 
 /** What v1's handleCapture read from PreviewView. */
 export interface PreviewCaptureTarget {
@@ -65,7 +69,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
                 stackedThreadToast({
                   type: "error",
                   title: webT("browser.copyRecordingFailed"),
-                  description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
+                  description: captureErrorText(error),
                   actionProps: revealAction,
                 }),
               );
@@ -115,7 +119,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
         toastManager.add({
           type: "error",
           title: webT("browser.stopRecordingFailed"),
-          description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
+          description: captureErrorText(error),
         });
       },
     );
@@ -123,7 +127,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
   }
   if (record) {
     void startBrowserRecording(runtimeTabId, threadRef, tabId).catch((error) => {
-      const description = error instanceof Error ? error.message : webT("settings.archived.errorGeneric");
+      const description = captureErrorText(error);
       if (isBrowserRecordingStartCancelledError(error)) return;
       toastManager.add({
         type: "error",
@@ -202,7 +206,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
             updateScreenshotToast(
               "error",
               webT("browser.copyScreenshotPathFailed"),
-              error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
+              captureErrorText(error),
             );
           },
         );
@@ -222,7 +226,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
             updateScreenshotToast(
               "error",
               webT("browser.copyScreenshotFailed"),
-              error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
+              captureErrorText(error),
             );
           },
         );
@@ -258,7 +262,7 @@ export function handlePreviewCapture(target: PreviewCaptureTarget, record: boole
       toastManager.add({
         type: "error",
         title: webT("browser.captureFailed"),
-        description: error instanceof Error ? error.message : webT("settings.archived.errorGeneric"),
+        description: captureErrorText(error),
       });
     },
   );

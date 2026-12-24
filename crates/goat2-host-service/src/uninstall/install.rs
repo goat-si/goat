@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{Entry, Kind, Report, Request};
+use crate::desktop_link::{self, DesktopLink};
 
 /// Every launcher an install may have.
 const LAUNCHERS: [&str; 4] = ["goat2-host", "goat2", "goat2-pen", "goat2-pen-rust"];
@@ -79,6 +80,28 @@ pub(super) fn owned_launchers(request: &Request) -> Vec<PathBuf> {
         .into_iter()
         .filter(|path| launcher(request, path) == Launcher::Owned)
         .collect()
+}
+
+/// The `goat2` link of the Linux desktop app, which has no uninstaller of its own. It is no part of the server install,
+/// so it goes also while another data folder uses that one. Ok says why it goes, Err why it stays.
+fn desktop_link(request: &Request) -> Option<(PathBuf, Result<String, String>)> {
+    let path = request.bin.join("goat2");
+    let found = match desktop_link::read(&path)? {
+        DesktopLink::Gone(app) => Ok(format!(
+            "the goat2 command of a desktop app that is gone ({})",
+            app.display()
+        )),
+        DesktopLink::Live(app) if request.app.as_ref() == Some(&app) => Ok(format!(
+            "the goat2 command of the desktop app in {}. The app itself stays, and starting it makes the command again. \
+             Delete that folder to remove the app",
+            app.display()
+        )),
+        DesktopLink::Live(app) => Err(format!(
+            "it belongs to the desktop app in {}",
+            app.display()
+        )),
+    };
+    Some((path, found))
 }
 
 /// What an entry of the prefix or its `versions/` is; Err says why it stays.
@@ -171,7 +194,11 @@ fn children(dir: &Path) -> Vec<(PathBuf, String)> {
 /// The install's own entries in the order they go (launchers before the versions they lead to), and what is not GOAT's.
 fn entries(request: &Request) -> (Vec<Entry>, Vec<Entry>) {
     let (mut own, mut foreign) = (Vec::new(), Vec::new());
+    let desktop = desktop_link(request).map(|(path, _)| path);
     for path in launcher_paths(request) {
+        if desktop.as_ref() == Some(&path) {
+            continue;
+        }
         match launcher(request, &path) {
             Launcher::Absent => {}
             Launcher::Owned => own.push(Entry::new(Kind::Launcher, path, "launcher")),
@@ -222,6 +249,11 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut super::Plan
     } else {
         plan.skipped.extend(in_use(own, used_by));
     }
+    match desktop_link(request) {
+        Some((path, Ok(why))) => plan.remove.push(Entry::new(Kind::Launcher, path, why)),
+        Some((path, Err(why))) => plan.skipped.push(Entry::new(Kind::Launcher, path, why)),
+        None => {}
+    }
     path_note(request, &mut plan.kept);
 }
 
@@ -256,6 +288,18 @@ fn remove(path: &Path) -> std::io::Result<()> {
 }
 
 pub(super) fn apply(request: &Request, used_by: &[String], report: &mut Report) {
+    match desktop_link(request) {
+        Some((path, Ok(why))) => match std::fs::remove_file(&path) {
+            Ok(()) => report.removed.push(Entry::new(Kind::Launcher, path, why)),
+            Err(e) => report.failed.push(Entry::new(
+                Kind::Launcher,
+                path,
+                format!("it was not removed: {e}"),
+            )),
+        },
+        Some((path, Err(why))) => report.skipped.push(Entry::new(Kind::Launcher, path, why)),
+        None => {}
+    }
     // Looked up again now, so only what is GOAT's at this moment goes.
     let (own, foreign) = entries(request);
     report.skipped.extend(foreign);

@@ -180,12 +180,13 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
     expect(DOT_COLOR).toEqual({
       green: "var(--goat2-status-ready, #1F9D55)",
       blue: "var(--goat2-status-info, #2F6FED)",
+      needs: "var(--signal-needs)",
       red: "var(--goat2-danger, #D83A3A)",
       amber: "var(--goat2-status-warn, #C27A0E)",
       grey: "var(--goat2-status-idle, #B4B4B4)",
     });
 
-    const dots: Dot[] = ["green", "blue", "red", "amber", "grey"];
+    const dots: Dot[] = ["green", "blue", "needs", "red", "amber", "grey"];
     for (const dot of dots) {
       const html = renderToStaticMarkup(<DotMark dot={dot} />);
       expect(html).toContain(`background-color:${DOT_COLOR[dot]}`);

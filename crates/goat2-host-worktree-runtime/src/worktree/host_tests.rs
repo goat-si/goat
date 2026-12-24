@@ -61,6 +61,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
+        link_project_directories: true,
         carry_snapshot: None,
         carry_snapshot_oid: None,
     }
@@ -2412,6 +2413,61 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    /// A snapshot workspace stays one through both restores: no `symlinkDirectories` link back into the
+    /// source, and still marked, so its next session is told to leave the source alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restored_snapshot_workspace_stays_apart_from_its_source() {
+        use crate::worktree::restore::restore_thread_workspace;
+        use goat2_contracts::{ThreadId, WorkspaceRestoreMode};
+        use goat2_host_worktree::prepare::{is_snapshot, snapshot_note};
+
+        for (branch, mode, snapshot) in [
+            ("r/snap-in-place", WorkspaceRestoreMode::Restore, true),
+            ("r/snap-fresh", WorkspaceRestoreMode::Fresh, true),
+            // The setting is live here: an ordinary worktree gets its link back.
+            ("r/plain-in-place", WorkspaceRestoreMode::Restore, false),
+        ] {
+            let f = fixture().await;
+            std::fs::write(f.root.join(".gitignore"), "node_modules\n").unwrap();
+            std::fs::write(
+                f.root.join("goat.json"),
+                r#"{"symlinkDirectories":["node_modules"]}"#,
+            )
+            .unwrap();
+            sh(&f.root, &["add", "."]);
+            sh(&f.root, &["commit", "-q", "-m", "links"]);
+            std::fs::create_dir(f.root.join("node_modules")).unwrap();
+            let wt = worktree(&f, branch).await;
+            let tid = ThreadId::from(format!("thr_{}", branch.replace(['/', '-'], "_")));
+            let host = worktree_thread_host(&f, &wt, branch, &tid).await;
+            if snapshot {
+                let mut workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+                workspace.note = Some(snapshot_note(&f.root));
+                host.append(
+                    &tid,
+                    vec![goat2_host_worktree::stored_launch::workspace_changed(
+                        workspace,
+                    )],
+                )
+                .unwrap();
+            }
+            clean_up(&f, &host, &wt, branch, tid.as_str()).await;
+            let restored = restore_thread_workspace(&host, &tid, mode)
+                .await
+                .expect("restore");
+            let folder = PathBuf::from(restored.worktree_path.0);
+            assert_eq!(
+                folder.join("node_modules").is_symlink(),
+                !snapshot,
+                "{branch}"
+            );
+            let workspace = host.store().card(&tid).unwrap().workspace.unwrap();
+            assert_eq!(is_snapshot(&workspace), snapshot, "{branch}");
+            host.shutdown().await;
+        }
+    }
+
     // #3666 R1 P1: the latest snapshot of the thread is one of an earlier worktree (the new one was
     // later deleted by hand without a snapshot); a second fresh start must not bring it back.
     #[tokio::test]
@@ -4281,8 +4337,18 @@ mod removal_tests {
         std::fs::write(wt.join("wip.txt"), "unsaved-managed-work\n").unwrap();
 
         let tid = ThreadId::new("thr_managed_sched_cleanup");
-        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        // Age the folder before it is recorded: on macOS an mtime older than the folder's birth time
+        // moves the birth time back too, and a recorded folder with another birth time is not GOAT's.
+        // The check below catches the wrong order there; on Linux it holds in either order.
         age_worktree(&wt);
+        crate::worktree::managed_record::insert(&data, &wt, &bare, tid.as_str()).unwrap();
+        let records = crate::worktree::managed_record::load(&data).unwrap();
+        assert!(
+            records
+                .iter()
+                .any(|r| crate::worktree::managed_record::owns(r, &wt)),
+            "the aged worktree must still be the recorded one: {records:?}"
+        );
 
         // Open a Host with ZERO registered projects, and create an archived thread owning `wt`.
         let (store, _) = LaneAStore::open(&data).unwrap();

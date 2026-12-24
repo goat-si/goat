@@ -37,8 +37,8 @@ export function faceMotionEligible(input: {
 }
 
 /**
- * Where a face sits; a higher rank takes the one motion a screen allows. The guide of a dialog that covers the page goes
- * before every face behind it, whatever their states are.
+ * Where a face sits; a higher rank takes the one motion a screen allows. The guide of the welcome
+ * flow and the preview a person picks a face with go before every other face, whatever their states are.
  */
 export const FACE_MOTION_RANK = { rail: 0, list: 1, header: 2, guide: 40 } as const;
 

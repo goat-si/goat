@@ -3,7 +3,7 @@ import type { KeybindingCommand } from "@goat2/contracts";
 import type { ReactNode, RefObject } from "react";
 import { MinusIcon, SearchIcon, TriangleAlertIcon } from "~/components/solar";
 import { cn } from "../../lib/utils";
-import { Badge } from "../ui/badge";
+import { StatusPill } from "../../settings/projects/styles.tsx";
 import { Skeleton } from "../ui/skeleton";
 import type { KeybindingRow } from "./KeybindingsSettings.logic";
 import { keybindingSearchAnchorId } from "./settingsSearch";
@@ -169,9 +169,7 @@ function KeybindingSourceBadge({ source }: { source: KeybindingRow["source"] }) 
   const gt = useGT();
   if (source === "Default") return null;
   return (
-    <Badge variant="outline" size="sm">
-      {source === "Custom" ? gt("Custom") : gt("Project")}
-    </Badge>
+    <StatusPill label={source === "Custom" ? gt("Custom") : gt("Project")} />
   );
 }
 

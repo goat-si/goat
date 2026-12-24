@@ -11,11 +11,10 @@ use super::super::conpty_dec9001::{
     Dec9001InputSegment, Dec9001Snapshot, partition_dec9001_input_segments,
     split_input_preserving_sequences,
 };
-use super::super::frame::FrameWriteFate;
 use super::super::lease::{
     AcquireTypingLease, LeaseAcquireResult, LeaseReleaseResult, LeaseTakeoverAudit,
-    LeaseTakeoverResult, MAX_LEASED_INPUT_BYTES, PaneInput, PaneLeaseState, PrepareWrite,
-    ReleaseLease, TakeoverLease, TypingLeaseSnapshot, WriteOutcome,
+    LeaseTakeoverResult, MAX_LEASED_INPUT_BYTES, PaneLeaseState, ReleaseLease, TakeoverLease,
+    TypingLeaseSnapshot,
 };
 use super::super::osc7501::{EffectiveProgramState, NativeAgentStatus, ProgramStateRecord};
 use super::attach::{AttachTask, attach_task};
@@ -201,6 +200,7 @@ impl TerminalService {
             address: address.to_string(),
             thread_id: info.thread_id,
             cwd: info.cwd,
+            mirror: info.is_mirror,
             cols,
             rows,
             owner: self.owner.clone(),
@@ -284,6 +284,27 @@ impl TerminalService {
         Ok(attached.read(from, max_bytes))
     }
 
+    /// The attach an agent's MCP call works on. A mirrored CLI is refused before anything is attached: its raw output is
+    /// not redacted, and what is typed into it acts on a person's cloud account.
+    async fn attached_for_mcp(
+        &self,
+        address: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<Attached>, TerminalError> {
+        let attached = match self.registered(address) {
+            Some(attached) => attached,
+            None if self.record(address).await?.is_mirror => {
+                return Err(TerminalError::NotOwned(address.to_string()));
+            }
+            None => self.attach(address, cols.max(1), rows.max(1)).await?,
+        };
+        if attached.mirror {
+            return Err(TerminalError::NotOwned(address.to_string()));
+        }
+        Ok(attached)
+    }
+
     /// Read buffered output for MCP `terminal.read` without resizing an already-attached terminal
     /// (attaches with the terminal's current dimensions only when not yet attached), returning the
     /// read plus the buffer's current end position.
@@ -295,10 +316,7 @@ impl TerminalService {
         cols: u16,
         rows: u16,
     ) -> Result<(TerminalRead, u64), TerminalError> {
-        let attached = match self.registered(address) {
-            Some(attached) => attached,
-            None => self.attach(address, cols.max(1), rows.max(1)).await?,
-        };
+        let attached = self.attached_for_mcp(address, cols, rows).await?;
         let mut state = attached
             .state
             .lock()
@@ -318,10 +336,7 @@ impl TerminalService {
         cols: u16,
         rows: u16,
     ) -> Result<(), TerminalError> {
-        let attached = match self.registered(address) {
-            Some(attached) => attached,
-            None => self.attach(address, cols.max(1), rows.max(1)).await?,
-        };
+        let attached = self.attached_for_mcp(address, cols, rows).await?;
         if attached.revoked.load(Ordering::Acquire) {
             return Err(TerminalError::NotOwned(address.to_string()));
         }
@@ -419,8 +434,10 @@ impl TerminalService {
         bytes: &[u8],
         extra: Option<super::super::client::FrameGuard>,
     ) -> Result<(), TerminalError> {
+        attached.control.note_interrupt(bytes);
         let _gate = attached.control.input_order.lock().await;
         self.ensure_no_active_lease(address, attached)?;
+        attached.control.count_input();
         let guard = self.no_active_lease_guard(attached, extra);
         for chunk in split_input_preserving_sequences(bytes, MAX_LEASED_INPUT_BYTES) {
             let deadline = goat2_engine_api::brain_deadline::call_brain_deadline();
@@ -670,102 +687,6 @@ impl TerminalService {
             .takeover_audits())
     }
 
-    /// Writes collaborative terminal input gated by `(client_id, lease_epoch, lease_token, input_seq)`.
-    ///
-    /// Enforces H-45 single-writer lease ownership, strict monotonic sequence contiguity with
-    /// idempotent deduplication (`input_seq <= last_acked_seq`), single-frame atomic dispatch, and
-    /// writer-side Drop-guarded fate tracking so disconnects or aborts after dispatch start are
-    /// recorded as non-retryable [`WriteOutcome::OutcomeUnknown`] even if the caller is cancelled.
-    pub async fn write_leased(
-        &self,
-        address: &str,
-        input: PaneInput,
-    ) -> Result<WriteOutcome, TerminalError> {
-        let attached = self.live(address)?;
-        brain_holds()?;
-        // Held until the writer settles this frame's fate (moved into `on_fate` below), even when
-        // this caller is cancelled: no lease change lands while the frame may still be written.
-        let gate = attached.control.input_order.clone().lock_owned().await;
-
-        let now_ms = self.lease_clock.now_ms();
-        {
-            let mut lease = attached
-                .control
-                .lease
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            broadcast_expiry(&attached, &mut lease, now_ms);
-            if let PrepareWrite::Immediate(outcome) = lease.prepare_write(&input, now_ms) {
-                return Ok(outcome);
-            }
-        }
-
-        let lease_for_guard = attached.control.lease.clone();
-        let clock_for_guard = self.lease_clock.clone();
-        let attached_for_guard = attached.clone();
-        let client_id = input.client_id.clone();
-        let lease_epoch = input.lease_epoch;
-        let lease_token = input.lease_token.clone();
-        let guard: super::super::client::FrameGuard = Arc::new(move || {
-            if attached_for_guard.revoked.load(Ordering::Acquire) {
-                return false;
-            }
-            let now_ms = clock_for_guard.now_ms();
-            let mut lease = lease_for_guard
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            broadcast_expiry(&attached_for_guard, &mut lease, now_ms);
-            lease.is_holder_valid(&client_id, lease_epoch, &lease_token, now_ms)
-        });
-
-        let (tx, rx) = oneshot::channel::<(FrameWriteFate, WriteOutcome)>();
-        let lease_for_fate = attached.control.lease.clone();
-        let clock_for_fate = self.lease_clock.clone();
-        let input_seq = input.input_seq;
-        let on_fate = move |fate: FrameWriteFate| {
-            let now_ms = clock_for_fate.now_ms();
-            let outcome = lease_for_fate
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .complete_write(lease_epoch, input_seq, fate, now_ms);
-            let _ = tx.send((fate, outcome));
-            drop(gate);
-        };
-
-        if let Err(err) = attached
-            .client
-            .send_input_with_fate(attached.channel, &input.bytes, Some(guard), on_fate)
-            .await
-        {
-            return Err(err.into());
-        }
-
-        match rx.await {
-            Ok((FrameWriteFate::NotWrittenClosed, _)) => Err(TerminalError::Core(HcError::Closed)),
-            Ok((FrameWriteFate::NotWrittenBrainDeadline, _)) => {
-                Err(TerminalError::Core(HcError::BrainDeadline))
-            }
-            Ok((_, outcome)) => Ok(outcome),
-            Err(_) => {
-                // Should never happen because WriteFateGuard always fires in Drop; fail safe as
-                // non-retryable OutcomeUnknown if the channel vanished unexpectedly.
-                let now_ms = self.lease_clock.now_ms();
-                let outcome = attached
-                    .control
-                    .lease
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .complete_write(
-                        lease_epoch,
-                        input_seq,
-                        FrameWriteFate::OutcomeUnknown,
-                        now_ms,
-                    );
-                Ok(outcome)
-            }
-        }
-    }
-
     /// Sets or clears explicit native agent self-reported status on an attached terminal.
     /// Active native agent status takes precedence over OSC 7501 until cleared.
     pub fn set_native_agent_status(
@@ -848,7 +769,7 @@ impl TerminalService {
 }
 
 /// Expires the pane's lease when its TTL ran out and tells every viewer.
-fn broadcast_expiry(attached: &Attached, lease: &mut PaneLeaseState, now_ms: u64) {
+pub(super) fn broadcast_expiry(attached: &Attached, lease: &mut PaneLeaseState, now_ms: u64) {
     if let Some(expired) = lease.expire_if_needed(now_ms) {
         let _ = attached
             .events

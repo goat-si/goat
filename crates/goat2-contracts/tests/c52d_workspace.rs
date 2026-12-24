@@ -76,6 +76,33 @@ fn existing_frames_accept_extra_fields_but_reject_bad_strategies_without_echo() 
     }
 }
 
+/// A snapshot takes no options: where it starts and what it is called are the host's.
+#[test]
+fn snapshot_strategy_round_trips_and_takes_no_fields() {
+    let schema = schemars::schema_for!(ClientFrame);
+    let schema = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    let input = start(json!({"type":"snapshot"}));
+    let frame: ClientFrame = serde_json::from_value(input).unwrap();
+    let output = serde_json::to_value(frame).unwrap();
+    assert_eq!(output["workspaceStrategy"], json!({"type":"snapshot"}));
+    assert!(schema.is_valid(&output));
+    for invalid in [
+        json!({"type":"snapshot", "branch":"feature"}),
+        json!({"type":"snapshot", "baseRef":"main"}),
+        json!({"type":"snapshot", "startFromOrigin":true}),
+        json!({"type":"snapshot", "worktreePath":"/tmp/x"}),
+        json!({"type":"snapshot", "githubRepo":"owner/repo"}),
+        json!({"type":"snapshot", "SECRET_SENTINEL":true}),
+    ] {
+        assert!(!schema.is_valid(&start(invalid.clone())), "{invalid}");
+        let error = serde_json::from_value::<ClientFrame>(start(invalid))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("invalid client frame"), "{error}");
+        assert!(!error.contains("SECRET_SENTINEL"), "{error}");
+    }
+}
+
 #[test]
 fn send_input_carries_workspace_strategy() {
     let input = json!({"type":"send_input", "reqId":"r", "clientRequestId":"c", "threadId":"t", "text":"hello", "mode":"followup", "workspaceStrategy":{"type":"root", "branch":" main "}});

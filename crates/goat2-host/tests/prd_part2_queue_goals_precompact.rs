@@ -508,6 +508,7 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
         },
         engine_locator: None,
         blob: None,
+        full_item: None,
     }));
     let run_finished: LogEvent = serde_json::from_value(json!({
         "type": "run.finished",

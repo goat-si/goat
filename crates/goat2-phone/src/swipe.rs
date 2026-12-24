@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::cover::{CoverElement, parse_cover_elements};
+use crate::cover::{CoverElement, KeyboardView, parse_cover_elements};
 use crate::engine::default_sidecar_capabilities;
 use crate::protocol::{
     BoundingBox, CommandReceipt, LiveInputEvent, PhoneError, Platform, SnapshotId, SwipeMotion,
@@ -29,6 +29,9 @@ pub(crate) struct CachedObservationGuard {
     /// The snapshot's elements for the `target_covered` recheck; `None` when the tree was
     /// partial or unreadable.
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
+    pub keyboard: KeyboardView,
+    /// Only GOAT saw this observation, for a step of its own.
+    pub unshown: bool,
     /// True only when this observation passed host multi-surface leak screening
     /// (`detect_sensitive_surface_leak`) with no sensitive secondary surfaces present.
     pub surface_screened: bool,
@@ -57,6 +60,8 @@ impl CachedObservationGuard {
             orientation: None,
             os_version: None,
             cover_elements: None,
+            keyboard: KeyboardView::default(),
+            unshown: false,
             surface_screened: false,
             observed_at: None,
             mutated_since_observe: false,
@@ -130,6 +135,11 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         .get("platform")
         .and_then(|v| serde_json::from_value::<Platform>(v.clone()).ok());
     let os_version = extract_reported_os_version(&receipt.detail);
+    let cover_elements = parse_cover_elements(&receipt.detail).map(Arc::new);
+    let keyboard = KeyboardView::read(
+        &receipt.detail,
+        cover_elements.as_deref().map_or(&[], Vec::as_slice),
+    );
     CachedObservationGuard {
         generation: 0,
         snapshot_id: receipt.snapshot_id.clone(),
@@ -141,7 +151,9 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         secure_boxes_complete,
         orientation,
         os_version,
-        cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
+        cover_elements,
+        keyboard,
+        unshown: false,
         surface_screened: false,
         observed_at: None,
         mutated_since_observe: false,

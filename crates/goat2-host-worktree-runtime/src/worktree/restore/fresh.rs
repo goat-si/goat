@@ -320,6 +320,7 @@ pub(super) async fn start_fresh(
             crate::worktree::setup_script::worktree_hook_digest_enforcement_env_opted_in(),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,
+        link_project_directories: !loaded.is_snapshot(),
         carry_snapshot: None,
         carry_snapshot_oid: None,
     };
@@ -497,7 +498,9 @@ pub(super) async fn start_fresh(
             base_ref: prev_ws.base_ref.clone(),
             managed: true,
             preparation: Some(WorktreePreparation::Ready),
-            note: None,
+            // A snapshot stays one: its next session is told to leave the source alone.
+            note: (prev_ws.note.clone())
+                .filter(|_| goat2_host_worktree::prepare::is_snapshot(prev_ws)),
             repository: prev_ws.repository.clone(),
             same_repository: Some(true),
         };

@@ -17,8 +17,9 @@
 //   reconnect resumes after the newest sequence seen, and the history a cursorless subscription replays alerts only for
 //   events that happened after the coordinator started. What the host feed does not cover keeps the card rules: relayed
 //   bots on other machines, deeper workers, a bot's own failed run, and every bot alert on a host without the feed.
-import { DEFAULT_HOST_NOTIFICATION_SETTINGS, REDACTED_NOTIFICATION_PREVIEW, isMutedByQuietHours } from "@goat2/client";
+import { DEFAULT_HOST_NOTIFICATION_SETTINGS, isMutedByQuietHours } from "@goat2/client";
 import type { HostNotificationSettings } from "@goat2/contracts-rs";
+import { webT } from "../i18n/index.ts";
 import { cardsSettled } from "../host/store.ts";
 import { goat2PerfHook } from "../host/perfHook.ts";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
@@ -41,6 +42,8 @@ import {
   cardSnoozedForNotification,
   notificationRoute,
   observeCard,
+  resultsNotificationBody,
+  resultsNotificationTitle,
   threadNotificationTitle,
   type BotAlerts,
   type BotAttentionKind,
@@ -455,7 +458,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     const hidePreviews = readHostNotifications().hidePreviews === true;
     // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
     const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
-    const body = hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : summary ? summary + " · " + card.title : card.title;
+    const body = hidePreviews ? webT("appError.hiddenPreview") : summary ? summary + " · " + card.title : card.title;
     const tag = kit.tag(state.key);
     const handle = show(
       threadNotificationTitle(kind, status),
@@ -544,20 +547,17 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       (first.state.route.kind === "bot" ? botBanner : threadBanner)(first.state, first.kind);
       return;
     }
-    // Each kind counted on its own (review P2 on ef7fe8a): "3 threads finished, 1 failed", "2 threads hit a usage limit".
     const count = (match: (item: { readonly state: State; readonly kind: "input" | "completion" }) => boolean) => banners.filter(match).length;
-    const parts = [
-      { n: count(({ kind }) => kind === "completion"), verb: "finished" },
-      { n: count(({ state, kind }) => kind !== "completion" && state.status === "failed"), verb: "failed" },
-      { n: count(({ state, kind }) => kind !== "completion" && state.status === "limited"), verb: "hit a usage limit" },
-    ].filter((part) => part.n > 0);
-    const summaryTitle = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const summaryTitle = resultsNotificationTitle(
+      count(({ kind }) => kind === "completion"),
+      count(({ state, kind }) => kind !== "completion" && state.status === "failed"),
+      count(({ state, kind }) => kind !== "completion" && state.status === "limited"),
+    );
     const titles = banners.map(({ state }) => state.card.title);
-    const shown = titles.slice(0, 3).join(", ");
     const hidePreviews = readHostNotifications().hidePreviews === true;
     show(
       summaryTitle,
-      { body: hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown, tag: "goat2:results:" + env.now(), silent: true },
+      { body: hidePreviews ? webT("appError.hiddenPreview") : resultsNotificationBody(titles), tag: "goat2:results:" + env.now(), silent: true },
       first.state.key,
       true,
     );
@@ -650,18 +650,13 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     }
     const finished = results.filter((r) => r.kind === "finished").length;
     const failed = results.length - finished;
-    const parts = [
-      { n: finished, verb: "finished" },
-      { n: failed, verb: "failed" },
-    ].filter((part) => part.n > 0);
-    const title = parts.map((part, i) => (i === 0 ? part.n + (part.n === 1 ? " thread " : " threads ") : part.n + " ") + part.verb).join(", ");
+    const title = resultsNotificationTitle(finished, failed, 0);
     const titles = results.map((r) => cards[r.event.threadId]?.title ?? r.event.botName);
-    const shown = titles.slice(0, 3).join(", ");
     const hidePreviews = readHostNotifications().hidePreviews === true;
     show(
       title,
       {
-        body: hidePreviews ? REDACTED_NOTIFICATION_PREVIEW : titles.length > 3 ? shown + " and " + (titles.length - 3) + " more" : shown,
+        body: hidePreviews ? webT("appError.hiddenPreview") : resultsNotificationBody(titles),
         tag: kit.tag("goat2:attention:results:" + env.now()),
         silent: true,
         requireInteraction: env.windows(),

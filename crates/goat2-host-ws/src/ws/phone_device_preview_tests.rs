@@ -849,6 +849,32 @@ async fn p1_04_splits_read_only_avatar_and_media_gen_gets_onto_read_scope() {
         .expect("temp-web peer proxy");
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
+    // A theme's picture: read behind the read scope, and nothing else of Settings > Appearance over HTTP.
+    let picture = format!("{base}/api/appearance/themes/dusk/background");
+    let as_phone = |request: reqwest::RequestBuilder, who: &str| {
+        let request = request.header("x-test-phone", who);
+        async move { request.send().await.expect("phone request") }
+    };
+    let read = as_phone(client.get(&picture), "reader").await;
+    assert_eq!(read.status(), StatusCode::NOT_FOUND);
+    let answer: serde_json::Value = read.json().await.expect("the handler's own answer");
+    assert_eq!(answer["error"]["code"], "not_found");
+    let read = as_phone(client.get(&picture), "no-read").await;
+    assert_eq!(read.status(), StatusCode::FORBIDDEN);
+    for who in ["reader", "owner"] {
+        for request in [client.put(&picture), client.delete(&picture)] {
+            let refused = as_phone(request, who).await;
+            assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+        for path in ["import/vscode", "import/open-vsx"] {
+            let import = client.post(format!("{base}/api/appearance/themes/{path}"));
+            let refused = as_phone(import.json(&json!({})), who).await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let search = client.get(format!("{base}/api/appearance/themes/open-vsx/search?q=x"));
+        assert_eq!(as_phone(search, who).await.status(), StatusCode::NOT_FOUND);
+    }
+
     // Mutating routes STILL require `orchestration:operate` (reader gets 403).
     for (method, path) in [
         ("POST", "/api/bots/avatars"),

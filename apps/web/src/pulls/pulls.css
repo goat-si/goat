@@ -18,7 +18,7 @@
 .pl-sb-search {
   align-items: center;
   background: transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--fg-muted, var(--goat2-muted));
   display: flex;
@@ -93,7 +93,7 @@
   appearance: none;
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
   box-sizing: border-box;
   color: var(--fg-muted, var(--goat2-muted));
   cursor: pointer;
@@ -145,7 +145,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--fg-secondary, var(--goat2-ink-secondary));
   cursor: pointer;
@@ -230,7 +230,7 @@
   appearance: none;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: calc(var(--radius-control) - 2px);
   box-sizing: border-box;
   color: var(--fg-muted, var(--goat2-muted));
   cursor: pointer;

@@ -58,6 +58,21 @@ const AMBIENT_INDICATORS = [
 // time, and the Ghostty cursor blink is declared paused and started by its own focus logic.
 const INTENTIONALLY_UNGATED = new Set(["voice/liveVoiceOrb.css", "voice/liveVoicePanel.css"]);
 
+// Endless loops written in TypeScript (inline styles and shadow-root or frame stylesheets), each with the text in its
+// file that lets the page's rest pause it. A new one needs a gate here, or a class of the motion.css rest list instead.
+const repoRoot = resolve(webSrc, "../../..");
+const SCRIPT_LOOPS: Readonly<Record<string, string>> = {
+  "apps/web/src/pierre-tree-theme.ts": "animation-play-state: var(--goat-tree-loading-state, running)",
+  "apps/web/src/lib/liveVisual/liveVisualShell.ts": "html[data-goat-paused='true'] *",
+  "packages/provider-icons/src/ProviderChip.tsx": "data-goat-ambient-motion",
+};
+const SCRIPT_ROOTS = ["apps/web/src", "packages/provider-icons/src", "packages/bot-face/src"];
+
+function loopsForever(source: string): boolean {
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
+  return /animat[^;\n]*\binfinite\b/i.test(code) || /iterations\s*:\s*Infinity\b/.test(code);
+}
+
 function cssFiles(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".css"))
@@ -160,6 +175,27 @@ describe("motion.css compositor & reduced-motion invariants", () => {
       }
     }
     expect(ungated).toEqual([]);
+  });
+
+  it("leaves no infinite animation in TypeScript outside the rest gate", () => {
+    const found: string[] = [];
+    for (const root of SCRIPT_ROOTS) {
+      for (const name of readdirSync(resolve(repoRoot, root), { recursive: true, encoding: "utf8" })) {
+        if (!/\.tsx?$/.test(name) || /\.test\.tsx?$/.test(name)) continue;
+        const file = root + "/" + name.split("\\").join("/");
+        const source = readFileSync(resolve(repoRoot, file), "utf8");
+        if (!loopsForever(source)) continue;
+        found.push(file);
+        expect(source, file + " names its gate").toContain(SCRIPT_LOOPS[file] ?? "a gate in SCRIPT_LOOPS");
+      }
+    }
+    expect(found.sort()).toEqual(Object.keys(SCRIPT_LOOPS).sort());
+  });
+
+  it("pauses the file tree's loading glyph through its shadow host at rest", () => {
+    const css = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const { selector } = enclosingRule(css, css.indexOf("--goat-tree-loading-state: paused;"));
+    expect(selector).toBe('html[data-motion-rest="true"] file-tree-container');
   });
 });
 

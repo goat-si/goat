@@ -4,6 +4,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import { ComposerControl, ComposerControlChevron } from "../components/chat/ComposerControl.tsx";
 import { CloudIcon } from "../components/solar";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover.tsx";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
 import { useExecutionFleet } from "../executionMachine.tsx";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -39,6 +40,7 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
   const account = target ? findAccount(accounts, target) : null;
   const checking = key !== null && (check?.key !== key || check.phase === "checking");
   const stopped = target !== null && !checking && startDecision(checkout, check, cloud).kind === "panel";
+  const controlLabel = account ? account.provider + " · " + account.account : t("cloudAgents.control.title");
   const open = (next: boolean) => {
     changeCloudDraft({ panelOpen: next });
     if (!next) return;
@@ -49,20 +51,27 @@ export function CloudControl({ client }: { readonly client: HostClient }) {
   };
   return (
     <Popover open={cloud.panelOpen} onOpenChange={open}>
-      <PopoverTrigger
-        render={<ComposerControl size="xs" />}
-        className={target ? "min-w-0 max-w-full text-foreground" : "min-w-0 max-w-full"}
-        aria-label={t(stopped ? "cloudAgents.control.labelStopped" : "cloudAgents.control.label")}
-        data-cloud-control={target ? "on" : "off"}
-        data-composer-context-control
-      >
-        {account ? <ProviderGlyph driver={account.driver} size={12} /> : <CloudIcon aria-hidden="true" className="size-3 shrink-0" />}
-        <span className="min-w-0 truncate" data-composer-control-label="">
-          {account ? account.provider + " · " + account.account : t("cloudAgents.control.title")}
-        </span>
-        {stopped ? <span aria-hidden="true" data-cloud-control-stopped="" className="size-1.5 shrink-0 rounded-full bg-(--signal-needs)" /> : null}
-        <ComposerControlChevron size="xs" />
-      </PopoverTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <PopoverTrigger
+              render={<ComposerControl size="xs" />}
+              className={target ? "min-w-0 max-w-full text-foreground" : "min-w-0 max-w-full"}
+              aria-label={t(stopped ? "cloudAgents.control.labelStopped" : "cloudAgents.control.label")}
+              data-cloud-control={target ? "on" : "off"}
+              data-composer-context-control
+            />
+          }
+        >
+          {account ? <ProviderGlyph driver={account.driver} size={12} /> : <CloudIcon aria-hidden="true" className="size-3 shrink-0" />}
+          <span className="min-w-0 truncate" data-composer-control-label="">
+            {controlLabel}
+          </span>
+          {stopped ? <span aria-hidden="true" data-cloud-control-stopped="" className="size-1.5 shrink-0 rounded-full bg-(--signal-needs)" /> : null}
+          <ComposerControlChevron size="xs" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{controlLabel}</TooltipPopup>
+      </Tooltip>
       <PopoverPopup side="top" align="start" width="lg" padding="none" contentGrows data-cloud-panel="">
         <CloudPanel client={client} checkout={checkout} accounts={accounts} check={check?.key === key ? check : null} checking={checking} />
       </PopoverPopup>

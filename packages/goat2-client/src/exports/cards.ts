@@ -5,6 +5,18 @@ export {
   type AttentionWatcher,
 } from "../attentionFeed.ts";
 export {
+  EMPTY_ARTIFACT_RECORD,
+  type ArtifactGetRequest,
+  type ArtifactRecordView,
+} from "../artifactRecordHolds.ts";
+export {
+  EMPTY_ARTIFACT_WINDOW,
+  threadArtifactSource,
+  type ArtifactPage,
+  type ArtifactPageSource,
+  type ArtifactWindowView,
+} from "../artifactWindow.ts";
+export {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
   artifactsScopeKey,
@@ -90,6 +102,16 @@ export {
   type InboxPartial,
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
+export {
+  ARCHIVED_PAGE_STEP,
+  ArchivedThreadPages,
+  ArchivedThreadsWindow,
+  GOAT2_ARCHIVED_PAGES_CAPABILITY,
+  archivedCardKey,
+  unseenArchived,
+  type ArchivedThreadsQuery,
+  type ArchivedThreadsState,
+} from "../archivedPages.ts";
 export {
   GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
   GOAT2_FLEET_THREAD_PAGES_CAPABILITY,

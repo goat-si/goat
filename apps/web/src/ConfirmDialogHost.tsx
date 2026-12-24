@@ -65,6 +65,7 @@ export function ConfirmDialogHost() {
   const copy = resolveConfirmDialogCopy(state.status === "idle" ? "" : state.message);
   const confirmVariant = state.status === "idle" ? "default" : state.variant;
   const focusConfirm = state.status !== "idle" && state.initialFocus === "confirm";
+  const confirmLabel = (state.status === "idle" ? undefined : state.confirmLabel) ?? t("confirmDialog.confirm");
   const onCancel = () => respondToConfirmDialog(false);
   const onConfirm = () => respondToConfirmDialog(true);
 
@@ -82,7 +83,7 @@ export function ConfirmDialogHost() {
         <AlertDialogHeader>
           <AlertDialogTitle>{copy.title}</AlertDialogTitle>
           {copy.description ? (
-            <AlertDialogDescription className="whitespace-pre-line">
+            <AlertDialogDescription className="whitespace-pre-line [&:lang(ko)]:break-keep">
               {copy.description}
             </AlertDialogDescription>
           ) : null}
@@ -90,10 +91,10 @@ export function ConfirmDialogHost() {
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>{t("confirmDialog.cancel")}</AlertDialogClose>
           {focusConfirm && confirmVariant === "default" ? (
-            <AlertDialogAction onClick={onConfirm}>{t("confirmDialog.confirm")}</AlertDialogAction>
+            <AlertDialogAction onClick={onConfirm}>{confirmLabel}</AlertDialogAction>
           ) : (
             <Button variant={confirmVariant} onClick={onConfirm}>
-              {t("confirmDialog.confirm")}
+              {confirmLabel}
             </Button>
           )}
         </AlertDialogFooter>

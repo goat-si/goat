@@ -229,7 +229,7 @@ async fn refresh_branch(
     .is_ok_and(|out| out.success())
 }
 
-async fn preserve_base(
+pub(super) async fn preserve_base(
     git: &Git,
     cwd: &Path,
     branch: &str,
@@ -250,6 +250,7 @@ async fn preserve_base(
     // A ref an earlier build recorded still decides the base. The ref goes first: with a base recorded, the next push
     // returns above and never adds a missing ref.
     let reference = recorded_ref.unwrap_or(reference);
+    let mut expected_ref = read_config_value(git, cwd, &ref_key).await;
     for (operation, key, value) in [
         ("git_actions.push.preserve_base_ref", &ref_key, &reference),
         (
@@ -258,18 +259,31 @@ async fn preserve_base(
             &upstream.branch,
         ),
     ] {
-        git.run(
-            operation,
-            cwd,
-            &["config", "--", key, value],
-            GitOptions {
-                env: non_interactive_env(),
-                timeout: Some(QUICK_TIMEOUT),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(map_git_error)?;
+        // Another git recorded a base, or is about to: its values stay.
+        let superseded = || async {
+            read_config_value(git, cwd, &base_key).await.is_some()
+                || read_config_value(git, cwd, &ref_key).await != expected_ref
+        };
+        if superseded().await {
+            return Ok(());
+        }
+        let options = || GitOptions {
+            env: non_interactive_env(),
+            timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        };
+        let args = ["config", "--", key, value];
+        let wanted = || async { !superseded().await };
+        if let Err(error) =
+            super::git_config::write(git, operation, cwd, &args, options, wanted).await
+        {
+            return if superseded().await {
+                Ok(())
+            } else {
+                Err(map_git_error(error))
+            };
+        }
+        expected_ref = Some(reference.clone());
     }
     Ok(())
 }

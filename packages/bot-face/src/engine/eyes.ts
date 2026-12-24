@@ -103,13 +103,14 @@ export class Eyes {
     const points: RigPoints = mouth.points;
     const px = mouth.pivot[0];
     const py = mouth.pivot[1];
+    const middleY = this.middleY + Math.min(0, this.sinPitch) * (this.face.mouthLift ?? 0);
     const wide = mouth.breath ? pose.mouth : 1;
     const high = mouth.breath ? pose.mouth : 1 - this.rig.blink.mouth * (1 - pose.open);
     this.start(points);
     for (let k = 0; k < this.todo && (this.seen || k < points.length); k += 2) {
       const i = k % points.length;
       this.artX = this.middleX + px + ((points[i] ?? NaN) - px) * wide;
-      this.artY = this.middleY + py + ((points[i + 1] ?? NaN) - py) * high;
+      this.artY = middleY + py + ((points[i + 1] ?? NaN) - py) * high;
       this.lay(layer);
     }
     this.end(layer);

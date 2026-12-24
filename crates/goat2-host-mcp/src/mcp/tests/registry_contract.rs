@@ -682,6 +682,8 @@ fn generated_call_description_uses_registered_common_paths_within_budget() {
         "schedule.create",
         "decision.request",
         "handoff.create",
+        "media.generate_image",
+        "media.edit_image",
     ];
     assert_eq!(CORE_SIGNATURE_PATHS, common_paths);
     let expected = core_signatures(registry());

@@ -285,6 +285,7 @@ async fn cow_seed_falls_back_transparently_on_unsupported_fs_and_toctou_race() {
             gate_post_checkout_hook: false,
             reuse_existing_branch: false,
             adopt_existing_checkout: false,
+            link_project_directories: true,
             carry_snapshot: None,
             carry_snapshot_oid: None,
         },

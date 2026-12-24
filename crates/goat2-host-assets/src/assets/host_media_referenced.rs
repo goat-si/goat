@@ -376,6 +376,7 @@ mod tests {
                 },
                 engine_locator: None,
                 blob: None,
+                full_item: None,
             }))
         };
         store

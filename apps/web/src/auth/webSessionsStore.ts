@@ -3,10 +3,12 @@
 // ZERO React useEffect hooks; uses useSyncExternalStore + WeakMap client subscription adapter.
 import { useSyncExternalStore } from "react";
 import type { TemporaryWebSessionAlert, TemporaryWebSessionRow } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
 import type { HostClient } from "../host/client.ts";
 import { asNonEmptyString as asString, asRecord } from "~/lib/records.ts";
 import type { FetchLike } from "./cloudAccountApi.ts";
+import { webT } from "../i18n/index.ts";
 
 export type WebSessionRevokeStatus = "revoked" | "pending_revoke";
 
@@ -47,7 +49,7 @@ function makeInitialSnapshot(nowMs = Date.now()): WebSessionsSnapshot {
 
 let state: WebSessionsSnapshot = makeInitialSnapshot();
 const listeners = new Set<() => void>();
-let tickTimer: ReturnType<typeof setInterval> | null = null;
+let stopTick: (() => void) | null = null;
 let hydratedKey: string | null = null;
 let inFlight = false;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
@@ -76,20 +78,18 @@ function emit(next: WebSessionsSnapshot): void {
 
 function syncTickTimer(): void {
   const needsTick = listeners.size > 0 && state.sessions.length > 0;
-  if (needsTick && tickTimer === null) {
-    tickTimer = setInterval(() => {
+  if (needsTick && stopTick === null) {
+    stopTick = visibleInterval(() => {
       if (listeners.size === 0 || state.sessions.length === 0) {
-        if (tickTimer !== null) {
-          clearInterval(tickTimer);
-          tickTimer = null;
-        }
+        stopTick?.();
+        stopTick = null;
         return;
       }
       emit({ ...state, nowMs: Date.now() });
     }, 1000);
-  } else if (!needsTick && tickTimer !== null) {
-    clearInterval(tickTimer);
-    tickTimer = null;
+  } else if (!needsTick) {
+    stopTick?.();
+    stopTick = null;
   }
 }
 
@@ -151,7 +151,7 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       return;
     }
     if (!res.ok) {
-      let msg = `Could not load temporary web sessions (${res.status})`;
+      let msg = webT("appError.webSessionsLoadFailedStatus", { status: res.status });
       try {
         const body = asRecord(await res.json());
         msg = asString(body?.message) ?? asString(body?.error) ?? msg;
@@ -184,7 +184,7 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       sessions,
       pendingRevokeIds: nextPending.length === 0 ? EMPTY_IDS : nextPending,
       error: storageBroken
-        ? "Temporary web revocation storage is unavailable; new temporary web logins are blocked."
+        ? webT("appError.webSessionsBlocked")
         : null,
       nowMs: Date.now(),
     });
@@ -194,7 +194,7 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
       emit({
         ...state,
         phase: "error",
-        error: err instanceof Error ? err.message : "Could not load temporary web sessions.",
+        error: err instanceof Error ? err.message : webT("appError.webSessionsLoadFailed"),
         nowMs: Date.now(),
       });
     }
@@ -205,7 +205,7 @@ export async function refreshWebSessions(opts?: { readonly silent?: boolean }): 
 
 export async function revokeWebSession(sessionId: string): Promise<WebSessionRevokeResult> {
   const config = activeConfig();
-  if (!config) return { ok: false, message: "Local host unavailable." };
+  if (!config) return { ok: false, message: webT("appError.localHostUnavailable") };
   const nextRevoking = state.revokingIds.includes(sessionId)
     ? state.revokingIds
     : [...state.revokingIds, sessionId];
@@ -218,7 +218,7 @@ export async function revokeWebSession(sessionId: string): Promise<WebSessionRev
       body: JSON.stringify({ sessionId }),
     });
     if (!res.ok) {
-      let msg = `Could not revoke session (${res.status})`;
+      let msg = webT("appError.webSessionRevokeFailedStatus", { status: res.status });
       try {
         const body = asRecord(await res.json());
         msg = asString(body?.message) ?? asString(body?.error) ?? msg;
@@ -266,7 +266,7 @@ export async function revokeWebSession(sessionId: string): Promise<WebSessionRev
     }
     return { ok: true, status };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not revoke session.";
+    const msg = err instanceof Error ? err.message : webT("appError.webSessionRevokeFailed");
     emit({
       ...state,
       revokingIds: state.revokingIds.filter((id) => id !== sessionId),
@@ -279,7 +279,7 @@ export async function revokeWebSession(sessionId: string): Promise<WebSessionRev
 
 export async function revokeAllWebSessions(): Promise<WebSessionRevokeResult> {
   const config = activeConfig();
-  if (!config) return { ok: false, message: "Local host unavailable." };
+  if (!config) return { ok: false, message: webT("appError.localHostUnavailable") };
   emit({ ...state, revokingAll: true, error: null });
   try {
     const res = await activeFetch()(`${config.baseUrl}/api/account/web-sessions/revoke`, {
@@ -289,7 +289,7 @@ export async function revokeAllWebSessions(): Promise<WebSessionRevokeResult> {
       body: JSON.stringify({ all: true }),
     });
     if (!res.ok) {
-      let msg = `Could not revoke all sessions (${res.status})`;
+      let msg = webT("appError.webSessionsRevokeFailedStatus", { status: res.status });
       try {
         const body = asRecord(await res.json());
         msg = asString(body?.message) ?? asString(body?.error) ?? msg;
@@ -326,7 +326,7 @@ export async function revokeAllWebSessions(): Promise<WebSessionRevokeResult> {
     }
     return { ok: true, status };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Could not revoke all sessions.";
+    const msg = err instanceof Error ? err.message : webT("appError.webSessionsRevokeFailed");
     emit({ ...state, revokingAll: false, error: msg, nowMs: Date.now() });
     return { ok: false, message: msg };
   }
@@ -407,10 +407,8 @@ export const webSessionsStore = {
     readonly config?: FleetHostHttpConfig | null;
     readonly fetchImpl?: FetchLike;
   }): void {
-    if (tickTimer !== null) {
-      clearInterval(tickTimer);
-      tickTimer = null;
-    }
+    stopTick?.();
+    stopTick = null;
     hydratedKey = null;
     inFlight = false;
     testConfigOverride = opts?.config;

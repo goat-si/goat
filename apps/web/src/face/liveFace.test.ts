@@ -13,7 +13,7 @@ class FakeWorker {
   constructor() { workers.push(this); }
   postMessage(message: { type: string }) { this.sent.push(message); }
 }
-const subject = { rig: "goat", color: null, seed: "s", size: 96, state: "idle", rank: 1, since: null, preview: false } as unknown as FaceSubject;
+const subject = { rig: "goat", color: null, seed: "s", size: 96, state: "idle", rank: 1, since: null } as unknown as FaceSubject;
 const face = () => createLiveFace(document.body.appendChild(document.createElement("div")), subject, () => {})!;
 const alive = () => workers.filter((worker) => worker.terminate.mock.calls.length === 0).length;
 

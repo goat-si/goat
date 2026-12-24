@@ -74,6 +74,7 @@ html.dark[data-high-contrast="true"] {
   }
 }
 
+/* A popup comes out of its opener: up from a control below it, down from one above it, sideways from the rail. */
 @keyframes goat2-popup-enter {
   from {
     opacity: 0;
@@ -82,6 +83,28 @@ html.dark[data-high-contrast="true"] {
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes goat2-popup-enter-down {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes goat2-popup-enter-from-rail {
+  from {
+    opacity: 0;
+    transform: translateX(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 
@@ -130,6 +153,35 @@ html.dark[data-high-contrast="true"] {
 [data-goat2-popup] [data-context-usage-popover],
 [data-rail-more-popover] {
   animation: goat2-popup-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
+}
+
+[data-goat2-popup-side="bottom"] :is([data-model-panel], [data-effort-layer], [data-context-usage-popover]) {
+  animation-name: goat2-popup-enter-down;
+}
+
+[data-rail-more-popover] {
+  animation-name: goat2-popup-enter-from-rail;
+}
+
+/* The command palette, tooltips and cards open with the timing of the dialogs. */
+[data-v1] :is(
+  [data-slot="command-dialog-popup"],
+  [data-slot="tooltip-popup"],
+  [data-slot="preview-card-popup"]
+) {
+  transition-duration: var(--goat2-overlay-duration);
+  transition-timing-function: var(--goat2-overlay-ease);
+}
+
+/* Overlays that hold the focus close at once, as menus and GOAT 2's own dialogs do. Base UI gives the focus back only
+   after the closing motion, so with a fade the first letters typed after Escape went into the closing window. */
+[data-v1] :is(
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="popover-popup"]
+)[data-ending-style] {
+  transition: none;
 }
 
 /* Eliminate backdrop-filter transition jank on lifted Base UI backdrops (animate opacity only). */
@@ -702,6 +754,11 @@ html.dark[data-high-contrast="true"] {
   .goat2-modal-btn,
   .goat2-modal-row,
   [data-v1] :is(
+    [data-slot="command-dialog-popup"],
+    [data-slot="tooltip-positioner"],
+    [data-slot="tooltip-popup"],
+    [data-slot="preview-card-popup"],
+    [data-slot="popover-positioner"],
     [data-slot="dialog-backdrop"],
     [data-slot="alert-dialog-backdrop"],
     [data-slot="command-dialog-backdrop"],

@@ -71,32 +71,7 @@
   opacity: 1;
 }
 
-/* Neutral entity-kind filter chips inside MemoryFileTree */
-.memory-entity-pill {
-  all: unset;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--goat2-border, #ECECEC);
-  background-color: var(--goat2-surface, #FFFFFF);
-  color: var(--goat2-muted, #595D66);
-  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-}
-
-.memory-entity-pill[aria-pressed="true"] {
-  border-color: var(--goat2-border-strong, #DADADA);
-  background-color: var(--goat2-surface-muted, #F3F3F3);
-  color: var(--goat2-ink, #111215);
-  font-weight: 600;
-}
-
+/* The dreaming spinner in the Memory status row */
 @keyframes memory-dream-spin {
   to {
     transform: rotate(360deg);
@@ -124,7 +99,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 :is([data-settings-page="memory"], [data-settings-page="memory-storage"], [data-memory-modal], [data-memory-drawer])
   .memory-skeleton {
   background-color: var(--surface-code-well, var(--goat2-surface-muted));
-  border-radius: 6px;
+  border-radius: var(--radius-mark);
 }
 
 /* Open editorial Live WYSIWYG TipTap canvas (zero dev toolbar, zero one-sided accent bars) */
@@ -233,7 +208,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   background-color: var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3));
-  border-radius: 5px;
+  border-radius: max(1px, calc(var(--radius-mark) - 1px));
   padding: 1px 5px;
   box-shadow: inset 0 0 0 1px var(--goat2-border, #ECECEC);
 }
@@ -241,7 +216,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 .memory-wysiwyg-canvas pre {
   margin: 0 0 12px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   background-color: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
   border: 1px solid var(--goat2-border, #ECECEC);
   overflow-x: auto;
@@ -257,7 +232,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 .memory-wysiwyg-canvas blockquote {
   margin: 0 0 12px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   background-color: var(--goat2-surface-subtle, #FAFAFA);
   border: 1px solid var(--goat2-border, #ECECEC);
   color: var(--goat2-muted, #595D66);
@@ -356,7 +331,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   background: var(--surface-code-well);
   color: var(--fg-primary);
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   padding: 0 10px;
   font-size: 13px;
 }
@@ -365,7 +340,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   box-sizing: border-box;
   height: 32px;
   padding-inline: 12px;
-  border-radius: 8px;
+  border-radius: max(1px, calc(var(--radius-control) - 2px));
   font-size: 13px;
   font-weight: 500;
   color: var(--fg-primary);
@@ -379,7 +354,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   width: 100%;
   min-width: 0;
   padding: .45rem .65rem;
-  border-radius: .55rem;
+  border-radius: max(1px, calc(var(--radius-control) - 10px + .55rem));
   border: thin solid var(--goat2-border);
   background: var(--goat2-surface);
   color: var(--goat2-ink);
@@ -393,7 +368,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   width: 100%;
   padding: .4rem .55rem;
   border: none;
-  border-radius: .45rem;
+  border-radius: max(1px, calc(var(--radius-control) - 10px + .45rem));
   color: var(--goat2-muted);
   cursor: pointer;
 }
@@ -419,7 +394,7 @@ html[data-motion-rest="true"] .memory-dream-spinner {
 }
 
 .memory-project-size {
-  border-radius: .4rem;
+  border-radius: max(1px, calc(var(--radius-control) - 10px + .4rem));
   padding: .1rem .3rem;
   background: var(--goat2-surface-muted);
   color: var(--goat2-muted);

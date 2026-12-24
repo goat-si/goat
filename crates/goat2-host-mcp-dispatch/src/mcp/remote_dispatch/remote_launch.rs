@@ -72,7 +72,7 @@ pub(super) async fn launch_on_remote_peer(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
     );
-    if let Err(refused) = check_remote_launch_peer_capabilities(
+    let supported = match check_remote_launch_peer_capabilities(
         peer_host,
         requires_session_caps,
         client.supports_session_caps,
@@ -81,6 +81,14 @@ pub(super) async fn launch_on_remote_peer(
         requests_plan,
         client.supports_interaction_mode,
     ) {
+        Ok(()) => check_workspace_snapshot_capability(
+            peer_host,
+            workspace_strategy.as_ref(),
+            client.supports_workspace_snapshot,
+        ),
+        refused => refused,
+    };
+    if let Err(refused) = supported {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return refused;
     }

@@ -21,6 +21,8 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { orderTerminalInput } from "./terminalInputOrder";
 import { terminalRuntime } from "../terminal/terminalRuntime";
+import "../i18n/groups/drawerView.ts";
+import { webT } from "../i18n/index.ts";
 
 export const initialTerminalGrid = { cols: 120, rows: 30 };
 
@@ -177,7 +179,7 @@ function failure(message: string) {
 }
 
 export function terminalCommandValue(result: CommandResult) {
-  if (!result.ok) throw new Error(result.error?.message ?? "The host refused the terminal command.");
+  if (!result.ok) throw new Error(result.error?.message ?? webT("drawerView.terminalRefused"));
   return result.value;
 }
 
@@ -294,7 +296,7 @@ const attachFamily = Atom.family((key: string) => {
             waitingForAttach = true;
             buffer = { ...buffer, status: "starting", error: null, version: buffer.version + 1 };
           } else if (frame.reason === "not_owned") {
-            buffer = { ...buffer, status: "error", error: "The host no longer owns this terminal.", version: buffer.version + 1 };
+            buffer = { ...buffer, status: "error", error: webT("drawerView.terminalNotOwned"), version: buffer.version + 1 };
           } else {
             buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
             exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };
@@ -308,7 +310,7 @@ const attachFamily = Atom.family((key: string) => {
             buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
             exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };
           } else if (frame.status === "error") {
-            buffer = { ...buffer, status: "error", error: "The terminal reported an error.", version: buffer.version + 1 };
+            buffer = { ...buffer, status: "error", error: webT("drawerView.terminalError"), version: buffer.version + 1 };
           } else if (frame.status === "starting") {
             buffer = { ...buffer, status: "starting", error: null, version: buffer.version + 1 };
           } else if (frame.live) {
@@ -371,7 +373,7 @@ function command<I>(
     label,
     run: async (registry, { environmentId, input }) => {
       const client = registry.get(hostAtom);
-      if (environmentId !== GOAT2_ENVIRONMENT_ID || !client) return failure("Not connected to the terminal host.");
+      if (environmentId !== GOAT2_ENVIRONMENT_ID || !client) return failure(webT("drawerView.terminalHostOffline"));
       try {
         await send(client, input);
         return AsyncResult.success(undefined);

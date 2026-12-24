@@ -52,7 +52,7 @@ export function ThemeCssRejectionNotice() {
         data-theme-css-rejection-dismiss=""
         aria-label={t("themeGuard.css.dismiss")}
         onClick={dismiss}
-        className="-m-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="-m-1 inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <XIcon className="size-3.5" aria-hidden="true" />
       </button>

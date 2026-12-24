@@ -14,6 +14,7 @@ import {
 } from "@goat2/client/remote-reports";
 export { parseRemoteReports, type RemoteReportsMessage } from "@goat2/client/remote-reports";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
+import { cardsSubscribeOf } from "../../lib/cardsSubscribe.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
@@ -96,7 +97,7 @@ function RemoteReportCard({ report, findActive }: { readonly report: RemoteRepor
   const revealRef = findRevealRef(() => setExpanded(true));
   const [locating, setLocating] = useState(false);
   const cards = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client ? () => client.getSnapshot().state.cards : READ_EMPTY_CARDS,
     READ_EMPTY_CARDS,
   );

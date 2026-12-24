@@ -1,3 +1,4 @@
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useWebT } from "../i18n/index.ts";
 // Seam (G20) for v1 apps/web/src/hooks/useForkPaletteItems.tsx @916b5ccc1b2:
 // Wires CommandPalette "Fork thread" / "Fork thread in new worktree" actions to GOAT 2's live `fork_thread` host command.
@@ -73,7 +74,7 @@ export function useForkPaletteItems(
   const [forking, setForking] = useState(false);
 
   const hostCard = useSyncExternalStore(
-    client ? client.subscribe : NO_SUBSCRIBE,
+    client ? cardsSubscribeOf(client) : NO_SUBSCRIBE,
     client && activeThread
       ? () => findThreadCard(client.getSnapshot().state.cards, activeThread.id)
       : READ_NULL,
@@ -114,7 +115,7 @@ export function useForkPaletteItems(
     : forking
     ? { disabled: true as const, description: t("fork.forking") }
     : !connected || client === null
-      ? { disabled: true as const, description: t("settings.machines.notConnected") }
+      ? { disabled: true as const, description: t("common.machinesNotConnected") }
       : {};
   // This client's checkpoint cache reads this machine's folders: a remote thread's card says whether it is in git.
   const canForkIntoWorktree = !remoteBlocked &&
@@ -128,7 +129,7 @@ export function useForkPaletteItems(
       toastManager.add({
         type: "error",
         title: t("fork.failed"),
-        description: t("settings.machines.notConnected"),
+        description: t("common.machinesNotConnected"),
       });
       return;
     }

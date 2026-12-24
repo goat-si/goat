@@ -4,6 +4,7 @@
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
+import { webT } from "../i18n/index.ts";
 
 const label = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 
@@ -19,7 +20,7 @@ export function machineScopedClient(base: HostClient, machine: MachineRef, types
         error: {
           code: "unavailable",
           reason: "not_available",
-          message: "This step is done on " + label(machine) + " itself.",
+          message: webT("appError.doneOnMachine", { machine: label(machine) }),
           retryable: false,
         },
       } as CommandResult;

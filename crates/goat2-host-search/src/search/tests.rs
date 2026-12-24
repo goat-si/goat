@@ -416,6 +416,7 @@ fn answer(thread: &ThreadId, run: &str, text: &str) -> LogEvent {
         item,
         engine_locator: None,
         blob: None,
+        full_item: None,
     }))
 }
 
@@ -2841,6 +2842,7 @@ fn kept_tool_output_is_not_indexed_or_read() {
                     path: "blobs/missing-tool-output.txt".into(),
                     size_bytes: 10,
                 }),
+                full_item: None,
             })),
         );
         let ops = super::ops_of(&store, &thread, &line, &HashMap::new()).unwrap();

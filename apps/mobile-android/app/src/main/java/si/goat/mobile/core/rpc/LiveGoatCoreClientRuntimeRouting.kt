@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.copyWhileShared
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -111,7 +112,7 @@ internal object LiveGoatCoreClientRuntimeRouting {
 
     /** Asks every connected computer for an answer, and replaces the connection of one that stays silent. */
     fun probeConnectedSockets(rt: LiveGoatCoreClientRuntime, probeTimeoutMs: Long) {
-        for ((envId, attached) in rt.attachedSockets.entries.toList()) probeSocket(rt, envId, attached, probeTimeoutMs)
+        for ((envId, attached) in rt.attachedSockets.entries.copyWhileShared()) probeSocket(rt, envId, attached, probeTimeoutMs)
     }
 
     private fun probeSocket(rt: LiveGoatCoreClientRuntime, envId: String, attached: LiveGoatCoreClientRuntime.AttachedSocket, probeTimeoutMs: Long) {

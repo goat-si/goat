@@ -113,7 +113,7 @@ export function CodexArtifactTemplateCard(props: {
           ) : (
             <CopyIcon aria-hidden="true" className="size-3.5" />
           )}
-          <span>{t(copied ? "settings.account.copiedAction" : "settings.machines.detailsCopy")}</span>
+          <span>{t(copied ? "common.accountCopiedAction" : "common.machinesDetailsCopy")}</span>
         </Button>
         {props.onUse ? (
           <Button

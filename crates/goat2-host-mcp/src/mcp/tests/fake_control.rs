@@ -6,6 +6,10 @@ macro_rules! impl_fake_host {
             async fn screen_tools_enabled(&self) -> bool {
                 !self.screen_surfaces_off.load(Ordering::SeqCst)
             }
+            fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
+                self.media_gate_lookups.fetch_add(1, Ordering::SeqCst);
+                None
+            }
             fn slack_tool_gate(&self, _: Option<&api::Caller>) -> goat2_contracts::SlackToolGate {
                 *self.slack_gate.lock().unwrap()
             }

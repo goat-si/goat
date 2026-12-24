@@ -23,6 +23,8 @@ pub mod fake_core;
 #[cfg(test)]
 mod lease_tests;
 #[cfg(test)]
+mod osc7501_parity_tests;
+#[cfg(test)]
 mod osc7501_tests;
 #[cfg(all(test, unix))]
 mod tests;
@@ -46,8 +48,10 @@ pub use osc7501::{
     ProgramStateStore,
 };
 pub use service::{
-    GridChange, HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, OpenTerminals,
-    TerminalConfig, TerminalError, TerminalEvent, TerminalInfo, TerminalService,
+    CheckedPaste, CheckedWrite, GridChange, HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA,
+    LABEL_THREAD, OpenTerminals, PendingEnter, ScreenRead, ScreenRevision, StableScreen,
+    StaleInput, TerminalConfig, TerminalError, TerminalEvent, TerminalForeground, TerminalInfo,
+    TerminalService,
 };
 
 /// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).

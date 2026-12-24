@@ -3,6 +3,7 @@ import { ProviderInstanceId, RunId } from "@goat2/contracts";
 import { effectiveSnoozed } from "@goat2/client/runtime/state/threadSettled";
 import { isThreadWokeUnseen, snoozeWakeLabel } from "@goat2/client/snooze-presets";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import type { HostClient } from "../host/client.ts";
 import type { LogLine, ThreadCard } from "../host/wire.ts";
 import { useOptionalHostNow } from "../host/HostProvider.tsx";
@@ -39,23 +40,23 @@ function readClockMinuteIso(nowDate: Date): string {
 
 // Shared external 60s ticker so timeline status labels ("Snoozed, 5m left", "Settled 2m ago") stay fresh
 // without adding React effect hooks in mounted timelines.
-let tickerTimer: number | null = null;
+let stopTicker: (() => void) | null = null;
 const clockListeners = new Set<() => void>();
 let clockTick = 0;
 
 function subscribeClock(listener: () => void): () => void {
   clockListeners.add(listener);
-  if (tickerTimer === null && typeof window !== "undefined") {
-    tickerTimer = window.setInterval(() => {
+  if (stopTicker === null && typeof window !== "undefined") {
+    stopTicker = visibleInterval(() => {
       clockTick += 1;
       for (const cb of clockListeners) cb();
     }, 60_000);
   }
   return () => {
     clockListeners.delete(listener);
-    if (clockListeners.size === 0 && tickerTimer !== null && typeof window !== "undefined") {
-      window.clearInterval(tickerTimer);
-      tickerTimer = null;
+    if (clockListeners.size === 0) {
+      stopTicker?.();
+      stopTicker = null;
     }
   };
 }

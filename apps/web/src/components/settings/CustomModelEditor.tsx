@@ -17,12 +17,16 @@ import {
   choiceFromPreset,
   definitionFromDraft,
   descriptorFromPreset,
+  descriptorPresetLabel,
   descriptorsFromCapabilities,
   draftFromDefinition,
   emptyEditorChoice,
   emptyEditorDescriptor,
   validateDraft,
 } from "./customModelEditor.logic";
+import "../../i18n/groups/providerSetup.ts";
+import "../../i18n/groups/providers.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 const CUSTOM_ID_VALUE = "__custom__";
 const START_FROM_NONE = "__none__";
@@ -46,6 +50,7 @@ export function CustomModelEditor({
   onCancel,
   onDraftChange,
 }: CustomModelEditorProps) {
+  const t = useWebT();
   const gt = useGT();
   const [draft, setDraft] = useState<CustomModelDraft>(() => draftFromDefinition(entry));
   const [error, setError] = useState<string | null>(null);
@@ -171,7 +176,7 @@ export function CustomModelEditor({
           }
           aria-label={gt("Default choice")}
         />
-        Default
+        {t("providers.models.default")}
       </label>
       <Button
         size="icon-micro"
@@ -194,7 +199,7 @@ export function CustomModelEditor({
       className="flex flex-col gap-2 rounded-md border border-border/60 bg-background/40 p-2.5"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <span className="w-14 shrink-0 text-xs text-muted-foreground">Option {index + 1}</span>
+        <span className="w-14 shrink-0 text-xs text-muted-foreground">{t("providerSetup.optionNumber", { number: index + 1 })}</span>
         {presets.length > 0 ? (
           <Select
             value={idSelectValue(descriptor)}
@@ -210,7 +215,7 @@ export function CustomModelEditor({
                 <SelectItem key={preset.id} value={preset.id}>
                   <span className="flex items-baseline gap-2">
                     <code className="font-mono text-xs">{preset.id}</code>
-                    <span className="text-muted-foreground">{preset.label}</span>
+                    <span className="text-muted-foreground">{descriptorPresetLabel(preset, t)}</span>
                   </span>
                 </SelectItem>
               ))}
@@ -257,7 +262,7 @@ export function CustomModelEditor({
         <Button
           size="icon-micro"
           variant="ghost-muted"
-          aria-label={`Remove option ${index + 1}`}
+          aria-label={t("providerSetup.removeOption", { number: index + 1 })}
           onClick={() => removeDescriptor(descriptor.key)}
         >
           <XIcon className="size-3" />
@@ -338,7 +343,7 @@ export function CustomModelEditor({
           ) : null}
         </div>
         {draft.descriptors.length === 0 ? (
-          <p className="text-xs text-muted-foreground/70">
+          <p className="text-xs text-secondary-label">
             {gt("No custom options. The composer uses the provider's default options.")}
           </p>
         ) : null}
@@ -358,7 +363,7 @@ export function CustomModelEditor({
                 onClick={() => addDescriptor(descriptorFromPreset(preset))}
               >
                 <PlusIcon className="size-3" />
-                {preset.label}
+                {descriptorPresetLabel(preset, t)}
               </Button>
             ))}
           <Button

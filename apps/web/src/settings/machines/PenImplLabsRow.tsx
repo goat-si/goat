@@ -180,7 +180,7 @@ export function PenImplLabsRow({ source }: { readonly source: PenImplLabsSource 
                 style={{
                   all: "unset",
                   alignSelf: "start",
-                  borderRadius: 6,
+                  borderRadius: "var(--radius-mark)",
                   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                   cursor: "pointer",
                   outline: "revert",
