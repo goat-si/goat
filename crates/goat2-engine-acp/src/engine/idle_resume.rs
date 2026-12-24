@@ -1,9 +1,11 @@
 //! Planned idle-reclaim tracking and honest resume handling for Antigravity (`agy`).
 //!
 //! When GOAT stops an idle `agy acp` process (Part 4 P4-D) and later spawns a fresh process calling
-//! `session/resume`, `agy` 1.5.30 injects an internal `<SYSTEM_MESSAGE>` claiming all subagents
-//! and background tasks were stopped due to `"server restart"`, even when `goat2-host` never
-//! restarted and no tracked work was interrupted.
+//! `session/resume`, `agy` (1.5.30, and still 1.6.3) injects an internal `<SYSTEM_MESSAGE>` claiming all
+//! subagents and background tasks were stopped due to `"server restart"`, even when `goat2-host` never
+//! restarted and no tracked work was interrupted. The program writes it straight into the model's
+//! context: it is on no ACP message, so GOAT cannot remove it. `session/load` instead of a resume, or
+//! `session/close` before the exit, does not prevent it, and a repeated resume (mcp_ready.rs) adds no second one.
 //!
 //! Keeping a bounded, host-lifetime registry on [super::AcpEngineFactory] (shared via `Arc` across
 //! `for_target` clones) survives `Actor::evict` while automatically starting empty after a real

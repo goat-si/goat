@@ -4,6 +4,7 @@
   "time.expiresIn": "{time}後に期限切れ",
   "time.expiresInAMoment": "まもなく期限切れ",
   "time.justNow": "たった今",
+  "time.now": "今",
   "time.tomorrowAt": "明日 {time}",
   "time.unit.d": "{count}日",
   "time.unit.h": "{count}時間",

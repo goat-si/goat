@@ -253,6 +253,8 @@ pub(crate) async fn post_card(
     let Some((text, buttons, question)) = card_of(host, thread_id, request, filed.as_ref()) else {
         return CardPost::Refused;
     };
+    // The settled card shows this text again.
+    let text = card_text(request, &text);
     let (blocks, fallback) = card_message(request, &text, &buttons);
     slack_ops::post_request_card(
         &rt.slot,

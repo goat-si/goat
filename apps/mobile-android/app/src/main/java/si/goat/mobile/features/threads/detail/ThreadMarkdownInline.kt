@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatMarkTheme
+import si.goat.mobile.features.richcontent.markdown.parseArtifactLinkHref
 import si.goat.mobile.features.richcontent.marks.InlineMark
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.marks.withInlineMarks
@@ -171,6 +172,7 @@ internal fun parseInlineMarkdownTokens(
                         threadId != null -> tokens += InlineMarkdownToken.ThreadRef(label, dest, threadId)
                         SAFE_EXTERNAL_URL_REGEX.matches(dest) ->
                             tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
+                        parseArtifactLinkHref(dest) != null -> tokens += InlineMarkdownToken.Link(label, dest, parseChildren(label, allowNestedLinks = false))
                         fileMentionPath != null -> tokens += InlineMarkdownToken.FileMention(label, fileMentionPath)
                         // The address of a mention means nothing to a reader, so only its name shows.
                         ComposerMentionLinks.isMentionTarget(dest) ->

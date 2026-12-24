@@ -1580,7 +1580,7 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
         "thread.launch",
         json!({
             "title": "shape",
-            "modelSelection": {"instanceId": "codex", "model": "m", "options": {"reasoningEffort": "xhigh"}},
+            "modelSelection": {"instanceId": "codex", "model": "m", "options": "xhigh"},
         }),
     )
     .await;
@@ -1590,7 +1590,7 @@ async fn describe_shows_nested_argument_shapes_and_errors_name_the_misfit() {
         "{wrong}"
     );
     assert_eq!(
-        wrong["error"]["details"]["expectedShape"], "[{id, value}]",
+        wrong["error"]["details"]["expectedShape"], "[{id, value}] | {id: string|boolean}",
         "{wrong}"
     );
 

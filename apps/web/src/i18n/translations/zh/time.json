@@ -4,6 +4,7 @@
   "time.expiresIn": "{time}后过期",
   "time.expiresInAMoment": "即将过期",
   "time.justNow": "刚刚",
+  "time.now": "现在",
   "time.tomorrowAt": "明天 {time}",
   "time.unit.d": "{count} 天",
   "time.unit.h": "{count} 小时",

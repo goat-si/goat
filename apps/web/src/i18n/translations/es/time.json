@@ -4,6 +4,7 @@
   "time.expiresIn": "Caduca en {time}",
   "time.expiresInAMoment": "Caduca en un momento",
   "time.justNow": "ahora mismo",
+  "time.now": "Ahora",
   "time.tomorrowAt": "mañana a las {time}",
   "time.unit.d": "{count} d",
   "time.unit.h": "{count} h",

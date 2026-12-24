@@ -214,19 +214,42 @@ function normalizeEntryAlternateSources(skill: ComposerSkillEntry): ComposerSkil
   };
 }
 
+interface MergedCatalog {
+  readonly providerSkills: ReadonlyArray<ProviderSkillLike> | null;
+  readonly merged: ReadonlyArray<ComposerSkillEntry>;
+}
+
+// Per catalog, the last merge for each active harness and pair of disabled lists (the composer and the sent messages ask
+// with different ones). The catalog and the provider's list are new arrays when they change; the disabled lists can be new
+// arrays with the same names on every render, so they are compared by content.
+const mergedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<string, MergedCatalog>>();
+const preparedCatalogs = new WeakMap<ReadonlyArray<ComposerSkillEntry>, Map<SkillSourceKind | null, PreparedHarnessSkills>>();
+
+/** mergeSkillCatalog, kept while its inputs are the same: a menu asks for it on every keystroke. */
+export function mergeCatalogAndProviderSkills(input: MergeCatalogAndProviderSkillsInput): ReadonlyArray<ComposerSkillEntry> {
+  const activeSource =
+    input.activeSource !== undefined ? input.activeSource : resolveActiveSkillSource(input.providerDriver);
+  const settingsKey = JSON.stringify([activeSource, input.disabledGlobalSkills ?? [], input.disabledBuiltInSkills ?? []]);
+  const providerSkills = input.providerSkills?.length ? input.providerSkills : null;
+  let bySettings = mergedCatalogs.get(input.catalogSkills);
+  if (!bySettings) mergedCatalogs.set(input.catalogSkills, (bySettings = new Map()));
+  const kept = bySettings.get(settingsKey);
+  if (kept && kept.providerSkills === providerSkills) return kept.merged;
+  const merged = mergeSkillCatalog(input, activeSource);
+  bySettings.set(settingsKey, { providerSkills, merged });
+  return merged;
+}
+
 /**
  * Merges runtime/provider-discovered skills into the host catalog without ever dropping
  * `providerSkills` when `catalogSkills` is non-empty.
  */
-export function mergeCatalogAndProviderSkills(
+function mergeSkillCatalog(
   input: MergeCatalogAndProviderSkillsInput,
+  activeSource: SkillSourceKind | null,
 ): ComposerSkillEntry[] {
   const disabledGlobal = new Set(input.disabledGlobalSkills ?? []);
   const disabledBuiltIn = new Set(input.disabledBuiltInSkills ?? []);
-  const activeSource =
-    input.activeSource !== undefined
-      ? input.activeSource
-      : resolveActiveSkillSource(input.providerDriver);
 
   const filteredCatalog = dedupeComposerSkills(input.catalogSkills.map((skill) => ({ ...skill, pickBehavior: skill.pickBehavior ?? "skill-chip" as const }))).filter((skill) => {
     if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
@@ -349,6 +372,17 @@ export function prepareSkillsForActiveHarness(
   providerDriver?: string | null,
 ): PreparedHarnessSkills {
   const activeSource = resolveActiveSkillSource(providerDriver);
+  let kept = preparedCatalogs.get(skills);
+  if (!kept) preparedCatalogs.set(skills, (kept = new Map()));
+  let prepared = kept.get(activeSource);
+  if (!prepared) kept.set(activeSource, (prepared = partitionSkills(skills, activeSource)));
+  return prepared;
+}
+
+function partitionSkills(
+  skills: ReadonlyArray<ComposerSkillEntry>,
+  activeSource: SkillSourceKind | null,
+): PreparedHarnessSkills {
   const deduped = dedupeComposerSkills(skills);
 
   // 1. Active-harness (and Zone 1) `alsoIn` / `shadowed` promotion.

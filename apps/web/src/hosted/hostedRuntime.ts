@@ -202,7 +202,7 @@ export function buildNativeAppDeepLink(nodeId: string | null, threadId?: string 
 
 /** A host's or thread's time label as shown: the two words this store writes itself follow the interface language. */
 export function hostedTimeText(label: string, t: ReturnType<typeof useWebT>): string {
-  return label === "Now" ? t("botHome.nowLabel") : label === "Offline" ? t("hosted.pathOffline") : label;
+  return label === "Now" ? t("time.now") : label === "Offline" ? t("hosted.pathOffline") : label;
 }
 
 export function sortHostsOnlineFirst(hosts: ReadonlyArray<HostedHostEntry>): ReadonlyArray<HostedHostEntry> {

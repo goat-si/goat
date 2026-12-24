@@ -320,7 +320,7 @@ impl AcpEngineFactory {
                 append.clone().unwrap_or_default(),
             ))])
         });
-        let mcp_servers =
+        let mut mcp_servers =
             crate::mcp::mcp_servers_for(&init, spec, flavor.as_ref(), self.mcp_bridge.as_ref())?;
         if mcp_servers
             .iter()
@@ -336,6 +336,11 @@ impl AcpEngineFactory {
         if let Some(run) = &self.fork {
             return self.fork_session(run, shared, spec, &mcp_servers).await;
         }
+        // Before the first setup: every setup of this process must send the same servers.
+        let mcp_ready =
+            (flavor.may_open_without_mcp_tools() && !self.probe && self.sign_in.is_none())
+                .then(|| mcp_ready::McpReady::arm(&mut mcp_servers))
+                .flatten();
 
         // P0-01.8: the session/new, load or resume that carries the instructions (a system prompt
         // or the flavor's session meta) is written only under a permit of the session's gate,
@@ -610,6 +615,19 @@ impl AcpEngineFactory {
             }
         };
         let session_id = setup.session_id.clone();
+        // Before the session id is recorded: a refused repeat then leaves the idle-reclaim marker for the
+        // start that follows, as a refused first setup does.
+        let goat_tools = match &mcp_ready {
+            Some(ready) => {
+                let repeat = (init.session_resume && !session_id.is_empty())
+                    .then_some(|| setup_once(Some(session_id.clone())));
+                ready.load(shared, repeat).await
+            }
+            None => mcp_ready::ToolsLoad::Loaded,
+        };
+        if goat_tools == mcp_ready::ToolsLoad::Refused {
+            return Err(HandshakeFailure::permanent(refused()));
+        }
         let _ = shared.session_id.set(session_id.clone());
         let eligible_for_idle_resume_clarification = resume_id.as_deref()
             == Some(session_id.as_str())
@@ -636,6 +654,7 @@ impl AcpEngineFactory {
                 ..setup.clone()
             };
             state.setup = setup;
+            state.goat_tools_missing = goat_tools == mcp_ready::ToolsLoad::Missing;
             // A resumed session already holds what its first prompt carried.
             state.preamble = (resume_id.is_none() && !preamble_parts.is_empty())
                 .then(|| preamble_parts.join("\n\n"));

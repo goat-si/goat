@@ -4,6 +4,7 @@
   "time.expiresIn": "Läuft in {time} ab",
   "time.expiresInAMoment": "Läuft gleich ab",
   "time.justNow": "gerade eben",
+  "time.now": "Jetzt",
   "time.tomorrowAt": "morgen um {time}",
   "time.unit.d": "{count} T.",
   "time.unit.h": "{count} Std.",

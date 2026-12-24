@@ -2,9 +2,8 @@
 // library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
 // It renders in the workspace's thread.stage slot (slot-features/media-studio/manifest.ts), which hands it the frame.
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { MEDIA_LIBRARY_FILTERS, mediaModelKey, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
-import { SidebarResizeHandle, useThreadSidebarWidth } from "../../surfaces.ts";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { MEDIA_LIBRARY_FILTERS, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import * as P from "../../paper/parts.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import type { ThreadStageSlotProps } from "../../feature-sdk/slots.ts";
@@ -12,18 +11,19 @@ import { SETTINGS_SECRETS_PATH } from "../../settings/SettingsMode.tsx";
 import { resolveMediaFileUrl } from "../../media-gen/api.ts";
 import { ensureMediaCapabilitiesLoaded } from "../../media-gen/capabilitiesStore.ts";
 import { AlertSmallIcon, GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
-import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGallery.tsx";
-import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
+import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton, preloadMediaPendingTile } from "./MediaGallery.tsx";
 import { toastManager } from "../../components/ui/toast";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
-import { MediaProvidersPanel } from "./MediaProvidersPanel.tsx";
 import {
   ChoiceChips,
   COUNT_OPTIONS,
-  ModelOptions,
+  ModelPicker,
   ModePicker,
-  RatioOptions,
+  MoreOptions,
+  OptionsSheet,
+  QualityOptions,
   ReferenceSlots,
+  SizeOptions,
 } from "./MediaStudioOptions.tsx";
 import { mediaStudioStore, takePendingMediaView, useMediaStudioState } from "../../media-gen/studio.ts";
 import { useMediaStudioController } from "./useMediaStudioController.ts";
@@ -34,6 +34,44 @@ import { MediaButton } from "../../media-gen/HintButton.tsx";
 import { EmptyState } from "../../components/ui/empty.tsx";
 
 const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
+// Opened on demand from the Providers button, so it stays out of the studio's first chunk (manifest chunkGzipMax).
+const MediaProvidersPanel = lazy(() => import("./MediaProvidersPanel.tsx").then((m) => ({ default: m.MediaProvidersPanel })));
+
+// The lightbox and its details panel are not needed when the page opens: they load on the first tile hover or focus (or
+// an open), so the first open does not wait, and stay out of the studio's first chunk (manifest chunkGzipMax).
+type LightboxComponent = typeof import("../../media-gen/MediaLightbox.tsx").MediaLightbox;
+let loadedLightbox: LightboxComponent | null = null;
+let lightboxLoad: Promise<LightboxComponent> | null = null;
+const lightboxListeners = new Set<() => void>();
+function loadLightbox(): Promise<LightboxComponent> {
+  lightboxLoad ??= import("../../media-gen/MediaLightbox.tsx").then(
+    (m) => {
+      loadedLightbox = m.MediaLightbox;
+      for (const listener of [...lightboxListeners]) listener();
+      return m.MediaLightbox;
+    },
+    (error: unknown) => {
+      // A failed chunk load can be tried again on the next open.
+      lightboxLoad = null;
+      throw error;
+    },
+  );
+  return lightboxLoad;
+}
+function subscribeLightbox(listener: () => void): () => void {
+  lightboxListeners.add(listener);
+  return () => {
+    lightboxListeners.delete(listener);
+  };
+}
+const preloadLightbox = () => {
+  if (loadedLightbox === null) void loadLightbox().catch(() => undefined);
+};
+/** A pointer or focus on the stage (a tile, the prompt): fetch the lightbox and the running-job cards before they are needed. */
+const preloadStage = () => {
+  preloadLightbox();
+  preloadMediaPendingTile();
+};
 
 const FILTER_LABEL = {
   all: "mediaGen.filter.all",
@@ -55,12 +93,18 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const state = useMediaStudioState();
   const studio = useMediaStudioController();
   const { draft, model } = studio;
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: props.layout.titlebarInsetLeft, railWidth: props.layout.railWidth });
-  const [viewId, setViewId] = useState<string | null>(() => takePendingMediaView());
+  const [viewId, setViewId] = useState<string | null>(() => {
+    const pending = takePendingMediaView();
+    if (pending !== null) preloadLightbox();
+    return pending;
+  });
+  const Lightbox = useSyncExternalStore(subscribeLightbox, () => loadedLightbox, () => null);
   const [picking, setPicking] = useState(false);
   const [mask, setMask] = useState<{ src: string; Painter: Awaited<ReturnType<typeof loadPainter>> } | null>(null);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [uploadFailed, setUploadFailed] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const optionsChip = useRef<HTMLButtonElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   // ratchet-allow react-effect-hooks -- the page loads its library and model list when it opens and mints fresh file links on focus.
@@ -111,9 +155,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   }
 
   const isVideo = draft.mode === "video";
-  const ratio = draft.aspectRatio && studio.ratios.includes(draft.aspectRatio) ? draft.aspectRatio : null;
   const durations = model?.durationsSeconds ?? [];
-  const resolutions = model?.resolutions ?? [];
   const maskSource = draft.mode === "edit" && model?.supportsMask ? draft.references[0] : undefined;
   const maskSrc = maskSource?.previewUrl
     ? maskSource.previewUrl.startsWith("/api/")
@@ -127,8 +169,15 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
     );
   } : undefined;
   const noHost = studio.caps.error === "no_host";
-  const activeModelKey = model ? mediaModelKey(model) : null;
   const readyProviderCount = studio.providers.filter((p) => p.ready).length;
+  const openItem = (item: MediaLibraryItem) => {
+    setViewId(item.id);
+    if (loadedLightbox !== null) return;
+    void loadLightbox().catch(() => {
+      setViewId((current) => (current === item.id ? null : current));
+      toastManager.add({ type: "error", title: t("app.chunkLoadFailed") });
+    });
+  };
   const openProviders = () => {
     if (studio.providers.length > 0) {
       setProvidersOpen(true);
@@ -137,8 +186,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
     }
   };
 
-  const sidebarContent = (
-    <P.Sidebar>
+  const sideNav = (
       <nav className="ms-side" aria-label={t("mediaGen.nav")} data-media-sidebar="">
         {/* The top bar shows the page's name; the page keeps a heading for screen readers. */}
         <h1 className="ms-sr-only">{t("mediaGen.nav")}</h1>
@@ -150,7 +198,10 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
               className="ms-row"
               aria-current={state.filter === filter ? "page" : undefined}
               data-media-filter={filter}
-              onClick={() => store.setFilter(filter)}
+              onClick={() => {
+                store.setFilter(filter);
+                setSheetOpen(false);
+              }}
             >
               <FilterIcon filter={filter} />
               <span className="ms-row-label">{t(FILTER_LABEL[filter])}</span>
@@ -160,16 +211,12 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         </div>
         <div className="ms-side-section">
           <span className="ms-side-label">{t("mediaGen.studio.create")}</span>
-          <ModePicker mode={draft.mode} onChange={studio.setMode} />
+          <ModePicker mode={draft.mode} onChange={(m) => studio.setMode(m)} />
         </div>
-        <div className="ms-side-section">
+        <div className="ms-side-section" data-media-side-section="model">
           <span className="ms-side-label">{t("mediaGen.studio.model")}</span>
           {studio.models.length > 0 ? (
-            <ModelOptions
-              models={studio.models}
-              activeKey={activeModelKey}
-              onPick={(m) => studio.selectModel(m)}
-            />
+            <ModelPicker models={studio.models} model={model} needsSelection={studio.needsModelSelection} onPick={(m) => studio.selectModel(m)} />
           ) : studio.caps.status === "ready" ? (
             <div className="ms-side-empty" data-media-no-models="">
               <span className="ms-hint">{t("mediaGen.providers.noneActive")}</span>
@@ -179,21 +226,21 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
             </div>
           ) : null}
         </div>
-        {/* Ratio and Quality stay in place for every model; one without choices shows Auto, which cannot be changed. */}
-        <div className="ms-side-section" data-media-side-section="ratio">
-          <span className="ms-side-label">{t("mediaGen.studio.ratio")}</span>
-          <RatioOptions ratios={studio.ratios} value={ratio} onPick={(r) => studio.patch({ aspectRatio: r })} />
+        {/* Size (shape + resolution + result) and Quality stay in place for every model; one without choices dims in place. */}
+        <div className="ms-side-section" data-media-side-section="size">
+          <span className="ms-side-label">{t("mediaGen.studio.size")}</span>
+          <SizeOptions studio={studio} />
         </div>
         <div className="ms-side-section" data-media-side-section="quality">
           <span className="ms-side-label">{t("mediaGen.studio.quality")}</span>
-          <ChoiceChips label={t("mediaGen.studio.quality")} options={resolutions} value={draft.resolution} onPick={(r) => studio.patch({ resolution: r })} />
+          <QualityOptions studio={studio} />
         </div>
-        <div className="ms-side-section">
+        <div className="ms-side-section" data-media-side-section={isVideo ? "length" : "count"}>
           <span className="ms-side-label">{isVideo ? t("mediaGen.studio.length") : t("mediaGen.studio.count")}</span>
           {isVideo ? (
-            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={draft.durationSeconds ?? durations[0] ?? null} format={(s) => `${s}s`} onPick={(s) => studio.patch({ durationSeconds: s })} />
+            <ChoiceChips label={t("mediaGen.studio.length")} options={durations} value={studio.options.durationSeconds} format={(s) => t("mediaGen.studio.seconds", { seconds: s })} onPick={(s) => studio.patch({ durationSeconds: s })} />
           ) : (
-            <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => `×${n}`} onPick={(n) => studio.patch({ count: n })} />
+            <ChoiceChips label={t("mediaGen.studio.count")} options={COUNT_OPTIONS} value={draft.count} format={(n) => "×" + n} onPick={(n) => studio.patch({ count: n })} />
           )}
         </div>
         <div className="ms-side-section">
@@ -210,15 +257,17 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
           </div>
           {uploadFailed ? <span className="ms-hint" role="alert">{t("mediaGen.studio.uploadFailed")}</span> : null}
         </div>
+        <MoreOptions studio={studio} />
       </nav>
-    </P.Sidebar>
   );
-  const sidebar = props.wrapSidebar ? props.wrapSidebar(sidebarContent) : (
-    <div data-resizable-sidebar="">
-      {sidebarContent}
-      <SidebarResizeHandle width={sidebarWidth.width} minWidth={sidebarWidth.minWidth} maxWidth={sidebarWidth.maxWidth} onCommitWidth={sidebarWidth.setWidth} onReset={sidebarWidth.resetWidth} />
-    </div>
-  );
+  // The frame passes no wrapSidebar when its responsive sidebar is closed (narrow windows, or closed by the person):
+  // then the studio draws no sidebar of its own, and the prompt bar opens the same options in a sheet.
+  const sidebar = props.wrapSidebar ? props.wrapSidebar(<P.Sidebar>{sideNav}</P.Sidebar>) : null;
+  const sidebarHidden = sidebar === null || sidebar === undefined;
+  const closeSheet = (returnFocus: boolean) => {
+    setSheetOpen(false);
+    if (returnFocus) optionsChip.current?.focus();
+  };
 
   const renderStateNotice = (icon: ReactNode, title: string, sub: string, actionLabel: string, onAction: () => void, alert = false) => (
     <div className="ms-empty" role={alert ? "alert" : undefined} data-goat-view-enter="">
@@ -267,7 +316,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
         onReachEnd={() => void store.loadMore()}
         actions={{
           ...itemActions,
-          onOpen: (item) => setViewId(item.id),
+          onOpen: openItem,
           onCancel: (id) => store.cancel(id),
           onRetry: (id) => void store.retry(id),
           onDismiss: (id) => store.dismiss(id),
@@ -279,7 +328,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const main = (
     <div className="ms-well" data-media-studio="" data-media-filter-active={state.filter}>
       <div className="ms-body">
-        <div className="ms-stage">
+        <div className="ms-stage" onPointerOver={preloadStage} onFocus={preloadStage}>
           <div className="ms-canvas">
             <div className="ms-canvas-bar">
               <div>
@@ -316,11 +365,23 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
               onPickFromLibrary={() => setPicking(true)}
               onAddFile={() => fileInput.current?.click()}
               onMask={openMask}
+              optionsOpen={sheetOpen}
+              onOpenOptions={sidebarHidden ? () => setSheetOpen((cur) => !cur) : undefined}
+              registerOptionsChip={(el) => {
+                optionsChip.current = el;
+              }}
             />
           )}
+          {!noHost && sidebarHidden && sheetOpen ? (
+            <OptionsSheet label={t("mediaGen.studio.options")} onClose={closeSheet}>
+              {sideNav}
+            </OptionsSheet>
+          ) : null}
         </div>
         {!noHost && providersOpen && studio.providers.length > 0 ? (
-          <MediaProvidersPanel studio={studio} onClose={() => setProvidersOpen(false)} />
+          <Suspense fallback={null}>
+            <MediaProvidersPanel studio={studio} onClose={() => setProvidersOpen(false)} />
+          </Suspense>
         ) : null}
       </div>
       <input
@@ -333,14 +394,16 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
           e.target.value = "";
         }}
       />
-      <MediaLightbox
-        items={state.items}
-        activeId={viewId}
-        onNavigate={setViewId}
-        onClose={() => setViewId(null)}
-        findItem={findItem}
-        actions={itemActions}
-      />
+      {Lightbox ? (
+        <Lightbox
+          items={state.items}
+          activeId={viewId}
+          onNavigate={setViewId}
+          onClose={() => setViewId(null)}
+          findItem={findItem}
+          actions={itemActions}
+        />
+      ) : null}
       {mask && mask.src === maskSrc ? (
         <mask.Painter
           src={maskSrc}

@@ -35,7 +35,8 @@ enum LiveGoatCoreClientFeedProjection {
         messages: [ThreadMessageItem],
         isStreamingActive: Bool,
         threadID: String = "",
-        runningTools: [LiveRunningToolItem] = []
+        runningTools: [LiveRunningToolItem] = [],
+        activeRun: (id: String, startedAt: Date?)? = nil
     ) -> ThreadFeedSource? {
         let rawEntries = inheritedEntries + LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
         guard !rawEntries.isEmpty || !runningTools.isEmpty else { return nil }
@@ -238,6 +239,15 @@ enum LiveGoatCoreClientFeedProjection {
         let liveTools = runningTools.filter { tool in
             if let rid = tool.runID, finishedRunIDs.contains(rid) { return false }
             return tool.completedSeq.map { $0 > pageEndSeq } ?? true
+        }
+        if activeRunID == nil, let activeRun, !finishedRunIDs.contains(activeRun.id) {
+            // The page starts after this run's `run.started` line. Without a current run all of its work would fold away. The card names
+            // the run also while it waits for an answer, when the thread does not count as running.
+            activeRunID = activeRun.id
+            latestRunID = activeRun.id
+            latestRunStart = activeRun.startedAt ?? firstDate(ofRun: activeRun.id, in: rawEntries) ?? lastKnownDate
+            latestRunEnd = nil
+            latestRunStatus = .running
         }
         if activeRunID == nil, let rid = liveTools.first(where: { $0.completedSeq == nil && $0.runID != nil })?.runID {
             // The page starts after this run's `run.started` line.

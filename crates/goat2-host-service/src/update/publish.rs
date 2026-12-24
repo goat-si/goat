@@ -158,26 +158,38 @@ pub(super) fn rename_noreplace(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
+/// Whether this installation may put its launcher at `path`: nothing is there, or its own launcher, or the link of the
+/// Linux desktop app, which gives its one name up to a server.
+#[cfg(unix)]
+fn launcher_slot_is_ours(path: &Path, versions: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(m)
+            if m.file_type().is_symlink()
+                && fs::canonicalize(path).is_ok_and(|p| p.starts_with(versions) && p.is_file()) =>
+        {
+            Ok(())
+        }
+        Ok(_)
+            if path.file_name().is_some_and(|name| name == "goat2")
+                && crate::desktop_link::read(path).is_some() =>
+        {
+            Ok(())
+        }
+        Ok(_) => Err(format!(
+            "another launcher is already at {}; it was left unchanged",
+            path.display()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Switch only launchers that belong to this installation, checking both names first.
 #[cfg(unix)]
 pub(super) fn check_launchers(prefix: &Path, bin: &Path) -> Result<(), String> {
     let versions = fs::canonicalize(prefix.join("versions")).map_err(|e| e.to_string())?;
     for name in ["goat2-host", "goat2"] {
-        let path = bin.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Ok(m)
-                if m.file_type().is_symlink()
-                    && fs::canonicalize(&path)
-                        .is_ok_and(|p| p.starts_with(&versions) && p.is_file()) => {}
-            Ok(_) => {
-                return Err(format!(
-                    "another launcher is already at {}; it was left unchanged",
-                    path.display()
-                ));
-            }
-            Err(e) => return Err(e.to_string()),
-        }
+        launcher_slot_is_ours(&bin.join(name), &versions)?;
     }
     Ok(())
 }
@@ -221,23 +233,7 @@ pub fn switch_launchers(prefix: &Path, bin: &Path, target: &Path) -> Result<(), 
     if !target.starts_with(&versions) {
         return Err("target is outside managed versions".into());
     }
-    let check = |path: &Path| -> Result<(), String> {
-        match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Ok(m)
-                if m.file_type().is_symlink()
-                    && fs::canonicalize(path)
-                        .is_ok_and(|p| p.starts_with(&versions) && p.is_file()) =>
-            {
-                Ok(())
-            }
-            Ok(_) => Err(format!(
-                "another launcher is already at {}; it was left unchanged",
-                path.display()
-            )),
-            Err(e) => Err(e.to_string()),
-        }
-    };
+    let check = |path: &Path| launcher_slot_is_ours(path, &versions);
     for name in ["goat2-host", "goat2"] {
         check(&bin.join(name))?;
     }

@@ -4,6 +4,7 @@
   "time.expiresIn": "{time} 후 만료",
   "time.expiresInAMoment": "곧 만료돼요",
   "time.justNow": "방금",
+  "time.now": "지금",
   "time.tomorrowAt": "내일 {time}",
   "time.unit.d": "{count}일",
   "time.unit.h": "{count}시간",

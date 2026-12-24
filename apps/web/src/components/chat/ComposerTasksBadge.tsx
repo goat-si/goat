@@ -240,7 +240,7 @@ export const ComposerTasksContent = memo(function ComposerTasksContent({
                     {step.durationMs !== undefined
                       ? localizeDurationText(formatDuration(step.durationMs), locale)
                       : step.status === "inProgress" && progress.live
-                        ? t("botHome.nowLabel").toLocaleLowerCase(locale)
+                        ? t("time.now").toLocaleLowerCase(locale)
                         : null}
                   </span>
                 </ComposerBanner.Actions>

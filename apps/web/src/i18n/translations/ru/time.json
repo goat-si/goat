@@ -4,6 +4,7 @@
   "time.expiresIn": "Истекает через {time}",
   "time.expiresInAMoment": "Скоро истечёт",
   "time.justNow": "только что",
+  "time.now": "Сейчас",
   "time.tomorrowAt": "завтра в {time}",
   "time.unit.d": "{count} д",
   "time.unit.h": "{count} ч",

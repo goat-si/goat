@@ -1851,6 +1851,9 @@ dependencies = [
 [[package]]
 name = "goat2-client-markdown"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "goat2-client-rich"
@@ -2394,6 +2397,7 @@ dependencies = [
  "goat2-host-ports",
  "goat2-host-projects",
  "goat2-host-secrets",
+ "goat2-secret-redaction",
  "libc",
  "reqwest",
  "serde",
@@ -3395,6 +3399,7 @@ dependencies = [
 name = "goat2-host-terminal"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-engines",

@@ -6,12 +6,14 @@ import { MediaButton } from "./MediaButton.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { MediaRevealFrame } from "../motion/index.ts";
 import { deleteMediaLibraryItemViaApi, fetchMediaLibraryItemForAttachment, updateMediaLibraryItemViaApi } from "./api.ts";
-import { AlertSmallIcon, ExpandViewerIcon, GalleryIcon } from "./icons.tsx";
+import { formatBytes } from "../lib/formatBytes.ts";
+import { useStableCallback } from "../lib/useLatest.ts";
+import { AlertSmallIcon, ExpandViewerIcon, GalleryIcon, PlayIcon, RerollIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { MediaInspector } from "./MediaInspector.tsx";
 import { MediaLightbox } from "./MediaLightbox.tsx";
 import { openMediaStudio } from "./studio.ts";
-import { useMediaFileSrc } from "./useMediaFileSrc.ts";
+import { useMediaItemFile } from "./useMediaFileSrc.ts";
 import "./media-studio.css";
 
 type Lookup =
@@ -26,7 +28,6 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
   const [retryNonce, setRetryNonce] = useState(0);
   const current = lookup && lookup.key === key ? lookup : null;
   const item = current?.status === "ready" ? current.item : null;
-  const src = useMediaFileSrc(item?.url);
 
   // ratchet-allow react-effect-hooks -- the tab resolves its chat attachment to the library item (fresh file links).
   useEffect(() => {
@@ -96,10 +97,10 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
   return (
     <div className="ms-panel" data-right-panel="media" data-media-panel-item={item.id}>
       <div className="ms-panel-media">
-        {src === null ? null : item.kind === "video" ? (
-          <video src={src} controls playsInline preload="metadata" />
+        {item.kind === "video" ? (
+          <PanelVideo key={item.id} item={item} />
         ) : (
-          <img src={src} alt={item.prompt} onClick={() => setExpanded(true)} draggable={false} />
+          <PanelImage key={item.id} item={item} onExpand={() => setExpanded(true)} />
         )}
       </div>
       <MediaInspector
@@ -125,6 +126,95 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
         findItem={() => undefined}
         actions={actions}
       />
+    </div>
+  );
+}
+
+/** The panel column is narrow: the small preview is enough; the original opens in the lightbox (Expand). */
+function PanelImage({ item, onExpand }: { readonly item: MediaLibraryItem; readonly onExpand: () => void }) {
+  const t = useWebT();
+  const preview = useMediaItemFile(item, item.thumbUrl ? "thumb" : "full", { when: "mounted" });
+  const attach = useStableCallback((node: HTMLElement | null) => preview.attach(node));
+  const state = preview.state;
+  if (state.kind === "ready") {
+    const src = state.src;
+    return <img ref={attach} src={src} alt={item.prompt} onClick={onExpand} draggable={false} onError={() => preview.onElementError(src)} />;
+  }
+  return (
+    <div ref={attach} className="ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 1) }}>
+      {state.kind === "failed" ? (
+        <span className="ms-lb-status" role="status">
+          <AlertSmallIcon className="size-3.5" />
+          {t("mediaGen.tile.failed")}
+          <button type="button" className="ms-lb-status-action" onClick={preview.retry}>
+            <RerollIcon className="size-3.5" />
+            {t("mediaGen.action.retry")}
+          </button>
+        </span>
+      ) : state.kind === "offline" ? (
+        <span className="ms-lb-status" role="status">{t("mediaGen.tile.offline")}</span>
+      ) : (
+        <MediaRevealFrame phase="loading" className="ms-reveal-fill" />
+      )}
+    </div>
+  );
+}
+
+/** A chat video stays a still card until the person presses Play; only then does its file load. */
+function PanelVideo({ item }: { readonly item: MediaLibraryItem }) {
+  const t = useWebT();
+  const [playing, setPlaying] = useState(false);
+  if (playing) return <PanelVideoPlayer item={item} />;
+  return (
+    <button
+      type="button"
+      className="ms-tile-still ms-panel-still"
+      data-media-action="play"
+      aria-label={t("mediaGen.video.play")}
+      style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 16 / 9) }}
+      onClick={() => setPlaying(true)}
+    >
+      <span className="ms-still-play" aria-hidden="true">
+        <PlayIcon className="size-5" />
+      </span>
+    </button>
+  );
+}
+
+function PanelVideoPlayer({ item }: { readonly item: MediaLibraryItem }) {
+  const t = useWebT();
+  const file = useMediaItemFile(item, "full", { when: "mounted", priority: "high" });
+  const attach = useStableCallback((node: HTMLElement | null) => file.attach(node));
+  const state = file.state;
+  if (state.kind === "ready") {
+    const src = state.src;
+    return <video ref={attach} src={src} controls autoPlay playsInline onError={() => file.onElementError(src)} />;
+  }
+  return (
+    <div ref={attach} className="ms-tile-still ms-panel-still" data-media-panel-file={state.kind} style={{ aspectRatio: String(item.width && item.height ? item.width / item.height : 16 / 9) }}>
+      {state.kind === "tooLarge" ? (
+        <div className="ms-lb-too-large" data-media-too-large="">
+          <p className="ms-lb-too-large-title">{t("mediaGen.tooLarge.title")}</p>
+          <p className="ms-lb-too-large-body">{t("mediaGen.tooLarge.body", { size: formatBytes(item.sizeBytes) })}</p>
+        </div>
+      ) : (
+        <span className="ms-lb-status" role="status">
+          {state.kind === "failed" ? (
+            <>
+              <AlertSmallIcon className="size-3.5" />
+              {t("mediaGen.video.failed")}
+              <button type="button" className="ms-lb-status-action" data-media-action="retry-original" onClick={file.retry}>
+                <RerollIcon className="size-3.5" />
+                {t("mediaGen.action.retry")}
+              </button>
+            </>
+          ) : state.kind === "offline" ? (
+            t("mediaGen.tile.offline")
+          ) : (
+            t("mediaGen.video.loading", { size: formatBytes(item.sizeBytes) })
+          )}
+        </span>
+      )}
     </div>
   );
 }
