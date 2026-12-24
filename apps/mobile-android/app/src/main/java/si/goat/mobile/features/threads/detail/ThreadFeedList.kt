@@ -89,6 +89,8 @@ internal fun ThreadFeedList(
     extras: ThreadFeedExtras = ThreadFeedExtras(),
     /** The thread has messages, and the tool-call setting shows none of them. */
     hidesRows: Boolean = false,
+    /** Holds the reader's place. The screen passes the one that outlives this list. */
+    anchor: ThreadFeedAnchor = remember(listState) { ThreadFeedAnchor() },
 ) {
     onThreadFeedListComposeForTests?.invoke(actions)
     val tapToDismiss = Modifier.dismissKeyboardOnTouch()
@@ -137,12 +139,8 @@ internal fun ThreadFeedList(
         visibleRows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
-    val keyedReversed = remember(visibleRows) { deduplicateStableFeedRowKeys(visibleRows.asReversed()) }
-    FeedScrollAnchorGuard(
-        listState = listState,
-        rowCount = keyedReversed.size,
-        bottomRowKey = keyedReversed.firstOrNull()?.first,
-    )
+    val keyedReversed = remember(visibleRows, anchor) { anchor.keyed(visibleRows.asReversed()) }
+    ThreadFeedAnchorEffects(anchor, listState, remember(keyedReversed) { keyedReversed.map { it.first } })
     val serverQueuedIds = remember(visibleRows) {
         visibleRows.asSequence()
             .filterIsInstance<ThreadFeedRow.PendingMessage>()
@@ -208,8 +206,8 @@ internal fun ThreadFeedList(
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
                     val isNewest = key == keyedReversed.first().first
-                    val growth = remember(isNewest) { FeedRowGrowth() }
-                    val place = if (isNewest) Modifier.keepReadingPlace(listState, growth) else Modifier
+                    val growth = remember { FeedRowGrowth() }
+                    val place = Modifier.keepReadingPlace(listState, anchor, key, growth, canHold = isNewest || row is ThreadFeedRow.Message)
                     Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
                         extras = extras,

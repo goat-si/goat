@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.ComposerTextFieldSynchronizer
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -247,6 +250,9 @@ internal fun ThreadComposerBar(
     )
 }
 
+/** Counts compositions of the composer itself in tests. Always null in production. */
+internal var onThreadComposerBarComposeForTests: (() -> Unit)? = null
+
 @Composable
 private fun ThreadComposerBarContent(
     slice: ThreadComposerRenderSlice,
@@ -265,6 +271,7 @@ private fun ThreadComposerBarContent(
     onPasteImageUris: ((List<Uri>) -> Unit)? = null,
     onAlternateSend: (() -> Unit)? = null,
 ) {
+    onThreadComposerBarComposeForTests?.invoke()
     val colors = GoatTheme.colors
     val mentions = remember(slice.draftText) { ThreadMentionDraft.of(slice.draftText) }
     // Moves when a pasted reference became a chip, so that the field lets go of its text.
@@ -288,7 +295,16 @@ private fun ThreadComposerBarContent(
             draftText = mentions.body,
         )
     }
-    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || mentions.body.contains('\n')
+    // The capsule and the field read the same text. The draft comes back from the view model later, and by then the field is higher already.
+    val fieldRevision = effectiveRevision + pastedChips
+    val sync = remember(slice.threadId) { ComposerTextFieldSynchronizer(mentions.body, fieldRevision) }
+    val typedNewLine by remember(sync) { derivedStateOf { '\n' in sync.value.text } }
+    val hasNewLine = remember(sync, typedNewLine, mentions.body, fieldRevision) {
+        '\n' in Snapshot.withoutReadObservation { sync.previewExternal(mentions.body, fieldRevision) }.text
+    }
+    // Also while dictation stands in for the field.
+    SideEffect { sync.commitExternal(mentions.body, fieldRevision) }
+    val expanded = slice.attachments.isNotEmpty() || mentions.hasChips || hasNewLine
     val selectedModel = remember(slice.availableModels, slice.composerSelection) {
         ComposerModelOption.resolve(
             models = slice.availableModels,
@@ -408,8 +424,8 @@ private fun ThreadComposerBarContent(
                             },
                             placeholder = slice.placeholder,
                             enabled = slice.isReady && !slice.isSending,
-                            externalRevision = effectiveRevision + pastedChips,
-                            resetKey = slice.threadId,
+                            externalRevision = fieldRevision,
+                            sync = sync,
                             onSelectionChange = onSelectionChange,
                             onPasteImageUris = onPasteImageUris,
                             // Lane A10 hook: composer focus is "composer editing" for the split's soft-keyboard rule.

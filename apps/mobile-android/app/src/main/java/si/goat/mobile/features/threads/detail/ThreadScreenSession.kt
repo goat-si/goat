@@ -35,6 +35,7 @@ internal class ThreadScreenSession(
         includeLegacyPresentationRows = false,
     )
     val feedController = ThreadFeedController(threadKey, coreClient, scope) { it.resolve(resources) }
+    val feedAnchor = ThreadFeedAnchor()
     private var scrollIndex = 0
     private var scrollOffset = 0
 
@@ -46,6 +47,7 @@ internal class ThreadScreenSession(
     fun newListState() = LazyListState(scrollIndex, scrollOffset)
 
     fun saveScroll(state: LazyListState) {
+        feedAnchor.leave(state)
         scrollIndex = state.firstVisibleItemIndex
         scrollOffset = state.firstVisibleItemScrollOffset
     }

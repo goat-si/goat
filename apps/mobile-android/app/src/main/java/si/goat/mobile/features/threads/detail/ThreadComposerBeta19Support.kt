@@ -179,6 +179,8 @@ internal object ThreadFeedEndFollow {
 
     fun shouldShowJumpToBottom(listState: LazyListState, thresholdPx: Int): Boolean {
         if (!listState.canScrollBackward) return false
+        // The newest row can be a small one. While it is laid out, its place says how far the end is.
+        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.let { newest -> return -newest.offset > thresholdPx }
         return shouldShowJumpToBottom(
             firstVisibleItemIndex = listState.firstVisibleItemIndex,
             firstVisibleItemScrollOffsetPx = listState.firstVisibleItemScrollOffset,
