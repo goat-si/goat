@@ -16,6 +16,7 @@ import { toastManager } from "../components/ui/toast.tsx";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { useWebT, webT, type WebLocale } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import "./proactive.css";
@@ -39,7 +40,7 @@ export async function runProactiveAction(
   if (!res.ok) {
     return {
       ok: false,
-      ...(res.error?.message ? { errorMessage: res.error.message } : {}),
+      ...(res.error?.message ? { errorMessage: localizeHostError(res.error.message) } : {}),
     };
   }
   return {
@@ -198,11 +199,11 @@ export function updateProactiveSettings(client: SettingsClient, change: Proactiv
       const previous = normalizeProactiveSettings(pending && pending.base === base ? pending.value : base);
       const next = change(previous);
       const res = await client.updateSettings({ proactiveBot: next });
-      if (!res.ok) return { ok: false, errorMessage: res.error?.message };
+      if (!res.ok) return { ok: false, errorMessage: res.error?.message ? localizeHostError(res.error.message) : undefined };
       written.set(client, { base, value: next });
       return { ok: true, previous, next };
     } catch (err: unknown) {
-      return { ok: false, errorMessage: err instanceof Error && err.message ? err.message : undefined };
+      return { ok: false, errorMessage: err instanceof Error && err.message ? localizeHostError(err.message) : undefined };
     }
   };
   const queued = (queues.get(client) ?? Promise.resolve()).then(write);

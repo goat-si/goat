@@ -16,6 +16,7 @@ import {
 import type { BotFace, MediaCapabilitiesResponse, MediaModelCapability, MediaProviderChoice } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import "../motion/microMotion.css";
 import {
   fetchMediaCapabilities,
@@ -247,7 +248,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.upload.failed");
       setError(message);
     }
@@ -298,7 +299,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.ai.failed");
       setError(message);
     }
@@ -325,7 +326,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.upload.failed");
       setError(message);
     }

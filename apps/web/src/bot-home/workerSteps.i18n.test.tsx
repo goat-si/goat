@@ -16,6 +16,7 @@ import type { Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { loadWebLocale, setWebLocaleForTest, SUPPORTED_WEB_LOCALES, webT } from "../i18n/index.ts";
+import { uploadBotAvatarImage } from "./botAvatarApi.ts";
 import { formatProactiveDateTime, formatProactiveTimestamp } from "./proactiveClient.ts";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 import { humanizeToolName, presentTurnItemStep, presentWorkStep } from "./workerStepPresentation.ts";
@@ -150,6 +151,11 @@ describe("worker steps in the interface language", () => {
     const host = mount(<BotTaskPullRequestChips pullRequests={pullRequests.slice(0, 1)} compactSingleLine />);
     expect(host.textContent).toContain("풀 리퀘스트 goat-si/goat#41, 열림");
     expect(host.textContent).not.toMatch(/Open|Pull request/);
+  });
+
+  it("says in Korean that a picture upload has no host to go to", async () => {
+    setWebLocaleForTest("ko");
+    await expect(uploadBotAvatarImage(new Blob(["x"], { type: "image/png" }))).rejects.toMatchObject({ message: "연결된 호스트가 없어요." });
   });
 
   it("writes the bot's times in the language and the clock the person chose", () => {
