@@ -43,9 +43,16 @@ On `ba31b606bf2`:
 - `pnpm typecheck` in both packages, `pnpm lint:oxlint`, `pnpm check:ratchets`, `pnpm check:parity` and
   `pnpm check:frontend`: exit 0.
 
-NOT RUN: the browser test project (its Chromium build was not installed), Playwright e2e, a real host, a packaged app.
+Review on `3b3c0d29e88`: the five `apps/web/e2e/artifact*.spec.ts` files with the installed Chrome: 55 passed, 2 failed. The PNG
+export of a diagram (`artifacts-lifecycle.spec.ts:233`) and the dark rail tooltip (`artifacts-viewer-polish.spec.ts:60`,
+which expects a non-Mac shortcut) fail the same way on the baseline `5bdde7f4bfc`.
+
+NOT RUN: the browser test project (its Chromium build was not installed), a real host, a packaged app.
 
 ## Open Gaps
+- The thread sidebar's "Artifacts (N)" rows (`ThreadSidebarList.tsx`, `useSidebarArtifactFeed`) still list every machine a
+  listed thread runs on. With that sidebar mounted the machine is listed anyway. The rows need counts per project from the
+  host before they can stop.
 - `MarkdownArtifactLink.tsx` still lists machines. A link that names no machine is looked up on several, so it needs its own
   rule for which machine to ask.
 - The panel's viewer also sends its own `artifact_get` for the versions, so opening the panel sends two.
