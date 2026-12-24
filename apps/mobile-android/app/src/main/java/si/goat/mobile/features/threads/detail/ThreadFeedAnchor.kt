@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -28,8 +30,8 @@ internal data class FeedPlace(val index: Int, val offset: Int) {
     }
 }
 
-/** A row on screen. [offset] is the distance of its lower end from the lower edge, negative below it. */
-internal data class FeedRowOnScreen(val key: Any, val index: Int, val offset: Int)
+/** A row on screen. [offset] is the distance of its lower end from the lower edge, negative below it. [size] is its height. */
+internal data class FeedRowOnScreen(val key: Any, val index: Int, val offset: Int, val size: Int = 0)
 
 /** Compose looks for the row at the edge only among the rows near its old index. */
 private const val ROWS_COMPOSE_SEARCHES = 90
@@ -72,10 +74,16 @@ internal class ThreadFeedAnchor {
     /** The place while there is no list to hold it: the page is left, or the rows are gone for a moment. */
     private var kept: Kept? = null
 
+    /** The place of a reader before the last change. The list can not show it when too few newer rows are left, but they may come back. */
+    private var wanted: Kept? = null
+
+    /** The row at the edge when the place was kept. It can come back taller. */
+    private var returningRow: FeedRowOnScreen? = null
+
     /** The layout the last request was made on, for as long as no newer one took it over. */
     private var requestedOn: LazyListLayoutInfo? = null
     private var requestedGrowth = 0
-    private var isGoingToEnd = false
+    private var jumpsToEnd = 0
 
     private val held = LinkedHashMap<Any, FeedRowGrowth>()
     private val holds = mutableIntStateOf(0)
@@ -94,11 +102,14 @@ internal class ThreadFeedAnchor {
             keys = next
             return
         }
-        val returning = kept
-        val from = returning ?: if (keys.isEmpty()) null else now(list)
+        val current = if (keys.isEmpty()) null else now(list)
+        val returning = kept ?: wanted?.takeIf { current != null && it.isOutOfReach(current) }
+        val from = returning ?: current
+        returningRow = kept?.takeIf { it.place != FeedPlace.End }?.shown?.firstOrNull()?.takeIf { it.offset < 0 }
         kept = null
         keys = next
-        if (from == null || isGoingToEnd) return
+        wanted = from?.takeIf { it.place != FeedPlace.End && jumpsToEnd == 0 }
+        if (from == null || jumpsToEnd > 0) return
         if (returning == null && from.keys == next) return
         val target = feedPlaceAfter(from.keys, next, from.place, from.shown) ?: return
         val isPending = requestedOn != null && requestedOn === list.layoutInfo
@@ -107,10 +118,19 @@ internal class ThreadFeedAnchor {
             return
         }
         val edge = from.shown.firstOrNull()
-        // Compose follows a row that is still there by itself, and that does not stop a fling.
-        if (returning == null && !isPending && edge != null && next[target.index] == edge.key && abs(target.index - edge.index) <= ROWS_COMPOSE_SEARCHES) return
+        // Compose follows the row it has at the edge by itself, and that does not stop a fling.
+        val isFollowed = edge != null && edge.index == from.place.index && next[target.index] == edge.key && abs(target.index - edge.index) <= ROWS_COMPOSE_SEARCHES
+        if (returning == null && !isPending && isFollowed) return
         val growth = if (isPending) requestedGrowth else 0
         request(list, target.copy(offset = target.offset + growth), growth)
+    }
+
+    /** True while the list is at its end only because too little is left below this place. */
+    private fun Kept.isOutOfReach(current: Kept): Boolean {
+        if (current.place != FeedPlace.End) return false
+        val now = current.shown.associateBy { it.key }
+        val row = shown.firstOrNull { it.key in now } ?: return shown.none { it.key in current.keys }
+        return now.getValue(row.key).offset < row.offset
     }
 
     /** The page is left. The rows can change before it comes back. */
@@ -120,40 +140,63 @@ internal class ThreadFeedAnchor {
 
     /** The button to the end. A person who takes hold of the list on the way stays where he is. */
     suspend fun goToEnd(list: LazyListState) {
-        isGoingToEnd = true
+        jumpsToEnd += 1
+        wanted = null
         try {
             list.animateScrollToItem(0)
             if (list.place() != FeedPlace.End) list.scrollToItem(0)
         } finally {
-            isGoingToEnd = false
+            jumpsToEnd -= 1
         }
     }
 
-    fun showEnd(list: LazyListState) = request(list, FeedPlace.End)
+    fun showEnd(list: LazyListState) {
+        wanted = null
+        request(list, FeedPlace.End)
+    }
 
     // ---- Rows that grow ----
 
     /** True for the row the lower edge cuts. More text in it would push up what is read. */
     fun isCut(list: LazyListState, key: Any): Boolean = Snapshot.withoutReadObservation {
-        list.layoutInfo.visibleItemsInfo.any { it.key == key && it.offset < 0 && it.offset + it.size > 0 }
+        key == returningRow?.key || list.layoutInfo.visibleItemsInfo.any { it.key == key && it.offset < 0 && list.shows(it) }
     }
+
+    /** For a row that comes back with its place: the height that place was measured with. */
+    fun heightBefore(key: Any): Int = returningRow?.takeIf { it.key == key }?.size ?: -1
 
     fun hold(key: Any, growth: FeedRowGrowth) {
         held[key] = growth
         Snapshot.withoutReadObservation { holds.intValue += 1 }
     }
 
-    /** Gives held rows their new height together with the place that goes with it, once nobody scrolls. */
+    /** The row is no longer laid out. It starts anew when it comes back. */
+    fun drop(key: Any, growth: FeedRowGrowth) {
+        if (held[key] === growth) held.remove(key)
+    }
+
+    /**
+     * Gives held rows their new height together with the place that goes with it, once nobody scrolls. It waits for the frame: a finger that
+     * comes down before the next layout would undo the place and leave the height.
+     */
     suspend fun releaseHeldRows(list: LazyListState) =
-        snapshotFlow { if (list.isScrollInProgress) -1 else holds.intValue }.collect { if (it >= 0) release(list) }
+        snapshotFlow { if (list.isScrollInProgress) -1 else holds.intValue }.collect { count ->
+            if (count < 0) {
+                wanted = null
+                returningRow = null
+            } else {
+                withFrameNanos { if (!list.isScrollInProgress) release(list) }
+            }
+        }
 
     private fun release(list: LazyListState) {
+        returningRow = null
         if (held.isEmpty()) return
         val visible = list.layoutInfo.visibleItemsInfo
         var growth = 0
         held.forEach { (key, row) ->
             val grown = row.release()
-            if (visible.any { it.key == key && it.offset + it.size > 0 }) growth += grown
+            if (visible.any { it.key == key && list.shows(it) }) growth += grown
         }
         held.clear()
         val place = list.place()
@@ -177,11 +220,14 @@ internal class ThreadFeedAnchor {
 
     private fun now(list: LazyListState) = Kept(
         keys, list.place(),
-        list.layoutInfo.visibleItemsInfo.filter { it.offset + it.size > 0 }.map { FeedRowOnScreen(it.key, it.index, it.offset) },
+        list.layoutInfo.visibleItemsInfo.filter(list::shows).map { FeedRowOnScreen(it.key, it.index, it.offset, it.size) },
     )
 }
 
 private fun LazyListState.place() = FeedPlace(firstVisibleItemIndex, firstVisibleItemScrollOffset)
+
+/** The gap above a row belongs to it, as in the list's own first visible row. */
+private fun LazyListState.shows(row: LazyListItemInfo) = row.offset + row.size + layoutInfo.mainAxisItemSpacing > 0
 
 private fun LazyListState.showsNothing(): Boolean {
     val info = layoutInfo
@@ -223,8 +269,7 @@ private class UpperPart(private val height: Int) : Shape {
 }
 
 /** The height a row shows, and the one it waits for. */
-internal class FeedRowGrowth {
-    private var shown = -1
+internal class FeedRowGrowth(private var shown: Int = -1) {
     private var wanted = -1
 
     /** Read while measuring, so that a release measures the row again. */

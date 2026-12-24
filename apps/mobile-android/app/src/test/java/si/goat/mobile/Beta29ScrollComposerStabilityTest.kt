@@ -1,5 +1,9 @@
 package si.goat.mobile
 
+import si.goat.mobile.features.threads.detail.ThreadOpenStore
+import android.view.MotionEvent
+import android.view.InputDevice
+import android.os.SystemClock
 import si.goat.mobile.features.threads.detail.forComposer
 import si.goat.mobile.features.threads.detail.ComposerConnectionPhase
 import si.goat.mobile.features.threads.detail.ThreadComposerSends
@@ -124,12 +128,16 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         onRetryPending = {}, onCancelPending = {}, onEditPending = {}, onFork = null, onOpenThread = null,
     )
 
-    private fun feed(state: LazyListState, rows: () -> List<ThreadFeedRow>, verify: Stage.() -> Unit) = stage(
+    private fun feed(state: LazyListState, rows: () -> List<ThreadFeedRow>, verify: Stage.() -> Unit) = feed({ state }, ThreadFeedAnchor(), rows, verify)
+
+    private fun feed(state: () -> LazyListState, anchor: ThreadFeedAnchor, rows: () -> List<ThreadFeedRow>, verify: Stage.() -> Unit) = stage(
         {
             val text = remember { mutableStateOf("") }
             CompositionLocalProvider(LocalRichContentScope provides RichContentScope(PreviewRichContentHost(), env, rawThread, "Mac")) {
                 Box(Modifier.height(500.dp)) {
-                    ThreadFeedList(rows(), ThreadContentPresentation.Ready(), state, text, actions(), hasFloatingChips = false)
+                    key(state()) {
+                        ThreadFeedList(rows(), ThreadContentPresentation.Ready(), state(), text, actions(), hasFloatingChips = false, anchor = anchor)
+                    }
                 }
             }
         },
@@ -310,30 +318,127 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     }
 
     @Test
-    fun aPageThatWasLeftComesBackToTheSameRow() {
+    fun aPageThatWasLeftComesBackToTheSameWords() {
         val anchor = ThreadFeedAnchor()
         var state by mutableStateOf(LazyListState())
-        var rows by mutableStateOf(history(60))
-        stage({
-            CompositionLocalProvider(LocalRichContentScope provides RichContentScope(PreviewRichContentHost(), env, rawThread, "Mac")) {
-                Box(Modifier.height(500.dp)) {
-                    key(state) {
-                        ThreadFeedList(
-                            rows, ThreadContentPresentation.Ready(), state, remember { mutableStateOf("") }, actions(),
-                            hasFloatingChips = false, anchor = anchor,
-                        )
-                    }
-                }
-            }
-        }) {
-            state.scrollTo(20)
-            state.dispatchRawDelta(13f)
+        val old = history(30)
+        val later = (1..10).map { user("l$it") }
+        var rows by mutableStateOf(old + answer("a1", paragraphs(40)) + later)
+        feed({ state }, anchor, { rows }) {
+            state.scrollTo(10)
+            state.dispatchRawDelta(400f)
             frames(4)
-            val edge = state.row(state.firstVisibleItemIndex)
+            fun upperEdge() = state.layoutInfo.visibleItemsInfo.first { it.key == "message:a1" }.let { it.offset + it.size }
+            val before = upperEdge()
             anchor.leave(state)
-            rows = rows + (1..25).map { answer("n$it") }
+            // The answer grew and more came while another page was open.
+            rows = old + answer("a1", paragraphs(55)) + later + (1..25).map { answer("n$it") }
             state = LazyListState(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
-            assertEquals(List(5) { edge.offset }, sample(5) { state.lowerEdgeOf(edge.key as String) })
+            assertEquals(List(6) { before }, sample(6) { upperEdge() })
+        }
+    }
+
+    /** Rows are 2 dp apart, and the lower edge can rest between two of them. */
+    @Test
+    fun aFoldBelowAReaderBetweenTwoRowsDoesNotMoveHim() {
+        val state = LazyListState()
+        val old = history(40)
+        var rows by mutableStateOf(old + (1..12).map { answer("w$it", "Step $it") })
+        feed(state, { rows }) {
+            state.scrollTo(11)
+            state.dispatchRawDelta(state.row(11).size + 2f)
+            frames(4)
+            assertEquals("The gap above the last step is at the edge", 11, state.firstVisibleItemIndex)
+            val before = requireNotNull(state.lowerEdgeOf("message:h40"))
+            assertTrue("$before", before in 0..4)
+            rows = old + answer("fold", "Worked for 2 min") + answer("done", "Done.")
+            assertEquals(List(6) { before }, sample(6) { state.lowerEdgeOf("message:h40") })
+        }
+    }
+
+    @Test
+    fun aDragThatStartsRightAfterWordsCameMovesOnlyWithTheFinger() {
+        val state = LazyListState()
+        var rows by mutableStateOf(listOf(user("m1"), answer("a1", paragraphs(60))))
+        feed(state, { rows }) {
+            state.dispatchRawDelta(500f)
+            frames(6)
+            val before = state.upperEdgeOf(0)
+            rows = listOf(user("m1"), answer("a1", paragraphs(66)))
+            frames(1)
+            state.dragNow {
+                scrollBy(-20f)
+                assertEquals(List(4) { before + 20 }, sample(4) { state.upperEdgeOf(0) })
+                release()
+                assertEquals(List(6) { before + 20 }, sample(6) { state.upperEdgeOf(0) })
+            }
+        }
+    }
+
+    @Test
+    fun aReplyThatWasOutOfSightDuringTheDragCountsOnce() {
+        val state = LazyListState()
+        val old = history(80)
+        var rows by mutableStateOf(old + answer("a1", paragraphs(30)))
+        feed(state, { rows }) {
+            state.drag {
+                scrollBy(300f)
+                frames(3)
+                rows = old + answer("a1", paragraphs(40))
+                frames(3)
+                scrollBy(9_000f)
+                frames(4)
+                assertTrue("The reply is out of sight", state.firstVisibleItemIndex > 5)
+                scrollBy(-20_000f)
+                frames(4)
+                scrollBy(200f)
+                frames(3)
+                val before = state.upperEdgeOf(0)
+                release()
+                assertEquals(List(6) { before }, sample(6) { state.upperEdgeOf(0) })
+            }
+        }
+    }
+
+    @Test
+    fun newerRowsThatAreGoneForAMomentDoNotCostThePlace() {
+        val state = LazyListState()
+        val all = history(60)
+        var rows by mutableStateOf(all)
+        feed(state, { rows }) {
+            state.scrollTo(25)
+            state.dispatchRawDelta(7f)
+            frames(3)
+            val key = state.row(26).key as String
+            val before = state.lowerEdgeOf(key)
+            listOf(35, 20).forEach { left ->
+                rows = all.take(left)
+                frames(4)
+                rows = all + answer("new$left")
+                assertEquals("With $left rows left", List(4) { before }, sample(4) { state.lowerEdgeOf(key) })
+            }
+            // Someone who goes to the end himself stays there.
+            rows = all.take(35)
+            frames(4)
+            state.drag { scrollBy(50f); frames(2); scrollBy(-500f); frames(2) }
+            rows = all
+            assertEquals(List(4) { 0 to 0 }, sample(4) { state.place() })
+        }
+    }
+
+    @Test
+    fun aRealFingerCanReadWhileAnAnswerIsWritten() {
+        val state = LazyListState()
+        var count by mutableStateOf(60)
+        feed(state, { listOf(user("m1"), answer("a1", paragraphs(count))) }) {
+            touch(MotionEvent.ACTION_DOWN, 400f)
+            repeat(10) { touch(MotionEvent.ACTION_MOVE, 440f + it * 40f); count += 1; frames(1) }
+            val before = state.upperEdgeOf(0)
+            assertTrue("Scrolled up", state.firstVisibleItemScrollOffset > 100)
+            assertEquals(List(10) { before }, List(10) { count += 1; sample(1) { state.upperEdgeOf(0) } }.flatten())
+            repeat(4) { frames(2) } // The finger rests, so lifting it starts no fling.
+            touch(MotionEvent.ACTION_UP, 800f)
+            assertEquals(List(10) { before }, List(10) { count += 1; sample(1) { state.upperEdgeOf(0) } }.flatten())
         }
     }
 
@@ -360,16 +465,12 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         val state = LazyListState()
         val anchor = ThreadFeedAnchor()
         var rows by mutableStateOf(history(80))
-        stage({
-            CompositionLocalProvider(LocalRichContentScope provides RichContentScope(PreviewRichContentHost(), env, rawThread, "Mac")) {
-                Box(Modifier.height(500.dp)) {
-                    ThreadFeedList(rows, ThreadContentPresentation.Ready(), state, remember { mutableStateOf("") }, actions(), hasFloatingChips = false, anchor = anchor)
-                }
-            }
-        }) {
+        feed({ state }, anchor, { rows }) {
             state.scrollTo(60)
             launch { anchor.goToEnd(state) }
-            repeat(12) { rows = rows + answer("j$it"); frames(4) }
+            frames(2)
+            launch { anchor.goToEnd(state) } // A second tap.
+            repeat(12) { rows = rows.filterNot { row -> row.key == state.row(state.firstVisibleItemIndex).key } + answer("j$it"); frames(4) }
             frames(60)
             assertEquals("Rows that come on the way do not matter", 0 to 0, state.place())
             state.scrollTo(60)
@@ -533,6 +634,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             repeat(50) { step ->
                 Thread.sleep(2) // The view model reads the real clock.
                 client.streaming.value += "word "
+                ThreadOpenStore.confirmed(key, 1_000L + step)
                 client.thread.value = client.thread.value!!.let { it.copy(items = listOf(tool(step)) + it.items, unreadBelowCount = step) }
                 frames(1)
             }
@@ -678,11 +780,14 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         fun launch(block: suspend CoroutineScope.() -> Unit) { scope.launch(block = block) }
 
         /** A finger that stays on the screen until [Drag.release]. */
-        fun LazyListState.drag(block: Drag.() -> Unit) {
+        fun LazyListState.drag(block: Drag.() -> Unit) { frames(1); dragNow { frames(2); block() } }
+
+        /** The finger comes down between two frames. */
+        fun LazyListState.dragNow(block: Drag.() -> Unit) {
             val lifted = CompletableDeferred<Unit>()
             var fingers: ScrollScope? = null
             scope.launch { scroll(MutatePriority.UserInput) { fingers = this; lifted.await() } }
-            frames(2)
+            shadowOf(Looper.getMainLooper()).idle()
             Drag(requireNotNull(fingers), lifted).block()
             lifted.complete(Unit)
             frames(2)
@@ -691,6 +796,15 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         class Drag(private val fingers: ScrollScope, private val lifted: CompletableDeferred<Unit>) {
             fun scrollBy(pixels: Float) { fingers.scrollBy(pixels) }
             fun release() { lifted.complete(Unit) }
+        }
+
+        private var downAt = 0L
+        fun touch(action: Int, y: Float) {
+            val now = SystemClock.uptimeMillis()
+            if (action == MotionEvent.ACTION_DOWN) downAt = now
+            val event = MotionEvent.obtain(downAt, now, action, 300f, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            (root as View).dispatchTouchEvent(event)
+            event.recycle()
         }
 
         private fun nodes(): List<SemanticsNode> {

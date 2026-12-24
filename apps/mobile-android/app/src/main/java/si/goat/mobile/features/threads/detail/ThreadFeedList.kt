@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.runtime.DisposableEffect
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -206,7 +207,8 @@ internal fun ThreadFeedList(
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
                     val isNewest = key == keyedReversed.first().first
-                    val growth = remember { FeedRowGrowth() }
+                    val growth = remember { FeedRowGrowth(anchor.heightBefore(key)) }
+                    DisposableEffect(growth) { onDispose { anchor.drop(key, growth) } }
                     val place = Modifier.keepReadingPlace(listState, anchor, key, growth, canHold = isNewest || row is ThreadFeedRow.Message)
                     Column(place) { InSourceThread(sourceThreadId) { ThreadFeedRowView(
                         row = row,
