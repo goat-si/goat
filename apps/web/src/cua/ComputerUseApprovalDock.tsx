@@ -92,7 +92,7 @@ const SECONDARY_BUTTON_STYLE: CSSProperties = {
   height: 30,
   padding: "0 12px",
   borderRadius: "var(--radius-control)",
-  border: "1px solid transparent",
+  border: "1px solid var(--control-border)",
   backgroundColor: "var(--surface-row-hover)",
   color: "var(--goat2-ink, #0D0D0D)",
   fontSize: 12,

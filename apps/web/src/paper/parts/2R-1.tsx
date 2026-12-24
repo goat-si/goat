@@ -482,7 +482,7 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'none', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}

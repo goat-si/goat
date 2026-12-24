@@ -175,7 +175,7 @@ export function MemoryFileTree({
             padding: "6px 8px",
             borderRadius: 7,
             cursor: "pointer",
-            backgroundColor: isSelected ? "var(--surface-row-selected)" : "transparent",
+            backgroundColor: isSelected ? "var(--raised-row-selected)" : "transparent",
           }}
         >
           <span

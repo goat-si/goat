@@ -259,6 +259,50 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     }
   });
 
+  it("makes the chosen row the most visible one on a card, the composer and an overlay in every palette and in imported themes", () => {
+    const appCss = readWeb("app.css");
+    const amount = (token: string) => Number(new RegExp(token + ": color-mix\\(in srgb, var\\(--fg-primary\\) (\\d+)%, transparent\\);").exec(appCss)![1]) / 100;
+    const [rest, hover, selected] = ["--raised-row-rest", "--raised-row-hover", "--raised-row-selected"].map(amount) as [number, number, number];
+    const over = (ink: string, surface: string, share: number) =>
+      "#" + rgb(ink).map((c, i) => Math.round(c * share + rgb(surface)[i]! * (1 - share)).toString(16).padStart(2, "0")).join("");
+    const themes = [
+      { id: "stock", light: GOAT_LIGHT_THEME_COLORS, dark: GOAT_DARK_THEME_COLORS },
+      ...BUILT_IN_THEMES.map((theme) => ({
+        id: theme.id,
+        light: getThemeColorsForAppearance(theme, "light")!,
+        dark: getThemeColorsForAppearance(theme, "dark")!,
+      })),
+      // Imports whose row colour is the colour of their cards.
+      {
+        id: "flat import",
+        light: { ...GOAT_LIGHT_THEME_COLORS, sidebarRowSelected: GOAT_LIGHT_THEME_COLORS.surfaceRaised },
+        dark: { ...GOAT_DARK_THEME_COLORS, sidebarRowSelected: GOAT_DARK_THEME_COLORS.surface, canvas: "#30343c" },
+      },
+    ];
+    for (const theme of themes) {
+      for (const appearance of ["light", "dark"] as const) {
+        const decls = new Map(paletteDeclarations(theme[appearance], appearance));
+        const ink = decls.get("--fg-primary")!;
+        for (const token of ["--surface-card", "--surface-bevel-inner", "--surface-popover"]) {
+          const surface = decls.get(token)!;
+          const seen = (share: number) => contrast(over(ink, surface, share), surface);
+          const at = theme.id + "." + appearance + " on " + token;
+          expect(seen(selected), at).toBeGreaterThanOrEqual(1.2);
+          expect(seen(selected), at).toBeGreaterThan(seen(hover) + 0.05);
+          expect(seen(hover), at).toBeGreaterThan(seen(rest) + 0.02);
+          for (const label of [ink, decls.get("--fg-muted")!]) {
+            expect(contrast(label, over(ink, surface, selected)), at).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+    // Rows that sit on a raised surface never take the fill made for a floor.
+    for (const file of ["inbox/InboxDecisionCard.tsx", "inbox/InboxRequestCards.tsx", "components/chat/ComposerPendingUserInputPanel.tsx",
+      "settings/memory/MemoryFileTree.tsx", "settings/bot/BotPicker.tsx", "settings/bot/ToolsCard.tsx"]) {
+      expect(readWeb(file), file).not.toMatch(/--surface-row-selected|--goat2-row-selected|--goat2-selected-strong/);
+    }
+  });
+
   it("keeps labels readable on the quiet fill of a secondary button on a page, a card, a sidebar and an open menu", () => {
     const appCss = readWeb("app.css");
     const percent = (token: string, block: string) =>

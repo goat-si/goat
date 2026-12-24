@@ -9,6 +9,7 @@ import {
   type MemoryPeerDisplay,
 } from "./memoryViewModel.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 export interface MemorySyncPanelProps {
   readonly status: MemoryStatusSnapshot;
@@ -53,7 +54,7 @@ function PeerStatusBadge({ peer }: { readonly peer: MemoryPeerDisplay }) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        ...text(12, MUTED),
+        ...text(12, peer.tone === "danger" ? DANGER_TEXT : MUTED),
         whiteSpace: "nowrap",
       }}
     >

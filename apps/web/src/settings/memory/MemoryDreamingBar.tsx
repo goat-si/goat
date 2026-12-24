@@ -8,6 +8,7 @@ import { RemoteProvidersScope } from "../../providers/RemoteProvidersScope.tsx";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 export interface MemoryDreamingBarProps {
   readonly detail: MemoryStatusDetail;
@@ -290,7 +291,7 @@ export function MemoryDreamingBar({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 5,
-                ...text(12, MUTED),
+                ...text(12, badgeState === "failed" ? DANGER_TEXT : MUTED),
                 whiteSpace: "nowrap",
               }}
             >

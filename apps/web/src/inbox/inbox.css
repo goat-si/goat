@@ -390,12 +390,14 @@
   padding: 20px;
   border-radius: var(--radius-card);
   background-color: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
 }
 
 /* Options sit inside .goat2-inbox-card, so they never draw a second border (DESIGN.md NO 6, FE-PILL-NEST-01):
-   a recessed tonal fill at rest and one tonal step on hover. The selected option's fill comes from the
-   app-wide [data-selected="true"] grammar (app.css). */
+   a weak tint of the ink at rest, a stronger one on hover and the strongest one when chosen (app.css --raised-row-*). */
 .goat2-inbox-option {
+  --selected-fill: var(--raised-row-selected);
   appearance: none;
   display: flex;
   align-items: flex-start;
@@ -404,7 +406,7 @@
   padding: 10px 12px;
   border-radius: 10px;
   border: 0;
-  background-color: var(--surface-code-well);
+  background-color: var(--raised-row-rest);
   text-align: left;
   cursor: pointer;
   color: var(--goat2-ink, #111215);
@@ -412,14 +414,14 @@
 }
 
 .goat2-inbox-option:hover:not(:disabled) {
-  background-color: var(--surface-row-hover);
+  background-color: var(--raised-row-hover);
   transition-duration: 0ms;
 }
 
 /* A tag inside an option (InboxDecisionCard's "Recommended") is a tonal label: no third border inside option + card. */
 .goat2-inbox-option [data-inbox-recommended] {
   border-color: transparent;
-  background-color: var(--surface-row-hover);
+  background-color: var(--raised-row-hover);
 }
 
 .goat2-inbox-option:focus-visible {

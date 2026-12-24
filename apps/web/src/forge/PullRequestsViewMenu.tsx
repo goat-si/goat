@@ -9,6 +9,7 @@ import {
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuRadioItemIndicator,
   MenuSeparator,
   MenuTrigger,
 } from "../components/ui/menu";
@@ -49,6 +50,16 @@ const SORT_OPTIONS: ReadonlyArray<{
   { value: "largest", labelKey: "pulls.sort.largest" },
   { value: "smallest", labelKey: "pulls.sort.smallest" },
 ];
+
+/** The label of a choice with a tick at the row's end while it is the current one, so the fill never carries it alone. */
+function ChosenLabel({ children }: { readonly children: string }) {
+  return (
+    <span className="flex items-center justify-between gap-2">
+      <span className="min-w-0 truncate">{children}</span>
+      <MenuRadioItemIndicator />
+    </span>
+  );
+}
 
 export function PullRequestsViewMenu({
   filters,
@@ -118,7 +129,7 @@ export function PullRequestsViewMenu({
               {SCOPE_OPTIONS.map((option) => {
                 const item = (
                   <MenuRadioItem key={option.value} value={option.value} data-pulls-scope-option={option.value}>
-                    {webT(option.labelKey)}
+                    <ChosenLabel>{webT(option.labelKey)}</ChosenLabel>
                   </MenuRadioItem>
                 );
                 if (option.value !== "github") return item;
@@ -142,7 +153,7 @@ export function PullRequestsViewMenu({
           <MenuGroupLabel>{webT("pulls.density.aria")}</MenuGroupLabel>
           {DENSITY_OPTIONS.map((option) => (
             <MenuRadioItem key={option.value} value={option.value} data-pulls-density-option={option.value}>
-              {webT(option.labelKey)}
+              <ChosenLabel>{webT(option.labelKey)}</ChosenLabel>
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
@@ -155,7 +166,7 @@ export function PullRequestsViewMenu({
           <MenuGroupLabel>{webT("pulls.sortAria")}</MenuGroupLabel>
           {SORT_OPTIONS.map((option) => (
             <MenuRadioItem key={option.value} value={option.value} data-pulls-sort-option={option.value}>
-              {webT(option.labelKey)}
+              <ChosenLabel>{webT(option.labelKey)}</ChosenLabel>
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>

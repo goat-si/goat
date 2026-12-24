@@ -289,7 +289,7 @@ export function DockDeferredCap({ count, activeTypeLabel, onReview, t }: DockDef
         type="button"
         data-dock-defer-expand=""
         onClick={onReview}
-        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md bg-(--surface-row-hover) px-2 text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2)-1px)] text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {t("dock.defer.review")}
       </button>
@@ -398,7 +398,7 @@ export function DockSigninDrawer({
             target="_blank"
             rel="noopener noreferrer"
             data-signin-open-url=""
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-(--radius-control) bg-(--surface-row-hover) px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-(--radius-control) border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2.5)-1px)] text-xs font-medium text-foreground transition-colors hover:bg-(--surface-row-selected) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalLinkIcon className="size-3.5" aria-hidden />
             <span>{t("dock.signin.openPage")}</span>
@@ -418,7 +418,7 @@ export function DockSigninDrawer({
           data-signin-cancel=""
           disabled={disabled || isResponding}
           onClick={onCancel}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-(--radius-control) bg-(--surface-row-hover) px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-(--surface-row-selected) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-8 shrink-0 cursor-pointer items-center rounded-(--radius-control) border border-(--control-border) bg-(--surface-row-hover) px-[calc(--spacing(2.5)-1px)] text-xs font-medium text-muted-foreground transition-colors hover:bg-(--surface-row-selected) hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
           {t("dock.signin.cancel")}
         </button>

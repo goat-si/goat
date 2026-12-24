@@ -295,6 +295,8 @@ html[data-motion-rest="true"] .memory-dream-spinner {
   padding: 16px;
   border-radius: var(--radius-card);
   background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
   color: var(--fg-primary);
 }
 .memory-external-sources h3,

@@ -432,7 +432,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                                 ? "1px solid transparent"
                                 : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                               backgroundColor: selected
-                                ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
+                                ? "var(--raised-row-selected)"
                                 : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                               color: selected
                                 ? "var(--fg-primary, var(--goat2-ink, #15171B))"

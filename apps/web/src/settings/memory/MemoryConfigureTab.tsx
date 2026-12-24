@@ -19,6 +19,7 @@ import {
   formatRelativeMemoryTime,
 } from "./memoryViewModel.ts";
 import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 const VECTOR_BUILD_OUTCOMES: Record<string, WebTranslationKey> = {
   building: "settings.memory.config.vectorBuilding", committed: "settings.memory.config.vectorCompleted",
@@ -423,7 +424,7 @@ export function MemoryConfigureTab({
               data-memory-semantic-state={detail.semantic.state}
               style={{
                 display: "inline-flex", alignItems: "center", gap: 6,
-                ...text(12, INK, 500),
+                ...text(12, semanticDesc.tone === "danger" ? DANGER_TEXT : INK, 500),
                 fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
               }}
             >

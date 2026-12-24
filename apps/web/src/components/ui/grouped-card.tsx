@@ -23,7 +23,7 @@ export function GroupedCard({
       className={cn(
         "relative overflow-visible text-foreground",
         variant === "grouped"
-          ? "rounded-(--radius-card) bg-(--surface-card)"
+          ? "rounded-(--radius-card) bg-(--surface-card) [outline:var(--card-outline)] -outline-offset-1"
           : "space-y-1",
         variant === "grouped" &&
           divided &&

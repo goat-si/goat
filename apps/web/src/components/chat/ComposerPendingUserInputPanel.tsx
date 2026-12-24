@@ -282,8 +282,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   questionTextAlign,
                   "group flex w-full items-start gap-2.5 rounded-(--radius-control) py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
                   isSelected
-                    ? "bg-(--surface-row-selected) text-foreground"
-                    : "bg-transparent text-foreground/70 hover:bg-(--surface-row-hover)",
+                    ? "bg-(--raised-row-selected) text-foreground"
+                    : "bg-transparent text-foreground/70 hover:bg-(--raised-row-hover)",
                   responseDisabled && "opacity-50 cursor-not-allowed",
                   !responseDisabled && "cursor-pointer",
                 );

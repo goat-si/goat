@@ -530,6 +530,8 @@
 }
 .bh-group-card {
   background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
   border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;
@@ -537,7 +539,7 @@
   overflow: hidden;
 }
 /* One line on a card, or a card of one line: the corner of a control, so it is no capsule. */
-.bh-strip { background: var(--surface-card); border-radius: var(--radius-control); }
+.bh-strip { background: var(--surface-card); border-radius: var(--radius-control); outline: var(--card-outline); outline-offset: -1px; }
 .bh-group-card:has(> .bh-group-empty:only-child, > .bh-group-status-bar:only-child) { border-radius: var(--radius-control); }
 .bh-group-card[hidden] { display: none; }
 .bh-group-list {
@@ -763,6 +765,8 @@ button.bh-group-row:focus-visible,
 /* Library ---------------------------------------------------------------------------------------------------- */
 .bh-memory-card {
   background: var(--surface-card);
+  outline: var(--card-outline);
+  outline-offset: -1px;
   border-radius: var(--radius-card);
   box-sizing: border-box;
   display: flex;

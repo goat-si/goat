@@ -701,7 +701,6 @@ html.dark[data-high-contrast="true"] {
   .goat2-modal-close,
   .goat2-modal-btn,
   .goat2-modal-row,
-  [data-add-machine-dialog] .add-machine-tab,
   [data-v1] :is(
     [data-slot="dialog-backdrop"],
     [data-slot="alert-dialog-backdrop"],

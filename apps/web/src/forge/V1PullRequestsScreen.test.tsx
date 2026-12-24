@@ -374,6 +374,11 @@ describe("V1PullRequestsScreen", () => {
     await openViewMenu();
     const compactBtn = document.body.querySelector<HTMLElement>('[data-pulls-density-option="compact"]');
     expect(compactBtn).not.toBeNull();
+    // A tick, and not only the fill, marks the current choice of every group.
+    const choices = [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+    const ticked = choices.filter((choice) => choice.querySelector('[data-slot="menu-radio-item-indicator"]'));
+    expect(ticked).toEqual(choices.filter((choice) => choice.getAttribute("aria-checked") === "true"));
+    expect(ticked).toHaveLength(document.body.querySelectorAll('[data-slot="menu-popup"] [role="group"]').length);
     await act(async () => {
       compactBtn?.click();
     });

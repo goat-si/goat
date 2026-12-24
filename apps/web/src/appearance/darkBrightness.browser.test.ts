@@ -1,6 +1,7 @@
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
+import "../inbox/inbox.css";
 import { afterEach, expect, it } from "vitest";
 import { __resetAppearancePrefsForTests, initializeAppearance } from "../hooks/useAppearancePrefs.ts";
 import { __resetThemeStoreForTests, setTheme } from "../hooks/useTheme.ts";
@@ -97,4 +98,47 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
   // Storage clear also resets the mode to System. Select dark again to check its default.
   setTheme("dark");
   expect(color("--surface-well")).toEqual([22, 23, 26]);
+});
+
+it("keeps the chosen option of an inbox card the most visible one at every dark brightness and in light", () => {
+  document.body.append(boundary);
+  const card = document.createElement("div");
+  card.className = "goat2-inbox-card";
+  card.innerHTML = '<button class="goat2-inbox-option" data-selected="false">Merge</button><button class="goat2-inbox-option" data-selected="true">Fix first</button>';
+  boundary.append(card);
+  const paint = (element: Element, floor?: number[]) => {
+    ctx.clearRect(0, 0, 1, 1);
+    for (const fill of [...(floor ? ["rgb(" + floor.join(" ") + ")"] : []), getComputedStyle(element).backgroundColor]) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, 1, 1);
+    }
+    return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const contrast = (a: number[], b: number[]) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y) as [number, number];
+    return (high + 0.05) / (low + 0.05);
+  };
+  const check = (at: string) => {
+    const floor = paint(card);
+    const [rest, chosen] = [...card.children].map((option) => {
+      for (const animation of option.getAnimations()) animation.finish();
+      return contrast(paint(option, floor), floor);
+    }) as [number, number];
+    expect(chosen, at).toBeGreaterThanOrEqual(1.2);
+    expect(chosen, at).toBeGreaterThan(rest + 0.1);
+  };
+  try {
+    localStorage.setItem("goat2:theme", "dark");
+    initializeAppearance();
+    check("dark");
+    for (const level of [1, 25, 50, 75, 100]) {
+      localStorage.setItem(key, String(level));
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: String(level) }));
+      check("dark at " + level);
+    }
+    setTheme("light");
+    check("light");
+  } finally {
+    card.remove();
+  }
 });

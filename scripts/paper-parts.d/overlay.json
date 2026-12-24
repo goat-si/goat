@@ -453,7 +453,7 @@
   "part": "BotRowNeedsSelected",
   "find": "'#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px'",
   "nth": 0,
-  "replace": "'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)'"
+  "replace": "'none'"
  },
  {
   "part": "BotRowNeedsSelected",

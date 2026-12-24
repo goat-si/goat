@@ -67,7 +67,7 @@ async function sidebar(rows: BotRowData[], pinned: string[] = [], pointer = true
   };
   await act(async () => root.render(
     <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-17T00:00:00Z") }}>
-      <BotSidebar rows={rows} ui={{ ...DEFAULT_UI, mode: "bots", botId: null, pinned }} setUi={() => {}} connection="open"
+      <BotSidebar rows={rows} ui={{ ...DEFAULT_UI, mode: "bots", botId: "none", pinned }} setUi={() => {}} connection="open"
         onNewBot={() => {}} onOpenPalette={() => {}} connectHub={null} proactiveUnread />
     </HostProvider>,
   ));
