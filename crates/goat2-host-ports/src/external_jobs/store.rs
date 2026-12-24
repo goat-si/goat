@@ -136,7 +136,8 @@ struct State {
 }
 
 pub struct ExternalJobStore {
-    secret: Vec<u8>,
+    /// Keyed with this host's secret, ready to hash a token id.
+    origin_mac: Hmac<Sha256>,
     db: Mutex<Connection>,
     state: Mutex<State>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -232,6 +233,9 @@ impl ExternalJobStore {
                 secret
             }
         };
+        let origin_mac = Hmac::<Sha256>::new_from_slice(&secret).map_err(|error| {
+            JobError::unavailable(format!("external jobs have no usable key: {error}"))
+        })?;
         let mut state = State::default();
         {
             let mut read = conn.prepare(
@@ -277,7 +281,7 @@ impl ExternalJobStore {
             }
         }
         Ok(Self {
-            secret,
+            origin_mac,
             db: Mutex::new(conn),
             state: Mutex::new(state),
             changes: tokio::sync::watch::channel(0).0,
@@ -288,8 +292,7 @@ impl ExternalJobStore {
     /// The opaque key of a client: a keyed hash of its token id, so it differs on every host and cannot be tested
     /// against a guessed id.
     pub fn origin_key(&self, token_id: &str) -> String {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC takes a key of any length");
+        let mut mac = self.origin_mac.clone();
         mac.update(b"goat2.external-job.origin/1\0");
         mac.update(token_id.as_bytes());
         let digest = mac.finalize().into_bytes();
