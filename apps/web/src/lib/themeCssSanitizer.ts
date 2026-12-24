@@ -7,7 +7,7 @@ import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { THEME_CSS_SELECTORS } from "./themeCssSelectors.ts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
-import { parseColorToRgba } from "./cssColorParse.ts";
+import { contrastRatio, parseColorToRgba } from "./cssColorParse.ts";
 
 export { THEME_CSS_MAX_LENGTH };
 
@@ -65,6 +65,11 @@ const COLOR_VARIABLES = new Set(
   THEME_COLOR_ROLES.map((role) => `--app-theme-${role.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`),
 );
 const MAX_DEPTH = 4;
+// Text, icons and their strokes must be seen, so their color has to be one the guard can read, or a color GOAT defines.
+const INK = words("color fill stroke");
+const INK_VARIABLE = /^--(?:app-theme-[\w-]+|fg-[\w-]+|signal-[\w-]+|(?:[\w-]+-)?foreground|accent|primary|ring|theme-mark-[\w-]+)$/;
+const MIN_INK_ALPHA = 0.2;
+const MIN_RULE_CONTRAST = 3;
 
 function fail(code: ThemeCssProblemCode, node: CssNode | null, detail = node ? generate(node) : ""): never {
   const start = node?.loc?.start;
@@ -103,6 +108,39 @@ function scopedSelector(selector: Selector): string {
   const mode = /^(?::root)?(\.(?:dark|light))(?=[\s>])/.exec(text);
   if (mode) return SCOPE + text.slice(text.indexOf(mode[1] ?? ""));
   return `${SCOPE} ${text}`;
+}
+
+/** Whether a text or icon color is certain to be visible: read in full, or mixed only from colors that are. */
+function isVisibleInk(node: CssNode): boolean {
+  if (node.type === "Function" && node.name.toLowerCase() === "var") {
+    const name = node.children.first;
+    return node.children.size === 1 && name?.type === "Identifier" && INK_VARIABLE.test(name.name);
+  }
+  if (node.type === "Function" && node.name.toLowerCase() === "color-mix") {
+    const parts = node.children.toArray();
+    const from = parts.findIndex((part) => part.type === "Operator" && part.value === ",");
+    const mixed = parts.slice(from + 1).filter((part) => part.type !== "Operator");
+    // Two percentages may add up to less than 100, which makes the mix translucent.
+    const shares = mixed.filter((part) => part.type === "Percentage");
+    const colors = mixed.filter((part) => part.type !== "Percentage");
+    return from > 0 && shares.length < 2 && colors.length === 2 && colors.every(isVisibleInk);
+  }
+  const text = generate(node).toLowerCase();
+  const color = parseColorToRgba(text);
+  if (color) return color.a >= MIN_INK_ALPHA;
+  return node.type === "Identifier" && text !== "transparent" && text !== "none" && lexer.match("<color>", text).error === null;
+}
+
+/** A rule that sets text and its background together has to keep the text readable. */
+function checkRuleContrast(declarations: readonly CssNode[]): void {
+  const colorOf = (...names: string[]) => {
+    const found = declarations.findLast((node) => node.type === "Declaration" && names.includes(node.property.toLowerCase()));
+    return found?.type === "Declaration" ? { found, color: parseColorToRgba(generate(found.value)) } : null;
+  };
+  const text = colorOf("color");
+  const fill = colorOf("background-color", "background");
+  if (text?.color && fill?.color && fill.color.a >= 0.5 && contrastRatio(text.color, fill.color) < MIN_RULE_CONTRAST)
+    fail("hidden", text.found);
 }
 
 const LENGTH_LIMITS: Readonly<Record<string, readonly [min: number, max: number]>> = {
@@ -144,9 +182,10 @@ function checkValue(declaration: Declaration, colorsOnly: boolean): void {
     },
   });
   const text = generate(value);
-  if (name === "color" || name === "fill" || name === "stroke") {
-    const color = text.toLowerCase() === "transparent" ? { a: 0 } : parseColorToRgba(text);
-    if (color && color.a < 0.2) fail("hidden", declaration);
+  if (INK.has(name)) {
+    const inherits = ["inherit", "currentcolor", "unset", "revert", "revert-layer"].includes(text.toLowerCase());
+    const [only, ...more] = value.children.toArray();
+    if (!inherits && (more.length > 0 || !only || !isVisibleInk(only))) fail("hidden", declaration);
   }
   if (name === "line-height" && !/^(?:normal|(?:[12](?:\.\d+)?|3)|(?:1[2-9]|[2-5]\d|6[0-4])px|var\(.+\))$/.test(text))
     fail("hidden", declaration);
@@ -194,7 +233,9 @@ function checkedRules(parent: CssNode, depth: number): string[] {
     const root = list.some((selector) => [":root", SCOPE].includes(generate(selector)));
     if (root && list.length > 1) fail("selector", rule.prelude);
     const selectors = root ? SCOPE : list.map((selector) => scopedSelector(selector as Selector)).join(",");
-    const declarations = rule.block.children.toArray().map((node) => checkedDeclaration(node, root));
+    const block = rule.block.children.toArray();
+    const declarations = block.map((node) => checkedDeclaration(node, root));
+    checkRuleContrast(block);
     rules.push(`${selectors}{${declarations.join(";")}}`);
   });
   return rules;

@@ -5,6 +5,7 @@ import {
   addImportedCustomTheme,
   addImportedCustomThemeThroughHost,
   getAppearancePaletteState,
+  removeImportedCustomTheme,
   setActiveThemePalette,
   setThemePreview,
   type AppearancePaletteSnapshot,
@@ -20,8 +21,8 @@ import {
 import { toHexColor } from "../../appearancePaletteTokens.ts";
 import { BUILT_IN_THEMES, GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../lib/themePaletteColors.ts";
 import { findThemeCssProblem, type ThemeCssProblem } from "../../lib/themeCssSanitizer.ts";
-import { setDeviceThemeExtras } from "../themeDeviceExtras.ts";
-import { deleteDeviceBackground, storeDeviceBackground } from "../themeBackground.ts";
+import { hasDeviceImage, setDeviceThemeExtras } from "../themeDeviceExtras.ts";
+import { deleteDeviceBackground, readDeviceBackground, storeDeviceBackground } from "../themeBackground.ts";
 import { deleteThemeBackground, putThemeBackground } from "../themeStudioApi.ts";
 
 export const COLOR_AREAS = {
@@ -189,15 +190,34 @@ export async function saveStudioTheme(draft: ImportedThemePalette, image: Pendin
       const kept = setDeviceThemeExtras(theme.id, device ? parts : null);
       return addImportedCustomTheme(theme) && kept ? { ok: true, device } : { ok: false, reason: null };
     }
-    // The host checks the CSS first. Its image route takes only a theme it already has.
-    let theme = image === undefined ? draft : withoutImage(draft);
-    if ((await addImportedCustomThemeThroughHost(theme)) !== "saved") return { ok: false, reason: null };
-    setDeviceThemeExtras(theme.id, null);
-    if (image) {
-      const saved = await putThemeBackground(theme.id, image.file);
+    // An image this device kept for an older host moves to the host now.
+    const moved = image === undefined && hasDeviceImage(draft) ? await readDeviceBackground(draft.id) : null;
+    const upload = image?.file ?? moved;
+    let theme = upload || image === null ? withoutImage(draft) : draft;
+    const place = async (file: Blob) => {
+      const saved = await putThemeBackground(draft.id, file);
       theme = { ...theme, backgroundImage: { ...saved, ...(opacity === undefined ? {} : { opacity }) } };
-      if ((await addImportedCustomThemeThroughHost(theme)) !== "saved") return { ok: false, reason: null };
-    } else if (image === null) await deleteThemeBackground(theme.id);
+    };
+    const saveTheme = async () => (await addImportedCustomThemeThroughHost(theme)) === "saved";
+    // A theme the host has gets its image first, so an upload that fails leaves it as it was.
+    const known = getAppearancePaletteState().customThemes.some((item) => item.id === draft.id);
+    if (upload && known) await place(upload);
+    if (!(await saveTheme())) return { ok: false, reason: null };
+    if (upload && !known) {
+      // The image route takes only a theme the host has. A new theme goes away again when its image does not arrive.
+      let placed = false;
+      try {
+        await place(upload);
+        placed = await saveTheme();
+      } finally {
+        if (!placed) removeImportedCustomTheme(draft.id);
+      }
+      if (!placed) return { ok: false, reason: null };
+    }
+    // The theme no longer names a removed image. A file left behind on the host changes nothing on screen.
+    if (image === null) await deleteThemeBackground(theme.id).catch(() => {});
+    setDeviceThemeExtras(theme.id, null);
+    if (moved) await deleteDeviceBackground(theme.id).catch(() => {});
     setActiveThemePalette(theme.id);
     return { ok: true, device: false };
   } catch (error) {

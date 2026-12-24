@@ -98,3 +98,37 @@ describe("theme CSS sanitizer", () => {
     expect(findThemeCssProblem("/*" + "a".repeat(THEME_CSS_MAX_LENGTH - 10) + "*/")).toBeNull();
   });
 });
+
+describe("text and icons stay visible", () => {
+  it.each([
+    "color: color-mix(in srgb, transparent, transparent)",
+    "color: color-mix(in srgb, red 1%, blue 1%)",
+    "color: color-mix(in srgb, red, transparent)",
+    "color: rgb(0 0 0 / 5%)",
+    "color: lab(50% 0 0 / 0)",
+    "color: var(--color-transparent)",
+    "color: var(--app-theme-text, transparent)",
+    "stroke: none",
+    "fill: none",
+    "fill: transparent",
+    "color: #888; background: #888",
+    "color: #fff; background-color: #fefefe",
+  ])("refuses %s", (declarations) => {
+    expect(findThemeCssProblem(`[data-slot="button"] { ${declarations} }`)).not.toBeNull();
+  });
+
+  it.each([
+    "color: red",
+    "color: currentColor",
+    "color: inherit",
+    "color: #112233cc",
+    "color: var(--app-theme-accent)",
+    "color: var(--fg-primary)",
+    "color: color-mix(in srgb, var(--app-theme-text) 80%, black)",
+    "fill: oklch(0.6 0.1 200)",
+    "color: #fff; background: #1d4ed8",
+    "color: #111; background: transparent",
+  ])("accepts %s", (declarations) => {
+    expect(findThemeCssProblem(`[data-slot="button"] { ${declarations} }`)).toBeNull();
+  });
+});

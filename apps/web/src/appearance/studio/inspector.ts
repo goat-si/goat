@@ -1,9 +1,11 @@
 // Point at the app: outlines the part under the pointer and reports the documented CSS hook that reaches it. Clicks do
 // nothing else while it runs. The studio's own panel stays usable.
 import { THEME_CSS_HOOKS, type ThemeCssHook } from "@goat2/shared/themeCssHooks";
+import { APPEARANCE_GUARD_TAG } from "../AppearanceGuard.tsx";
 
 export const STUDIO_ATTRIBUTE = "data-theme-studio";
-const STUDIO = `[${STUDIO_ATTRIBUTE}]`;
+// The Keep, review and safe mode bars answer clicks as usual, like the studio itself.
+const UNTOUCHED = `[${STUDIO_ATTRIBUTE}], ${APPEARANCE_GUARD_TAG}`;
 
 export interface InspectedPart {
   readonly element: Element;
@@ -31,7 +33,7 @@ export function startInspector(options: { readonly onPick: (part: InspectedPart)
   outline.hidden = true;
   document.body.append(outline);
 
-  const inStudio = (event: Event) => event.target instanceof Element && event.target.closest(STUDIO) !== null;
+  const inStudio = (event: Event) => event.target instanceof Element && event.target.closest(UNTOUCHED) !== null;
   const show = (part: InspectedPart | null) => {
     outline.hidden = part === null;
     if (!part) return;

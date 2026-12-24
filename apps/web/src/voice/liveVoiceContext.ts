@@ -77,7 +77,7 @@ function formatSiblingSummary(cards: readonly ThreadCard[], activeThreadId: stri
     const branch = card.workspace?.branch ? ` (${truncateText(card.workspace.branch, 64)})` : "";
     const needs = card.needsYou ? ` needs:${truncateText(card.needsYou.kind, 32)}` : "";
     const excerpt = card.latestAnswerExcerpt
-      ? ` — ${truncateText(card.latestAnswerExcerpt, MAX_EXCERPT_CHARS)}`
+      ? ` — ${truncateText(stripInlineMarks(card.latestAnswerExcerpt), MAX_EXCERPT_CHARS)}`
       : "";
     lines.push(
       `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} title="${truncateText(card.title || card.id, 64)}"${excerpt}`.trim(),
@@ -374,7 +374,7 @@ export function evaluateLiveVoiceToolCall(
     const recent = extractRecentTurns(source.client, targetId);
     const body = [
       `Thread: id=${truncateText(keyOf(card), 160)} title="${truncateText(card.title || card.id, 80)}" status=${card.status}`,
-      card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(card.latestAnswerExcerpt, 240)}` : null,
+      card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(stripInlineMarks(card.latestAnswerExcerpt), 240)}` : null,
       recent.length > 0 ? `Recent turns:\n${recent.map((t) => `${t.role}: ${t.text}`).join("\n")}` : "Recent turns: (not loaded in view)",
     ]
       .filter(Boolean)

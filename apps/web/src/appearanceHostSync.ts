@@ -52,7 +52,7 @@ import {
   type ImportedThemePalette,
 } from "./appearanceThemeImport.ts";
 import { SERVER_SNAPSHOT, type AppearancePaletteSnapshot, type HostAppearanceSyncStatus } from "./appearance/paletteSnapshot.ts";
-import { __resetDeviceThemeExtrasForTests, setDeviceThemeExtras, withDeviceExtras, withoutStudioParts } from "./appearance/themeDeviceExtras.ts";
+import { __resetDeviceThemeExtrasForTests, forgetDeviceTheme, forHost, noteHostCss, withDeviceExtras } from "./appearance/themeDeviceExtras.ts";
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import {
   readStoredEnvironmentTheme,
@@ -161,7 +161,8 @@ export function setThemePreview(preview: ImportedThemePalette | null): void {
 }
 
 function hostRecord(theme: ImportedThemePalette): EnvironmentThemeRecord {
-  return importedThemeToRecord(state.studioSupported ? theme : withoutStudioParts(theme));
+  // Without a host nothing is sent, so no part has to be kept apart.
+  return importedThemeToRecord(activePort ? forHost(theme, state.studioSupported) : theme);
 }
 
 function setState(next: AppearancePaletteSnapshot): void {
@@ -306,7 +307,7 @@ export function replaceImportedCustomThemes(
     ...themes,
   ];
   const savedThemes = writeStoredCustomThemes(nextThemes);
-  const savedActive = !select || writeStoredActivePaletteId(first.id);
+  const savedActive = !select || (savedThemes && writeStoredActivePaletteId(first.id));
   setState({
     ...state,
     activePaletteId: select ? first.id : state.activePaletteId,
@@ -341,10 +342,12 @@ export async function addImportedCustomThemeThroughHost(
   const replaced = state.customThemes.find((item) => item.id === theme.id);
   localMutationSeq += 1;
   const added = [...state.customThemes.filter((item) => item.id !== theme.id), theme];
+  noteHostCss(theme.id, theme.css);
   writeStoredCustomThemes(added);
   setState({ ...state, customThemes: added });
   const accepted = await port.save({ customThemes: added.map(hostRecord) }).catch(() => false);
   if (accepted) return "saved";
+  noteHostCss(theme.id, replaced?.css);
   if (!state.customThemes.includes(theme)) return "refused";
   localMutationSeq += 1;
   const rolledBack = replaced
@@ -368,7 +371,7 @@ export function removeImportedCustomTheme(id: string): boolean {
   localMutationSeq += 1;
   const nextThemes = state.customThemes.filter((item) => item.id !== id);
   const nextActive = state.activePaletteId === id ? DEFAULT_THEME_PALETTE_ID : state.activePaletteId;
-  setDeviceThemeExtras(id, null);
+  forgetDeviceTheme(state.customThemes.find((item) => item.id === id));
   const savedThemes = writeStoredCustomThemes(nextThemes);
   const savedActive = writeStoredActivePaletteId(nextActive);
   setState({
@@ -461,7 +464,9 @@ function hostAppearanceToState(remote: ClientAppearanceSettings): HostAppearance
   const nextCustomThemes: ImportedThemePalette[] = [];
   for (const record of remote.customThemes ?? []) {
     const converted = recordToImportedTheme(record, "native-json");
-    if (converted) nextCustomThemes.push(withDeviceExtras(converted));
+    if (!converted) continue;
+    noteHostCss(converted.id, converted.css);
+    nextCustomThemes.push(withDeviceExtras(converted));
   }
   const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
   return {

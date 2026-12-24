@@ -60,11 +60,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const HOSTED_IMAGE = { ...STUDIO.backgroundImage, url: "/api/appearance/themes/custom-paper/background?v=1" };
+
 it("sends every part to a host with the Theme Studio", async () => {
   const fake = await connect(true);
-  addImportedCustomTheme(STUDIO);
+  addImportedCustomTheme({ ...STUDIO, backgroundImage: HOSTED_IMAGE });
   await vi.waitFor(() => expect(stored(fake)).toHaveLength(1));
-  expect(stored(fake)[0]).toMatchObject({ css: NEW_CSS, marks: STUDIO.marks, backgroundImage: STUDIO.backgroundImage });
+  expect(stored(fake)[0]).toMatchObject({ css: NEW_CSS, marks: STUDIO.marks, backgroundImage: HOSTED_IMAGE });
   expect(stored(fake)[0]?.variants?.dark).toMatchObject({ canvas: "#101010", marks: { intensity: "low" } });
   expect(getAppearancePaletteState().customThemes[0]).toMatchObject({ variantMarks: STUDIO.variantMarks, variants: STUDIO.variants });
 });
@@ -127,4 +129,34 @@ it("saves the person's layout slots only on a host that takes them", async () =>
   for (const close of open.splice(0)) close();
   await connect(false);
   expect(await savePersonLayout({ sidebarRowSlots: {} })).toBe(false);
+});
+
+it("never sends an image address only this device can open, and keeps the image here", async () => {
+  const fake = await connect(true);
+  addImportedCustomTheme(STUDIO);
+  await vi.waitFor(() => expect(stored(fake)).toHaveLength(1));
+  expect(stored(fake)[0]).toMatchObject({ css: NEW_CSS, marks: STUDIO.marks });
+  expect(stored(fake)[0]).not.toHaveProperty("backgroundImage");
+  fake.pushAppearance({ ...fake.getAppearance(), themeMode: "dark" });
+  await vi.waitFor(() => expect(getAppearancePaletteState().customThemes[0]?.backgroundImage).toEqual(STUDIO.backgroundImage));
+});
+
+it("moves to an older, empty host without sending CSS it refuses, and loses nothing", async () => {
+  await connect(true);
+  addImportedCustomTheme({ ...STUDIO, backgroundImage: HOSTED_IMAGE });
+  for (const close of open.splice(0)) close();
+  const older = new FakeHost(demoWorld(), { connect: "open" });
+  (older as unknown as { appearanceUpdateRefusal: unknown }).appearanceUpdateRefusal = { message: "css", cssIncludes: "border-radius" };
+  await connect(false, older);
+  await vi.waitFor(() => expect(stored(older).map((theme) => theme.id)).toEqual(["custom-paper"]));
+  older.pushAppearance({ ...older.getAppearance(), themeMode: "dark" });
+  await vi.waitFor(() => expect(getAppearancePaletteState().customThemes).toHaveLength(1));
+  expect(getAppearancePaletteState().customThemes[0]).toMatchObject({ css: NEW_CSS, marks: STUDIO.marks });
+});
+
+it("keeps what another window of this device stored", () => {
+  setDeviceThemeExtras("custom-a", { css: "a" });
+  localStorage.setItem("goat2:theme-device-extras", JSON.stringify({ "custom-a": { css: "a" }, "custom-b": { css: "b" } }));
+  setDeviceThemeExtras("custom-c", { css: "c" });
+  expect(Object.keys(JSON.parse(localStorage.getItem("goat2:theme-device-extras")!))).toEqual(["custom-a", "custom-b", "custom-c"]);
 });

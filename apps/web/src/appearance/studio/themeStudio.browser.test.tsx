@@ -15,6 +15,7 @@ import { __resetAppearancePrefsForTests, connectAppearanceHost, initializeAppear
 import { __resetThemeStoreForTests } from "../../hooks/useTheme.ts";
 import { getAppearancePaletteState, setThemePreview, shownCustomTheme } from "../../appearanceHostSync.ts";
 import { __resetThemePaletteForTests } from "../../appearanceThemeImport.ts";
+import { APPEARANCE_GUARD_TAG } from "../AppearanceGuard.tsx";
 import { applyThemeBackground } from "../themeBackground.ts";
 import { saveStudioTheme, startingTheme } from "./studioModel.ts";
 import { ThemeStudio } from "./ThemeStudio.tsx";
@@ -120,9 +121,9 @@ it("takes a theme away after 15 seconds without an answer", async () => {
   expect(document.querySelector("[data-theme-trial]")).toBeNull();
 });
 
-it("gives way to an agent's theme, and keeps the draft", async () => {
-  const fake = await connect(true);
+function openStudio() {
   const host = document.createElement("div");
+  host.setAttribute("data-theme-studio", "");
   document.body.append(host);
   const view = createRoot(host);
   cleanup.push(() => {
@@ -130,20 +131,100 @@ it("gives way to an agent's theme, and keeps the draft", async () => {
     host.remove();
   });
   act(() => view.render(<ThemeStudio onClose={() => {}} />));
-  const field = host.querySelector<HTMLInputElement>('[data-studio-color="canvas"] input[type="color"]')!;
-  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  // A draft an earlier test left waiting is not part of this one.
+  const over = [...host.querySelectorAll("button")].find((button) => button.textContent === "Start over");
+  act(() => over?.click());
+  return host;
+}
+
+function write(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const type = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
   act(() => {
-    set.call(field, "#fff4e0");
+    Object.getOwnPropertyDescriptor(type.prototype, "value")!.set!.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
+}
+const canvasField = (host: HTMLElement) => host.querySelector<HTMLInputElement>('[data-studio-color="canvas"] input[type="color"]')!;
+const saveButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("[data-studio-save]")!;
+const INK: EnvironmentThemeRecord = {
+  id: "agent-ink", label: "Ink", appearance: "light", colors: { canvas: "#ffffff", text: "#111111" }, updatedAt: "2026-12-24T00:00:00.000Z",
+};
+
+it("shows the agent's theme a person is asked to keep, whatever the draft", async () => {
+  const fake = await connect(true);
+  const host = openStudio();
+  write(canvasField(host), "#fff4e0");
+  expect(shownCustomTheme()?.id).toMatch(/^custom-/);
+  act(() => {
+    fake.agentAppearanceWrite({ theme: INK });
+  });
+  await vi.waitFor(() => expect(shownCustomTheme()?.id).toBe("agent-ink"));
+  write(canvasField(host), "#ffe4c0");
+  expect(shownCustomTheme()?.id).toBe("agent-ink");
+  expect(canvasField(host).value).toBe("#ffe4c0");
+});
+
+it("answers Keep while the person points at the app", async () => {
+  await connect(true);
+  const host = openStudio();
+  write(canvasField(host), "#fff4e0");
+  act(() => host.querySelector<HTMLButtonElement>("[data-studio-inspect]")!.click());
+  // Another bar in the guard's element gets its clicks while the inspector runs.
+  const guard = document.createElement(APPEARANCE_GUARD_TAG);
+  document.documentElement.append(guard);
+  cleanup.push(() => guard.remove());
+  const clicked = vi.fn();
+  guard.addEventListener("click", clicked);
+  guard.click();
+  expect(clicked).toHaveBeenCalledOnce();
+  expect(host.querySelector("[data-studio-inspect]")!.getAttribute("aria-pressed")).toBe("true");
+  act(() => saveButton(host).click());
+  expect(host.querySelector("[data-studio-inspect]")!.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("changes neither the mode nor the host while JSON is typed, and saves no text it could not read", async () => {
+  const fake = await connect(true);
+  const host = openStudio();
+  act(() => host.querySelector<HTMLButtonElement>('[data-studio-tab="json"]')!.click());
+  const editor = host.querySelector("textarea")!;
+  const before = JSON.stringify(fake.getAppearance());
+  const mode = localStorage.getItem("goat2:theme");
+  write(editor, JSON.stringify({ label: "Night", appearance: "dark", colors: { canvas: "#101010", text: "#f0f0f0" } }));
+  await vi.waitFor(() => expect(host.querySelector("[data-studio-status]")!.textContent).toContain("dark mode only"));
+  expect(JSON.stringify(fake.getAppearance())).toBe(before);
+  expect(localStorage.getItem("goat2:theme")).toBe(mode);
+  expect(saveButton(host).disabled).toBe(false);
+  write(editor, "{ not json");
+  await vi.waitFor(() => expect(host.querySelector("[data-studio-json-error]")).not.toBeNull());
+  expect(saveButton(host).disabled).toBe(true);
+});
+
+it("leaves the saved theme as it was when the new image does not arrive", async () => {
+  const fake = await connect(true);
+  const url = "/api/appearance/themes/custom-goat-copy/background?v=1";
+  const saved = { ...draft(), backgroundImage: { fileName: "a.png", mimeType: "image/png", url } };
+  expect(await saveStudioTheme(saved, undefined)).toMatchObject({ ok: true });
+  const before = JSON.stringify(fake.getAppearance().customThemes);
+  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "full", message: "No space left" } }), { status: 507 }));
+  cleanup.push(() => vi.restoreAllMocks());
+  const file = await png("red");
+  const image = { file, url: URL.createObjectURL(file) };
+  expect(await saveStudioTheme({ ...saved, label: "Renamed" }, image)).toEqual({ ok: false, reason: "No space left" });
+  expect(JSON.stringify(fake.getAppearance().customThemes)).toBe(before);
+  // A new theme does not stay behind without its image.
+  expect(await saveStudioTheme({ ...saved, id: "custom-new" }, image)).toMatchObject({ ok: false });
+  await vi.waitFor(() => expect(fake.getAppearance().customThemes?.map((theme) => theme.id)).toEqual([saved.id]));
+});
+
+it("ends its own question for an agent's theme, and keeps the draft", async () => {
+  const fake = await connect(true);
+  const host = openStudio();
+  write(canvasField(host), "#fff4e0");
   expect(shownCustomTheme()?.id).toMatch(/^custom-/);
   act(() => host.querySelector<HTMLButtonElement>("[data-studio-save]")!.click());
   expect(document.querySelector("[data-theme-trial]")).not.toBeNull();
-  const agent: EnvironmentThemeRecord = {
-    id: "agent-ink", label: "Ink", appearance: "light", colors: { canvas: "#ffffff", text: "#111111" }, updatedAt: "2026-12-24T00:00:00.000Z",
-  };
   act(() => {
-    fake.agentAppearanceWrite({ theme: agent });
+    fake.agentAppearanceWrite({ theme: INK });
   });
   await vi.waitFor(() => expect(getAppearancePaletteState().themeReview).not.toBeNull());
   await vi.waitFor(() => expect(document.querySelector("[data-theme-trial]")).toBeNull());

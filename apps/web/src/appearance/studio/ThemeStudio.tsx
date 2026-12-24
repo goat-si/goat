@@ -70,12 +70,25 @@ function endInspector(): void {
   stop?.();
 }
 
+/** Shows a draft, unless it cannot be shown or an agent's theme is asking its own question. */
+function preview(draft: Draft | null): void {
+  if (draft && draftProblem(draft.theme)) return;
+  setThemePreview(draft?.dirty && !getAppearancePaletteState().themeReview ? draft.theme : null);
+}
+
 /** The panel's ref: shows a kept draft again when it opens, and leaves nothing running or previewed when it closes. */
 function openPanel(panel: HTMLElement | null) {
   startMarkTheme();
-  if (keptDraft && !draftProblem(keptDraft.theme)) setThemePreview(keptDraft.theme);
+  preview(keptDraft);
+  // The person has to see the agent's theme they are asked to keep, so the studio's question and draft give way.
+  const stopWatching = subscribeAppearancePalette(() => {
+    if (!getAppearancePaletteState().themeReview) return;
+    endTrial();
+    setThemePreview(null);
+  });
   panel?.focus();
   return () => {
+    stopWatching();
     endInspector();
     endTrial();
     setThemePreview(null);
@@ -95,7 +108,7 @@ function problemText(problem: StudioProblem, webT: T): string {
 export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
   const webT = useWebT();
   const { resolvedTheme, setAppearanceMode } = useTheme();
-  const { themeReview, preview } = useAppearancePaletteState();
+  const { themeReview, preview: previewed } = useAppearancePaletteState();
   const fresh = (): Draft => ({
     theme: startingTheme(getAppearancePaletteState(), (name) => webT("themeStudio.copyName", { name }), webT("settings.appearance.palette.default")),
     image: undefined,
@@ -104,11 +117,17 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
   });
   const [draft, setDraft] = useState<Draft>(() => keptDraft ?? fresh());
   const [tab, setTab] = useState<Tab>("colors");
+  const goTo = (next: Tab) => {
+    setTab(next);
+    // The JSON tab starts again from the draft each time it opens.
+    setJsonBroken(false);
+  };
   const [inspecting, setInspecting] = useState(false);
   const [picked, setPicked] = useState<ThemeCssHook | null>(null);
   const [trial, setTrial] = useState(false);
   const [result, setResult] = useState<SaveResult | null>(null);
   const [saving, setSaving] = useState(false);
+  const [jsonBroken, setJsonBroken] = useState(false);
   const cssEditor = useRef<CodeEditorHandle>(null);
   const id = useId();
   const panelId = `${id}-studio`;
@@ -119,7 +138,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     if (before && before !== next.image?.url) URL.revokeObjectURL(before);
     keptDraft = next.dirty ? next : null;
     setDraft(next);
-    if (!draftProblem(next.theme)) setThemePreview(next.dirty ? next.theme : null);
+    preview(next);
   };
   const edit = (theme: ImportedThemePalette, ...chosen: [image?: PendingImage]) => {
     const image = chosen.length > 0 ? chosen[0] : draft.image;
@@ -138,7 +157,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
         endInspector();
         setPicked(hook);
         // The tab is drawn before its color field takes the focus.
-        flushSync(() => setTab(hook.role ? "colors" : hook.selector.startsWith("[data-mark") ? "marks" : "css"));
+        flushSync(() => goTo(hook.role ? "colors" : hook.selector.startsWith("[data-mark") ? "marks" : "css"));
         if (hook.role) document.getElementById(`studio-color-${studioRole(hook.role)}`)?.focus();
       },
     });
@@ -149,7 +168,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
   };
   const writeRule = (selector: string) => {
     flushSync(() => {
-      setTab("css");
+      goTo("css");
       setPicked(null);
     });
     const rule = `${draft.theme.css?.trim() ? "\n\n" : ""}${selector} {\n  `;
@@ -159,6 +178,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
   const save = () => {
     const kept = draft;
     setResult(null);
+    endInspector();
     const stopBar = startTrial({
       name: kept.theme.label,
       onUndo: () => {
@@ -176,26 +196,23 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
           }
           setSaving(false);
           setResult(answer);
-          if (answer.ok) show(fresh());
-          else setThemePreview(kept.theme);
+          if (!answer.ok) return preview(kept);
+          const mode = modeToShowTheme(kept.theme, resolvedTheme);
+          if (mode) setAppearanceMode(mode);
+          show(fresh());
         });
       },
     });
-    // An agent's theme asks its own question, so this one gives way.
-    const stopWatching = subscribeAppearancePalette(() => {
-      if (!open.stopTrial || !getAppearancePaletteState().themeReview) return;
-      endTrial();
-      setThemePreview(null);
-    });
     open.stopTrial = () => {
-      stopWatching();
       stopBar();
       setTrial(false);
     };
-    setThemePreview(kept.theme);
+    preview(kept);
     setTrial(true);
   };
 
+  // A theme with colors for one mode only shows in that mode, which changes with Keep.
+  const otherMode = modeToShowTheme(draft.theme, resolvedTheme);
   const status = problem
     ? problemText(problem, webT)
     : themeReview
@@ -206,7 +223,8 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
           : result.reason
             ? webT("themeStudio.status.failed", { reason: result.reason })
             : webT("themeStudio.status.refused")
-        : webT(!draft.dirty ? "themeStudio.status.clean" : preview ? "themeStudio.status.live" : "themeStudio.status.undone");
+        : webT(!draft.dirty ? "themeStudio.status.clean" : !previewed ? "themeStudio.status.undone" : otherMode ? `themeStudio.status.${otherMode}Only` : "themeStudio.status.live");
+  const unreadJson = tab === "json" && jsonBroken;
   const alarming = problem !== null || result?.ok === false;
 
   const tabKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -214,7 +232,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
     if (step === 0) return;
     event.preventDefault();
     const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length] ?? tab;
-    setTab(next);
+    goTo(next);
     document.getElementById(`${id}-tab-${next}`)?.focus();
   };
 
@@ -245,7 +263,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
             tabIndex={tab === name ? 0 : -1}
             data-studio-tab={name}
             className="theme-studio-tab"
-            onClick={() => setTab(name)}
+            onClick={() => goTo(name)}
           >
             {webT(`themeStudio.tab.${name}` as WebTranslationKey)}
           </button>
@@ -302,11 +320,9 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
             key={draft.start}
             theme={draft.theme}
             webT={webT}
-            onChange={(theme) => {
-              edit(theme);
-              const mode = modeToShowTheme(theme, resolvedTheme);
-              if (mode) setAppearanceMode(mode);
-            }}
+            dirty={draft.dirty}
+            onBroken={setJsonBroken}
+            onChange={edit}
             onInstalled={(theme) => {
               show(fresh());
               const mode = modeToShowTheme(theme, resolvedTheme);
@@ -327,7 +343,7 @@ export function ThemeStudio({ onClose }: { readonly onClose: () => void }) {
           <Button type="button" variant="ghost" size="compact" disabled={!draft.dirty || trial || saving} onClick={() => show(fresh())}>
             {webT("themeStudio.discard")}
           </Button>
-          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || themeReview !== null || trial || saving} onClick={save}>
+          <Button type="button" size="compact" data-studio-save="" disabled={!draft.dirty || problem !== null || unreadJson || themeReview !== null || trial || saving} onClick={save}>
             {webT("themeStudio.save")}
           </Button>
         </div>
@@ -452,13 +468,18 @@ async function readThemeFile(text: string, name: string) {
   return theme ? { ok: true as const, theme } : local;
 }
 
-function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T; readonly onChange: (theme: ImportedThemePalette) => void; readonly onInstalled: (theme: ImportedThemePalette) => void }) {
+function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T; readonly dirty: boolean; readonly onBroken: (broken: boolean) => void; readonly onChange: (theme: ImportedThemePalette) => void; readonly onInstalled: (theme: ImportedThemePalette) => void }) {
   const { theme, webT } = props;
   const [text, setText] = useState(() => themeToJson(theme));
-  const [error, setError] = useState<string | null>(null);
+  const [error, setProblem] = useState<string | null>(null);
+  const setError = (reason: string | null) => {
+    setProblem(reason);
+    props.onBroken(reason !== null);
+  };
   const [searching, setSearching] = useState(false);
   const request = useRef(0);
   const file = useRef<HTMLInputElement>(null);
+  const hint = useId();
 
   const apply = async (reading: ReturnType<typeof importThemeJson>, mine: number, imported: boolean) => {
     const answer = await reading;
@@ -488,11 +509,12 @@ function JsonTab(props: { readonly theme: ImportedThemePalette; readonly webT: T
         <Button type="button" variant="outline" size="compact" onClick={() => file.current?.click()}>
           {webT("themeStudio.json.open")}
         </Button>
-        <Button type="button" variant="outline" size="compact" aria-expanded={searching} onClick={() => setSearching(!searching)}>
+        <Button type="button" variant="outline" size="compact" aria-expanded={searching} disabled={props.dirty && !searching} aria-describedby={props.dirty ? hint : undefined} onClick={() => setSearching(!searching)}>
           {webT("themeStudio.json.openVsx")}
         </Button>
       </div>
-      {searching ? (
+      {props.dirty && !searching ? <p id={hint} className="theme-studio-hint">{webT("themeStudio.json.openVsxDirty")}</p> : null}
+      {searching && !props.dirty ? (
         <OpenVsx
           onInstalled={(theme) => {
             setSearching(false);

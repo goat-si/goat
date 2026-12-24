@@ -10,6 +10,12 @@ describe("stripInlineMarks", () => {
     ["Cut :mark[in]{ran", "Cut in"],
     ["`:mark[a]` :mark[b]", "`:mark[a]` b"],
     ["\\:mark[a]", "\\:mark[a]"],
+    ["A stray \` tick, then :mark[key]{rank=1}", "A stray \` tick, then key"],
+    ["~~~\n:mark[a]\n~~~\n:mark[b]", "~~~\n:mark[a]\n~~~\nb"],
+    ["\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\n:mark[c]", "\`\`\`md\n:mark[a]\n\n:mark[b]\n\`\`\`\n\nc"],
+    ["Text\n\n    :mark[code]\n\n:mark[text]", "Text\n\n    :mark[code]\n\ntext"],
+    ["- One\n\n    :mark[in the list]{rank=2}", "- One\n\n    in the list"],
+    ["Over :mark[two\nlines]{rank=1}", "Over two\nlines"],
     ["Plain [text](url) at 10:30", "Plain [text](url) at 10:30"],
   ])("%j", (text, expected) => {
     expect(stripInlineMarks(text)).toBe(expected);

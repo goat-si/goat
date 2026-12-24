@@ -2,11 +2,11 @@
 // for an older host they are in this device's IndexedDB. Loaded only once a theme has an image.
 import "./themeBackground.css";
 import type { ImportedThemePalette } from "../appearanceThemeImport.ts";
+import { DEVICE_SCHEME } from "./themeDeviceExtras.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { fetchHostedAssetBlobUrl, isHostedWeb } from "../hosted/hostedHttp.ts";
 
 const HOST_URL = /^\/api\/appearance\/themes\/[A-Za-z0-9_-]{1,128}\/background\?v=[\w.%~-]+$/;
-const DEVICE_SCHEME = "goat2-device:";
 const DATABASE = "goat2-theme-backgrounds";
 const STORE = "images";
 export const DEFAULT_BACKGROUND_OPACITY = 0.3;
@@ -39,6 +39,12 @@ export async function storeDeviceBackground(themeId: string, image: Blob): Promi
   return `${DEVICE_SCHEME}${themeId}#${Date.now()}`;
 }
 
+/** The image kept on this device for a theme, or null. */
+export async function readDeviceBackground(themeId: string): Promise<Blob | null> {
+  const image = await withStore<unknown>("readonly", (store) => store.get(themeId));
+  return image instanceof Blob ? image : null;
+}
+
 export async function deleteDeviceBackground(themeId: string): Promise<void> {
   await withStore("readwrite", (store) => store.delete(themeId));
 }
@@ -50,8 +56,8 @@ let objectUrl: string | null = null;
 async function displayUrl(url: string): Promise<string | null> {
   if (url.startsWith("blob:")) return url;
   if (url.startsWith(DEVICE_SCHEME)) {
-    const image = await withStore<unknown>("readonly", (store) => store.get(url.slice(DEVICE_SCHEME.length).split("#")[0] ?? ""));
-    return image instanceof Blob ? URL.createObjectURL(image) : null;
+    const image = await readDeviceBackground(url.slice(DEVICE_SCHEME.length).split("#")[0] ?? "");
+    return image ? URL.createObjectURL(image) : null;
   }
   if (!HOST_URL.test(url)) return null;
   return isHostedWeb() ? fetchHostedAssetBlobUrl(url) : hostHttpBase() + url;
@@ -72,6 +78,8 @@ export async function applyThemeBackground(theme: ImportedThemePalette | null): 
     if (shown?.startsWith("blob:") && url.startsWith(DEVICE_SCHEME)) URL.revokeObjectURL(shown);
     return;
   }
+  // An image that did not load is asked for again the next time the theme is painted.
+  if (url && !shown) current = "";
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = shown && url.startsWith(DEVICE_SCHEME) ? shown : null;
   if (shown) {
