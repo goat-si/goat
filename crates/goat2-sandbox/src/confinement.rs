@@ -349,12 +349,12 @@ fn check_canary_memory(
         Confinement::Native => (&[libc::EPERM, libc::EACCES], &[libc::EPERM]),
     };
     #[cfg(target_os = "linux")]
-    let readable = (opens_shared_memory(&policy.write_paths)
+    let readable = opens_shared_memory(&policy.write_paths)
             // The launcher takes shared memory out of a read rule for /dev.
             || policy
                 .read_paths
                 .iter()
-                .any(|path| path != std::path::Path::new("/dev") && opens_shared_memory(std::slice::from_ref(path))));
+                .any(|path| path != std::path::Path::new("/dev") && opens_shared_memory(std::slice::from_ref(path)));
     #[cfg(target_os = "macos")]
     let readable = {
         let _ = policy;

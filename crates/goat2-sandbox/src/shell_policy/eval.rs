@@ -38,6 +38,9 @@ const COMMAND_OPTIONS: &[(&str, &str)] = &[
     ("fd", "xX"),
     ("fdfind", "xX"),
     ("nix-shell", "p"),
+    ("npx", "c"),
+    ("pnpx", "c"),
+    ("bunx", "c"),
 ];
 /// Long options of wrappers that take one.
 const LONG_COMMAND_OPTIONS: &[&str] = &[
@@ -47,6 +50,7 @@ const LONG_COMMAND_OPTIONS: &[&str] = &[
     "--exec",
     "--exec-batch",
     "--run",
+    "--call",
 ];
 /// Wrappers that add arguments nobody can know in advance.
 const ADDS_ARGUMENTS: &str = " xargs gxargs parallel find gfind fd fdfind entr ";
@@ -105,6 +109,26 @@ fn program_name(word: &str) -> String {
     plain(base_name(word))
 }
 
+/// One file that is many programs and goes by the name it is started with.
+const MULTI_CALL: &str = " busybox toybox coreutils ";
+
+/// Whether a path means something else in every process, or skips how paths are usually read: /proc and /dev/fd on
+/// Linux, and the folders of macOS that begin with a dot, such as /.vol and /.nofollow.
+fn depends_on_process(path: &str) -> bool {
+    path.starts_with("/.")
+        || path.starts_with("/proc/")
+        || path.starts_with("/dev/fd/")
+        || path == "/proc"
+}
+
+/// The standard streams by name. What they lead to was opened by a redirection of its own.
+fn is_stream(path: &str) -> bool {
+    matches!(path, "/dev/stdin" | "/dev/stdout" | "/dev/stderr")
+        || path
+            .strip_prefix("/dev/fd/")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether two different names may still be one, because an accent has two spellings.
 fn hard_to_compare(a: &str, b: &str) -> bool {
     a != b && !a.is_ascii() && !b.is_ascii()
@@ -134,6 +158,11 @@ fn follow(path: &str) -> Option<String> {
                 at.push(part);
                 if !exists {
                     continue;
+                }
+                if std::fs::read_link(&at)
+                    .is_ok_and(|to| depends_on_process(&fold(&to.to_string_lossy())))
+                {
+                    return None;
                 }
                 match std::fs::canonicalize(&at) {
                     Ok(real) => at = real,
@@ -265,10 +294,10 @@ impl<'a> Judge<'a> {
             };
             words.push(Word::literal(text));
         }
-        let names = [
-            invocation.resolved.map(Path::as_os_str),
-            Some(invocation.argv0),
-        ];
+        let resolved = invocation
+            .resolved
+            .filter(|file| !lists(MULTI_CALL, &program_name(&file.to_string_lossy())));
+        let names = [resolved.map(Path::as_os_str), Some(invocation.argv0)];
         let mut others = Vec::new();
         for name in names.into_iter().flatten() {
             match name.to_str() {
@@ -305,7 +334,9 @@ impl<'a> Judge<'a> {
         if !program.fixed || program.text.is_empty() {
             return self.unresolved("the name of a program is only known when it runs");
         }
+        let real = linked_name(&program.text);
         let names: Vec<&str> = std::iter::once(program.text.as_str())
+            .chain(real.as_deref())
             .chain(other_names.iter().map(String::as_str))
             .collect();
         let mut wraps = false;
@@ -314,7 +345,7 @@ impl<'a> Judge<'a> {
             let base = program_name(name);
             wraps |= is_wrapper(&base);
             adds |= lists(ADDS_ARGUMENTS, &base);
-            self.program(name, &words[1..], false);
+            self.program(name, &words[1..], false, true);
         }
         if !wraps {
             return;
@@ -323,7 +354,13 @@ impl<'a> Judge<'a> {
         adds |= words
             .iter()
             .any(|word| lists(ADDS_ARGUMENTS, &program_name(&word.text)));
+        // Whether a program that adds arguments came before, and whether it was another one than find.
         let mut added = false;
+        let mut by_input = false;
+        // Only these start a builtin.
+        let builtins = names
+            .iter()
+            .any(|name| matches!(program_name(name).as_str(), "command" | "builtin" | "exec"));
         let mut letters = String::new();
         for (at, word) in words.iter().enumerate() {
             let text = word.text.as_str();
@@ -335,7 +372,10 @@ impl<'a> Judge<'a> {
                     ));
                     continue;
                 }
-                self.program(text, &words[at + 1..], adds);
+                self.program(text, &words[at + 1..], adds, builtins);
+                if let Some(real) = linked_name(text) {
+                    self.program(&real, &words[at + 1..], adds, false);
+                }
                 // Some split one argument into a command, or join all of them into a script.
                 let script = !matches!(text, ";" | "(" | ")" | "!")
                     && text.contains(|c: char| c.is_whitespace() || ";&|$`()<>\"'\\#".contains(c));
@@ -346,7 +386,9 @@ impl<'a> Judge<'a> {
                     ));
                 }
                 // What xargs and its kind put in from outside can be the program of a wrapper behind them.
-                if added && (is_wrapper(&program_name(text)) || takes_program(&words[at - 1], text))
+                if added
+                    && (is_wrapper(&program_name(text))
+                        || takes_program(&words[at - 1], text, by_input))
                 {
                     self.unresolved(format!("the input can name the program {text} starts"));
                 }
@@ -357,7 +399,10 @@ impl<'a> Judge<'a> {
                 }
             }
             let base = program_name(text);
-            added |= lists(ADDS_ARGUMENTS, &base);
+            if lists(ADDS_ARGUMENTS, &base) {
+                added = true;
+                by_input |= !matches!(base.as_str(), "find" | "gfind");
+            }
             for (wrapper, options) in COMMAND_OPTIONS {
                 if *wrapper == base && !letters.contains(options) {
                     letters.push_str(options);
@@ -366,10 +411,20 @@ impl<'a> Judge<'a> {
         }
     }
 
-    /// Judge "name" as a program with "args". "more": it gets further arguments nobody knows yet.
-    fn program(&mut self, name: &str, args: &[Word], more: bool) {
+    /// Judge "name" as a program with "args". "more": it gets further arguments nobody knows yet. "builtins": it can be
+    /// one of the shell's own.
+    fn program(&mut self, name: &str, args: &[Word], more: bool, builtins: bool) {
         let policy = self.policy;
         let base = program_name(name);
+        // On Linux /proc/self/exe is the shell itself.
+        let place = plain(name);
+        if depends_on_process(&place)
+            || place.contains("/proc/")
+            || place.contains("/dev/fd/")
+            || base == "exe"
+        {
+            self.unresolved(format!("{name} is another file in every process"));
+        }
         for rule in &policy.rules {
             let listed = program_name(&rule.program);
             if hard_to_compare(&listed, &base) {
@@ -406,7 +461,7 @@ impl<'a> Judge<'a> {
             self.shell(args, more);
         } else if lists(INTERPRETING, &base) {
             self.unresolved(format!("{base} may run commands from elsewhere"));
-        } else if evaluates(&base, args) {
+        } else if builtins && evaluates(&base, args) {
             self.unresolved(format!("{base} may run or define something else"));
         }
     }
@@ -486,45 +541,48 @@ impl<'a> Judge<'a> {
     }
 }
 
+/// The name of the file an absolute path really leads to, when it is another one.
+fn linked_name(program: &str) -> Option<String> {
+    if !program.starts_with('/') {
+        return None;
+    }
+    let real = follow(program)?;
+    let base = program_name(&real);
+    (base != program_name(program) && !lists(MULTI_CALL, &base)).then_some(real)
+}
+
 /// How a path can be written: as it is and with links followed. The second value says that nothing else is possible.
 fn spellings(path: &str) -> (Vec<String>, bool) {
     let written = plain_path(&fold(path));
-    // A folder that names files by number.
-    let numbered = written.starts_with("/.vol");
+    if is_stream(&written) {
+        return (vec![written], true);
+    }
     match follow(path) {
-        Some(real) => (vec![written, plain_path(&real)], !numbered),
+        Some(real) => {
+            let real = plain_path(&real);
+            let certain = !depends_on_process(&written) && !depends_on_process(&real);
+            (vec![written, real], certain)
+        }
         None => (vec![written], false),
     }
 }
 
 /// Whether "text" stands where a program is named although it is filled in later, or lets such a place be chosen.
-fn takes_program(before: &Word, text: &str) -> bool {
+/// "by_input": a program such as xargs reads it, where some options choose a placeholder. In find they are tests.
+fn takes_program(before: &Word, text: &str, by_input: bool) -> bool {
     let option = text
         .strip_prefix('-')
         .is_some_and(|letters| !letters.starts_with('-') && letters.contains(['I', 'i', 'J']));
-    // Options of find that only look like it.
-    let harmless = matches!(
-        text,
-        "-print"
-            | "-print0"
-            | "-size"
-            | "-iname"
-            | "-ipath"
-            | "-iregex"
-            | "-prune"
-            | "-inum"
-            | "-links"
-    );
     let long = text
         .split('=')
         .next()
         .is_some_and(|name| name.len() > 2 && "--replace".starts_with(name));
-    let filled = text.contains("{}")
+    let filled = text.contains('{')
         && matches!(
             before.text.as_str(),
             "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "-X" | "--exec" | "--exec-batch"
         );
-    (option && !harmless) || long || filled
+    (by_input && (option || long)) || filled
 }
 
 /// Whether a command may leave the folder it runs in, or start another one elsewhere.
@@ -619,7 +677,7 @@ fn plain_test(args: &[Word]) -> bool {
         [not, rest @ ..] if not.fixed && not.text == "!" => rest,
         all => all,
     };
-    if args.iter().any(|arg| arg.splits) {
+    if args.iter().any(|arg| arg.splits && !arg.number) {
         return false;
     }
     match args {

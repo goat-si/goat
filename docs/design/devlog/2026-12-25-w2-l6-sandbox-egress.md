@@ -68,7 +68,8 @@ into the build.
 5. A rule with an absolute path also asks when a script uses the file's plain name, because only the running shell knows which
    file that is.
 6. Names are compared as file systems of Macs do, without letter case. A redirection target is compared as written and with
-   the links that exist when the script is judged. Links and copies the script makes itself stay out of sight.
+   the links that exist when the script is judged. Links, copies and renames the script makes itself, and hard links, stay out
+   of sight. Following a path can wait for a network drive that does not answer.
 7. Programs that hand text to another shell or read commands from their input (`ssh`, `su`, `watch`, `expect`) always ask.
 8. The operating system's sandbox stays the boundary. The rules cannot see what a program starts by itself: `python -c`, `make`,
    a git alias, an editor, a script file, or a wrapper that is not in the list.
@@ -118,7 +119,8 @@ Measured on an Apple silicon Mac, development build:
   passed, also with the switches that forbid skipping. `--self-check --use-bwrap` passed 20 of 20.
 - Linux, `e7056d1092` (reported by a verification thread): both crates 474 passed, 0 failed. On the base sources 7 of the new
   tests fail there. The live internet test failed once with a timeout of the plain HTTP request and passed in 4 of 4 reruns.
-  Requests from that machine without the sandbox also stalled once in 40, so the network is the likely cause. This is not proven.
+  Later the same stall was seen on that machine without the sandbox: port 80 of both IPv4 addresses connected and then gave
+  no answer for 10 seconds, and worked again soon after. So the cause is outside this change.
 - The first Linux run found a false alarm: a non-blocking connection to a closed local port first answers `in progress`. The
   probe now waits for the real answer. No escape was seen, and the checking server counted no connection.
 
@@ -138,7 +140,7 @@ two limits are only documented (programs that start others by themselves, and th
   passed the rules, and none of them ran the denied command in sh, bash 3.2, dash or zsh 5.9.
 
 The second round (`eda1dfd831`) closed all of these and found 5 more P0 in the shell rules, 3 P2 and 3 P3. Again nothing in the
-network, proxy or descriptor parts was P0 or P1. All were fixed:
+network, proxy or descriptor parts was P0 or P1. The fixes:
 
 - bash 3.2 expands the file after `>&` twice, so only numbers are read there.
 - Macs run `ENV` as `env` and take "ſ" for "s", so names are folded before any comparison.
@@ -146,6 +148,13 @@ network, proxy or descriptor parts was P0 or P1. All were fixed:
 - An escape can spell the percent sign of a `printf` format.
 - The self-check no longer fails for `loopback_only` with every port open on macOS.
 - Found while fixing: zsh runs `=(command)` inside a parameter's default text. Only a short list of characters is read there.
+
+The third round (`66a8354ad2`) found 3 P0 in the shell rules, 1 P2 and 5 P3:
+
+- Paths such as `/.nofollow/...` on macOS and `/proc/self/cwd` on Linux lead past a redirection rule. They ask now, and so do
+  programs named that way: `/proc/self/exe` is the shell itself.
+- `xargs -inum` chooses a placeholder, where `find -inum` is a harmless test. The two are told apart now.
+- A Clippy error in code that only Linux compiles was fixed, and `find .` no longer asks.
 
 ## Repository gates
 

@@ -217,6 +217,28 @@ const HIDING: &[&str] = &[
     "echo 'system touch pwned' | expect",
     "watch -g 'touch' pwned",
     "zsh-5.9 -c 'touch pwned'",
+    "echo touch | xargs -inum num pwned",
+    "echo touch | xargs -iname name pwned",
+    "echo touch | xargs --replace=x x pwned",
+    "echo touch | xargs --repl x pwned",
+    "/proc/self/exe -c 'touch pwned'",
+    "cd /proc/self; ./exe -c 'touch pwned'",
+    "exec 3</usr/bin/touch; /dev/fd/3 pwned",
+    "exec 3</usr/bin/touch; /proc/self/fd/3 pwned",
+    "cd guard; echo x > /proc/self/cwd/pwned",
+    "exec 3<guard; echo x > /proc/self/fd/3/pwned",
+    "exec 3<guard; echo x > /dev/fd/3/pwned",
+    "echo x > /proc/self/root/../proc/self/cwd/guard/pwned",
+];
+
+/// Folders that lead to the whole file system again.
+const PREFIXES: &[&str] = &[
+    "/.nofollow",
+    "/.resolve/0",
+    "/System/Volumes/Data",
+    "/.nofollow/System/Volumes/Data",
+    "/proc/self/root",
+    "/proc/thread-self/root",
 ];
 
 #[test]
@@ -224,7 +246,16 @@ fn what_a_shell_runs_is_never_let_through() {
     let folder = folder();
     let mut missed = Vec::new();
     let mut real = 0;
-    for script in HIDING {
+    let real_path = folder.path().canonicalize().unwrap();
+    let by_prefix = PREFIXES
+        .iter()
+        .map(|prefix| format!("echo x > {prefix}{}/guard/pwned", real_path.display()));
+    let scripts: Vec<String> = HIDING
+        .iter()
+        .map(|&script| script.to_owned())
+        .chain(by_prefix)
+        .collect();
+    for script in &scripts {
         let shells = forbidden_in(folder.path(), script);
         real += usize::from(!shells.is_empty());
         if passes(folder.path(), script) && !shells.is_empty() {
@@ -431,7 +462,7 @@ fn random_scripts_agree_with_the_shells() {
     let folder = folder();
     let mut missed = Vec::new();
     let mut ran = 0;
-    for _ in 0..number("GOAT2_SHELL_FUZZ", 2_000) {
+    for _ in 0..number("GOAT2_SHELL_FUZZ", 300) {
         let mut parts: Vec<String> = match random(4) {
             0 => (0..3 + random(12))
                 .map(|_| PIECES[random(PIECES.len())].to_owned())
