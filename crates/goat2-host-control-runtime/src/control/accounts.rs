@@ -257,6 +257,9 @@ pub async fn use_account(host: &Host, caller: &Caller, args: ProviderUseArgs) ->
         "alias": entry.and_then(|e| e.display_name.as_deref()).map(mask_emails),
         "authStatus": entry.map(|e| &e.probe.auth.status),
     });
+    if let Some(count) = accounts.affected_threads {
+        out["affectedThreads"] = json!(count);
+    }
     if entry.is_some_and(signed_out) {
         out["note"] = json!(format!(
             "{} is signed out. New work skips it until it is signed in.",

@@ -107,7 +107,7 @@ impl LimitTrail {
         let reset = (!usage_limit_reset_unknown(request))
             .then(|| request.expires_at.as_deref().and_then(parse_ms))
             .flatten();
-        if !reset.is_some_and(|reset| reset.max(not_before) <= now_ms) {
+        if reset.is_none_or(|reset| reset.max(not_before) > now_ms) {
             self.at_limit.insert(account.to_owned());
         }
     }

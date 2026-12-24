@@ -201,7 +201,7 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 
 - `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
 - `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
-- `provider.use`: Sets the default account of one provider: the account its new work uses when the work names none.
+- `provider.use`: Sets the default account of one provider: the account its new work uses when the work names none. Threads of its other accounts that run or stopped at a limit move to it, unless the person chose otherwise.
 - `provider.update`: Names, pauses or orders accounts (`displayName`, `paused`, `accountOrder`), and sets `enabled` and `codeMode`.
 
 ## New Machines

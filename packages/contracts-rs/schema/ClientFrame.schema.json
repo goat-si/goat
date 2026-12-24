@@ -7245,6 +7245,35 @@
             "displayName"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move the driver's running and limit-stopped threads to one account, where they go on: the answer to\n[ProviderAccounts::affected_threads] when the person is asked each time.",
+          "properties": {
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "kind": {
+              "const": "move_threads",
+              "type": "string"
+            },
+            "threadIds": {
+              "description": "Only these threads. Absent moves every affected one.",
+              "items": {
+                "$ref": "#/$defs/ThreadId"
+              },
+              "maxItems": 256,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "instanceId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8524,7 +8553,7 @@
       "type": "string"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -8533,12 +8562,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]

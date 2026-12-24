@@ -515,7 +515,7 @@
               "type": "null"
             }
           ],
-          "description": "What running sessions do when a person switches their driver's account; absent while not chosen."
+          "description": "What running sessions do when a person switches their driver's account; absent while not chosen, which\nmeans restart ([Self::effective_running_session_switch_policy])."
         },
         "showAgentCursor": {
           "default": true,
@@ -1357,7 +1357,7 @@
       "type": "object"
     },
     "RunningSessionSwitchPolicy": {
-      "description": "What happens to running sessions of a driver when a person switches its account.",
+      "description": "What happens to a driver's running and limit-stopped threads when a person switches its default account.",
       "oneOf": [
         {
           "const": "ask",
@@ -1366,12 +1366,12 @@
         },
         {
           "const": "restart",
-          "description": "Restart running sessions on the new account.",
+          "description": "Move them to the new account, where they go on. What an unset policy means.",
           "type": "string"
         },
         {
           "const": "keep",
-          "description": "Keep running sessions on the account they started with.",
+          "description": "Keep them on the account they started with.",
           "type": "string"
         }
       ]

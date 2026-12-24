@@ -1,7 +1,7 @@
 # Threads move to the new account (issue #7245)
 
 Branch `fix/7245-running-session-switch`, based on `goat2` at `a372950d35`. Work class C4 (settings contract, account
-edits, thread runs). Status: plan, waiting for its audit.
+edits, thread runs). Status: built. The plan was audited (7 P1, 7 P2) and changed below.
 
 ## Problem
 
@@ -19,13 +19,17 @@ edits, thread runs). Status: plan, waiting for its audit.
    removed account moves no thread: threads on a third account would be interrupted for nothing.
 3. **Which threads a default change moves.** Same provider, another account, not archived, and either running, queued or
    stopped at a usage limit. Idle threads stay. A thread that waits for a person's answer moves once it is answered.
-4. **A limited thread** goes to the new account with its request still open, then the existing retry sends its messages
-   again and closes the request. If the host stops in between, the open request names a run of another account than the
-   thread's, so the next start finishes the job. Nothing else has to be stored.
-5. **A running thread** gets a "continue" message in its queue first, then the switch, both through its actor. The message
-   is durable before the turn is stopped. If the switch is refused while the turn still runs, the message is cancelled.
+4. **A limited thread** goes to the new account with its request still open, then its messages are sent again and the
+   request closes. If the host stops in between, the open request names a run of another account than the thread's, so the
+   next start finishes the job. Nothing else has to be stored.
+5. **One step of the actor** (`Msg::MoveAccount`) moves a thread. It checks everything that could refuse the switch, stores
+   a "continue" message first in the queue, stops the turn, switches and starts. The plan sent two messages, and a turn
+   ending between them would have continued on the old account (audit P1-1, P1-2).
 6. **The stop of a move belongs to the host.** Wait-mode children keep running, and neither the parent nor a launcher is
-   told that the thread ended, because it goes on.
+   told that the thread ended, because it goes on. The actor holds that report. It is told after all when the thread does
+   not go on: the message is cancelled, the thread is stopped or signed out, or no account takes over (audit P1-4, P1-5).
+   Waits, scheduled tasks and the bot work ledger follow the work into its next run (audit P1-7). An active goal ends with
+   the old session, so its text goes into the "continue" message (audit P1-6).
 7. **Bot chats are never interrupted.** Their existing deferred switch applies when the turn ends.
 8. **Automatic failover** picks an account that is signed in, on, not paused, open for the model and not used up.
    `excludeApiKeysFromAutoSwitch` leaves out every API key account here, also a chosen default. `codexAllowExtraCredits`
@@ -38,17 +42,21 @@ edits, thread runs). Status: plan, waiting for its audit.
 11. **`ask`.** The answer to the default change carries `affectedThreads`. The client asks once and sends
     `move_threads`, a new `ProviderAccountEdit`. The limit bar uses the same edit for this thread or all limited ones.
 12. **`keep`** does nothing.
-13. **Agents keep their limits.** `thread.set_model` stays scoped to an agent's own children. `move_threads` has no MCP path.
+13. **Agents keep their limits.** `thread.set_model` stays scoped to an agent's own children. `move_threads` has no MCP
+    path. `provider.use` changes a default, which moves threads as the owner asked for MCP too, and it needs its approval.
+14. **No capability flag for `move_threads`.** A client sends it after a host answered with `affectedThreads`, which only a
+    host that knows the edit does, and an older host in between drops the field. The limit bar offers it for this machine's
+    threads only. From another machine it needs `ControlThreads`.
 
 ## Files
 
 - Contracts: `account_settings.rs`, `settings.rs`, generated bindings, `packages/contracts`, `packages/goat2-client/src/settings.ts`.
 - Selection: `goat2-host-engines/src/providers/account_moves.rs` (which threads, which account, tried accounts) and `account_edit.rs`.
 - Orchestration: `goat2-host-control-runtime/src/control/account_moves.rs`, started from `goat2-host/src/server.rs`.
-- `goat2-host-core`: `account_move` on `Msg::SwitchProvider`, `switch.rs`, `finish.rs`, `completion_gate.rs` and the settings
-  command. Paid for by shorter `NewInput` literals, so its line count does not grow (87,958 before).
-- Web: `accountView.ts`, `providerOrder.ts`, `RateLimitRecoveryBar.tsx`, a lazy question for `ask`, nine locales.
-- CLI and MCP: `provider use` and `provider.use` say how many threads are affected.
+- `goat2-host-core`: `actor/account_move.rs`, `switch.rs`, `finish.rs`, `completion_gate.rs` and the settings
+  command. Paid for by shorter `NewInput` literals and by moving pure rules to `goat2-host-ports`: 87,953 lines (87,958 before).
+- Web: `accountView.ts`, `providerOrder.ts`, `RateLimitRecoveryBar.tsx`, the question for `ask` in the confirm dialog, nine locales.
+- CLI and MCP: `provider use` and `provider.use` say how many threads are affected. `--move-threads` is the CLI's answer to `ask`.
 - Mobile: `phone_policy.rs` keeps `patch_provider_accounts` on the computer, so a phone has no default-account control and no
   text for this setting. Nothing to change unless the audit finds a reader.
 
@@ -69,4 +77,9 @@ edits, thread runs). Status: plan, waiting for its audit.
 
 ## Verification Proofs
 
-None yet.
+- Red first: with the runner off, `cargo test -p goat2-host --test account_moves` gave 3 passed, 13 failed. The 3 are the
+  cases where nothing may move.
+- Green: the same command gave 16 passed. `--test core_behaviour` gave 369 passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0, before the CLI texts and the `run_watch` split.
+- `check:parity`, `check:i18n` (9 languages, 0 missing), `check:frontend`, `check-layers.py`, `check-discipline.ts`: pass.
+- NOT RUN: iOS xcodebuild/swift test on Linux. No mobile file changed.

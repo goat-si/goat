@@ -167,7 +167,7 @@ describe("account rules", () => {
     expect($("[data-account-policy]")?.textContent).toContain("On by default.");
     expect($("[data-account-policy]")?.textContent).toContain("terms may not allow");
     expect(toggle("Leave out API key accounts").getAttribute("aria-checked")).toBe("true");
-    expect(document.querySelector<HTMLSelectElement>("[data-account-policy] select")?.value).toBe("ask");
+    expect(document.querySelector<HTMLSelectElement>("[data-account-policy] select")?.value).toBe("restart");
     await click(toggle("Switch to the next account at a limit"));
     await click(toggle("Leave out API key accounts"));
     await click(toggle("Allow Codex extra credits"));
@@ -295,7 +295,65 @@ describe("model picker", () => {
   });
 });
 
+describe("threads that are already running", () => {
+  const ask = vi.fn<(message: string) => boolean>();
+  const setDefault = async () => { await click(card("codex-2").querySelector("[data-account-set-default]")); };
+  beforeEach(() => { ask.mockReset(); vi.stubGlobal("confirm", ask); host.working.current = ["codex", "codex", "codex-2"]; });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("reads a policy nobody chose as moving them, and keeps every saved choice", () => {
+    const read = (policy?: "ask" | "restart" | "keep") => readAccountSettings({ ...DEFAULT_HOST_SETTINGS, ...(policy ? { runningSessionSwitchPolicy: policy } : {}) }).policy.runningSessionSwitchPolicy;
+    expect([read(), read("ask"), read("restart"), read("keep")]).toEqual(["restart", "ask", "restart", "keep"]);
+  });
+
+  it("does not ask while they move by themselves or stay", async () => {
+    host.render(<Page id="codex" />);
+    await setDefault();
+    await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "keep" }); });
+    await click(card("codex").querySelector("[data-account-set-default]"));
+    expect(ask).not.toHaveBeenCalled();
+    expect(edits().map((e) => e.kind)).toEqual(["set_default", "set_default"]);
+  });
+
+  it("asks each time when the person wants that, and moves them only on a yes", async () => {
+    await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "ask" }); });
+    host.render(<Page id="codex" />);
+    ask.mockReturnValueOnce(false);
+    await setDefault();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[0]).toContain("2");
+    expect(edits()).toEqual([{ kind: "set_default", instanceId: "codex-2" }]);
+    ask.mockReturnValueOnce(true);
+    await click(card("codex").querySelector("[data-account-set-default]"));
+    expect(edits().slice(1)).toEqual([{ kind: "set_default", instanceId: "codex" }, { kind: "move_threads", instanceId: "codex" }]);
+  });
+
+  it("does not ask when no thread uses another account", async () => {
+    host.working.current = ["codex-2"];
+    await act(async () => { await host.updateSettings({ runningSessionSwitchPolicy: "ask" }); });
+    host.render(<Page id="codex" />);
+    await setDefault();
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
 describe("rate-limit bar", () => {
+  it("moves every thread the same limit stopped, and says why when the host refuses", async () => {
+    const stopped = (id: string, more: object = {}) => ({ id, needsYou: { kind: "usage_limit", summary: "Limit" }, engine: { providerInstanceId: "codex" }, ...more });
+    host.cards.current = Object.fromEntries([
+      stopped("a"), stopped("b"), stopped("archived", { archivedAt: "2026-12-23T00:00:00Z" }), stopped("running", { activeRunId: "run" }),
+      stopped("elsewhere", { machine: { nodeId: "n", name: "N" } }), stopped("other", { engine: { providerInstanceId: "claudeAgent" } }), stopped("asks", { needsYou: { kind: "approval", summary: "Run it?" } }),
+    ].map((c) => [c.id, c]));
+    host.render(<ThreadRateLimitRecovery label="Limit" detail="Resets at 3:00." selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} entries={host.fake.entries} machine={null} running={false} onDefer={vi.fn()} onChange={vi.fn()} onOtherProvider={vi.fn()} />);
+    host.patchRefusal.current = { reason: "account_closed", message: "Work cannot take threads now." };
+    await click($('[data-limit-choice="all"]'));
+    expect($("[data-rate-limit-recovery]")?.textContent).toContain("Work cannot take threads now.");
+    host.patchRefusal.current = null;
+    await click($('[data-limit-choice="all"]'));
+    expect(edits().at(-1)).toEqual({ kind: "move_threads", instanceId: "codex-2", threadIds: ["a", "b"] });
+    expect($("[data-rate-limit-recovery]")).toBeNull();
+  });
+
   it("offers an API key account as the paid way, never as the next account", async () => {
     const entries = host.fake.entries.map((e) => (e.instanceId === "codex-2" ? { ...e, probe: { ...e.probe, auth: { ...e.probe.auth, type: "apiKey" } } } : e));
     const onChange = vi.fn();

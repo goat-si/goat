@@ -388,7 +388,8 @@ excludeApiKeysFromAutoSwitch?: boolean,
  */
 codexAllowExtraCredits?: boolean,
 /**
- * What running sessions do when a person switches their driver's account; absent while not chosen.
+ * What running sessions do when a person switches their driver's account; absent while not chosen, which
+ * means restart ([Self::effective_running_session_switch_policy]).
  */
 runningSessionSwitchPolicy?: RunningSessionSwitchPolicy,
 /**

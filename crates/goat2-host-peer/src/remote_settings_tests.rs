@@ -317,6 +317,21 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
 }
 
 #[test]
+fn moving_threads_to_an_account_needs_control_threads() {
+    let needed = |edit: serde_json::Value| {
+        let body: crate::rpc::PeerRpcBody = serde_json::from_value(json!({
+            "op": "ui_patch_provider_accounts", "client_request_id": "c", "driver": "codex", "edit": edit,
+        }))
+        .unwrap();
+        crate::access::required_peer_rpc_capability(&body)
+    };
+    let set_default = json!({ "kind": "set_default", "instanceId": "codex-2" });
+    assert_eq!(needed(set_default), PeerCapability::ManageSettings);
+    let move_threads = json!({ "kind": "move_threads", "instanceId": "codex-2" });
+    assert_eq!(needed(move_threads), PeerCapability::ControlThreads);
+}
+
+#[test]
 fn skills_mcp_frames_target_a_machine_and_need_their_capability() {
     let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
     for (raw, mutating) in [
