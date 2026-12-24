@@ -66,56 +66,12 @@ struct ThreadStatusSheet: View {
 
     private var showsErrorInPersistence: Bool { pressedPersistence && viewModel.persistenceState != nil }
 
-    /// The objective can be pages long, so what the goal used and its buttons come before it.
     private func goalSection(_ goal: ThreadProviderGoalSnapshot) -> some View {
         section(copy.goalTitle) {
-            Text(copy.state(of: goal, isWorking: viewModel.isStreamingActive)).font(.subheadline.weight(.semibold)).foregroundStyle(palette.foreground.color)
-            goalUsage(goal)
-            if goalControls.isAvailable { goalButtons }
-            if !showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
-            Text(goal.objective)
-                .font(.subheadline)
-                .foregroundStyle(palette.foreground.color)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
-            if let check = goal.lastCheck, !check.isEmpty {
-                Text("\(copy.lastCheck): \(check)").font(.footnote).foregroundStyle(palette.foregroundMuted.color)
-            }
+            ThreadStatusGoalSection(
+                goal: goal, viewModel: viewModel, controls: goalControls, error: showsErrorInPersistence ? nil : viewModel.turnControl.actionError
+            ) { pressedPersistence = false }
         }
-    }
-
-    /// "Tokens 433K / 1M  Time 36m" in one line, or one below the other when large text leaves no room.
-    @ViewBuilder
-    private func goalUsage(_ goal: ThreadProviderGoalSnapshot) -> some View {
-        let rows = ForEach(copy.usage(of: goal), id: \.label) { row in
-            HStack(spacing: 4) {
-                Text(row.label).foregroundStyle(palette.foregroundMuted.color)
-                Text(row.value).monospacedDigit().foregroundStyle(palette.foreground.color)
-            }
-            .font(.footnote)
-            .accessibilityElement(children: .combine)
-        }
-        if !copy.usage(of: goal).isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { rows }.lineLimit(1)
-                VStack(alignment: .leading, spacing: 4) { rows }
-            }
-        }
-    }
-
-    private var goalButtons: some View {
-        EqualWidthButtonRow {
-            if goalControls.canPause { ThreadStatusFilledButton(title: copy.pause) { await perform(.pauseGoal) } }
-            if goalControls.canResume { ThreadStatusFilledButton(title: copy.resume) { await perform(.resumeGoal) } }
-            ThreadStatusFilledButton(title: copy.clear, isDanger: true) {
-                pressedPersistence = false
-                goalControls.askToClear()
-            }
-        }
-        .disabled(viewModel.turnControl.busyAction != nil)
-        .opacity(viewModel.turnControl.busyAction == nil ? 1 : 0.5)
-        .padding(.vertical, 4)
     }
 
     private func persistenceSection(_ state: ThreadStatusLine.Persistence) -> some View {
@@ -123,17 +79,13 @@ struct ThreadStatusSheet: View {
             Text(copy.persistence(state)).font(.subheadline).foregroundStyle(palette.foreground.color)
             if viewModel.canControlPersistence {
                 button(state == .paused ? copy.resume : copy.pause) {
-                    await perform(state == .paused ? .resumePersistence : .pausePersistence, isPersistence: true)
+                    pressedPersistence = true
+                    await viewModel.perform(state == .paused ? .resumePersistence : .pausePersistence)
                 }
                 .disabled(viewModel.turnControl.busyAction != nil)
             }
             if showsErrorInPersistence, let error = viewModel.turnControl.actionError { errorText(error) }
         }
-    }
-
-    private func perform(_ action: ThreadTurnAction, isPersistence: Bool = false) async {
-        pressedPersistence = isPersistence
-        await viewModel.perform(action)
     }
 
     // MARK: Agents and tasks
