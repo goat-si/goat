@@ -307,6 +307,17 @@ impl RemoteMcpDispatcher {
 
         let (status, response) = match method {
             "initialize" => {
+                if let Some(name) = obj
+                    .get("params")
+                    .and_then(|p| p.pointer("/clientInfo/name"))
+                    .and_then(Value::as_str)
+                {
+                    let client = remote.scope.to_client_token_grant(&remote.grant_id);
+                    let grant = McpGrant::outside_client(client);
+                    self.service
+                        .host
+                        .record_mcp_initialize(&grant, Some(name), false);
+                }
                 let requested_version = obj
                     .get("params")
                     .and_then(|p| p.get("protocolVersion"))

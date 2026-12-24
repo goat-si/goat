@@ -61,6 +61,12 @@ pub enum ProjectCardRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         cross_machine_launch_children: bool,
+        /// Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the first answer and its
+        /// counts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an
+        /// older host refuses the field. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        fold_external_jobs: bool,
     },
     /// Up to twenty more roots from one machine and project.
     Next {
@@ -98,6 +104,12 @@ pub enum ProjectCardRequest {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 256))]
         sort: Option<String>,
+        /// Leave quiet threads of an external job ([crate::ThreadCard::external_job_id]) out of the page and its
+        /// counts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an
+        /// older host refuses the field. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        fold_external_jobs: bool,
     },
     /// Hydrate selected threads without changing the project window.
     Lookup {

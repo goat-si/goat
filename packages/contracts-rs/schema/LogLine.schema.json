@@ -1854,6 +1854,10 @@
         }
       ]
     },
+    "ExternalJobId": {
+      "description": "An external job's id (`job_` and 32 hex digits), made by the host that keeps it.",
+      "type": "string"
+    },
     "FallbackKind": {
       "anyOf": [
         {
@@ -3475,6 +3479,68 @@
             "ack",
             "result",
             "notice"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClient": {
+      "description": "The outside client that started a thread. For display and grouping only: no field is a credential and none is\nread by an access check.",
+      "properties": {
+        "agentHint": {
+          "description": "What the client says it is: the `agent` argument, else its header, else MCP `clientInfo.name`.\nUnverified, at most [ORIGIN_AGENT_HINT_MAX_CHARS] characters.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Opaque id of the client token on the host that keeps the job (`oc_` and 32 hex digits). Compare it for\nequality only. It is not the token, its id or a hash either can be recovered from.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/OriginClientKind"
+        },
+        "label": {
+          "description": "The client token's name.",
+          "type": "string"
+        },
+        "transport": {
+          "$ref": "#/$defs/OriginClientTransport"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "kind",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "OriginClientKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "claude_code",
+            "codex",
+            "cursor",
+            "gemini",
+            "opencode",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "OriginClientTransport": {
+      "anyOf": [
+        {
+          "enum": [
+            "mcp",
+            "cli"
           ],
           "type": "string"
         },
@@ -5222,6 +5288,10 @@
           "$ref": "#/$defs/ExecutionFence",
           "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job ([crate::ExternalJob]) this thread belongs to, always a job of the host that serves this\ncard, also when `machine` names another machine. A client that knows `host_status.externalJobs` lists the\nthread under its job. Absent when it has none; the job may be gone, and then the thread stands alone."
+        },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
           "description": "Wire-only. Never written to card.json, a checkpoint, goat.jsonl or the card index (the\nstore strips it). The host publishes it (lane E, goat2 49a5cb333fc): after a failed log\nwrite it republishes the card at the same `cardSeq` with `fenced` set, and every later\ncards snapshot (resume and overflow catch-up included) carries it until the host restarts.\n\nContract for the host: set it only when the thread actor trips its fence after a failed\nlog write. The fence lives in memory, so a host restart clears it. Tripping writes\nnothing, so cardSeq does not move: republish the card at the same cardSeq (like the\nread-state refresh, CardUpdate::Refreshed) and include fenced in every later snapshot\nuntil restart.\n\nContract for clients: replace a card that arrives at the same cardSeq; the cards resume\ncursor stays at the last written cardSeq. While fenced is present, show the thread as\nstopped and drop its live run, queue and starting rows. The card's other fields reflect\nthe last written state."
@@ -5368,6 +5438,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started this thread ([crate::OriginClient]). Display only, durable, written by\nthe host with `thread.changed`. Absent for every other thread and on a card from an older host."
         },
         "parent": {
           "anyOf": [
@@ -5691,6 +5765,10 @@
           ],
           "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
+        "externalJobId": {
+          "$ref": "#/$defs/ExternalJobId",
+          "description": "The external job the thread was put in; the fold copies it to `ThreadCard.externalJobId`. Host-written only."
+        },
         "followUpMode": {
           "anyOf": [
             {
@@ -5764,6 +5842,10 @@
             "string",
             "null"
           ]
+        },
+        "originClient": {
+          "$ref": "#/$defs/OriginClient",
+          "description": "The outside MCP client that started the thread; the fold copies it to `ThreadCard.originClient`.\nHost-written only."
         },
         "parent": {
           "anyOf": [

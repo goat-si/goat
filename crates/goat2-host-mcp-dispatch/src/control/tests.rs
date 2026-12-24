@@ -3403,6 +3403,12 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
         .thread_launch(
             &full_caller,
             ThreadLaunchArgs {
+                parent_thread_id: None,
+                job_id: None,
+                job_key: None,
+                session_key: None,
+                job_title: None,
+                agent: None,
                 capabilities: None,
                 interaction_mode: None,
                 host: Some("remote-worker-1".into()),

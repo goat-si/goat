@@ -310,6 +310,24 @@ pub struct ThreadLaunchArgs {
     /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
+    /// Outside clients only: show the thread under this thread of this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_thread_id: Option<ThreadId>,
+    /// Outside clients only: the external job the thread joins, one this client made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<goat2_contracts::ExternalJobId>,
+    /// Outside clients only: the client's own key for the job; the first launch with it makes the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_key: Option<String>,
+    /// Outside clients only: the client's session, whose launches share a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    /// Outside clients only: the title of a job this launch makes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_title: Option<String>,
+    /// Outside clients only: the client's name for its agent. Display only; no check reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.

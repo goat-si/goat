@@ -10,6 +10,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let launch_fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
+        // Display only, so it never makes a retry another launch.
+        unkeyed.agent = None;
         args_fingerprint(&unkeyed)
     };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
@@ -197,6 +199,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             Ok(sent) => sent,
             Err(answer) => return answer,
         };
+        let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, true, false).await
+        {
+            Ok(plan) => plan,
+            Err(refused) => return refused,
+        };
         // Attachments (lane AT): this machine's files, admitted against this thread's boundary
         // and carried to the peer before the launch.
         let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
@@ -274,7 +281,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 Ok(strategy) => strategy,
                 Err(refused) => return refused,
             };
-        let result = launch_on_remote_peer(
+        let mut result = launch_on_remote_peer(
             host,
             caller,
             caller_card.as_ref(),
@@ -301,6 +308,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             admitted,
         )
         .await;
+        if let (Some(plan), SurfaceResult::Ok { value, .. }) = (&job_plan, &mut result) {
+            plan.place_remote(host, value).describe(value);
+        }
         if let Some(sent) = &sent {
             sent.record(host, &result);
         }
@@ -374,6 +384,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
+    };
+    // A keyed launch has a thread id of its key: a retry after a crash, a lost answer or a refused first input finds
+    // the same thread and finishes what is missing, never a second thread (PR 1 review r2), on the account it has.
+    let launch_id = launch_key.as_ref().map(|key| {
+        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    let made = launch_id
+        .as_ref()
+        .is_some_and(|id| host.store().card(id).is_some());
+    let job_plan = match crate::mcp::external_jobs::plan(host, caller, &args, false, made).await {
+        Ok(plan) => plan,
+        Err(refused) => return refused,
     };
     // Uploaded before the thread exists (drafts its first input binds), so a failed upload makes
     // no thread.
@@ -491,15 +517,6 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             None => host.options().default_cwd.clone(),
         },
     };
-    // A keyed launch has a thread id of its key: a retry after a crash, a lost answer or a refused first input finds
-    // the same thread and finishes what is missing, never a second thread (PR 1 review r2), on the account it has.
-    let launch_id = launch_key.as_ref().map(|key| {
-        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        ThreadId::new(format!("thr_{}", &digest[..32]))
-    });
     let started = launch_id
         .as_ref()
         .and_then(|id| host.store().card(id))
@@ -759,6 +776,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         );
     }
 
+    // Before the first input, so the thread never runs outside its job.
+    let job_placed = job_plan.as_ref().map(|plan| plan.place(host, &card));
+
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
     // A message or attachments start the first run (GOAT 1 ThreadLaunchMcpService.ts:459).
@@ -868,6 +888,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     }
     if let Some(pid) = project_id {
         out["projectId"] = json!(pid);
+    }
+    if let Some(placed) = &job_placed {
+        placed.describe(&mut out);
     }
     launch_cwds(host, &card, &mut out).await;
     if let Some(key) = launch_key {

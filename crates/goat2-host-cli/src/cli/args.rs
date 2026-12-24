@@ -155,6 +155,7 @@ Commands:
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl guide
+  dispatch <message> [--title <text>] [--cwd <dir>] [--host <machine>] [--agent <name>] [--session <id>] [--key <id>]    (starts a thread as the client whose token is in GOAT_CLIENT_TOKEN)
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   board status <board_id> [--machine <node_id_or_name>]
@@ -502,6 +503,8 @@ pub enum CliCommand {
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
+    /// `goat2 dispatch`: a thread started by a client outside GOAT.
+    Dispatch(crate::cli::domains::dispatch_cmd::DispatchCli),
     Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),
@@ -716,6 +719,9 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "dispatch" => Ok(CliCommand::Dispatch(
+            crate::cli::domains::dispatch_cmd::parse(tail, json)?,
+        )),
         "wait" => parse_wait(tail, json),
         "thread" | "threads" => parse_thread(tail, json),
         "board" | "boards" => parse_board(tail, json),

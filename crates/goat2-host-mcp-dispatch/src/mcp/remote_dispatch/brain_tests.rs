@@ -654,6 +654,12 @@ fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
 
 fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
     crate::api::ThreadLaunchArgs {
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
         capabilities: None,
         title: title.into(),
         host: Some(RECEIVER.into()),

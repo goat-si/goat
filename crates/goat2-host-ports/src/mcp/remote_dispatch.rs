@@ -14,9 +14,10 @@ mod board_call;
 pub use board_call::serve_board_call;
 mod repo_infer;
 pub use repo_infer::{
-    InferredRemoteRepo, apply_inferred_worktree_strategy, infer_caller_remote_repo,
-    local_task_result, options_to_vec, resolve_remote_task_workspace_strategy,
-    sanitize_origin_url_to_https, should_infer_remote_launch_repo, should_infer_remote_task_repo,
+    InferredRemoteRepo, apply_inferred_worktree_strategy, checkout_identity,
+    infer_caller_remote_repo, local_task_result, options_to_vec,
+    resolve_remote_task_workspace_strategy, sanitize_origin_url_to_https,
+    should_infer_remote_launch_repo, should_infer_remote_task_repo,
 };
 mod state_types;
 pub use state_types::{

@@ -75,6 +75,12 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             out.ok = *has_more;
             out
         }
+        HostFrame::ExternalJobs { sub_id, active, .. } => {
+            let mut out = NormalizedHostFrame::base(HostFrameRouteKind::ExternalJobs, raw_json)
+                .with_sub_id(sub_id);
+            out.count = Some(sat_u32(active.len()));
+            out
+        }
         HostFrame::Providers {
             sub_id,
             machine,

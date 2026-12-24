@@ -255,6 +255,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }
         | ClientFrame::SubscribeThreadGroups { .. }
+        | ClientFrame::SubscribeExternalJobs { .. }
+        | ClientFrame::ExternalJobList { .. }
+        | ClientFrame::ExternalJobDetail { .. }
         | ClientFrame::SubscribeInbox { .. }
         | ClientFrame::SubscribeAttention { .. }
         | ClientFrame::SubscribeHostStatus { .. }
@@ -333,6 +336,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::StartThread { .. }
         | ClientFrame::StopThread { .. }
         | ClientFrame::OrchestrationChange { .. }
+        | ClientFrame::ExternalJobMarkRead { .. }
+        | ClientFrame::ExternalJobStopRunning { .. }
+        | ClientFrame::ExternalJobArchive { .. }
         | ClientFrame::WorkStallWait { .. }
         | ClientFrame::WorkStallStop { .. }
         | ClientFrame::StopHeldTurn { .. }

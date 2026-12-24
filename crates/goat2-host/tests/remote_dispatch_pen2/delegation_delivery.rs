@@ -192,6 +192,12 @@ async fn local_launch_restart_case(strip_completion_seq: bool) {
                     client_request_id: Some("launch-before-restart".into()),
                     bot_work_kind: None,
                     attachments: None,
+                    parent_thread_id: None,
+                    job_id: None,
+                    job_key: None,
+                    session_key: None,
+                    job_title: None,
+                    agent: None,
                 },
             )
             .await,

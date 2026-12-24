@@ -268,6 +268,12 @@ async fn launch(t: &T, me: &Caller, key: &str, notify: Option<bool>) -> ThreadId
         client_request_id: Some(key.into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     let SurfaceResult::Ok { value, .. } = t.host.mcp().thread_launch(me, args).await else {
         panic!("launch refused")
@@ -1075,6 +1081,12 @@ async fn an_explicit_wake_that_cannot_be_kept_refuses_the_launch() {
         client_request_id: Some("bw-pin-fail-launch".into()),
         bot_work_kind: None,
         attachments: None,
+        parent_thread_id: None,
+        job_id: None,
+        job_key: None,
+        session_key: None,
+        job_title: None,
+        agent: None,
     };
     match t.host.mcp().thread_launch(&me, args).await {
         SurfaceResult::Error { error } => assert!(error.retryable, "{error:?}"),

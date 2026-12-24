@@ -28,6 +28,25 @@ macro_rules! host_frame_cards_threads {
                 #[ts(optional)]
                 has_more: Option<bool>,
             },
+            /// This host's external jobs, for `subscribe_external_jobs`: sent on subscribe and after a job's counts,
+            /// title or state change (a burst sends one frame). Every frame replaces the one before it and holds no
+            /// child card.
+            ExternalJobs {
+                sub_id: String,
+                /// Jobs with a running or waiting thread, latest launch first, at most
+                /// [crate::EXTERNAL_JOBS_ACTIVE_MAX].
+                active: Vec<crate::ExternalJob>,
+                /// Every active job, also those `active` has no room for.
+                active_total: u32,
+                /// Jobs with nothing running or waiting and not archived (`external_job_list` with `past`).
+                past_total: u32,
+                /// Archived jobs with nothing running or waiting (`external_job_list` with `archived`).
+                archived_total: u32,
+                /// Jobs that changed since this subscription's last frame, or were removed: ask again for an open
+                /// `external_job_detail` or a loaded page that shows one. Empty on a subscription's first frame, which
+                /// says nothing about what changed before it: ask again for everything open then.
+                changed_job_ids: Vec<crate::ExternalJobId>,
+            },
             Providers {
                 sub_id: String,
                 /// Present when this feed serves another Pen-linked machine; absent for the local host.
