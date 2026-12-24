@@ -435,13 +435,16 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             .deletingLastPathComponent()
         let chatViewURL = root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift")
         let source = try String(contentsOf: chatViewURL, encoding: .utf8)
+        let scrolling = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+        )
 
         XCTAssertTrue(
             source.contains("ScrollViewReader"),
             "GoatBotChatView must wrap its live ScrollView in ScrollViewReader so loaded messages anchor immediately without requiring a manual scroll"
         )
         XCTAssertTrue(
-            source.contains("proxy.scrollTo("),
+            source.contains("anchorToBottom(proxy: proxy)") && scrolling.contains("proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)"),
             "GoatBotChatView must explicitly invoke proxy.scrollTo(..., anchor: .bottom) on initial load so LazyVStack materializes bottom rows immediately"
         )
         XCTAssertTrue(
@@ -451,9 +454,6 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
         XCTAssertTrue(
             source.contains("LazyVStack(alignment: .leading, spacing: 0)"),
             "GoatBotChatView.liveScrollFeed must place LazyVStack directly inside ScrollView (no outer VStack wrapping LazyVStack)"
-        )
-        let scrolling = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
         )
         XCTAssertTrue(
             source.contains(".modifier(GoatBotFeedInteractionModifier(") && scrolling.contains("anchor.handleScrollPhase(") && source.contains(".id(chatID)"),

@@ -17,6 +17,8 @@ public struct ThreadFeedScrollView: View {
     public let onOpenThread: (@MainActor @Sendable (String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
+    /// How much of the feed's top the find bar covers.
+    private var findBarHeight: CGFloat = 0
     /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
     @State private var ambiguousThreadLinkAlert = false
     /// Coarse top-edge fade step (0 = at top, 1 = partial 0..<14pt, 2 = full >= 14pt).
@@ -42,6 +44,12 @@ public struct ThreadFeedScrollView: View {
     }
 
     private var feedState: ThreadFeedState { viewModel.feedState }
+
+    func findBar(height: CGFloat) -> Self {
+        var view = self
+        view.findBarHeight = height
+        return view
+    }
 
     /// The thread's environment: the screen's machine, else the one the loaded thread reports (empty when neither is known).
     private var environmentID: String { viewModel.machineID ?? detail.summary.machineID }
@@ -386,7 +394,16 @@ public struct ThreadFeedScrollView: View {
     }
 
     private func scrollToMessage(_ messageID: String) {
-        scrollTracker.keeper.show(ThreadFeedSearchReveal.rowID(of: messageID, in: currentRows), at: .bottom)
+        // A reveal waits a frame for a row that was hidden. A later one may have gone elsewhere by then.
+        guard messageID == scrolledRowID, scrollTracker.endFollow.isHoldingReveal else { return }
+        scrollTracker.keeper.show(ThreadFeedSearchReveal.rowID(of: messageID, in: currentRows), at: matchEdge(messageID))
+    }
+
+    /// The line of the match Find revealed, or the end of the message when only the message is known.
+    private func matchEdge(_ messageID: String) -> ThreadFeedOffsetKeeper.Edge {
+        guard let match = viewModel.scrollState.findMatch, match.entryId == messageID,
+              let message = viewModel.branchVisibleMessages.first(where: { $0.id == messageID }) else { return .bottom }
+        return .match(ThreadFeedMatchTarget(match: match, markdown: ConversationFindEntry(message: message).text, cover: findBarHeight))
     }
 
     /// The row Find holds the feed on.
@@ -455,7 +472,7 @@ public struct ThreadFeedScrollView: View {
         } else if match == nil, let place {
             scrollTracker.keeper.show(ids[goal], at: .top(place.top))
         } else {
-            scrollTracker.keeper.show(ids[goal], at: .bottom)
+            scrollTracker.keeper.show(ids[goal], at: match == nil ? .bottom : scrolledRowID.map(matchEdge) ?? .bottom)
         }
     }
 

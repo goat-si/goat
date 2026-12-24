@@ -39,7 +39,19 @@ final class Build31BotRowsTests: XCTestCase {
         let old = row("old", "Old", seq: 2), waiting = row("local-1", .user, "ok", delivery: .waitingForConnection), new = row("a", "A", seq: 12)
         XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 9), ["old", "a", "local-1"])
         XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 8), ["a", "local-1"])
-        XCTAssertEqual(rows([old, waiting], [new], from: 10, heldUpTo: 8, isGapClosing: true), ["old", "a", "local-1"], "the lines are on their way")
+        XCTAssertEqual(
+            rows([old, waiting], [new], from: 10, heldUpTo: 8, isGapClosing: true), ["old", "history-gap:old", "a", "local-1"], "the lines are on their way"
+        )
+    }
+
+    /// Build 32: messages on both sides of a hole never stand side by side unmarked, and the mark goes with the hole.
+    func testAHoleIsMarkedOnceUntilItCloses() {
+        let old = row("old", "Old", seq: 2), new = row("a", "A", seq: 12), newer = row("b", "B", seq: 13), missing = row("m", "M", seq: 6)
+        let marker = GoatBotChatRow.historyGap(after: old)
+        XCTAssertEqual(rows([old, marker, new], [new, newer], from: 10, heldUpTo: 8, isGapClosing: true), ["old", marker.id, "a", "b"])
+        XCTAssertEqual(rows([old, marker, new], [missing, new], from: 3, heldUpTo: 8), ["old", "m", "a"], "closed")
+        XCTAssertEqual(rows([], [new], from: 10, isGapClosing: true), ["a"], "nothing above it")
+        XCTAssertEqual(rows([old, marker, new], [new], from: 10, heldUpTo: 8), ["a"], "given up")
     }
 
     /// The same words can be an older message. The one that waits must not vanish because of it.

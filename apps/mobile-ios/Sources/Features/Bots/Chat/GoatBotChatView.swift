@@ -440,7 +440,10 @@ public struct GoatBotChatView: View {
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .modifier(GoatBotFeedInteractionModifier(
                 viewModel: viewModel, tracker: scrollTracker, recoverIfStranded: { recoverIfStranded(proxy: proxy) },
-                onReaderMove: { loadOlderHistoryIfAtTop(isDrag: $0, proxy: proxy) }
+                onReaderMove: { isDrag in
+                    if isDrag { noteReaderLeftEnd() }
+                    loadOlderHistoryIfAtTop(isDrag: isDrag, proxy: proxy)
+                }
             ))
             .onChange(of: viewModel.hasOlderHistory && viewModel.olderHistoryError == nil) { _, canLoad in
                 if canLoad { loadOlderHistoryIfAtTop(proxy: proxy) }
@@ -464,16 +467,7 @@ public struct GoatBotChatView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if viewModel.newBelowCount > 0 {
-                    GoatBotNewBelowPillView(count: viewModel.newBelowCount) {
-                        viewModel.jumpToNewest()
-                        scrollTracker.anchor.isFollowingBottom = true
-                        isFollowingBottom = true
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                }
+                GoatBotLatestControl(newBelow: viewModel.newBelowCount, latest: scrollTracker.latest) { jumpToEnd(proxy: proxy) }
             }
             .refreshable {
                 if viewModel.hasOlderHistory {
@@ -509,6 +503,7 @@ public struct GoatBotChatView: View {
                 }
                 scrollTracker.older.isNearTop = new.nearTop
                 let shouldAnchor = scrollTracker.anchor.handleGeometryChange(old: old, new: new)
+                scrollTracker.latest.isNearEnd = new.nearBottom
                 let followingChanged = isFollowingBottom != scrollTracker.anchor.isFollowingBottom
                 if followingChanged {
                     isFollowingBottom = scrollTracker.anchor.isFollowingBottom

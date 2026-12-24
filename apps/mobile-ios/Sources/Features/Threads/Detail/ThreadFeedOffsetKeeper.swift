@@ -13,6 +13,8 @@ final class ThreadFeedOffsetKeeper {
         /// The row's top edge this far below the top of the visible area.
         case top(CGFloat)
         case bottom
+        /// The line of a match of Find in the row.
+        case match(ThreadFeedMatchTarget)
     }
 
     @ObservationIgnored private(set) var window = ThreadFeedWindow()
@@ -74,6 +76,9 @@ final class ThreadFeedOffsetKeeper {
     /// Where the rows were in the feed when they were last laid out, from top to bottom.
     @ObservationIgnored private var frames: [ThreadFeedRowFrame] = []
     @ObservationIgnored private var target: (rowID: String, edge: Edge)?
+    /// The match the feed stands at, and the height its row had then. Pictures and folds in the row can still change that. Until the
+    /// reader or anything else moves the feed, the match stays where it is.
+    @ObservationIgnored private var held: (rowID: String, match: ThreadFeedMatchTarget, height: CGFloat)?
     /// The reader moved the feed up since it was last at its end. Growth moves the end away and is no such move.
     @ObservationIgnored private(set) var readerWentUp = false
     @ObservationIgnored private var lastOffset: CGFloat = 0
@@ -82,6 +87,8 @@ final class ThreadFeedOffsetKeeper {
     @ObservationIgnored private var lastHeight: CGFloat = 0
     /// The lowest place the feed was at, without what a pull goes past the end.
     @ObservationIgnored private var lowest: CGFloat = 0
+    /// The end of the feed when it was last looked at, and the content height it belongs to.
+    @ObservationIgnored private var lastEnd: (offset: CGFloat, height: CGFloat)?
     /// What the reader was in the middle of when its row went away. The saved reply brings it back within a refresh or two.
     @ObservationIgnored private var lost: (place: ThreadFeedRowFrame.LostPlace, until: ContinuousClock.Instant)?
     @ObservationIgnored private var isMoving = false
@@ -148,14 +155,17 @@ final class ThreadFeedOffsetKeeper {
         for frame in frames { window.note(height: frame.maxY - frame.minY, of: frame.rowID) }
         if let target, let frame = frames.first(where: { $0.rowID == target.rowID }) {
             self.target = nil
-            move(to: offset(for: frame, target.edge))
+            stand(at: frame, target.edge)
         } else if follows() {
             settle()
+        } else if let held, !readerMoves, let frame = frames.first(where: { $0.rowID == held.rowID }), abs(frame.maxY - frame.minY - held.height) > 0.5 {
+            stand(at: frame, .match(held.match))
         } else {
             holdRow(from: old)
         }
         lastOffset = scroll.contentOffset.y
         lastHeight = scroll.contentSize.height
+        lastEnd = (end, lastHeight)
         laidOutOpenTurns = openTurns
         cover()
     }
@@ -176,15 +186,27 @@ final class ThreadFeedOffsetKeeper {
     }
 
     /// Puts a feed that follows at its end, and one that stands past its end back on it. A finger or a fling is left alone.
+    ///
+    /// A reader who stopped a little before the end reads the newest message too, and no Latest shows there. When the composer or the
+    /// keyboard takes room, that message goes up with it, as far as the room it takes.
     func settle() {
         guard let scroll, scroll.window != nil, !readerMoves else { return }
-        let end = end
-        if follows() || scroll.contentOffset.y > end { move(to: end) }
+        let end = end, height = scroll.contentSize.height, offset = scroll.contentOffset.y
+        defer { lastEnd = (end, height) }
+        if follows() {
+            move(to: end)
+        } else if held == nil, target == nil, let lastEnd, abs(lastEnd.height - height) < 0.5, abs(lastEnd.offset - end) > 0.5,
+                  (0...ChatFeedTailPlacement.slack).contains(lastEnd.offset - offset) {
+            move(to: offset + end - lastEnd.offset)
+        } else if offset > end {
+            move(to: end)
+        }
     }
 
     /// Latest, a send, or the thread that opens.
     func showEnd() {
         target = nil
+        held = nil
         stopFling()
         lost = nil
         readerWentUp = false
@@ -209,21 +231,32 @@ final class ThreadFeedOffsetKeeper {
     func show(_ rowID: String, at edge: Edge) {
         stopFling()
         lost = nil
+        held = nil
         if let frame = frames.first(where: { $0.rowID == rowID }), window.ids.contains(rowID) {
             target = nil
-            move(to: offset(for: frame, edge))
+            stand(at: frame, edge)
             return
         }
         target = (rowID, edge)
         windowRevision += 1
     }
 
+    private func stand(at frame: ThreadFeedRowFrame, _ edge: Edge) {
+        move(to: offset(for: frame, edge))
+        if case .match(let match) = edge { held = (frame.rowID, match, frame.maxY - frame.minY) }
+    }
+
     private func offset(for frame: ThreadFeedRowFrame, _ edge: Edge) -> CGFloat {
         guard let scroll else { return 0 }
         let insets = scroll.adjustedContentInset
+        let atBottom = frame.maxY - scroll.bounds.height + insets.bottom
         let wanted = switch edge {
         case .top(let distance): frame.minY - distance - insets.top
-        case .bottom: frame.maxY - scroll.bounds.height + insets.bottom
+        case .bottom: atBottom
+        case .match(let target): ThreadFeedMatchOffset.offset(
+            line: ThreadFeedMatchPlace.line(of: target.match, markdown: target.markdown, in: frame, of: scroll), atBottom: min(end, atBottom),
+            viewport: scroll.bounds.height - insets.top - insets.bottom, insetTop: insets.top, cover: target.cover
+        )
         }
         return min(end, max(-insets.top, wanted))
     }
@@ -241,6 +274,7 @@ final class ThreadFeedOffsetKeeper {
         let offset = scroll.contentOffset.y
         let end = end
         lost = nil
+        held = nil
         if offset >= end - ChatFeedEnd.tolerance {
             readerWentUp = false
             lowest = end

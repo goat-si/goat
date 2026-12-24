@@ -116,6 +116,11 @@ final class GoatBotFeedPlaceKeeper {
         pinned = []
     }
 
+    /// Ends a fling, which would go on over any other move.
+    func stopFling() {
+        if let scroll, readerMoves { scroll.setContentOffset(scroll.contentOffset, animated: false) }
+    }
+
     private func scrolled() {
         guard !isMoving, let scroll else { return }
         guard pinned.isEmpty else { return }
@@ -127,6 +132,7 @@ final class GoatBotFeedPlaceKeeper {
     #else
     func remember() {}
     func forget() {}
+    func stopFling() {}
     func pin(among rowIDs: Set<String>) {}
     func settlePin() {}
     var lostPin: (rowID: String, anchor: CGFloat)? { nil }

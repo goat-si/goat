@@ -684,7 +684,7 @@ public struct ThreadDetailView: View {
                 placeholder: FindL10n.findInThread(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
                 olderHistory: ConversationFindOlderHistory(hasMore: viewModel.hasMoreHistory, isLoading: viewModel.isLoadingOlderHistory),
                 // RN stops following the end for a find jump (ThreadFeed.tsx:430-433); the feed tells it apart by this count.
-                onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal() },
+                onReveal: { match in scrolledMessageID = match.entryId; viewModel.markFindReveal(match) },
                 onLoadOlder: { Task { _ = await viewModel.loadOlderHistory() } },
                 onSearchHistory: searchHistoryAction,
                 onClose: { chrome.closeFind() }
@@ -724,6 +724,7 @@ public struct ThreadDetailView: View {
                 } else {
                     // Feed hook (lane s7 owns ThreadFeedScrollView).
                     ThreadFeedScrollView(viewModel: viewModel, detail: detail, scrolledRowID: $scrolledMessageID)
+                        .findBar(height: chrome.findViewModel == nil ? 0 : findBarHeight)
                 }
             }
         }
