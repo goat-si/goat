@@ -125,5 +125,7 @@ is folded in below. Where this section differs from the plan above, this section
 
 ## Visual change
 
-`LiveActivityCard.tsx` keeps its layout, controls, order, sizes and styles. The approval text area and the approve and decline buttons that client tools
-already used are now also filled for host jobs, and the existing meta line names the delivery action. No CSS changed.
+`LiveActivityCard.tsx` keeps its layout, sizes and styles, and no CSS changed. A host job that waits for the person now uses the approval form that client
+tools already used: the thread's name in the title, the exact text, and "Don't send" and "Send" where "Open thread" and "Don't send" were. The existing
+meta line says when the text arrives (after the current work, or into it), in all nine languages. Before and after pictures come from
+`apps/web/src/voice/LiveActivityCard.browser.test.tsx` and the same test against the card of the base commit.

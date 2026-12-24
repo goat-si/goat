@@ -177,7 +177,7 @@ describe("a Codex call on v2 by default", () => {
     await act(async () => root.render(createElement(LiveActivityCard, { id: "job-1", spin: false, onPreviewThread: vi.fn() })));
     expect(container.querySelector("[data-live-voice-confirm-text]")?.textContent).toBe(golden.withApproval.payload.approval?.text);
     expect(container.querySelector(".goat2-live-act-title")?.textContent).toContain("Release checklist");
-    expect(container.querySelector(".goat2-live-act-meta")?.textContent).toBe("thread.send:queue");
+    expect(container.querySelector(".goat2-live-act-meta")?.textContent).toBe("Sent after its current work");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-live-voice-confirm-approve]")?.click());
     expect(decisions(socket)).toEqual([golden.decide.args]);
     await act(async () => root.unmount());
