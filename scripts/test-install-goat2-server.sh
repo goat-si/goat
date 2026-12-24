@@ -616,7 +616,8 @@ for tool in awk basename cat chmod cmp cp cut date diff dirname env find grep gz
 done
 cp "$scratch/log-bin/curl" "$scratch/old-bin/curl"
 printf '#!/bin/sh\necho "LibreSSL 3.3.6"\n' > "$scratch/old-bin/openssl"; chmod +x "$scratch/old-bin/openssl"
-# A python3 that reads JSON but dies, or says nothing with exit 0, when it should check the signature.
+# A python3 that reads JSON but dies, or says nothing with exit 0, when it should check the signature; and one whose
+# cryptography is too old for the call (Ubuntu 20.04 has 2.8, whose loader wants a backend argument).
 machines='system old'
 if python3 -I -c 'import json' 2>/dev/null; then
  machines='system old crash silent'
@@ -625,6 +626,21 @@ if python3 -I -c 'import json' 2>/dev/null; then
   printf '#!/bin/sh\n[ "$2" != - ] || exit %s\nexec %s "$@"\n' "$code" "$(command -v python3)" > "$scratch/$kind-bin/python3"
   cp "$scratch/old-bin/openssl" "$scratch/$kind-bin/openssl"; chmod +x "$scratch/$kind-bin/python3"
  done
+ machines="$machines dated"
+ mkdir -p "$scratch/dated-bin" "$scratch/dated/cryptography/hazmat/primitives" "$scratch/dated/cryptography/hazmat/backends"
+ for module in cryptography cryptography/hazmat cryptography/hazmat/primitives; do : > "$scratch/dated/$module/__init__.py"; done
+ printf 'class InvalidSignature(Exception): pass
+' > "$scratch/dated/cryptography/exceptions.py"
+ printf 'def default_backend(): raise RuntimeError("no Ed25519 here")
+' > "$scratch/dated/cryptography/hazmat/backends/__init__.py"
+ printf 'def load_pem_public_key(data, backend): raise RuntimeError("unsupported")
+' > "$scratch/dated/cryptography/hazmat/primitives/serialization.py"
+ cat > "$scratch/dated-bin/python3" <<EOF
+#!/bin/sh
+[ "\$2" = - ] || exec '$(command -v python3)' "\$@"
+exec '$(command -v python3)' -I -c 'import sys; sys.path.insert(0, "$scratch/dated"); sys.argv = sys.argv[1:]; exec(sys.stdin.read())' - "\$3"
+EOF
+ cp "$scratch/old-bin/openssl" "$scratch/dated-bin/openssl"; chmod +x "$scratch/dated-bin/python3"
 else echo 'NOT RUN: a python3 that fails to verify (no working python3 here)' >&2; fi
 machine_path() {
  case $1 in
@@ -720,7 +736,12 @@ if [ -x /usr/bin/python3 ] && [ "$(command -v python3)" = /usr/bin/python3 ]; th
  printf 'python3_runs\n' >> "$scratch/python3-runs.sh"
  printf '#!/bin/sh\n[ -z "$FAKE_TOOLS" ] && exit 2\nprintf "%%s\\n" "$FAKE_TOOLS"\n' > "$scratch/xcode-bin/xcode-select"; chmod +x "$scratch/xcode-bin/xcode-select"
  for tools in '' "$scratch/tools"; do
-  if FAKE_TOOLS=$tools PATH="$scratch/xcode-bin:$PATH" sh "$scratch/python3-runs.sh"; then echo "python3 stub started (developer folder '$tools')" >&2; exit 1; fi
+  for system_bin in /usr/bin /usr/bin/ //usr/bin; do
+   for shell in sh dash; do
+    command -v "$shell" >/dev/null 2>&1 || continue
+    if FAKE_TOOLS=$tools PATH="$scratch/xcode-bin:$system_bin:/bin" "$shell" "$scratch/python3-runs.sh"; then echo "$shell started the python3 stub in $system_bin (developer folder '$tools')" >&2; exit 1; fi
+   done
+  done
  done
  ln -s /usr/bin/python3 "$scratch/tools/usr/bin/python3"
  FAKE_TOOLS=$scratch/tools PATH="$scratch/xcode-bin:$PATH" sh "$scratch/python3-runs.sh"

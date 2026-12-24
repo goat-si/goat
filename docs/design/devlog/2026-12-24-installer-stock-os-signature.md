@@ -81,6 +81,15 @@ without Perl in reach, request order on every path. Its CI finding is moot: no n
 The server harness had never run in CI and failed on macOS at the baseline for two reasons of its own: a libatomic case that
 only Linux explains, and `NAME=value function` leaving the variable set in macOS `sh`. Both are fixed.
 
+## Code review
+
+Independent security review of `e24b42cc0ef` (Claude Opus 5.6, high): FAIL with one P1, no path that installs an unverified
+download. P1: `cryptography` before 3.1 (Ubuntu 20.04 has 2.8) requires a backend argument; the TypeError counted as a
+refusal, so a valid release was refused. Fixed: the argument is passed, only `InvalidSignature` is a refusal, and any other
+Python error goes on to Perl. New stand-ins for both installers failed before the fix. P3 fixed: the python3 stub guard
+ignores doubled slashes in `PATH`. P3 left: `curl` may follow a redirect from https to http, as before; the signature still
+covers the content.
+
 ## Open
 
 - The installers people download from `goat-si/goat2-releases` change only with the next published release. An installed

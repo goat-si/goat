@@ -75,6 +75,7 @@ fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 # it then.
 python3_runs() {
 	python3_path="$(command -v python3 2>/dev/null)" || return 1
+	python3_path="$(printf '%s' "$python3_path" | tr -s /)"
 	if [ "$python3_path" = /usr/bin/python3 ] && command -v xcode-select >/dev/null 2>&1; then
 		developer_dir="$(xcode-select -p </dev/null 2>/dev/null)" && [ -x "$developer_dir/usr/bin/python3" ] || return 1
 	fi
@@ -111,6 +112,8 @@ KEY
 		python3 -I - "$tmp" >"$tmp/verdict" 2>/dev/null <<'PYTHON' || checked=$?
 import base64, pathlib, sys
 try:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
 except BaseException:
     sys.exit(2)
@@ -123,10 +126,13 @@ try:
 except Exception:
     sys.exit(3)
 try:
-    key = load_pem_public_key((root / "key.pem").read_bytes())
+    # cryptography before 3.1 requires the backend argument.
+    key = load_pem_public_key((root / "key.pem").read_bytes(), default_backend())
     key.verify(signature, (root / "manifest").read_bytes())
-except BaseException:
+except InvalidSignature:
     sys.exit(4)
+except BaseException:
+    sys.exit(2)
 print("verified")
 PYTHON
 		case "$checked" in

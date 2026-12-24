@@ -210,6 +210,38 @@ describe("pen/install/install.sh pinned Ed25519 signature verification", () => {
         await writeFile(join(machineDir, "python3"), "#!/bin/sh\n" + python + "\n", { mode: 0o755 });
         machines.push([name, machineDir]);
       }
+      // cryptography before 3.1 (Ubuntu 20.04 has 2.8) needs a backend argument, and a build may lack Ed25519: neither says
+      // anything about the signature. The stand-in package knows the one valid signature, as the real one would.
+      const python = spawnSync("sh", ["-c", "python3 -I -c 'import json' && command -v python3"], { encoding: "utf8", env: { PATH: systemPath } });
+      if (python.status === 0) {
+        for (const [name, load] of [["backend-argument", "return Key()"], ["unsupported", "raise UnsupportedAlgorithm()"]] as const) {
+          const machineDir = join(dir, "machine-" + name);
+          const primitives = join(machineDir, "lib", "cryptography", "hazmat", "primitives");
+          const backends = join(machineDir, "lib", "cryptography", "hazmat", "backends");
+          await mkdir(primitives, { recursive: true });
+          await mkdir(backends, { recursive: true });
+          await writeFile(join(machineDir, "lib", "cryptography", "exceptions.py"), "class InvalidSignature(Exception): pass\nclass UnsupportedAlgorithm(Exception): pass\n");
+          await writeFile(join(backends, "__init__.py"), "def default_backend(): return 'backend'\n");
+          await writeFile(join(primitives, "serialization.py"), [
+            "from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm",
+            "class Key:",
+            "  def verify(self, signature, data):",
+            "    if signature.hex() != '" + sign(null, validSums, trusted.privateKey).toString("hex") + "' or data.hex() != '" + validSums.toString("hex") + "': raise InvalidSignature()",
+            "def load_pem_public_key(data, backend):",
+            "  " + load,
+            "",
+          ].join("\n"));
+          await writeFile(join(machineDir, "openssl"), "#!/bin/sh\necho 'LibreSSL 3.3.6'\n", { mode: 0o755 });
+          await writeFile(join(machineDir, "python3"), [
+            "#!/bin/sh",
+            "real=" + python.stdout.trim(),
+            '[ "$2" = - ] || exec "$real" "$@"',
+            "exec \"$real\" -I -c 'import sys; sys.path.insert(0, \"" + join(machineDir, "lib") + "\"); sys.argv = sys.argv[1:]; exec(sys.stdin.read())' - \"$3\"",
+            "",
+          ].join("\n"), { mode: 0o755 });
+          machines.push([name, machineDir]);
+        }
+      }
       for (const [machine, machineDir] of machines) {
         routes.set(`${baseRoute}/SHA256SUMS`, { status: 200, body: validSums });
         routes.set(`${baseRoute}/SHA256SUMS.sig`, { status: 200, body: validSig });
