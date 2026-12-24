@@ -83,7 +83,7 @@ After a one-answer session ends, at most once a day per profile and on a blockin
 - `replay_id` is the first 16 hex digits of the SHA-256 of what the person wrote and attached (`verified_authored_range`, else the
   whole input), without the context GOAT puts around it, which differs between turns, together with the thread's id. When the same message overflows again after its session was
   retired, the message itself is too long, and the text says to shorten it instead of asking to send it again.
-- Hooks: `prompt_replay_id(inputs)` makes the id, `replayed_prompt_message(error, replay_id)` picks the text and `prompt_retired(error, replay_id)` records the id only when
+- Hooks: `prompt_replay_id(thread, inputs)` makes the id, `replayed_prompt_message(error, replay_id)` picks the text and `prompt_retired(error, replay_id)` records the id only when
   the failed prompt settled its turn. Ids are kept in the bounded set beside the retired sessions,
   and `prompt_answered(replay_id)` forgets one whose message was answered after all.
 - Standard error lines do not retire a session for these two classes, because the agent can log them and recover by
@@ -132,6 +132,7 @@ Independent, read-only, Opus 5.6 at high effort, on `0b6c97e445`. Round 1: one P
   path skipped the quota and transport checks.
 - P2, fixed: replay ids were shared by all threads and never forgotten; a start that failed after `session/new` left no mark; the copy's
   time limit could interrupt before the statement ran; this entry lacked its results. The one on hidden processes is documented in D3.
+- Round 2 on `89fc260d82`: PASS. Left open as P3: a resent message that is stopped before its answer counts as answered.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -145,6 +146,8 @@ On Linux x86_64, `CARGO_BUILD_JOBS=2`, `--test-threads=2`.
   foreign fork). The seventh guards existing behaviour and passed. The unit tests of the new modules came with the modules and have no
   red run, nor do the count test and the environment test. The launch path had no temp override before this change either.
 - `cargo test -p goat2-engine-acp --no-fail-fast`: exit 0, 1214 passed, 1 ignored as before.
+- Load: the new integration tests and the unit tests of the three modules, 25 rounds with four test threads beside four busy loops on
+  four cores: 0 failures.
 - `cargo clippy -p goat2-engine-acp --all-targets -- -D warnings`: exit 0.
 - `cargo check -p goat2-engine-cursor -p goat2-host-engines --tests`: exit 0 on `0b6c97e445`.
 - `cargo fmt --check`, `scripts/check-layers.py --manifests`, `check:ratchets` (no cap raised, `goat2-host-core/src` untouched), `check:parity` and
