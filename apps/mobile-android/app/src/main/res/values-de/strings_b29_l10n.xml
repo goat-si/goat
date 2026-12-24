@@ -1088,5 +1088,13 @@
         <item>„{0}“ wird möglicherweise endgültig gelöscht: Der gekoppelte Host hat nicht mitgeteilt, ob er gelöschte Threads 7 Tage aufbewahrt.</item>
         <item>„{0}“ wird nach „Zuletzt gelöscht“ verschoben. Du kannst ihn 7 Tage lang unter Einstellungen › Archivierte Threads auf diesem Telefon wiederherstellen.</item>
         <item>„{0}“ wird entfernt.</item>
+        <item>In {0} Thread</item>
+        <item>In {0} Threads</item>
+        <item>{0} unterstützt noch keine Nutzungsdaten der Flotte.</item>
+        <item>Zum Lesen der Nutzung in der ausgewählten Umgebung ist Diagnosezugriff erforderlich.</item>
+        <item>„{0}“ wird auf {1} gelöscht. Nur {2} kann den Thread wiederherstellen, und zwar aus der Liste „Zuletzt gelöscht“, falls es eine führt.</item>
+        <item>„{0}“ wird auf dem zugehörigen Rechner gelöscht. Nur dieser Rechner kann den Thread wiederherstellen, und zwar aus der Liste „Zuletzt gelöscht“, falls er eine führt.</item>
+        <item>{0} ist nur über {1} erreichbar und wird deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
+        <item>{0} sind nur über {1} erreichbar und werden deshalb samt Entwürfen und nicht gesendeten Nachrichten ebenfalls entfernt.</item>
     </string-array>
 </resources>

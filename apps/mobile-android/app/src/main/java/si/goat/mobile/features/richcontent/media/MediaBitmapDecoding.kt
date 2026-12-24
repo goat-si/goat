@@ -220,6 +220,8 @@ private fun LockedDownStaticWebView(
     // How often the system ended this page's renderer. The view outlives a change of [html] and keeps writing here, so the
     // state stays the same object and starts again at 0 for a new page.
     var losses by remember { mutableIntStateOf(0) }
+    // Only a lost view is replaced. A new page is loaded into the view that is there.
+    var generation by remember { mutableIntStateOf(0) }
     LaunchedEffect(html) { losses = 0 }
 
     DisposableEffect(lifecycleOwner) {
@@ -239,7 +241,7 @@ private fun LockedDownStaticWebView(
         LostPageNotice(onReload = { losses = 0 }, modifier = modifier)
         return
     }
-    key(losses) {
+    key(generation) {
         AndroidView(
             modifier = modifier,
             factory = { context ->
@@ -271,6 +273,7 @@ private fun LockedDownStaticWebView(
                                 webViewHolder[0] = null
                                 view.leaveAfterRendererLoss()
                                 losses++
+                                generation++
                             }
                             return true
                         }

@@ -1088,5 +1088,13 @@
         <item>“{0}” pode ser excluída permanentemente: o host pareado não informou se mantém conversas excluídas por 7 dias.</item>
         <item>“{0}” vai para Excluídas recentemente. Você pode restaurá-la por 7 dias em Configurações › Conversas arquivadas neste telefone.</item>
         <item>“{0}” será removido.</item>
+        <item>Em {0} conversa</item>
+        <item>Em {0} conversas</item>
+        <item>{0} ainda não oferece suporte aos registros de uso da frota.</item>
+        <item>É necessário acesso aos diagnósticos para ler o uso no ambiente selecionado.</item>
+        <item>“{0}” é excluída em {1}. Somente {2} pode restaurá-la, pela lista de excluídas recentemente, se mantiver uma.</item>
+        <item>“{0}” é excluída na máquina dela. Somente essa máquina pode restaurá-la, pela lista de excluídas recentemente, se mantiver uma.</item>
+        <item>{0} só é acessível por {1}, então também será removido, com seus rascunhos e mensagens não enviadas.</item>
+        <item>{0} só são acessíveis por {1}, então também serão removidos, com seus rascunhos e mensagens não enviadas.</item>
     </string-array>
 </resources>

@@ -204,7 +204,7 @@
         <item>Fusionar solicitud de cambios</item>
         <item>Estado de la solicitud de fusión, {0}</item>
         <item>Fusión no disponible</item>
-        <item>Fusionar {0} en {1} mediante {2}. Las capas superiores a #{3} permanecerán abiertas.</item>
+        <item>Fusionar #{0} en {1} mediante {2}. Las capas superiores a #{3} permanecerán abiertas.</item>
         <item>¿Fusionar {0} capas de la pila?</item>
         <item>Fusionado</item>
         <item>Mocks</item>

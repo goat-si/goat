@@ -204,7 +204,7 @@
         <item>Mesclar solicitação de pull</item>
         <item>Status da merge request, {0}</item>
         <item>Merge indisponível</item>
-        <item>Fazer merge de {0} em {1} usando {2}. As camadas acima de #{3} continuam abertas.</item>
+        <item>Fazer merge de #{0} em {1} usando {2}. As camadas acima de #{3} continuam abertas.</item>
         <item>Fazer merge de {0} camadas da pilha?</item>
         <item>Mesclado</item>
         <item>Mocks</item>

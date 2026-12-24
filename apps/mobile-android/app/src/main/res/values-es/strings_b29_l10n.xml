@@ -1088,5 +1088,13 @@
         <item>“{0}” puede eliminarse de forma permanente: el host vinculado no ha indicado si conserva los hilos eliminados durante 7 días.</item>
         <item>“{0}” pasa a Eliminados recientemente. Puedes restaurarlo durante 7 días desde Ajustes › Hilos archivados en este teléfono.</item>
         <item>Se quitará «{0}».</item>
+        <item>En {0} hilo</item>
+        <item>En {0} hilos</item>
+        <item>{0} aún no admite los registros de uso de la flota.</item>
+        <item>Se necesita acceso a los diagnósticos para leer el uso del entorno seleccionado.</item>
+        <item>“{0}” se elimina en {1}. Solo {2} puede restaurarlo, desde su lista de eliminados recientemente si conserva una.</item>
+        <item>“{0}” se elimina en su máquina. Solo esa máquina puede restaurarlo, desde su lista de eliminados recientemente si conserva una.</item>
+        <item>Solo se llega a {0} a través de {1}, así que también se quita, con sus borradores y mensajes sin enviar.</item>
+        <item>Solo se llega a {0} a través de {1}, así que también se quitan, con sus borradores y mensajes sin enviar.</item>
     </string-array>
 </resources>

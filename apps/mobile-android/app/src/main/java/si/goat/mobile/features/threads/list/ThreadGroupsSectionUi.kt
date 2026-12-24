@@ -297,8 +297,8 @@ private fun ThreadGroupCardSection(
     val urgentMembers = resolvedMembers.filter { (_, card) -> card?.isRunning == true || card?.needsYou == true }
     val label = group.title?.takeIf { it.isNotBlank() } ?: if (ko) "스레드 그룹 (${group.members.size})" else tr("Thread group (${group.members.size})")
     val subtitleParts = buildList {
-        add(if (ko) "스레드 ${group.members.size}개" else "${group.members.size} threads")
-        if (runningCount > 0) add(if (ko) "실행 중 $runningCount" else "$runningCount running")
+        add(if (ko) "스레드 ${group.members.size}개" else tr("${group.members.size} threads"))
+        if (runningCount > 0) add(if (ko) "실행 중 $runningCount" else tr("$runningCount running"))
         if (openPrCount > 0) add("PR $openPrCount")
     }
 

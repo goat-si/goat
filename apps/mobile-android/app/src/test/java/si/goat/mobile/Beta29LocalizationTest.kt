@@ -177,6 +177,9 @@ class Beta29LocalizationTest {
         assertEquals("Open source app은(는) 아직 보관 상태예요. 나중에 다시 시도하세요.", tr.message("Open source app is still archived. Try again later."))
         assertEquals("라벨을 불러오지 못했어요", tr.message("Couldn't load labels"))
         assertEquals("안 함", tr("Never"))
+        val stack = tr("Merge #12 → #14 into main using squash. Layers above #14 stay open.")
+        assertTrue(stack, stack.endsWith("#12 → #14을(를) main에 병합해요. #14 위의 레이어는 열린 상태로 유지돼요."))
+        assertTrue("“Fix login”은(는) mini에서 삭제돼요." in tr.message("“Fix login” is deleted on mini. Only mini can restore it, from its Recently deleted list if it keeps one."))
         assertEquals("정리", tr("Settle"))
     }
 

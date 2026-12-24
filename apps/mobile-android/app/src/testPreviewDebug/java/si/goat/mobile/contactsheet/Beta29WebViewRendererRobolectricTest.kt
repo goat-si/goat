@@ -14,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -99,6 +100,12 @@ class Beta29WebViewRendererRobolectricTest {
         // The files of a page can arrive after its view was made.
         html = "<p>Report</p><img src=\"data:image/png;base64,AA\">"
         ui.settle()
+        lose(pages().single())
+        val healthy = pages().single()
+        html = "<p>Report 2</p>"
+        ui.settle()
+        assertSame("A new page loads into the view that is there", healthy, pages().single())
+        assertEquals(1, destroyed)
         repeat(2) {
             val page = pages().single()
             lose(page)

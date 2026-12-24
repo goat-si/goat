@@ -86,7 +86,7 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
     companion object {
         private val SLOT = Regex("\\{(\\d)([*#]?)\\}")
         private val WORD = Regex("[A-Za-z']+")
-        private const val NUMBER = "(\\d[\\d.,\u00A0\u202F]*[KMB+]?)"
+        private const val NUMBER = "(\\d[\\d.,'\u00A0\u202F]*[KMB+]?)"
 
         @Volatile private var cached: Pair<String, CopyTranslator>? = null
 

@@ -1090,6 +1090,14 @@
         <item>“{0}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.</item>
         <item>“{0}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone.</item>
         <item>“{0}” will be removed.</item>
+        <item>Across {0#} thread</item>
+        <item>Across {0#} threads</item>
+        <item>{0} does not support fleet usage ledgers yet.</item>
+        <item>Diagnostics access is required to read usage on the selected environment.</item>
+        <item>“{0}” is deleted on {1}. Only {2} can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
+        <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
     </string-array>
     <string-array name="b29_copy_text">
         <item>* if billed at full API rate</item>
@@ -2161,5 +2169,13 @@
         <item>“{0}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.</item>
         <item>“{0}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on this phone.</item>
         <item>“{0}” will be removed.</item>
+        <item>Across {0} thread</item>
+        <item>Across {0} threads</item>
+        <item>{0} does not support fleet usage ledgers yet.</item>
+        <item>Diagnostics access is required to read usage on the selected environment.</item>
+        <item>“{0}” is deleted on {1}. Only {2} can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>“{0}” is deleted on its machine. Only its machine can restore it, from its Recently deleted list if it keeps one.</item>
+        <item>{0} is reached only through {1}, so it goes too, with its drafts and unsent messages.</item>
+        <item>{0} are reached only through {1}, so they go too, with their drafts and unsent messages.</item>
     </string-array>
 </resources>

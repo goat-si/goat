@@ -204,7 +204,7 @@
         <item>Pull Request mergen</item>
         <item>Merge Request-Status, {0}</item>
         <item>Merge nicht verfügbar</item>
-        <item>{0} per {2} in {1} mergen. Ebenen über #{3} bleiben offen.</item>
+        <item>#{0} per {2} in {1} mergen. Ebenen über #{3} bleiben offen.</item>
         <item>{0} Stack-Ebenen mergen?</item>
         <item>Gemergt</item>
         <item>Mocks</item>

@@ -183,7 +183,7 @@ internal fun ThreadPullRequestsSheetContent(
             }
             state.lines.isEmpty() -> {
                 Text(
-                    text = tr.message(state.emptyMessage),
+                    text = tr(state.emptyMessage),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     textAlign = TextAlign.Center,

@@ -544,7 +544,10 @@ private fun UsageEnvironmentFilterMenu(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = tr(UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing)),
+                            text = UsageFormatting.usageEnvironmentStatus(env, state.isRefreshing).let { status ->
+                                // An error is in the words of the computer.
+                                if (env.errorMessage.isNullOrBlank()) tr(status) else tr.message(status)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 2,

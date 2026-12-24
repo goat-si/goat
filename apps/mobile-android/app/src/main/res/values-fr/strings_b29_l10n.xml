@@ -1088,5 +1088,13 @@
         <item>« {0} » peut être supprimé définitivement : l\'hôte associé n\'a pas indiqué s\'il conserve les fils supprimés pendant 7 jours.</item>
         <item>« {0} » est déplacé dans Supprimés récemment. Vous pouvez le restaurer pendant 7 jours depuis Réglages › Fils archivés sur ce téléphone.</item>
         <item>« {0} » sera supprimé.</item>
+        <item>Sur {0} fil</item>
+        <item>Sur {0} fils</item>
+        <item>{0} ne prend pas encore en charge les relevés d’utilisation de la flotte.</item>
+        <item>L’accès aux diagnostics est nécessaire pour lire l’utilisation de l’environnement sélectionné.</item>
+        <item>« {0} » est supprimé sur {1}. Seul {2} peut le restaurer, depuis sa liste des éléments supprimés récemment s’il en conserve une.</item>
+        <item>« {0} » est supprimé sur sa machine. Seule cette machine peut le restaurer, depuis sa liste des éléments supprimés récemment si elle en conserve une.</item>
+        <item>{0} n’est accessible que par {1} et sera donc aussi retiré, avec ses brouillons et messages non envoyés.</item>
+        <item>{0} ne sont accessibles que par {1} et seront donc aussi retirés, avec leurs brouillons et messages non envoyés.</item>
     </string-array>
 </resources>

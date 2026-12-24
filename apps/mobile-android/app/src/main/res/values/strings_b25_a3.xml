@@ -204,7 +204,7 @@
         <item>Merge pull request</item>
         <item>Merge request status, {0*}</item>
         <item>Merge unavailable</item>
-        <item>Merge {0} into {1} using {2*}. Layers above #{3} stay open.</item>
+        <item>Merge #{0} into {1} using {2*}. Layers above #{3} stay open.</item>
         <item>Merge {0#} stack layers?</item>
         <item>Merged</item>
         <item>Mocks</item>
@@ -547,7 +547,7 @@
         <item>Merge pull request</item>
         <item>Merge request status, {0}</item>
         <item>Merge unavailable</item>
-        <item>Merge {0} into {1} using {2}. Layers above #{3} stay open.</item>
+        <item>Merge #{0} into {1} using {2}. Layers above #{3} stay open.</item>
         <item>Merge {0} stack layers?</item>
         <item>Merged</item>
         <item>Mocks</item>

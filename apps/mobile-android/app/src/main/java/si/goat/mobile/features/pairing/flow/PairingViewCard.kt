@@ -48,7 +48,7 @@ private val PAIRING_REASON_TEXT: Map<String, Int> = mapOf(
 )
 
 @Composable
-internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: appCopy()(message)
+internal fun localizedPairingReason(message: String): String = PAIRING_REASON_TEXT[message]?.let { stringResource(it) } ?: appCopy().message(message)
 
 /**
  * Pen pairing status, SAS verification code, identity setup, and recovery card.

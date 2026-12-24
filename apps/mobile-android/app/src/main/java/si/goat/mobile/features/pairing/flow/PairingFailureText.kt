@@ -30,7 +30,7 @@ private val PAIRING_FAILURE_TEXT: Map<String, Int> = mapOf(
 )
 
 @Composable
-internal fun localizedPairingFailure(message: String): String = PAIRING_FAILURE_TEXT[message]?.let { stringResource(it) } ?: appCopy()(message)
+internal fun localizedPairingFailure(message: String): String = PAIRING_FAILURE_TEXT[message]?.let { stringResource(it) } ?: appCopy().message(message)
 
 @StringRes
 internal fun pairingStepTitleRes(id: PairingDiagnosticStepId, tailnet: Boolean): Int = when (id) {
