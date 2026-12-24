@@ -1,4 +1,5 @@
 import { githubHeadingSlug } from "./markdownFragments";
+import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import {
   leadingRunEnd,
   trailingRunStart,
@@ -41,6 +42,11 @@ const finishedBlocksClassificationCache = new WeakMap<
   readonly string[],
   FinishedBlocksClassification
 >();
+
+/** `]:` may define a link that an earlier block uses. The bracket of `:mark[Key]: value` never does. */
+function mayDefineReference(text: string): boolean {
+  return text.includes("]:") && stripInlineMarks(text).includes("]:");
+}
 
 function isHorizontalSpace(ch: string): boolean {
   return ch === " " || ch === "\t";
@@ -215,7 +221,7 @@ export function splitStreamingMarkdownBlocks(
   let afterContentLine = false;
 
   const tailHasRetroactiveSyntax = (tail: string) =>
-    (hasReferenceCandidate && tail.includes("]:")) ||
+    (hasReferenceCandidate && mayDefineReference(tail)) ||
     (hasFootnoteCandidate && tail.includes("[^"));
 
   const buildResult = (tail: string): StreamingMarkdownBlocksResult => {
@@ -298,7 +304,7 @@ export function splitStreamingMarkdownBlocks(
       }
       afterBlankLine = false;
       if (
-        line.includes("]:") ||
+        mayDefineReference(line) ||
         line.includes("[^") ||
         TAIL_SPANNING_SYNTAX.test(line) ||
         headingNeedsWholeDocument(line, mayUnderline)

@@ -711,7 +711,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     <V1Boundary
       data-settings-page="memory"
       style={{
-        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Встроено",
   "composer.sourcePersonal": "Личное",
   "composer.sourceRepo": "Репозиторий",
+  "composer.sourceSystem": "Системная",
   "composer.stash": "Отложить",
   "composer.stashCloseOne": "Спрятанные подсказки: {count}. Закрыть тайник.",
   "composer.stashCloseOther": "Спрятанные подсказки: {count}. Закрыть тайник.",

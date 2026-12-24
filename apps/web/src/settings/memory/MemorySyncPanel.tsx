@@ -8,6 +8,8 @@ import {
   formatRelativeMemoryTime,
   type MemoryPeerDisplay,
 } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
+import { DANGER_TEXT } from "../projects/styles.tsx";
 
 export interface MemorySyncPanelProps {
   readonly status: MemoryStatusSnapshot;
@@ -52,11 +54,7 @@ function PeerStatusBadge({ peer }: { readonly peer: MemoryPeerDisplay }) {
         display: "inline-flex",
         alignItems: "center",
         gap: 6,
-        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 999,
-        padding: "2px 9px",
-        ...text(12, INK, 600),
+        ...text(12, peer.tone === "danger" ? DANGER_TEXT : MUTED),
         whiteSpace: "nowrap",
       }}
     >
@@ -113,9 +111,7 @@ export function MemorySyncPanel({
       aria-label={webT("settings.memory.sync.title")}
       data-memory-sync-card=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",
@@ -387,8 +383,7 @@ export function MemorySyncPanel({
                 alignItems: "center",
                 justifyContent: "space-between",
                 gap: 8,
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
+                backgroundColor: "var(--surface-code-well)",
                 borderRadius: 8,
                 padding: "8px 10px",
               }}

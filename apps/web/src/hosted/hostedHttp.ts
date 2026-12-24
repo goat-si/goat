@@ -183,6 +183,7 @@ const HOSTED_ASSET_PREFIXES: ReadonlyArray<string> = [
   "/api/assets/",
   "/api/media-gen/file/",
   "/api/bots/avatars/",
+  "/api/appearance/themes/",
 ];
 
 /** Normalizes and validates a host-relative `/api/assets/...`, `/api/media-gen/file/...`, or `/api/bots/avatars/...` path (rejecting traversal, schemes, or non-asset routes). */

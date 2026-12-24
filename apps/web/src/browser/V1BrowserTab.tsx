@@ -61,7 +61,7 @@ import { ThreadBrowserEnginePill } from "./ThreadBrowserEnginePill";
 import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
-import { PreviewUnreachable } from "./PreviewUnreachable";
+import { PreviewUnreachable, SANDBOX_OFF_ERROR } from "./PreviewUnreachable";
 import { resetPreviewAutoRetry } from "./previewAutoRetry.ts";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
@@ -692,7 +692,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
               url={navStatus.url}
               code={navStatus.code}
               description={navStatus.description}
-              onReload={handleRefresh}
+              // The refused page never loaded, so a reload would bring back the page before it.
+              onReload={navStatus.description === SANDBOX_OFF_ERROR ? () => void handleSubmitUrl(navStatus.url) : handleRefresh}
               autoRetry={
                 runtimeTabId
                   ? { scopeKey: runtimeTabId, active: visible, loading }

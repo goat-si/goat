@@ -113,6 +113,33 @@ for (const scheme of ["light", "dark"] as const) {
     await done();
   });
 
+  test("a Grok sign-in without a key " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await page.locator("[data-cloud-control]").click();
+    // An account without either way says both, and leads to its settings.
+    const none = page.locator('[data-cloud-account="grok-none"]');
+    await expect(none).toContainText("Needs a Grok Build sign-in");
+    await expect(none).toContainText("CURSOR_API_KEY");
+    await expect(none.locator("[data-cloud-account-manage]")).toHaveText("Manage");
+    await page.locator('[data-cloud-account="grok-build"]').click();
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    await page.locator('[data-cloud-account="grok-none"]').scrollIntoViewIfNeeded();
+    await shoot(page, "8-grok-sign-in");
+    await page.keyboard.press("Escape");
+
+    // Its session can be read, and offers no message and no stop.
+    const section = page.locator("[data-cloud-sessions]");
+    await section.getByRole("button", { name: /^Show \d+ more$/ }).click();
+    await section.locator('[data-cloud-session="s-grok-build"]').click();
+    const dialog = page.locator("[data-cloud-session-dialog]");
+    await expect(dialog).toContainText("docs/import.md");
+    await expect(dialog).toContainText("Open in Grok");
+    await expect(dialog.locator("[data-cloud-step]")).toHaveCount(0);
+    await expect(dialog.locator("[data-cloud-message]")).toHaveCount(0);
+    await shoot(page, "9-grok-session");
+    await done();
+  });
+
   test("handoff " + scheme, async ({ browser }) => {
     const { page, done } = await open(browser, scheme);
     await pick(page, "devin-work");

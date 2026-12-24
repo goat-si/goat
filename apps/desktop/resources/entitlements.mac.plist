@@ -15,5 +15,10 @@
          executable claims it: every other signed file is refused by verify-electron-fuses.ts. -->
     <key>com.apple.security.device.camera</key>
     <true/>
+    <!-- With the hardened runtime, macOS refuses Apple Events from commands that terminals and coding agents run,
+         without asking the person, unless the app responsible for them claims this. With it macOS asks once per
+         target app. Main executable only, like the camera. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
   </dict>
 </plist>

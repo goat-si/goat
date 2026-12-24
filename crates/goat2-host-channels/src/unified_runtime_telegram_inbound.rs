@@ -12,9 +12,9 @@ use crate::telegram::{
 };
 
 use super::{
-    RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage, allow_telegram_notice_cooldown,
-    answer_telegram_callback_best_effort, now_ms, resolve_telegram_attachments,
-    send_telegram_managed_bot_prompt, unified_telegram_turns,
+    AcceptedInbound, RuntimeDeps, UnifiedChannelInboundSink, UnifiedInboundMessage,
+    allow_telegram_notice_cooldown, answer_telegram_callback_best_effort, now_ms,
+    resolve_telegram_attachments, send_telegram_managed_bot_prompt, unified_telegram_turns,
 };
 
 pub(super) async fn process_telegram_inbound(
@@ -142,20 +142,10 @@ pub(super) async fn process_telegram_inbound(
                 attachments: Vec::new(),
                 auth_header_value: None,
             };
-            let (tid, routed_locally) = match deps.route(&msg).await? {
-                Some(tid) => (tid, false),
-                None => {
-                    msg.attachments = attachments;
-                    if !acc.byob_attachments.is_empty() {
-                        msg.text = crate::channel_tools::with_identity(&text, identity);
-                    }
-                    (sink.deliver_inbound(msg).await?, true)
+            let on_accepted = |accepted: AcceptedInbound<'_>| {
+                if !deps.live.wanted(accepted) {
+                    return;
                 }
-            };
-            if tid.as_str() != mapped.thread_id {
-                return Err("Telegram conversation changed during delivery".into());
-            }
-            if routed_locally {
                 unified_telegram_turns::follow_telegram_turn(
                     deps,
                     sink,
@@ -164,12 +154,25 @@ pub(super) async fn process_telegram_inbound(
                         chat: &chat_id,
                         topic: acc.normalized_message_thread_id,
                         sender: &sender_id,
-                        thread: &tid,
+                        thread: accepted.thread,
                         text: &acc.text,
                         private_and_linked: is_direct_message && acc.linked,
                         since_ms: now,
                     },
                 );
+            };
+            let tid = match deps.route(&msg).await? {
+                Some(tid) => tid,
+                None => {
+                    msg.attachments = attachments;
+                    if !acc.byob_attachments.is_empty() {
+                        msg.text = crate::channel_tools::with_identity(&text, identity);
+                    }
+                    sink.deliver_inbound(msg, &on_accepted).await?
+                }
+            };
+            if tid.as_str() != mapped.thread_id {
+                return Err("Telegram conversation changed during delivery".into());
             }
             if callback_query_id.is_none() {
                 let app_event = AppEventEnvelope {

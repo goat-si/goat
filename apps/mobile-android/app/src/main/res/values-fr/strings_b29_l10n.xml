@@ -437,7 +437,7 @@
         <item>Dans 1 jour</item>
         <item>Dans 1 heure</item>
         <item>Dans 1 minute</item>
-        <item>Dans GOAT Desktop, ouvrez Réglages › Machines › Appareils autorisés à se connecter › Associer un appareil, puis scannez le QR code.</item>
+        <item>Dans GOAT Desktop, ouvrez Paramètres › Machines › Appareils pouvant se connecter › Appairer un appareil, puis scannez le QR code.</item>
         <item>Dans {0} jours</item>
         <item>Dans {0} heures</item>
         <item>Dans {0} minutes</item>
@@ -767,7 +767,7 @@
         <item>Vues enregistrées des demandes de fusion</item>
         <item>Impossible de lire les vues enregistrées.</item>
         <item>Scanner un nouveau QR</item>
-        <item>Scannez le code de goat pair ou ouvrez Réglages › Machines › Appareils autorisés à se connecter › Associer un appareil dans GOAT Desktop et scannez le QR code.</item>
+        <item>Scannez le code de goat pair ou ouvrez Paramètres › Machines › Appareils pouvant se connecter › Appairer un appareil dans GOAT Desktop et scannez le QR code.</item>
         <item>Analyse des journaux des fournisseurs…</item>
         <item>Rechercher des auteurs</item>
         <item>Rechercher des auteurs…</item>

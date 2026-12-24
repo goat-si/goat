@@ -174,17 +174,38 @@
     "operation": {
       "$ref": "#/$defs/MediaOperation"
     },
+    "outputFormat": {
+      "description": "Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "prompt": {
       "type": "string"
     },
     "provider": {
       "type": "string"
     },
+    "quality": {
+      "description": "Rendering effort the request asked for (`low`, `medium`, `high`), when the model offers one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "referenceCount": {
       "format": "uint32",
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "resolution": {
+      "description": "Output tier the request asked for or the model used (`1K`, `2K`, `720p`, or a pixel size).",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "revisedPrompt": {
       "type": [

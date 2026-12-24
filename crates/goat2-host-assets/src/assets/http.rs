@@ -78,47 +78,52 @@ pub(super) fn refusal(status: axum::http::StatusCode) -> axum::response::Respons
 }
 
 pub(super) fn stream_file_range(
-    file: tokio::fs::File,
+    file: StreamedFile,
     length: u64,
     expected_etag: Option<String>,
     #[cfg(test)] test_bytes_read: Arc<std::sync::atomic::AtomicU64>,
 ) -> axum::body::Body {
-    use tokio::io::AsyncReadExt;
+    use std::io::Read as _;
 
     if length == 0 {
         return axum::body::Body::empty();
     }
     let buf_len = STREAM_CHUNK_SIZE.min(length as usize).max(1);
-    let limited = file.take(length);
     let stream = futures_util::stream::try_unfold(
-        (limited, vec![0u8; buf_len], expected_etag),
-        move |(mut reader, mut buf, expected_etag)| {
+        (file, length, vec![0u8; buf_len], expected_etag),
+        move |(file, left, mut buf, expected_etag)| {
             #[cfg(test)]
             let counter = test_bytes_read.clone();
             async move {
-                let n = reader.read(&mut buf).await?;
-                if n == 0 {
-                    if reader.limit() > 0 {
-                        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
-                    }
-                    Ok::<_, std::io::Error>(None)
-                } else {
-                    // Re-check the open descriptor's strong ETag before emitting the final chunk
-                    // so an in-place modification mid-transfer aborts the stream before
-                    // Content-Length completes instead of letting clients commit mixed bytes.
-                    if reader.limit() == 0
-                        && let Some(expected) = expected_etag.as_deref()
-                    {
-                        let meta = reader.get_ref().metadata().await?;
-                        if strong_etag_from_metadata(&meta).as_deref() != Some(expected) {
-                            return Err(std::io::Error::other("asset modified during read"));
-                        }
-                    }
-                    #[cfg(test)]
-                    counter.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
-                    let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
-                    Ok(Some((chunk, (reader, buf, expected_etag))))
+                if left == 0 {
+                    return Ok::<_, std::io::Error>(None);
                 }
+                let (n, buf, meta) = file
+                    .run(move |file| {
+                        let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                        let n = file.read(&mut buf[..want])?;
+                        let last = n as u64 == left;
+                        let meta = last.then(|| file.metadata()).transpose()?;
+                        Ok((n, buf, meta))
+                    })
+                    .await?;
+                if n == 0 {
+                    return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+                }
+                let left = left - n as u64;
+                // Re-check the open descriptor's strong ETag before emitting the final chunk
+                // so an in-place modification mid-transfer aborts the stream before
+                // Content-Length completes instead of letting clients commit mixed bytes.
+                if let Some(meta) = meta
+                    && let Some(expected) = expected_etag.as_deref()
+                    && strong_etag_from_metadata(&meta).as_deref() != Some(expected)
+                {
+                    return Err(std::io::Error::other("asset modified during read"));
+                }
+                #[cfg(test)]
+                counter.fetch_add(n as u64, std::sync::atomic::Ordering::SeqCst);
+                let chunk = axum::body::Bytes::copy_from_slice(&buf[..n]);
+                Ok(Some((chunk, (file, left, buf, expected_etag))))
             }
         },
     );
@@ -129,7 +134,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
     use axum::extract::{Path as UrlPath, State};
     use axum::http::{HeaderName, HeaderValue, StatusCode};
     use axum::response::{IntoResponse, Response};
-    use tokio::io::{AsyncSeekExt, SeekFrom};
+    use std::io::{Seek as _, SeekFrom};
 
     fn map_open_error(
         err: Result<Result<OpenedAsset, AssetError>, tokio::task::JoinError>,
@@ -330,7 +335,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         })
         .await;
         match opened {
-            Ok(Ok(opened)) => {
+            Ok(Ok(mut opened)) => {
                 let cache_control = cache_control_for(opened.immutable);
                 if if_none_match_matches(if_none_match.as_deref(), opened.etag.as_deref()) {
                     drop(opened.file);
@@ -340,10 +345,11 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                     Some((start, end)) => (start, end - start + 1),
                     None => (0, opened.total),
                 };
-                let mut file = tokio::fs::File::from_std(opened.file);
-                if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+                // Only moves the file's position: no disk access.
+                if start > 0 && opened.file.seek(SeekFrom::Start(start)).is_err() {
                     return refusal(StatusCode::NOT_FOUND);
                 }
+                let file = StreamedFile::new(opened.file, opened.within.as_deref());
                 let body = stream_file_range(
                     file,
                     length,

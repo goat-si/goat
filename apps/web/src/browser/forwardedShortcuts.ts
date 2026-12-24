@@ -19,6 +19,7 @@ import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybind
 export const FORWARDED_LAYOUT_COMMANDS = [
   "sidebar.toggle",
   "sidebar.toggleActivity",
+  "sidebar.toggleSections",
   "rightPanel.toggle",
   "rightPanel.new",
   "rightPanel.close",

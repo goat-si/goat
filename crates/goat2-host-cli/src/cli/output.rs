@@ -30,12 +30,12 @@ pub fn format_outcome(
     }
 }
 
-fn redact_output_text(text: &str) -> String {
+pub(super) fn redact_output_text(text: &str) -> String {
     let redacted = crate::secrets::redact::redact_text(text);
     crate::auth::client_tokens::redact_client_tokens(&redacted)
 }
 
-fn redact_output_value(value: &mut Value) {
+pub(super) fn redact_output_value(value: &mut Value) {
     crate::control::redact_value(value, &[]);
     crate::auth::client_tokens::redact_client_tokens_value(value);
 }
@@ -450,6 +450,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return format!("{stdout}\n{stderr}");
         }
+        Some(CliCommand::HostRestart { .. }) => return super::host_cmd::render(value),
         Some(CliCommand::ServiceInstall { .. }) => {
             let platform = value.get("platform").and_then(Value::as_str).unwrap_or("-");
             let path = value.get("unitPath").and_then(Value::as_str).unwrap_or("-");
@@ -658,6 +659,7 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             | CliCommand::Version
             | CliCommand::Auth(_)
             | CliCommand::Repl(_)
+            | CliCommand::Uninstall(_)
             | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}

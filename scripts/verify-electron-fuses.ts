@@ -27,9 +27,14 @@ import {
   type AsarDirectoryEntry,
 } from "../apps/desktop/scripts/pack-app-asar.ts";
 import { MAC_ENTITLEMENT_FILENAMES, type MacEntitlementRole } from "../apps/desktop/scripts/sign-macos-ad-hoc.ts";
+import {
+  APPLE_EVENTS_ENTITLEMENT_KEY,
+  CAMERA_ENTITLEMENT_KEY,
+  MAIN_ONLY_ENTITLEMENT_KEYS,
+  misplacedMainOnlyKeys,
+} from "./lib/mac-main-only-entitlements.ts";
 
-/** The main app executable's alone: macOS shows an iPhone or iPad on USB (iOS and iPadOS 17 to 26) as a camera. */
-export const CAMERA_ENTITLEMENT_KEY = "com.apple.security.device.camera";
+export { CAMERA_ENTITLEMENT_KEY };
 export const DISABLE_LIBRARY_VALIDATION_KEY = "com.apple.security.cs.disable-library-validation";
 
 export const FORBIDDEN_MAC_ENTITLEMENTS: readonly string[] = [
@@ -53,6 +58,7 @@ export const REQUIRED_MAC_ENTITLEMENT_PLISTS: readonly RequiredEntitlementPlistS
       "com.apple.security.cs.allow-jit",
       "com.apple.security.device.audio-input",
       CAMERA_ENTITLEMENT_KEY,
+      APPLE_EVENTS_ENTITLEMENT_KEY,
     ],
   },
   {
@@ -178,6 +184,10 @@ export function parsePlistBooleanKeys(xml: string): ParsedPlistResult {
     return { valid: true, keys: [], trueKeys: [], falseKeys: [] };
   }
   const body = dictMatch?.[1] ?? "";
+  if (/<dict\b/u.test(body)) {
+    // The match ends at the first </dict>, so keys after a nested dictionary would go unseen.
+    return { valid: false, error: "nested <dict> is not supported", keys: [], trueKeys: [], falseKeys: [] };
+  }
   const keys: string[] = [];
   const trueKeys: string[] = [];
   const falseKeys: string[] = [];
@@ -247,12 +257,14 @@ export function verifyMacEntitlementPlists(
         entryIssues.push(`${spec.filename}: forbidden entitlement present (${forbidden})`);
       }
     }
-    if (spec.role !== "main" && parsed.keys.includes(CAMERA_ENTITLEMENT_KEY)) {
-      entryIssues.push(`${spec.filename}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`);
+    if (spec.role !== "main") {
+      for (const key of misplacedMainOnlyKeys(parsed.keys, spec.filename)) {
+        entryIssues.push(`${spec.filename}: only the main app may claim ${key}`);
+      }
     }
     const allowed = new Set(spec.allowedTrueKeys);
     for (const key of parsed.trueKeys) {
-      if (!allowed.has(key) && !FORBIDDEN_MAC_ENTITLEMENTS.includes(key) && key !== CAMERA_ENTITLEMENT_KEY) {
+      if (!allowed.has(key) && !FORBIDDEN_MAC_ENTITLEMENTS.includes(key) && !MAIN_ONLY_ENTITLEMENT_KEYS.includes(key)) {
         entryIssues.push(`${spec.filename}: unexpected entitlement key (${key})`);
       }
     }
@@ -282,8 +294,9 @@ export function verifyMacEntitlementPlists(
     if (hasDisableLibVal) {
       entryIssues.push(`${resolvedExtra}: forbidden entitlement present (${DISABLE_LIBRARY_VALIDATION_KEY})`);
     }
-    if (parsed.keys.includes(CAMERA_ENTITLEMENT_KEY)) {
-      entryIssues.push(`${resolvedExtra}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`);
+    for (const key of misplacedMainOnlyKeys(parsed.keys, filename)) {
+      if (key === APPLE_EVENTS_ENTITLEMENT_KEY && resolvedExtra === COMPUTER_USE_HELPER_PLIST) continue;
+      entryIssues.push(`${resolvedExtra}: only the main app may claim ${key}`);
     }
     issues.push(...entryIssues);
     plists.push({
@@ -616,7 +629,8 @@ export interface SignedEntitlementsSource {
 
 /**
  * Verifies the entitlements in the signatures of a macOS .app and of every Mach-O file inside it: none may disable
- * library validation or claim another forbidden key, and only the main executable may claim the camera.
+ * library validation or claim another forbidden key, and only the main executable may claim the camera or Apple Events
+ * (Apple Events also the computer use helper, see misplacedMainOnlyKeys).
  */
 export function verifySignedAppEntitlements(
   appPath: string,
@@ -665,8 +679,10 @@ export function verifySignedAppEntitlements(
         targetIssues.push(`${nameOf(target)}: forbidden embedded entitlement (${forbidden})`);
       }
     }
-    if (target !== resolvedApp && parsed.keys.includes(CAMERA_ENTITLEMENT_KEY)) {
-      targetIssues.push(`${nameOf(target)}: only the main app may claim ${CAMERA_ENTITLEMENT_KEY}`);
+    if (target !== resolvedApp) {
+      for (const key of misplacedMainOnlyKeys(parsed.keys, nameOf(target).replaceAll(sep, "/"))) {
+        targetIssues.push(`${nameOf(target)}: only the main app may claim ${key}`);
+      }
     }
     issues.push(...targetIssues);
     entries.push({
@@ -688,8 +704,9 @@ export function verifySignedAppEntitlements(
 
 const DEFAULT_REPO_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
 const DEFAULT_ENTITLEMENTS_DIR = join(DEFAULT_REPO_ROOT, "apps", "desktop", "resources");
+const COMPUTER_USE_HELPER_PLIST = join(DEFAULT_REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist");
 const DEFAULT_EXTRA_PLISTS = [
-  join(DEFAULT_REPO_ROOT, "apps", "desktop", "native", "computer-use-helper", "entitlements.plist"),
+  COMPUTER_USE_HELPER_PLIST,
 ];
 
 /** Runs the full verification suite: 5-plist minimal entitlements, and (when --app is given) binary fuses, ASAR integrity, and codesign entitlements. */

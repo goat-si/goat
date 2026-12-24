@@ -217,13 +217,16 @@ object ThreadDeliverySourceResolver {
         currentEnvironmentId: String?,
     ): ThreadDeliverySourceIndex {
         val hostNameById = HashMap<String, String>(hosts.size * 2)
+        val nodeIdsById = HashMap<String, Set<String>>(hosts.size * 2)
         val otherMachineNames = HashSet<String>()
         val hostTokens = ArrayList<Pair<HostConnectionSummary, Set<String>>>(hosts.size)
         for (host in hosts) {
             hostNameById[host.id] = host.name
+            nodeIdsById[host.id] = host.nodeIds
             val tokens = buildSet {
                 addNormalizedMachineTokens(host.name, this)
                 addNormalizedMachineTokens(host.id, this)
+                host.nodeIds.forEach { addNormalizedMachineTokens(it, this) }
             }
             hostTokens.add(host to tokens)
             if (currentEnvironmentId == null || host.id != currentEnvironmentId) {
@@ -251,6 +254,7 @@ object ThreadDeliverySourceResolver {
                     val envName = summary.environmentName.ifBlank { hubName }
                     addNormalizedMachineTokens(envName, this)
                     addNormalizedMachineTokens(envId, this)
+                    nodeIdsById[envId]?.forEach { addNormalizedMachineTokens(it, this) }
                 }
             }
             if (isRemoteEncoded || (currentEnvironmentId != null && envId.isNotBlank() && envId != currentEnvironmentId)) {

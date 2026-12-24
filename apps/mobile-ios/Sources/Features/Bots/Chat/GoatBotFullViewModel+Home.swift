@@ -482,7 +482,7 @@ extension GoatBotFullViewModel {
             }
             return GoatBotHomeWorkItem(
                 thread: thread,
-                summary: thread.previewText,
+                summary: InlineMarkScanner.strip(thread.previewText),
                 isSnoozed: false,
                 childThreads: children,
                 activityEntries: activity

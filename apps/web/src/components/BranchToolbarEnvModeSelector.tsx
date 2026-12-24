@@ -19,6 +19,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { shortcutLabelForCommand } from "../keybindings";
 import { primaryServerKeybindingsAtom } from "../state/server";
+import { useWebT } from "../i18n/index.ts";
 
 const EMPTY_SSH_OPTIONS: ReadonlyArray<SavedSshWorktreeOption> = [];
 
@@ -48,6 +49,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
   sshDisabledReason = null,
   onSshDestinationChange,
 }: BranchToolbarEnvModeSelectorProps) {
+  const t = useWebT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const shortcutLabel = shortcutLabelForCommand(
     useAtomValue(primaryServerKeybindingsAtom),
@@ -61,8 +63,8 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
       effectiveEnvMode,
       activeWorktreePath,
       activeEnvironment,
-    }),
-  });
+    }, t),
+  }, t);
 
   const stopContextMenuMouseDown = (event: ReactMouseEvent) => {
     if (event.button !== 0 || event.ctrlKey) {
@@ -132,7 +134,7 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
           envMode={effectiveEnvMode}
           locked={envLocked}
           forceNewWorktree={forceNewWorktree}
-          localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath)}
+          localLabel={resolveCurrentWorkspaceLabel(activeWorktreePath, t)}
           sshDestination={sshDestination}
           sshOptions={sshOptions}
           sshDisabledReason={sshDisabledReason}

@@ -5,7 +5,7 @@ import { finite, item } from "./math.ts";
 import type { FaceMove } from "./types.ts";
 
 /** The public moves plus the variants the engine puts in their place. */
-export type RigMove = FaceMove | "shiver" | "wakeShiver" | "wakeLids";
+export type RigMove = FaceMove | "bump" | "shiver" | "wakeShiver" | "wakeLids";
 
 export type FaceSizeName = "still" | "small" | "medium" | "hero";
 

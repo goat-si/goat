@@ -343,7 +343,7 @@ function CloudSection({ cloud }: { cloud: string }) {
   const c = CLOUD[cloud]; if (!c) return null;
   return (
     <Section title={tr("providers.cloud.section")}>
-      <div style={{ alignItems: "start", borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", gap: 12, padding: 14 }}>
+      <div style={{ alignItems: "start", display: "flex", gap: 12 }}>
         <Logo icon={{ driver: cloud }} tile={32} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
           <div style={text(14, INK, 600)}>{c.label}</div>

@@ -64,6 +64,7 @@ function makeValidInfoPlistXml(
   <string>GOAT 2 uses this Mac&apos;s microphone for voice input.</string>
   <key>NSCameraUsageDescription</key>
   <string>Shows the screen of an iPhone or iPad connected by USB.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Commands may need to control other apps.</string>
   ${macAsarIntegrityPlistEntry(asarHash)}
   ${extra}
 </dict>
@@ -81,6 +82,7 @@ const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
   <key>com.apple.security.device.camera</key><true/>
+  <key>com.apple.security.automation.apple-events</key><true/>
 </dict>
 </plist>`;
 
@@ -349,7 +351,7 @@ describe("XML plist, binary format, and bundled public key validators", () => {
       { CFBundleIdentifier: "si.goat.goat2.nightly", CFBundleShortVersionString: "0.0.1", GOAT2Commit: "deadbeef", GOAT2Dirty: true, NSCameraUsageDescription: "camera" },
       { version: STABLE_VERSION, sha: TEST_SHA, bundleId: "si.goat.goat2" },
     );
-    assert.equal(badInfo.length, 7);
+    assert.equal(badInfo.length, 8);
     assert.deepEqual(checkEntitlementsProblems(parseXmlPlist(VALID_ENTITLEMENTS_XML) as Record<string, unknown>), []);
     assert.equal(
       checkEntitlementsProblems({
@@ -357,10 +359,10 @@ describe("XML plist, binary format, and bundled public key validators", () => {
         "com.apple.security.device.camera": false,
         "com.apple.security.cs.disable-library-validation": true,
       }).length,
-      3,
+      4,
     );
     // The camera is the main executable's alone, and its usage text must name what it is for.
-    assert.deepEqual(checkEntitlementsProblems({ "com.apple.security.device.audio-input": true }), ["missing or false com.apple.security.device.camera"]);
+    assert.deepEqual(checkEntitlementsProblems({ "com.apple.security.device.audio-input": true, "com.apple.security.automation.apple-events": true }), ["missing or false com.apple.security.device.camera"]);
     assert.deepEqual(checkNestedEntitlementsProblems({ "com.apple.security.cs.allow-jit": true }), []);
     assert.deepEqual(checkNestedEntitlementsProblems({ "com.apple.security.device.camera": false }), ["claims forbidden com.apple.security.device.camera"]);
     const { NSCameraUsageDescription: _camera, ...withoutCamera } = parsed;
@@ -441,7 +443,7 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
         assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses 7/7 (1 wire): RunAsNode=DISABLE")), `${archive} app fuses checked`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith("Electron fuses read from validly signed bytes (mach-o)")), `${archive} app fuses read post-sign`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
-        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("no camera entitlement outside the main executable")), `${archive} nested entitlements checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("no camera or Apple Events entitlement where it does not belong")), `${archive} nested entitlements checked`);
       }
       assert.equal(state.attached, true);
       assert.equal(state.detached, true);

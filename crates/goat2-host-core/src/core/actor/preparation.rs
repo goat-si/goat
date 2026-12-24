@@ -75,7 +75,7 @@ impl Actor {
                 crate::worktree::wiring::forget_launch(&self.host.inner.opts.data_dir, &self.id);
             }
             if let Some(notice) = parent_notice {
-                notice.send(&self.host);
+                crate::core::child_preparation::send(notice, &self.host);
             }
         }
         self.maybe_start();
@@ -717,7 +717,7 @@ impl Actor {
         if self.append(events).is_some()
             && let Some(notice) = parent_notice
         {
-            notice.send(&self.host);
+            crate::core::child_preparation::send(notice, &self.host);
         }
     }
 }

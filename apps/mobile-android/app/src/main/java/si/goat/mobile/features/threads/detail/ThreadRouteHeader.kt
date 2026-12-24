@@ -43,6 +43,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.placeThread
 
 /** Capture the selected machine once, searching all paired and fleet threads by raw id before falling back. */
 internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: WorkspaceSnapshot): GoatThreadRef {
@@ -82,19 +83,11 @@ internal fun threadLinkOpener(
 ): ((String) -> Unit)? {
     if (environment.isBlank() || !navigator.canOpen(GoatRouteName.Thread)) return null
     return { id ->
-        val parsed = HostScopedThreadId.parse(id)
-        val resolvedEnv = parsed.environmentId.ifBlank {
-            val raw = parsed.threadId
-            val matches = workspaceProvider()?.threads.orEmpty().filter { summary ->
-                HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == raw
-            }
-            matches.singleOrNull()?.environmentId?.takeIf(String::isNotBlank)
-                ?: matches.firstOrNull { it.environmentId == environment }?.environmentId
-                ?: matches.firstOrNull { it.environmentId.isNotBlank() }?.environmentId
-                ?: environment
+        // An id that other computers have, and not the one of this page, opens nothing: it would be a guess.
+        placeThread(id, workspaceProvider(), nearEnvironmentId = environment)?.let { ref ->
+            val route = GoatRoute.Thread(GoatThreadTarget.Existing(ref))
+            if (navigator.canDraw(route)) navigator.push(route)
         }
-        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(resolvedEnv, parsed.threadId)))
-        if (navigator.canDraw(route)) navigator.push(route)
     }
 }
 

@@ -24,7 +24,10 @@ fn exists(path: &Path) -> std::io::Result<bool> {
 
 /// The refusal marker in the data folder (decision (b) + refusal marker, coordinator
 /// 2026-12-05): written owner-only on the first refusal of an existing store; while it
-/// exists the store is refused even if its permissions read as exact again.
+/// exists the store is refused even if its permissions read as exact again, also when this build
+/// would accept what an older one refused: nothing on disk proves that no other account opened the
+/// store before. (NTFS change numbers do not: while another handle keeps a file open, a change of a
+/// kind already recorded leaves the number as it was, and that handle can set the times back.)
 const MARKER: &str = "mcp-keys.refused";
 
 /// Why the store is refused, with the one thing the person can do: reset it on purpose
@@ -142,14 +145,14 @@ fn open_checked(dir: &Path) -> std::io::Result<Result<(Pinned, Pinned), String>>
             dir.display()
         )));
     }
-    let _checked_db = match check_file(&path)? {
+    let _checked_db = match check_file(&path, false)? {
         Ok(pinned) => pinned,
         Err(why) => return Ok(Err(why)),
     };
     let mut sides = Vec::new();
     for suffix in SIDE_FILES {
         let file = side(&path, suffix);
-        match check_file(&file) {
+        match check_file(&file, true) {
             Ok(Ok(pinned)) => sides.push((file, pinned)),
             Ok(Err(why)) => return Ok(Err(why)),
             // Not there (or SQLite in another process just removed it).
@@ -168,9 +171,20 @@ fn open_checked(dir: &Path) -> std::io::Result<Result<(Pinned, Pinned), String>>
     Ok(Ok((folder, db)))
 }
 
-/// Pin one store file and check that it is this user's alone: exact, the one entry inherited
-/// from the folder, or another shape that names nobody else; `Ok(Err(why))` when it is not.
-fn check_file(file: &Path) -> std::io::Result<Result<Pinned, String>> {
+/// Whether one store file is this user's alone: exact, the one entry inherited from the folder, or
+/// another shape that names nobody else. A side file may be owned by Administrators: SQLite makes it
+/// with the process's default owner, which is that group when GOAT runs elevated. GOAT makes the
+/// database itself, always with this user as the owner. The folder was found exact before.
+fn is_private(pinned: &Pinned, side_file: bool) -> std::io::Result<bool> {
+    Ok(pinned.verdict()? != Verdict::Other
+        || match side_file {
+            true => pinned.is_owner_only_file_of_user_or_admins()?,
+            false => pinned.is_strictly_owner_only_file()?,
+        })
+}
+
+/// Pin one store file and check that it [is_private]; `Ok(Err(why))` when it is not.
+fn check_file(file: &Path, side_file: bool) -> std::io::Result<Result<Pinned, String>> {
     let pinned = match Pinned::open_readonly(file, Kind::File) {
         Ok(pinned) => pinned,
         Err(err) if WrongObject::is(&err) => {
@@ -186,7 +200,7 @@ fn check_file(file: &Path) -> std::io::Result<Result<Pinned, String>> {
             return Err(err);
         }
     };
-    if pinned.verdict()? == Verdict::Other && !pinned.is_strictly_owner_only_file()? {
+    if !is_private(&pinned, side_file)? {
         log_acl(&pinned, file);
         return Ok(Err(format!(
             "the key store's permissions are not owner-only ({} is not private to this \
@@ -205,9 +219,8 @@ fn log_acl(pinned: &Pinned, path: &Path) {
     tracing::warn!(path = %path.display(), %acl, "the key store is not owner-only");
 }
 
-/// Make the side files SQLite has just created exact, owner included: an elevated process's new
-/// files belong to Administrators, and one left behind by a crash would be refused at the next
-/// start. A file that lets anyone else in is not SQLite's: the store is refused, and that is
+/// Make the side files SQLite has just created exact, owner included (an elevated process's new
+/// files belong to Administrators). A file that lets anyone else in is not SQLite's: the store is refused, and that is
 /// recorded like every other refusal of its permissions.
 pub(super) fn secure_new_side_files(data_dir: &Path, path: &Path) -> std::io::Result<()> {
     for suffix in SIDE_FILES {
@@ -238,7 +251,7 @@ pub(super) fn secure_new_side_files(data_dir: &Path, path: &Path) -> std::io::Re
 /// False when the file is not this user's alone; it is not changed then.
 fn secure_new_side_file(file: &Path) -> std::io::Result<bool> {
     let pinned = Pinned::open(file, Kind::File)?;
-    if !pinned.is_new_owner_only_file()? {
+    if !pinned.is_owner_only_file_of_user_or_admins()? {
         log_acl(&pinned, file);
         return Ok(false);
     }

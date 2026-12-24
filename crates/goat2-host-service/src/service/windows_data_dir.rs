@@ -98,7 +98,8 @@ pub(super) fn select(dir: &Path, records: &[String]) -> Result<Registration, Str
     Ok(registration)
 }
 
-pub(super) fn adopt(runner: &dyn Runner, dir: &Path) -> Result<Registration, String> {
+/// The records of every task in GOAT's Task Scheduler folder ([descriptions_script]). Writes nothing.
+pub(super) fn records(runner: &dyn Runner) -> Result<Vec<String>, String> {
     let out = runner.run(
         "powershell.exe",
         &[
@@ -109,8 +110,11 @@ pub(super) fn adopt(runner: &dyn Runner, dir: &Path) -> Result<Registration, Str
         ],
         Duration::from_secs(20),
     )?;
-    let descriptions = parse_descriptions(out.code, &out.stdout)?;
-    select(dir, &descriptions)
+    parse_descriptions(out.code, &out.stdout)
+}
+
+pub(super) fn adopt(runner: &dyn Runner, dir: &Path) -> Result<Registration, String> {
+    select(dir, &records(runner)?)
 }
 
 #[cfg(test)]

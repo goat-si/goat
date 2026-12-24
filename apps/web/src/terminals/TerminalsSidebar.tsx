@@ -6,6 +6,7 @@ import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
+import { EmptyList } from "../components/ui/empty.tsx";
 import { Popover, PopoverPopup, PopoverTrigger } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
@@ -133,17 +134,17 @@ export function TerminalsSidebar({ items, selectedKey, newShortcut, localName, o
             <TerminalLauncher variant="popover" running={[]} localName={localName} onOpenTerminal={() => {}} onOpenLocation={(location) => { setPicker(false); onOpenLocation(location); }} />
           </PopoverPopup>
         </Popover>
-        <div className="goat-terminals-filters" role="group" aria-label={t("terminals.filter.aria")}>
+        <div className="goat2-segmented" data-fill="auto" role="group" aria-label={t("terminals.filter.aria")}>
           {TERMINAL_FILTERS.map((value) => (
-            <button key={value} type="button" className="goat-terminals-filter" data-terminals-filter={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
+            <button key={value} type="button" className="goat2-segment" data-terminals-filter={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>
               <span className="goat-terminals-filter-label">{t(`terminals.filter.${value}`)}</span>
               {value === "needs_you" && counts.needs_you > 0 ? <span className="goat-terminals-filter-count" data-terminals-needs-count="">{counts.needs_you}</span> : null}
             </button>
           ))}
         </div>
         <div className="goat-terminals-list" data-terminals-list="">
-          {items.length === 0 ? <p className="goat-terminals-list-empty">{t("terminals.list.empty", { shortcut: newShortcut })}</p>
-            : groups.length === 0 ? <p className="goat-terminals-list-empty">{t("terminals.list.noMatch")}</p> : null}
+          {items.length === 0 ? <EmptyList>{t("terminals.list.empty", { shortcut: newShortcut })}</EmptyList>
+            : groups.length === 0 ? <EmptyList>{t("terminals.list.noMatch")}</EmptyList> : null}
           {groups.map((group) => (
             <section key={group.machineId} data-terminals-machine={group.machineId} aria-label={group.machineName}>
               {multiMachine ? <div className="goat-terminals-machine-label">{group.machineName}</div> : null}

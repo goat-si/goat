@@ -291,6 +291,9 @@ pub struct ThreadLaunchArgs {
     pub message: Option<String>,
     #[serde(default)]
     pub notify_on_completion: Option<bool>,
+    /// False makes an independent thread: no parent, no `launchedBy`, no completion wake (#7242).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<bool>,
     #[serde(default)]
     pub report_delivery: Option<ReportDeliveryMode>,
     #[serde(default)]

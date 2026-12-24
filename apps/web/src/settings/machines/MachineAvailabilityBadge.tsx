@@ -23,11 +23,8 @@ export function MachineAvailabilityBadge({ availability }: { readonly availabili
       <span
         data-machine-availability={availability}
         style={{
-          ...mText(12, 16, MUTED, 500),
-          borderRadius: 999,
-          boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
+          ...mText(12, 16, MUTED),
           flexShrink: 0,
-          paddingInline: 7,
         }}
       >
         {webT(known.label)}

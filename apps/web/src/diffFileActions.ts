@@ -6,7 +6,7 @@ import {
   workspaceRelativeFilePath,
 } from "@goat2/shared/path";
 
-import { useRightPanelStore } from "./rightPanelStore";
+import { openFileTab } from "./rightPanel/openPanelTab";
 import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
 
 export const diffRepositoryRoot = (
@@ -118,7 +118,7 @@ export function openDiffFilePrimaryAction({
   if (threadRef) {
     // The panel reads relative paths from its own thread's folder.
     const otherFolder = activeCwd && panelCwd && activeCwd !== panelCwd;
-    useRightPanelStore.getState().openFile(threadRef, otherFolder ? resolvePathLinkTarget(workspaceFilePath, activeCwd) : workspaceFilePath);
+    openFileTab(threadRef, otherFolder ? resolvePathLinkTarget(workspaceFilePath, activeCwd) : workspaceFilePath);
     return;
   }
 

@@ -16,6 +16,8 @@ interface Paints {
   readonly domeBox: Matrix;
   readonly sheen: CanvasGradient;
   readonly sheenBox: Matrix;
+  readonly edge: CanvasGradient | null;
+  readonly edgeBox: Matrix;
   readonly eyes: string;
   readonly near: string;
   readonly nearShare: number;
@@ -71,6 +73,7 @@ export class FacePainter {
       for (const [at, stop] of stops) gradient.addColorStop(at, stop);
       return gradient;
     };
+    const edge = inks.edge === null ? null : light([[0.55, "rgb(255 255 255 / 0)"], [1, inks.edge]]);
     const ground = light([[0, inks.ground], [1, "transparent"]]);
     if (rig === "goat") {
       const stops = color === null
@@ -82,6 +85,8 @@ export class FacePainter {
         domeBox: [12.7, 0, 0, 11.2, 9.75, 8.55],
         sheen: light([[0, inks.sheen], [1, "transparent"]]),
         sheenBox: [9.99, 0, 0, 8.91, 14.22, 17.79],
+        edge,
+        edgeBox: [6.5, 0, 0, 7.1, 12, 13],
         eyes: color === null ? inks.eyes : "#FFFFFF",
         near: color === null ? inks.near : "#FFFFFF",
         nearShare: color === null ? 1 : 0.12,
@@ -108,6 +113,8 @@ export class FacePainter {
       domeBox: box(0.38, 0.3, 0.68),
       sheen: light([[0, "rgb(255 255 255 / 0.1)"], [1, "rgb(255 255 255 / 0)"]]),
       sheenBox: box(0.62, 0.86, 0.54),
+      edge,
+      edgeBox: box(0.5, 0.5, 0.5),
       eyes: inks.memberEyes,
       near: "#FFFFFF",
       nearShare: 0,
@@ -191,7 +198,7 @@ export class FacePainter {
       this.trace(body);
       this.trace(front);
     }
-    this.light(paints.sheen, paints.sheenBox, null);
+    this.sheen();
 
     context.globalAlpha = eyes.opacity;
     context.fillStyle = paints.eyes;
@@ -207,7 +214,7 @@ export class FacePainter {
       this.nearer(near);
       context.beginPath();
       this.trace(front);
-      this.light(paints.sheen, paints.sheenBox, null);
+      this.sheen();
     }
     return true;
   }
@@ -237,6 +244,13 @@ export class FacePainter {
     context.fillStyle = gradient;
     context.fill();
     this.place();
+  }
+
+  /** The light over everything but the eyes. */
+  private sheen(): void {
+    const { sheen, sheenBox, edge, edgeBox } = this.paints;
+    this.light(sheen, sheenBox, null);
+    if (edge !== null) this.light(edge, edgeBox, null);
   }
 
   private nearer(near: FaceLayer): void {

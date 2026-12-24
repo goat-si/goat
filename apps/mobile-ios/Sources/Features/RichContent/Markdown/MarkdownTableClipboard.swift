@@ -32,7 +32,7 @@ enum MarkdownTableClipboard {
     static func csv(headers: [String], rows: [[String]], spans: RustRichTableCellSpans?) -> String {
         func cell(_ source: String, _ parsed: [MarkdownInlineSpan]?) -> String {
             // A cell holds inline text only: "> 90%" is not a quote in it.
-            let spans = MarkdownTableCellLineBreaks.normalized(parsed ?? InlineMarkdownParser.parseCached(source))
+            let spans = MarkdownTableCellLineBreaks.normalized(parsed ?? RustRichMarkdownBridge.parseInlineSpansCached(source))
             return csvCell(RustRichMarkdownBridge.flattenedText(from: spans, fallback: ""))
         }
         let header = headers.indices.map { cell(headers[$0], spans?.headerSpans[safe: $0]) }
@@ -55,7 +55,7 @@ enum MarkdownTableClipboard {
     private static func markdownCell(_ source: String, spans: [MarkdownInlineSpan]?, styles: MarkdownSpanStyles?) -> String {
         let cell = spans.map { spans in
             spans.enumerated().map { markup(for: $1, style: styles?[$0] ?? 0) }.joined()
-        } ?? source
+        } ?? InlineMarkScanner.strip(source)
         return escapingPipes(cell).replacingOccurrences(of: "\n", with: "<br>").trimmingCharacters(in: .whitespaces)
     }
 

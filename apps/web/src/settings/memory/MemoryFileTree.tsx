@@ -175,7 +175,7 @@ export function MemoryFileTree({
             padding: "6px 8px",
             borderRadius: 7,
             cursor: "pointer",
-            backgroundColor: isSelected ? "var(--goat2-surface-muted, #F3F3F3)" : "transparent",
+            backgroundColor: isSelected ? "var(--raised-row-selected)" : "transparent",
           }}
         >
           <span
@@ -216,10 +216,6 @@ export function MemoryFileTree({
                 data-memory-filing-tag=""
                 style={{
                   ...text(12, FAINT),
-                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                  border: "1px solid var(--goat2-border, #ECECEC)",
-                  borderRadius: 999,
-                  padding: "0 5px",
                   whiteSpace: "nowrap",
                   flexShrink: 0,
                 }}
@@ -314,8 +310,7 @@ export function MemoryFileTree({
             style={{
               padding: "14px 10px",
               borderRadius: 10,
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              backgroundColor: "var(--surface-code-well)",
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -479,10 +474,6 @@ export function MemoryFileTree({
                       <span
                         data-memory-conflict-pill=""
                         style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          border: "1px solid var(--goat2-status-warn, #C27A0E)",
-                          borderRadius: 999,
-                          padding: "0 6px",
                           ...text(12, "var(--goat2-status-warn, #C27A0E)", 600),
                           fontVariantNumeric: "tabular-nums",
                         }}
@@ -691,8 +682,7 @@ export function MemoryFileTree({
                 gap: 6,
                 padding: "8px",
                 borderRadius: 8,
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                backgroundColor: "var(--surface-code-well)",
               }}
             >
               <select

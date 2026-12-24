@@ -123,6 +123,20 @@ extension ThreadMarkdownProseGroupBuilder {
             live?.spans(for: source) ?? RustRichMarkdownBridge.parseInlineSpansCached(source)
         }
 
+        /// The styles that belong to `spans(for:)`.
+        @MainActor
+        func styles(for source: String) -> MarkdownSpanStyles {
+            guard InlineMarkScanner.mayContain(source) else { return [:] }
+            return RustRichMarkdownBridge.parseInlineTextCached(source, transient: live != nil).styles
+        }
+
+        /// A block's spans with their styles, both from the parsed document or both read here.
+        @MainActor
+        func inline(_ id: Int, _ source: String, in document: RustRichMarkdownParsedDocument?) -> (spans: [MarkdownInlineSpan], styles: MarkdownSpanStyles) {
+            if let spans = document?.inlineSpansByBlockID[id] { return (spans, document?.inlineStylesByBlockID[id] ?? [:]) }
+            return (spans(for: source), styles(for: source))
+        }
+
         var baseColor: ThreadMarkdownPlatformColor {
             platformColor(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
         }
@@ -191,7 +205,7 @@ extension ThreadMarkdownProseGroupBuilder {
                     columnMarker: offset < columns.count ? columns[offset] : markers[offset],
                     indentLevel: item.level,
                     spans: offset < itemSpans.count ? itemSpans[offset] : context.spans(for: item.text),
-                    styles: offset < itemStyles.count ? itemStyles[offset] : [:],
+                    styles: offset < itemSpans.count ? (offset < itemStyles.count ? itemStyles[offset] : [:]) : context.styles(for: item.text),
                     spacingBefore: offset == 0 ? leadingGap : 4,
                     appendTrailingNewline: offset < items.count - 1 || !isLastEntry,
                     context: context,
@@ -206,7 +220,7 @@ extension ThreadMarkdownProseGroupBuilder {
             let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
             let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
             let lastStyle = appendInlineSpans(
-                spans, baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
+                spans, styles: context.styles(for: text), baseFont: context.bodyFont, boldFont: context.bodyBoldFont, baseColor: context.baseColor,
                 paragraphStyle: firstStyle, continuationStyle: contStyle, extraAttributes: [:], context: context,
                 to: output, menusByKey: &menusByKey, menuOnlyLinks: &menuOnlyLinks
             )
@@ -217,8 +231,7 @@ extension ThreadMarkdownProseGroupBuilder {
         case .block(let block):
             switch block {
             case .heading(let id, let level, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? context.spans(for: text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let font = context.headingFont(level: level)
                 let headingBump: CGFloat = isFirstEntry ? 0 : (level <= 2 ? 4 : 2)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: 3, spacingBefore: leadingGap + headingBump)
@@ -233,8 +246,7 @@ extension ThreadMarkdownProseGroupBuilder {
                 }
 
             case .paragraph(let id, let text):
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? context.spans(for: text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let firstStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: leadingGap)
                 let contStyle = makeProseParagraphStyle(lineSpacing: ThreadRNFeedStyle.bodyLineSpacing, spacingBefore: 0)
                 let lastStyle = appendInlineSpans(
@@ -262,8 +274,7 @@ extension ThreadMarkdownProseGroupBuilder {
 
             case .blockquote(let id, let text):
                 let alert = rustDoc?.blockquoteAlertByBlockID[id]
-                let spans = rustDoc?.inlineSpansByBlockID[id] ?? context.spans(for: text)
-                let styles = rustDoc?.inlineStylesByBlockID[id] ?? [:]
+                let (spans, styles) = context.inline(id, text, in: rustDoc)
                 let quoteTag: [NSAttributedString.Key: Any] = [.goatBlockquoteSurface: true]
                 let quoteLeadingGap: CGFloat = isFirstEntry ? 6 : 14
                 var lastQuoteStyle = makeQuoteParagraphStyle(spacingBefore: quoteLeadingGap)
@@ -438,6 +449,10 @@ extension ThreadMarkdownProseGroupBuilder {
 
         for (index, span) in spans.enumerated() {
             let style = styles[index] ?? 0
+            let mark = InlineMark(styleBits: style)
+            let baseFont = mark.flatMap(context.palette.look)?.isBold == true ? boldFont : baseFont
+            let start = output.length
+            defer { mark?.apply(to: output, range: NSRange(location: start, length: output.length - start), palette: context.palette) }
             let isStruck = style & RustRichMarkdownStyle.strikethrough != 0
             switch span {
             case .text(let value):
