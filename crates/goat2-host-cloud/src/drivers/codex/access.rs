@@ -17,9 +17,6 @@ use super::cli::{self, Scratch};
 use crate::cloud::repos::Repository;
 use crate::drivers::{DriverCall, DriverError, ProbedRepo};
 
-/// How long one question about a repository may take.
-const LOOK: Duration = Duration::from_secs(6);
-
 /// Refuses a step that can cost money on an account this host's provider policy forbids or a person turned off. Reading and
 /// stopping never ask.
 pub(in crate::drivers) fn may_cost(
@@ -60,6 +57,8 @@ pub(in crate::drivers) fn only_one(repos: &[Repository]) -> Result<&Repository, 
 pub(in crate::drivers) struct Tools {
     pub git: PathBuf,
     pub gh: PathBuf,
+    /// How long one question about a repository may take.
+    pub limit: Duration,
 }
 
 impl Default for Tools {
@@ -67,6 +66,7 @@ impl Default for Tools {
         Self {
             git: "git".into(),
             gh: "gh".into(),
+            limit: Duration::from_secs(6),
         }
     }
 }
@@ -181,7 +181,9 @@ impl Tools {
                 .as_ref()
                 .map(|name| format!("refs/heads/{name}")),
         );
-        cli::run(self.git(&args, scratch)?, None, LOOK).await.ok()
+        cli::run(self.git(&args, scratch)?, None, self.limit)
+            .await
+            .ok()
     }
 
     /// Asks with this machine's GitHub sign-in, for what a private repository is. It says nothing about the provider's own
@@ -191,7 +193,7 @@ impl Tools {
         let args = ["api", "--hostname", "github.com", &path].map(str::to_owned);
         let mut gh = cli::command(&program(&self.gh, scratch.path())?, &args, scratch.path());
         gh.env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
-        let output = cli::run(gh, None, LOOK).await.ok()?;
+        let output = cli::run(gh, None, self.limit).await.ok()?;
         (output.code == Some(0)).then(|| serde_json::from_str(&output.stdout).ok())?
     }
 

@@ -92,7 +92,7 @@ fn kit(id: &str) -> Kit {
 }
 
 fn call<'a>(kit: &'a Kit, id: &str, wake: CloudWakePolicy) -> DriverCall<'a> {
-    kit.call_for(Provider::Antigravity, id, wake, Duration::from_secs(20))
+    kit.call_for(Provider::Antigravity, id, wake, Duration::from_secs(60))
 }
 
 fn position(environment: Option<&str>) -> String {

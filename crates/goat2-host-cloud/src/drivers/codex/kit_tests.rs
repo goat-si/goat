@@ -23,6 +23,10 @@ for asked; do case $asked in refs/heads/main|refs/heads/dev) printf 'abc\t%s\n' 
 /// What git says without a sign-in about a private repository, and about a missing one.
 pub const NEEDS_SIGN_IN: &str = "echo \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\" >&2; exit 128";
 
+/// Enough for a program on a busy machine, where a new script can take many seconds to start. For tests that do not test a
+/// time limit.
+pub const SLOW: Duration = Duration::from_secs(60);
+
 pub struct Kit {
     pub dir: tempfile::TempDir,
     pub providers: Providers,
@@ -123,16 +127,17 @@ impl Kit {
         Tools {
             git: make("git", git),
             gh: make("gh", gh),
+            limit: SLOW,
         }
     }
 }
 
 pub async fn eventually(what: &str, holds: impl Fn() -> bool) {
-    for _ in 0..1000 {
+    for _ in 0..6000 {
         if holds() {
             return;
         }
-        // discipline-allow: test-fixed-sleep polls a condition for up to 10 seconds
+        // discipline-allow: test-fixed-sleep polls a condition for up to 60 seconds
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("never happened: {what}");

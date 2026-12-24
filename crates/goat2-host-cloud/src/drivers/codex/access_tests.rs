@@ -1,7 +1,7 @@
 use goat2_contracts::CloudAgentRepoAccess as Access;
 use serde_json::json;
 
-use super::super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, repo};
+use super::super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, repo};
 use super::*;
 
 fn kit() -> Kit {
@@ -77,6 +77,7 @@ async fn what_cannot_be_asked_is_unknown() {
     let missing = Tools {
         git: "/no/such/git".into(),
         gh: "/no/such/gh".into(),
+        limit: SLOW,
     };
     assert_eq!(missing.look(&repo(None)).await, unknown(&repo(None)));
 }
@@ -110,7 +111,7 @@ async fn a_repository_around_the_folder_changes_nothing() {
     let git = |args: &[&str], cwd: &Path| {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         let git = program(Path::new("git"), cwd).unwrap();
-        cli::run(cli::command(&git, &args, cwd), None, LOOK)
+        cli::run(cli::command(&git, &args, cwd), None, SLOW)
     };
     git(&["init", "-q"], outer.path()).await.unwrap();
     let rule = [
@@ -123,7 +124,7 @@ async fn a_repository_around_the_folder_changes_nothing() {
     let args = ["config", "--get-regexp", "^url"].map(str::to_owned);
     let tools = Tools::default();
     let seen = tools.git(&args, &scratch).unwrap();
-    let seen = cli::run(seen, None, LOOK).await.unwrap();
+    let seen = cli::run(seen, None, SLOW).await.unwrap();
     assert_eq!((seen.code, &*seen.stdout), (Some(1), ""));
 }
 

@@ -1,7 +1,7 @@
 use goat2_contracts::{CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider};
 use serde_json::{Value, json};
 
-use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, eventually, input, repo, row};
+use super::testkit::{Kit, NEEDS_SIGN_IN, PUBLIC, SLOW, eventually, input, repo, row};
 use super::*;
 
 /// Notes how it was called, then does what the test says. T is the session's id.
@@ -47,9 +47,8 @@ fn lab(does: &str) -> Lab {
 
 impl Lab {
     fn call(&self, wake: CloudWakePolicy) -> DriverCall<'_> {
-        let time = Duration::from_secs(20);
         self.kit
-            .call_for(Provider::Codex, &self.account, wake, time)
+            .call_for(Provider::Codex, &self.account, wake, SLOW)
     }
     async fn spawn(&self, extra: Value) -> Result<SessionUpdate, DriverError> {
         let tools = self.kit.tools(PUBLIC, "exit 1");
@@ -203,7 +202,7 @@ async fn the_program_runs_with_the_accounts_home() {
         &json!({ "homePath": shared.path() }),
         &body,
     );
-    let time = Duration::from_secs(20);
+    let time = SLOW;
     let call = default.call_for(Provider::Codex, "codex", CloudWakePolicy::AllowWake, time);
     let tools = default.tools(PUBLIC, "exit 1");
     let input = input("codexCloud", &json!({}));
@@ -336,12 +335,14 @@ async fn an_error_output_that_does_not_end_is_no_clean_stop() {
 /// A helper can hold the output open after its program is gone.
 #[tokio::test]
 async fn a_turn_ends_with_its_program_and_not_with_a_helper() {
-    let lab = lab("started; works; sleep 15 & exit 1");
+    let lab = lab(r#"started; works; (sleep 30; : > "$log/helper-left") & exit 1"#);
     lab.spawn(json!({})).await.unwrap();
     assert_eq!(
         lab.ended().await.lifecycle,
         Some(L::Unknown("not_reported".into()))
     );
+    let helper_left = lab.kit.dir.path().join("log").join("helper-left");
+    assert!(!helper_left.exists(), "the turn ended with the helper");
 }
 
 #[tokio::test]

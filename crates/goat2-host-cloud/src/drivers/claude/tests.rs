@@ -1,7 +1,7 @@
 use goat2_contracts::{CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider};
 use serde_json::{Value, json};
 
-use super::super::codex::testkit::{Kit, PUBLIC, input, repo, row};
+use super::super::codex::testkit::{Kit, PUBLIC, SLOW, input, repo, row};
 use super::*;
 
 const ID: &str = "session_01HJKLMNOPQRSTUVWXYZ";
@@ -56,7 +56,7 @@ impl Lab {
         spawn_with(&tools, self.base.path(), &call, &input, &[repo(None)]).await
     }
     async fn spawn(&self, extra: Value) -> Result<SessionUpdate, DriverError> {
-        self.spawn_for(20, extra).await
+        self.spawn_for(SLOW.as_secs(), extra).await
     }
     async fn control(
         &self,
@@ -66,7 +66,7 @@ impl Lab {
         let known = row(ACCOUNT, ID, &L::Unknown("not_reported".into()), None);
         let control = serde_json::from_value(control).unwrap();
         ClaudeCloud
-            .control(&self.call(wake, 20), &known, &control)
+            .control(&self.call(wake, SLOW.as_secs()), &known, &control)
             .await
     }
     async fn send(&self) -> Result<SessionUpdate, DriverError> {
@@ -162,7 +162,7 @@ async fn known_reasons_are_told_and_nothing_is_clicked_away() {
 #[tokio::test]
 async fn anything_else_is_an_unknown_outcome() {
     let quiet = lab("terminal; forever");
-    let (silent, ()) = tokio::join!(quiet.spawn(json!({})), quiet.kit.noted("runs"));
+    let (silent, ()) = tokio::join!(quiet.spawn_for(20, json!({})), quiet.kit.noted("runs"));
     assert!(unknown_outcome(&silent), "{silent:?}");
     assert_eq!(quiet.runs(), 1);
     let gone = lab("terminal; echo 'Error: something new'; exit 1")

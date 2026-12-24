@@ -14,6 +14,7 @@ Branch `feat/cloud-agents-pr3-codex-claude-antigravity` into `goat2`, on top of 
 | Codex | the same with an effort, or with `--sandbox` | refused before a start |
 | Codex | timing | `thread.started` after 3 to 4 s, `turn.started` after 5 to 6 s |
 | Codex | SIGINT to the program while a turn ran a command, and right at `turn.started` | it ended in 2 to 3 s with exit code 1 and no further event, and a resumed turn answered that the earlier one was interrupted |
+| Codex | the program started with SIGINT ignored, as from a background job of a shell, then SIGINT | it ended after 1.2 s, so a stop works there too |
 | Codex | SIGKILL to the program while a turn ran, then a resume at once | the cloud turn went on, and the resume was refused: "remote thread already has an active turn" |
 | Codex | `codex exec resume --cloud --json <id>` | the same thread continued. `--model` is refused there |
 | Codex | a Git folder with only a public GitHub `origin` | that repository was cloned, at its default branch, also when the folder had another branch with its real commit |
@@ -113,6 +114,9 @@ A narrow check of that fix on `bf89f19203`: PASS, no P0 or P1. Its three P2 are 
 7. A credential or a path that a program or an answer repeats reaches no answer.
 8. `GEMINI_HOME`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` stay refused as settings.
 9. The repository check ignores a Git configuration that rewrites addresses or names a helper.
+
+The fake programs get a generous limit wherever a test does not check a limit, because a new script can take many seconds to start on a busy machine: two tests failed that way once with the product's 6 s. After that the driver tests
+passed 48 of 48 runs, four at a time with `RUST_TEST_THREADS=4`. They fail when the test program itself is started with SIGINT ignored, because a shell script cannot undo that.
 
 ## Live checks of the finished drivers (macOS, 2026-12-24)
 
