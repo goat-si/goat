@@ -13,8 +13,11 @@ import si.goat.mobile.features.richcontent.markdown.LINK_ICON_TAG
 import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLink
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLinkKind
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownDocument
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownInlineRun
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownNodeKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownTableCell
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.THREAD_CHIP_TAG
 
@@ -156,6 +159,42 @@ internal fun RustRichMarkdownText.repairedForMarks(): RustRichMarkdownText {
     }
     if (markedLink != null) bracket("]")
     return copy(text = out.toString(), runs = newRuns, links = newLinks)
+}
+
+/** Gives code and formulas the backslashes back that the parser did not get to see. */
+internal fun RustRichMarkdownDocument.restoringEscapesInCode(): RustRichMarkdownDocument {
+    fun restore(text: String) = InlineMarkScanner.restoringEscapes(text)
+    fun restore(text: RustRichMarkdownText): RustRichMarkdownText {
+        val restored = StringBuilder(text.text)
+        for (run in text.runs) {
+            if (run.kind != RustRichMarkdownRunKind.CODE && run.kind != RustRichMarkdownRunKind.INLINE_MATH && run.kind != RustRichMarkdownRunKind.DISPLAY_MATH) continue
+            val start = run.displayUtf16Start.coerceIn(0, restored.length)
+            val end = run.displayUtf16End.coerceIn(start, restored.length)
+            restored.replace(start, end, restore(restored.substring(start, end)))
+        }
+        return text.copy(text = restored.toString(), mathRanges = text.mathRanges.map { it.copy(tex = restore(it.tex)) })
+    }
+    fun restore(cell: RustRichMarkdownTableCell) = cell.copy(text = restore(cell.text))
+    return copy(
+        blocks = blocks.map { block ->
+            block.copy(
+                nodes = block.nodes.map { node ->
+                    val kind = when (val kind = node.kind) {
+                        is RustRichMarkdownNodeKind.Paragraph -> kind.copy(text = restore(kind.text))
+                        is RustRichMarkdownNodeKind.Heading -> kind.copy(text = restore(kind.text))
+                        is RustRichMarkdownNodeKind.CodeBlock -> kind.copy(code = restore(kind.code))
+                        is RustRichMarkdownNodeKind.MathBlock -> kind.copy(tex = restore(kind.tex), raw = restore(kind.raw))
+                        is RustRichMarkdownNodeKind.Table -> kind.copy(header = kind.header.map(::restore), rows = kind.rows.map { it.map(::restore) })
+                        is RustRichMarkdownNodeKind.Details -> kind.copy(summaryText = kind.summaryText?.let(::restore))
+                        is RustRichMarkdownNodeKind.BlockQuote, is RustRichMarkdownNodeKind.ListBlock,
+                        is RustRichMarkdownNodeKind.ListItem, RustRichMarkdownNodeKind.ThematicBreak,
+                        -> kind
+                    }
+                    node.copy(kind = kind)
+                },
+            )
+        },
+    )
 }
 
 private fun unmatchedBracket(label: String): Int {

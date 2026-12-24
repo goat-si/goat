@@ -69,7 +69,7 @@ enum InlineMarkSpans {
     }
 
     /// "Read :mark" before a link: the parser took `[label](url)` of a mark as a link.
-    private static func isMarkWord(_ span: MarkdownInlineSpan) -> Bool {
+    static func isMarkWord(_ span: MarkdownInlineSpan) -> Bool {
         guard let prose = prose(span) else { return false }
         return prose.hasSuffix(":mark") && !prose.hasSuffix("::mark")
     }
@@ -115,6 +115,21 @@ enum InlineMarkSpans {
 }
 
 extension RustRichMarkdownTextDTO {
+    /// Gives code and formulas the backslashes back that the parser did not get to see.
+    func restoringEscapesInCode() -> RustRichMarkdownTextDTO {
+        guard InlineMarkScanner.restoringEscapes(text) != text else { return self }
+        var bytes = Array(text.utf8)
+        for run in runs where run.kind == .code || run.kind == .inlineMath || run.kind == .displayMath {
+            let range = min(max(0, run.byteStart), bytes.count)..<min(max(0, run.byteStart, run.byteEnd), bytes.count)
+            bytes.replaceSubrange(range, with: InlineMarkScanner.restoringEscapes(String(decoding: bytes[range], as: UTF8.self)).utf8)
+        }
+        return .init(
+            text: String(decoding: bytes, as: UTF8.self), runs: runs, links: links,
+            mathRanges: mathRanges.map { .init(displayMode: $0.displayMode, tex: InlineMarkScanner.restoringEscapes($0.tex)) },
+            sourceByteStart: sourceByteStart, sourceByteEnd: sourceByteEnd
+        )
+    }
+
     /// The Rust parser ends a bare URL at a space, so in `:mark[https://goat.si]{rank=1}` the link takes the end of the mark.
     /// This gives it back as text.
     func releasingMarkEndFromBareLinks() -> RustRichMarkdownTextDTO {

@@ -36,6 +36,7 @@ internal object InlineMarkScanner {
         for (char in text) {
             if (char == '[' && previous == 'k') return true
             if (char == '{' && previous == ']') return true
+            if (char == ESCAPE) return true
             previous = char
         }
         return false
@@ -61,6 +62,9 @@ internal object InlineMarkScanner {
         return guarded.toString()
     }
 
+    /** What the parser found to be code or a formula, with its backslash back. The scan takes the character out of all other text. */
+    fun restoringEscapes(text: String): String = if (ESCAPE in text) text.replace("$ESCAPE:mark", "\\:mark") else text
+
     /** Null when the text holds no mark syntax. An opener without its bracket and a closer without its opener are cut as well. */
     fun pieces(text: CharSequence, escapes: Boolean = false): List<Piece>? {
         val cutStarts = ArrayList<Int>()
@@ -82,10 +86,13 @@ internal object InlineMarkScanner {
                 index += 2
                 continue
             }
-            if (char == ESCAPE && isOpener(text, index + 1)) {
+            if (char == ESCAPE) {
                 cut(index, index + 1)
-                open.addLast(PLAIN_BRACKET)
-                index += 1 + OPENER.length
+                index++
+                if (isOpener(text, index)) {
+                    open.addLast(PLAIN_BRACKET)
+                    index += OPENER.length
+                }
                 continue
             }
             if (char == ':' && isOpener(text, index)) {
@@ -214,7 +221,7 @@ internal class InlineMarkAttributes private constructor(
                 while (isPair && valueEnd < end && !isGap(text[valueEnd])) valueEnd++
                 // In braces nobody closed "note: call me" is prose. Only a rank or a tone may have the space there.
                 val isTight = separator == nameEnd && valueStart == separator + 1 && valueStart < valueEnd
-                if (!isPair || !(isClosed || isTight || name == "rank" || name == "tone" || valueEnd == text.length)) {
+                if (!isPair || !(isClosed || isTight || name == "rank" || name == "tone")) {
                     // "ran" at the very end of the text is an attribute that is still being written.
                     if (isLeading && name.isNotEmpty() && separator == text.length && ("rank".startsWith(name) || "tone".startsWith(name))) leadingEnd = separator
                     isLeading = false

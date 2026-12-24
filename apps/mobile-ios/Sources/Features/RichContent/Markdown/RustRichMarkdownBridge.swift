@@ -237,7 +237,7 @@ public enum RustRichMarkdownBridge {
     }
 
     static func richSpans(_ richText: RustRichMarkdownTextDTO, preserveSoftBreaks: Bool) -> [RichMarkdownSpan] {
-        InlineMarkSpans.applied(to: parsedSpans(richText.releasingMarkEndFromBareLinks(), preserveSoftBreaks: preserveSoftBreaks))
+        InlineMarkSpans.applied(to: parsedSpans(richText.restoringEscapesInCode().releasingMarkEndFromBareLinks(), preserveSoftBreaks: preserveSoftBreaks))
     }
 
     /// The spans as parsed, with mark syntax still in their text.
@@ -269,7 +269,18 @@ public enum RustRichMarkdownBridge {
             return true
         }
 
+        /// A blocked link is text. After ":mark" its brackets were those of a mark, so they come back.
+        var markedLink: Int?
         for run in richText.runs {
+            if markedLink != nil, run.linkIndex != markedLink {
+                appendSpan(.text("]"))
+                markedLink = nil
+            }
+            if markedLink == nil, let index = run.linkIndex, richText.links.indices.contains(index), case .blocked = richText.links[index].target,
+               let last = spans.last?.span, InlineMarkSpans.isMarkWord(last) {
+                appendSpan(.text("["))
+                markedLink = index
+            }
             switch run.kind {
             case .softBreak:
                 appendSpan(.text(preserveSoftBreaks ? "\n" : " "))
@@ -302,6 +313,7 @@ public enum RustRichMarkdownBridge {
                 appendSpan(span, style: isStruck ? run.style & ~RustRichMarkdownStyle.strikethrough : 0)
             }
         }
+        if markedLink != nil { appendSpan(.text("]")) }
         return spans
     }
 
@@ -443,7 +455,7 @@ public enum RustRichMarkdownBridge {
         case .file, .relative: safeHref = link.href
         default: return nil
         }
-        return "![\(sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd))](\(safeHref))"
+        return "![\(InlineMarkScanner.strip(sliceUTF8(richText.text, byteStart: run.byteStart, byteEnd: run.byteEnd)))](\(safeHref))"
     }
 
     static func reconstructedImagesOnlyMarkdown(from richText: RustRichMarkdownTextDTO) -> String? {

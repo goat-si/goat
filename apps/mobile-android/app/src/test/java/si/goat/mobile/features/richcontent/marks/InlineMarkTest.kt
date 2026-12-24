@@ -26,9 +26,14 @@ import si.goat.mobile.features.richcontent.markdown.LINK_TAG
 import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLink
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLinkKind
+import si.goat.mobile.features.richcontent.markdown.RustMarkdownSpan
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBlock
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBlockNode
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBridge
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownDocument
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownInlineRun
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownMathRange
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownNodeKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownRunKind
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownText
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
@@ -171,6 +176,31 @@ class InlineMarkTest {
         val code = shown.spanStyles.single { it.item.fontFamily == FontFamily.Monospace }
         assertTrue("code keeps its own ink", shown.spanStyles.none { it.item.color == Color.White && it.start < code.end && it.end > code.start })
     }
+
+    /** The parser gets a stand-in for the backslash. What it calls code gets the backslash back, all other text loses the stand-in. */
+    @Test fun theStandInForABackslashNeverStays() {
+        val standIn = "\u0001:mark"
+        val source = "\\:mark[x]"
+        val paragraph = RustRichMarkdownText(
+            "a $standIn[b] $standIn[c]",
+            listOf(run(RustRichMarkdownRunKind.TEXT, 0, 2), run(RustRichMarkdownRunKind.CODE, 2, 11), run(RustRichMarkdownRunKind.TEXT, 11, 21)),
+        )
+        val kinds = listOf(RustRichMarkdownNodeKind.CodeBlock(true, true, "md", "md", "> x\n$standIn[x]"), RustRichMarkdownNodeKind.Paragraph(paragraph))
+        var received = ""
+        RustRichMarkdownBridge.setRuntimeParserOverrideForTests { text, _ ->
+            received = text
+            RustRichMarkdownDocument(kinds.mapIndexed { id, kind -> RustRichMarkdownBlock(id.toLong(), RustMarkdownSpan(), listOf(RustRichMarkdownBlockNode(null, 0, RustMarkdownSpan(), kind))) })
+        }
+        val parsed = checkNotNull(RustRichMarkdownBridge.parseRichMarkdownOrNull(source)).blocks.map { it.nodes.single().kind }
+        assertEquals("$standIn[x]", received)
+        assertEquals("> x\n\\:mark[x]", (parsed[0] as RustRichMarkdownNodeKind.CodeBlock).code)
+        val text = (parsed[1] as RustRichMarkdownNodeKind.Paragraph).text
+        val shown = RustRichMarkdownBridge.richTextToAnnotatedString(text, colors, false, { false }, { false }, mathEnabled = true)
+        assertEquals("a \\:mark[b] :mark[c]", shown.text)
+        assertEquals(":markdocs", inlineMarkOfNothing("\u0001:markdocs"))
+    }
+
+    private fun inlineMarkOfNothing(text: String) = AnnotatedString(text).withInlineMarks(colors.markLook).text
 
     // endregion
 

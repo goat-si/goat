@@ -579,6 +579,32 @@
           "tone": "neutral"
         }
       ]
+    },
+    {
+      "name": "a spaced word that ends open braces",
+      "input": ":mark[Check]{rank=1 before: go",
+      "strip": "Check before: go",
+      "shown": "Check before: go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 1,
+          "tone": "neutral"
+        }
+      ]
+    },
+    {
+      "name": "prose alone in open braces",
+      "input": ":mark[Check]{note: go",
+      "strip": "Check{note: go",
+      "shown": "Check{note: go",
+      "marks": [
+        {
+          "text": "Check",
+          "rank": 2,
+          "tone": "neutral"
+        }
+      ]
     }
   ],
   "blocks": [

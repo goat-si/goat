@@ -186,7 +186,7 @@ extension RustRichMarkdownBridge {
             let trimmedInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
             kind = .codeBlock(
                 language: trimmedInfo.isEmpty ? language : trimmedInfo,
-                code: code,
+                code: InlineMarkScanner.restoringEscapes(code),
                 fenceClosed: !fenced || fenceClosed
             )
         case .blockQuote(alert: let alert):
@@ -204,7 +204,7 @@ extension RustRichMarkdownBridge {
         case .thematicBreak:
             kind = .thematicBreak
         case .mathBlock(tex: let tex, raw: _, closed: _):
-            kind = .mathBlock(tex: tex)
+            kind = .mathBlock(tex: InlineMarkScanner.restoringEscapes(tex))
         case .details(summary: let summary, summaryText: let summaryText, open: let open, closed: _):
             let mappedSummaryText = summaryText.map { mapFFIText($0) }
             let resolvedSummary = mappedSummaryText?.text ?? summary ?? "Details"

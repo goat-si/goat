@@ -57,6 +57,7 @@ enum InlineMarkScanner {
         for byte in text.utf8 {
             if byte == 0x5B, previous == 0x6B { return true } // "k["
             if byte == 0x7B, previous == 0x5D { return true } // "]{"
+            if byte == escape { return true }
             previous = byte
         }
         return false
@@ -79,6 +80,11 @@ enum InlineMarkScanner {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// What the parser found to be code or a formula, with its backslash back. The scan takes the character out of all other text.
+    static func restoringEscapes(_ text: String) -> String {
+        text.utf8.contains(escape) ? text.replacingOccurrences(of: "\u{1}:mark", with: "\\:mark") : text
+    }
+
     /// Nil when the text holds no mark syntax. An opener without its bracket and a closer without its opener are cut as well.
     static func pieces(_ bytes: [UInt8], escapes: Bool = false) -> [Piece]? {
         var cuts: [Range<Int>] = []
@@ -95,10 +101,13 @@ enum InlineMarkScanner {
             case 0x5C where escapes: // backslash
                 index += 2
                 continue
-            case escape where isOpener(bytes, at: index + 1):
+            case escape:
                 cuts.append(index..<index + 1)
-                open.append(nil)
-                index += 1 + opener.count
+                index += 1
+                if isOpener(bytes, at: index) {
+                    open.append(nil)
+                    index += opener.count
+                }
                 continue
             case 0x3A where isOpener(bytes, at: index):
                 open.append(cuts.count)
@@ -226,7 +235,7 @@ enum InlineMarkScanner {
             while isPair, valueEnd < end, !isGap(bytes[valueEnd]) { valueEnd += 1 }
             // In braces nobody closed "note: call me" is prose. Only a rank or a tone may have the space there.
             let isTight = separator == nameEnd && valueStart == separator + 1 && valueStart < valueEnd
-            guard isPair, isClosed || isTight || name == "rank" || name == "tone" || valueEnd == bytes.count else {
+            guard isPair, isClosed || isTight || name == "rank" || name == "tone" else {
                 // "ran" at the very end of the text is an attribute that is still being written.
                 if isLeading, !name.isEmpty, separator == bytes.count, "rank".hasPrefix(name) || "tone".hasPrefix(name) { leadingEnd = separator }
                 isLeading = false

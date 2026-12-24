@@ -132,6 +132,33 @@ final class InlineMarkTests: XCTestCase {
         ])
     }
 
+    /// The parser gets a stand-in for the backslash. What it calls code gets the backslash back, all other text loses the stand-in.
+    func testTheStandInForABackslashNeverStays() {
+        let text = "a \u{1}:mark[b] \u{1}:mark[c]"
+        let parsed = RustRichMarkdownTextDTO(text: text, runs: [run(.text, 0..<2), run(.code, 2..<11), run(.text, 11..<21)], links: [], mathRanges: [])
+        XCTAssertEqual(RustRichMarkdownBridge.richSpans(parsed, preserveSoftBreaks: true).spans, [.text("a "), .inlineCode("\\:mark[b]"), .text(" :mark[c]")])
+
+        let sources = [
+            "\u{60}\u{60}\u{60}md\n> \u{60}\u{60}\u{60}\n\\:mark[x]\n\u{60}\u{60}\u{60}", "- step\n\n      \\:mark[x]", "\\:mark[docs](javascript:alert(1))",
+            "![\\:mark[x]](https://a.si/b.png)", "a \\:mark[x]\n\n| \\:mark[y] |\n| --- |\n| \\:mark[z] |", "$x \\:mark[ y$ and $$\\:mark[z$$",
+        ]
+        for source in sources {
+            let document = String(describing: RustRichMarkdownBridge.parseDocumentCached(source)) + String(describing: RustRichMarkdownBridge.parseInlineSpansCached(source))
+            XCTAssertFalse(document.contains("\u{1}") || document.contains("u{01}"), source)
+            XCTAssertFalse(prose(source).string.contains("\u{1}"), source)
+        }
+        guard case .codeBlock(_, _, let code)? = RustRichMarkdownBridge.parseDocumentCached(sources[0]).blocks.first else { return XCTFail("no code") }
+        XCTAssertEqual(code, "> \u{60}\u{60}\u{60}\n\\:mark[x]")
+    }
+
+    func testAMarkMadeOfABlockedLinkIsMarked() {
+        let parsed = RustRichMarkdownTextDTO(
+            text: ":markdocs{rank=1}", runs: [run(.text, 0..<5), run(.text, 5..<9, link: 0), run(.text, 9..<17)],
+            links: [.init(href: "javascript:x", target: .blocked(isDangerous: true))], mathRanges: []
+        )
+        XCTAssertEqual(RustRichMarkdownBridge.richSpans(parsed, preserveSoftBreaks: true), [RichMarkdownSpan(span: .text("docs"), style: InlineMark(rank: 1).styleBits)])
+    }
+
     func testAMarkKeepsTheStylesOfTheParser() {
         let struck = RichMarkdownSpan(span: .strikethrough("old"), style: RustRichMarkdownStyle.strong)
         let spans = InlineMarkSpans.applied(to: [.text(":mark["), struck, .text("]{rank=3 tone=danger}")])
