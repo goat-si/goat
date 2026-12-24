@@ -484,7 +484,7 @@ impl Store {
 
 /// Blob references found in a thread's lines, by file name inside `blobs/`.
 #[derive(Default)]
-struct BlobRefs {
+pub(super) struct BlobRefs {
     /// `item.completed` blobs and their recorded size (None when two lines disagree).
     items: BTreeMap<String, Option<u64>>,
     /// Names any other reference points at.
@@ -492,7 +492,12 @@ struct BlobRefs {
 }
 
 impl BlobRefs {
-    fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
+    /// Every name found.
+    pub(super) fn names(&self) -> std::collections::BTreeSet<String> {
+        self.items.keys().chain(&self.other).cloned().collect()
+    }
+
+    pub(super) fn note(&mut self, raw: &[u8]) -> serde_json::Result<()> {
         let value: Value = serde_json::from_slice(raw)?;
         let item_line = value.get("type").and_then(Value::as_str) == Some("item.completed");
         if item_line && let Some(blob) = value.get("blob") {

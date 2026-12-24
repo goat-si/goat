@@ -480,6 +480,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BotConnectorBindings>(&mut files, "BotConnectorBindings");
     schema_file::<StandingGrantRecord>(&mut files, "StandingGrantRecord");
     schema_file::<StarterCatalogEntry>(&mut files, "StarterCatalogEntry");
+    schema_file::<GoogleDisconnectPreview>(&mut files, "GoogleDisconnectPreview");
+    schema_file::<GoogleDisconnectPreviewRequest>(&mut files, "GoogleDisconnectPreviewRequest");
+    schema_file::<GoogleDisconnectPurgeRequest>(&mut files, "GoogleDisconnectPurgeRequest");
+    schema_file::<GoogleDisconnectResult>(&mut files, "GoogleDisconnectResult");
     schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");

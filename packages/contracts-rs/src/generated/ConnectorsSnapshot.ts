@@ -4,6 +4,7 @@ import type { ConnectorApprovalPreview } from "./ConnectorApprovalPreview.ts";
 import type { ConnectorChannelSummary } from "./ConnectorChannelSummary.ts";
 import type { ConnectorManifestRecord } from "./ConnectorManifestRecord.ts";
 import type { ConnectorToolSummary } from "./ConnectorToolSummary.ts";
+import type { GoogleDataPendingPurge } from "./GoogleDataPendingPurge.ts";
 import type { StandingGrantRecord } from "./StandingGrantRecord.ts";
 import type { StarterCatalogEntry } from "./StarterCatalogEntry.ts";
 import type { ToolApprovalTier } from "./ToolApprovalTier.ts";
@@ -30,4 +31,22 @@ connectorTools: { [key in string]: Array<ConnectorToolSummary> },
  * The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external
  * sends and high-risk actions ask, other writes run).
  */
-defaultWriteTier?: ToolApprovalTier, };
+defaultWriteTier?: ToolApprovalTier,
+/**
+ * Google Workspace connectors whose sign-in Google refused to renew. That answer does not say
+ * whether the person revoked access, so nothing was deleted. Ask: sign in again, or disconnect
+ * and delete the data.
+ */
+needsReauthOrDisconnectPurge: Array<string>,
+/**
+ * Whether the client that asked may offer new Google Workspace connections: this host removes the
+ * data at a disconnect, it enforces the person's choice about AI transfer, and the client said that
+ * it shows the disconnect preview ([GOOGLE_DISCONNECT_PREVIEW_CAPABILITY]). False or absent means
+ * that new connections stay closed.
+ */
+googleDisconnectPurgeSupported: boolean,
+/**
+ * Connectors whose data stayed after an ordinary sign-out or removal. Never say that it was
+ * deleted: offer the disconnect preview, which works without the connector.
+ */
+googleDataPendingPurge: Array<GoogleDataPendingPurge>, };

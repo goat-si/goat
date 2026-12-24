@@ -1,6 +1,12 @@
 use super::*;
 
 impl AcpFlavor for Antigravity {
+    fn remove_session(
+        &self,
+        removal: &goat2_engine_api::SessionRemoval,
+    ) -> Result<goat2_engine_api::SessionRemoved, EngineError> {
+        super::super::antigravity_removal::remove(&self.profile_key(), removal)
+    }
     fn driver(&self) -> &str {
         "antigravity"
     }

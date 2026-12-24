@@ -247,6 +247,9 @@ impl ConnectorService {
         {
             return Err(RegistryError::NotInstallable(entry.id));
         }
+        if self.google_purges.blocks_sign_in(&entry.id, None) {
+            return Err(RegistryError::DisconnectUnfinished);
+        }
         if !is_valid_connector_id(&entry.id) {
             return Err(RegistryError::InvalidId(entry.id));
         }

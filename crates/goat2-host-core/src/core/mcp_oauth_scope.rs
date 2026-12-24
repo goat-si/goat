@@ -4,7 +4,9 @@ use std::sync::{Arc, Weak};
 
 use goat2_contracts::{ApprovalOrigin, BotConnectorBindings, ThreadCard, ThreadId};
 use goat2_host_mcp::oauth::McpOAuthScope;
-use goat2_host_ports::connectors::{provenance::build_approval_origin, scope::BotScopeEvaluator};
+use goat2_host_ports::connectors::{
+    google_ledger::AccessPoint, provenance::build_approval_origin, scope::BotScopeEvaluator,
+};
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
 use super::{Host, Inner};
@@ -45,6 +47,23 @@ impl McpOAuthScope for HostOAuthScope {
         match self.resolve(thread_id)?.2 {
             OwningBotResolution::Found(bot) => bot.connectors,
             _ => None,
+        }
+    }
+
+    fn access_point(&self, thread_id: &str) -> AccessPoint {
+        let Some(inner) = self.0.upgrade() else {
+            return AccessPoint::default();
+        };
+        let id = ThreadId::from(thread_id);
+        // The run first: what it returned can only be logged after the line read next.
+        let runtime = Host {
+            inner: inner.clone(),
+        }
+        .runtime_of(&id);
+        AccessPoint {
+            session_generation: runtime.as_ref().map(|rt| rt.process_generation),
+            run_id: runtime.and_then(|rt| rt.active_run),
+            last_seq: inner.store.last_seq(&id),
         }
     }
 

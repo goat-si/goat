@@ -1,0 +1,15 @@
+{
+  "connectorId": "gmail",
+  "keptEngineSessions": [
+    {
+      "engine": "codex",
+      "reason": "used_outside_goat",
+      "threadId": "thr_1"
+    }
+  ],
+  "pendingCleanup": false,
+  "purgedMemoryEntries": 2,
+  "purgedThreads": 3,
+  "removedRecoveryCopies": 1,
+  "uncertainThreads": []
+}
