@@ -179,6 +179,9 @@ Open:
   same account in another access mode runs without the fence and reads it, also files that name commands. The files that name
   commands have to be read-only for the fenced session, or such a session has to be refused. This has to be settled before
   activation.
+- [ ] **Shared libraries.** A program that runs without the fence loads libraries, and with Homebrew these belong to the user.
+  A fenced agent could change one, and the next unfenced `aws` or Node program would load it. The Homebrew folders have to be
+  read-only as a whole when such a program lies there.
 - [ ] Programs that a fenced agent leaves running in the background are not known to GOAT. They cannot change what was
   recorded before, and they can change what is installed or recorded later.
 - [ ] **Providers without a fence.** Decided on 2026-12-24: while the setting is on, full-access sessions of every provider
