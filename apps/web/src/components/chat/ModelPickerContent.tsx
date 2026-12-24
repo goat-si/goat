@@ -66,6 +66,8 @@ import {
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { shouldOfferModelPickerSetup } from "./modelPickerSetupOffer.ts";
+import "../../i18n/groups/composerView.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 
 type ModelPickerItem = {
   slug: string;
@@ -261,6 +263,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
 }) {
+  const t = useWebT();
   const {
     searchInputRef,
     keybindings: providedKeybindings,
@@ -741,7 +744,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       setSearchQuery("");
       handleSelectInstance(next);
       announce(
-        next === "favorites" ? "Favorites" : (entryByInstanceId.get(next)?.displayName ?? next),
+        next === "favorites" ? webT("providers.modelChip.favorites") : (entryByInstanceId.get(next)?.displayName ?? next),
         "model-picker",
       );
       return;
@@ -766,7 +769,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     const name = flatModels.find(
       (item) => item.slug === selectedSlug && item.instanceId === model.instanceId,
     )?.name;
-    announce(`Model: ${name ?? selectedSlug}`, "model-picker");
+    announce(webT("composerView.modelAnnouncement", { model: name ?? selectedSlug }), "model-picker");
   };
 
   return (
@@ -802,7 +805,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               ? {
                   disabledInstanceIds: lockedDisabledInstanceIds,
                   getDisabledInstanceTooltip: (entry: ProviderInstanceEntry) =>
-                    `${entry.displayName} is unavailable in this thread. Start a new thread to switch providers.`,
+                    t("providers.lock.unavailable", { name: entry.displayName }),
                 }
               : {})}
           />
@@ -853,7 +856,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-popover">
             <ComboboxSearchInput
               ref={searchInputRef}
-              placeholder="Search models..."
+              placeholder={t("composerView.searchModels")}
               value={searchQuery}
               onChange={(e) => {
                 if (!isSearching) setSearchHeight(pickerContentRef.current?.offsetHeight ?? 0);
@@ -932,10 +935,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     >
                       <div className="min-w-0 flex-1 text-left">
                         <div className="text-[13px] font-medium leading-snug text-(--fg-primary)">
-                          Legacy models
+                          {t("composerView.legacyModels")}
                         </div>
                         <div className="mt-0.5 text-xs font-normal leading-snug text-(--fg-muted)">
-                          {legacySection.legacyModels.length} models
+                          {t("composerView.modelCount", { count: legacySection.legacyModels.length })}
                         </div>
                       </div>
                       <ChevronRightIcon
@@ -990,10 +993,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               updateRequiredNotices={updateRequiredNotices}
               emptyLabel={
                 selectedInstanceId === "favorites" && !isSearching
-                  ? "No favorites yet"
+                  ? t("composerView.noFavorites")
                   : workspaceModelsScanning
-                    ? "Searching project models..."
-                    : "No models found"
+                    ? t("composerView.searchingProjectModels")
+                    : t("composerView.noModels")
               }
               onRequestClose={onRequestClose}
               onOpenProviderSetup={onOpenProviderSetup}

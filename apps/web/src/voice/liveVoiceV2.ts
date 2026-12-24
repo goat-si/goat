@@ -23,6 +23,8 @@ import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
 import { causeFromHttpStatus, causeFromV2Status, isTerminalV2Status, LIVE_CAPTURE_LIMIT_SECONDS, LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import type { LiveVoiceUiSnapshot } from "./liveVoiceStore.ts";
+import "../i18n/groups/composerView.ts";
+import { webT } from "../i18n/index.ts";
 
 /** crates/goat2-contracts/src/live_voice_v2.rs: LIVE_V2_SERVER_MAX_BYTES and LIVE_V2_CLIENT_MAX_BYTES. */
 export const LIVE_V2_SERVER_MAX_BYTES = 256 * 1024;
@@ -746,7 +748,7 @@ async function releaseLiveV2Session(deps: Pick<LiveV2SessionDeps, "base" | "wsAu
 export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2Session | null> {
   // The switch may be turned off while the microphone or the peer is being opened, or while a busy host is
   // asked again: nothing is posted from then on, and a session the host still created is let go.
-  const switchedOff = () => new LiveVoiceStartError("transport_unavailable", "Live v2 is switched off in this browser.");
+  const switchedOff = () => new LiveVoiceStartError("transport_unavailable", webT("composerView.liveV2Off"));
   // Read at every step: the kill switch, or the opt-in of a route held on v1, can change while a start is under way.
   const allowed = () => isLiveV2TransportAllowed(deps.transport);
   if (!allowed()) throw switchedOff();
@@ -774,7 +776,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     if (started) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
     return null;
   }
-  if (!started) throw new LiveVoiceStartError("start_failed", "The host's Live v2 start answer is not valid.");
+  if (!started) throw new LiveVoiceStartError("start_failed", webT("composerView.liveV2BadStart"));
   // Once its socket is attached a session ends when that socket closes. Before that it has to be released.
   let attached = false;
   try {
@@ -786,7 +788,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     const authQuery = deps.isCurrent() ? await deps.wsAuthQuery() : null;
     if (!deps.isCurrent()) return null;
     if (!allowed()) throw switchedOff();
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
+    if (!authQuery) throw new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
     deps.onStarted(started);
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(deps.base, liveV2SocketPath(started.sessionId), authQuery);
@@ -933,12 +935,12 @@ export interface LiveV2ConnectDeps extends Omit<LiveV2SessionDeps, "transport" |
 /** One v2 session with its media: WebRTC for the Codex and OpenAI routes, PCM frames for Gemini and on-device. */
 export async function connectLiveV2(deps: LiveV2ConnectDeps): Promise<void> {
   const transport = deps.transport;
-  if (!deps.targetRef) throw new LiveVoiceStartError("start_failed", "No target for this call.");
+  if (!deps.targetRef) throw new LiveVoiceStartError("start_failed", webT("composerView.liveNoTarget"));
   let media: LiveV2Offer;
   if (transport === "codex_webrtc" || transport === "openai_webrtc") {
     const offer = await deps.openWebRtc();
     if (!deps.isCurrent()) return;
-    if (offer === undefined) throw new LiveVoiceStartError("transport_unavailable", "WebRTC is not available in this browser.");
+    if (offer === undefined) throw new LiveVoiceStartError("transport_unavailable", webT("composerView.liveNoWebRtc"));
     if (transport === "openai_webrtc") deps.wireProviderChannel();
     media = { kind: transport, offer };
   } else {
