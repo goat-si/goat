@@ -8,9 +8,9 @@ import type { FaceRig, RigArt, RigGoat, RigPart } from "./rig.ts";
 
 interface Part {
   readonly rig: RigPart;
-  /** x, y, z in shares of the head radii, y up. */
-  readonly flat: Float64Array;
-  readonly balls: Float64Array;
+  /** x, y, z in shares of the head radii, y up. The points of the flat outline, then the middles of the balls. */
+  readonly points: Float64Array;
+  /** The radius of the ball around each of them, 0 for a point of the flat outline. */
   readonly radii: Float64Array;
   readonly pivotX: number;
   readonly pivotY: number;
@@ -33,7 +33,7 @@ export class GoatHead {
   private readonly parts: readonly Part[];
   private readonly around: Float64Array;
   private readonly bodyAround: Float64Array;
-  /** Drawn x, y and radius of a part's balls. */
+  /** Where the points of a part are drawn. */
   private readonly drawn: Float64Array;
 
   private cosYaw = 1;
@@ -54,21 +54,26 @@ export class GoatHead {
     this.eyes = new Eyes(rig, goat);
     this.around = directions(goat.ballPoints);
     this.bodyAround = directions(goat.bodyPoints);
-    this.parts = goat.parts.map((part) => ({
-      rig: part,
-      flat: this.shares(part.points.length / 2, (i) => [(part.points[i * 2] ?? NaN), (part.points[i * 2 + 1] ?? NaN), part.z]),
-      balls: this.shares(part.balls.length, (i) => item(part.balls, i)),
-      radii: Float64Array.from(part.balls, (ball) => ball[3]),
-      pivotX: (part.pivot[0] - goat.centre[0]) / goat.radii[0],
-      pivotY: (goat.centre[1] - part.pivot[1]) / goat.radii[1],
-    }));
-    this.drawn = new Float64Array(3 * Math.max(...goat.parts.map((part) => part.balls.length)));
+    const { centre, radii } = goat;
+    const across = (x: number) => (x - centre[0]) / radii[0];
+    const up = (y: number) => (centre[1] - y) / radii[1];
+    this.parts = goat.parts.map((part) => {
+      const flat = Array.from({ length: part.points.length / 2 }, (_, i) => [item(part.points, i * 2), item(part.points, i * 2 + 1), part.z, 0] as const);
+      const all = [...flat, ...part.balls];
+      return {
+        rig: part,
+        points: Float64Array.from(all.flatMap(([x, y, z]) => [across(x), up(y), z])),
+        radii: Float64Array.from(all, (point) => point[3]),
+        pivotX: across(part.pivot[0]),
+        pivotY: up(part.pivot[1]),
+      };
+    });
+    this.drawn = new Float64Array(2 * Math.max(...this.parts.map((part) => part.radii.length)));
   }
 
   picture(): Picture {
     const { parts, ballPoints, bodyPoints } = this.goat;
-    const partPoints = parts.reduce((sum, part) => sum + ballPoints + part.points.length / 2, 0);
-    return new Picture(partPoints, parts.length * 2, bodyPoints, 200);
+    return new Picture(parts.length * ballPoints, parts.length, bodyPoints, 200);
   }
 
   draw(out: Picture, art: RigArt, pose: FacePose): void {
@@ -101,44 +106,41 @@ export class GoatHead {
     this.eyes.draw(out.eyes, art, pose, null);
   }
 
-  /** Draws the outline of a part's balls and its flat outline, and notes its depth. */
+  /**
+   * Draws one line around a part's flat outline and its balls, and notes its depth. The line is the furthest edge in
+   * each direction, so it never has a dent: an ear that bends folds its flat outline, and an ear that turns shows balls
+   * on both sides of it.
+   */
   private part(out: Picture, part: Part, pose: FacePose): void {
     const { goat, drawn, around } = this;
-    const { balls, flat, rig } = part;
+    const { points, radii, rig } = part;
     this.bend = rig.ear ? (rig.side < 0 ? pose.flapLeft : pose.flapRight) * RAD * rig.side : 0;
     let depth = 0;
-    for (let i = 0; i < rig.balls.length; i++) {
-      this.turn(part, balls, i * 3);
-      drawn[i * 3] = this.x;
-      drawn[i * 3 + 1] = this.y;
-      drawn[i * 3 + 2] = part.radii[i] ?? NaN;
-      depth += this.z / rig.balls.length;
+    for (let i = 0; i < radii.length; i++) {
+      this.turn(part, points, i * 3);
+      drawn[i * 2] = this.x;
+      drawn[i * 2 + 1] = this.y;
+      if ((radii[i] ?? NaN) > 0) depth += this.z / rig.balls.length;
     }
     const layer = depth < goat.backDepth ? out.back : out.front;
-    // The outer edge in each direction is the ball that reaches furthest that way.
     for (let d = 0; d < around.length; d += 2) {
       const dx = around[d] ?? NaN;
       const dy = around[d + 1] ?? NaN;
       let best = 0;
       let reach = -Infinity;
-      for (let i = 0; i < rig.balls.length; i++) {
-        const far = (drawn[i * 3] ?? NaN) * dx + (drawn[i * 3 + 1] ?? NaN) * dy + (drawn[i * 3 + 2] ?? NaN);
+      for (let i = 0; i < radii.length; i++) {
+        const far = (drawn[i * 2] ?? NaN) * dx + (drawn[i * 2 + 1] ?? NaN) * dy + (radii[i] ?? NaN);
         if (far > reach) {
           reach = far;
           best = i;
         }
       }
-      const radius = drawn[best * 3 + 2] ?? NaN;
-      layer.add((drawn[best * 3] ?? NaN) + radius * dx, (drawn[best * 3 + 1] ?? NaN) + radius * dy);
-    }
-    layer.close();
-    for (let i = 0; i < flat.length; i += 3) {
-      this.turn(part, flat, i);
-      layer.add(this.x, this.y);
+      const radius = radii[best] ?? NaN;
+      layer.add((drawn[best * 2] ?? NaN) + radius * dx, (drawn[best * 2 + 1] ?? NaN) + radius * dy);
     }
     layer.close();
     if (depth <= goat.nearDepth) return;
-    out.near.copyLast(layer, 2);
+    out.near.copyLast(layer);
     this.nearest = Math.max(this.nearest, depth);
   }
 
@@ -164,17 +166,5 @@ export class GoatHead {
     this.x = goat.centre[0] + goat.radii[0] * (x * this.cosYaw + depth * this.sinYaw);
     this.y = goat.centre[1] - this.radiusY * height;
     this.z = depth * this.cosYaw - x * this.sinYaw;
-  }
-
-  private shares(count: number, at: (i: number) => readonly number[]): Float64Array {
-    const { centre, radii } = this.goat;
-    const out = new Float64Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const [x, y, z] = at(i) as [number, number, number];
-      out[i * 3] = (x - centre[0]) / radii[0];
-      out[i * 3 + 1] = (centre[1] - y) / radii[1];
-      out[i * 3 + 2] = z;
-    }
-    return out;
   }
 }

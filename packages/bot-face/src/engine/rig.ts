@@ -61,6 +61,11 @@ export interface RigFace {
     readonly centre: readonly [number, number];
     readonly radii: readonly [number, number];
   };
+  /**
+   * How far the mouth moves up the face as the bot looks down, in units at a right angle. Only for a shape whose edge is
+   * so close below the mouth that it would cut it.
+   */
+  readonly mouthLift?: number;
   /** Roll turns around this point. */
   readonly rollCentre: readonly [number, number];
   /** Squash and zoom keep this height in place. */
@@ -72,7 +77,7 @@ export interface RigGoat extends RigFace {
   readonly radii: readonly [number, number];
   /** Points of the head ellipse, at equal angles from angle 0, clockwise on screen. */
   readonly bodyPoints: number;
-  /** Directions sampled around a part's balls. */
+  /** Points of the line around a horn or an ear, each the furthest one in its direction. */
   readonly ballPoints: number;
   readonly parts: readonly RigPart[];
   /** An ear bends fully this far from its pivot. */

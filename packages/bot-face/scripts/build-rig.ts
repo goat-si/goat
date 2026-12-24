@@ -109,8 +109,15 @@ const HEAD_PARTS = flatten(GOAT_HEAD).map((sub) => sub.points);
 if (HEAD_PARTS.length !== 5) throw new Error("GOAT_HEAD must be the face, two ears and two horns");
 
 type Ball = readonly [number, number, number];
-const EAR_BALLS: readonly Ball[] = [[7, 8.9, 1.2], [5.4, 9.8, 1.25], [4, 11.2, 0.95]];
-const HORN_BALLS: readonly Ball[] = [[8.7, 8.2, 0.9], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
+/**
+ * From the head to the tip. The first one lies in the head and gives the part a round end there. The others touch the
+ * sides of the flat outline, so a part that is seen from its edge is as round as its balls and not as sharp as a sheet.
+ */
+const EAR_BALLS: readonly Ball[] = [[7.1, 8.8, 1.45], [6.1, 9.06, 1.34], [5.2, 9.59, 1.29], [4.3, 10.63, 1.35], [3.61, 11.44, 0.93]];
+const HORN_BALLS: readonly Ball[] = [[9.4, 7.9, 1.1], [9.5, 7.1, 1.05], [9.3, 5.6, 0.6], [9.05, 4.1, 0.16]];
+
+/** Points of a part well inside the head are hidden at rest and would only give a part that turns sharp corners. */
+const nearEdge = ([x, y]: Point) => Math.hypot((x - 12) / 6.5, (y - 13) / 7.1) > 0.9;
 
 function part(side: -1 | 1, ear: boolean, outline: readonly Point[], balls: readonly Ball[], z: number) {
   const mirror = (x: number) => round(side < 0 ? x : 24 - x);
@@ -118,7 +125,7 @@ function part(side: -1 | 1, ear: boolean, outline: readonly Point[], balls: read
     side,
     ear,
     pivot: ear ? ([mirror(6.9), 8.9] as const) : ([12, 13] as const),
-    points: flat(resample(outline, PART_POINTS, true)),
+    points: flat(resample(outline, PART_POINTS, true).filter(nearEdge)),
     z,
     balls: balls.map(([x, y, r]) => [mirror(x), y, z, r] as const),
   };
@@ -133,7 +140,7 @@ const goat: RigGoat = {
   centre: [12, 13],
   radii: [6.5, 7.1],
   bodyPoints: 96,
-  ballPoints: 32,
+  ballPoints: 64,
   parts: [
     part(-1, true, item(HEAD_PARTS, 1), EAR_BALLS, -0.1),
     part(1, true, item(HEAD_PARTS, 2), EAR_BALLS, -0.1),
@@ -176,6 +183,12 @@ function reach(outline: readonly Point[], centre: Point, angle: number): number 
   return best;
 }
 
+/**
+ * The star's eyes lie on a small ball, which squeezes its mouth flat when it looks down, and the notches beside the
+ * clover's stem cut the corners off. Both need the mouth higher up then.
+ */
+const MOUTH_LIFT: Partial<Record<BotShape, number>> = { star: 2.6, clover: 5 };
+
 function member(shape: BotShape): RigMember {
   const { body, eyes: rects } = SHAPES[shape];
   // The apps draw the 40 unit shape with translate(2 0) scale(0.5); an eye rect is 3.2 by 6.6.
@@ -194,8 +207,10 @@ function member(shape: BotShape): RigMember {
     const row = resample(outline, 960, true).filter((p) => Math.abs(p[1] - y) < 0.08).map((p) => p[0]);
     if (row.length > 1) half = Math.min(half, (Math.max(...row) - Math.min(...row)) / 2);
   }
+  const mouthLift = MOUTH_LIFT[shape];
   return {
     eyes,
+    ...(mouthLift === undefined ? {} : { mouthLift }),
     roundScale: 0.89,
     ball: {
       centre: pair([(eyes[0][0] + eyes[1][0]) / 2, eyes[0][1] + 0.35]),

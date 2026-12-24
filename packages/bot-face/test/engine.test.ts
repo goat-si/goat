@@ -851,6 +851,61 @@ describe("still.ts", () => {
   });
 });
 
+describe("horns and ears", () => {
+  it("each keep one outline without a dent in every move and state", () => {
+    for (const start of [...MOVES, ...STATES]) {
+      const move = MOVES.find((name) => name === start);
+      const face = make(move === undefined ? (start as FaceState) : "idle");
+      if (move !== undefined) face.play(move);
+      let dents = 0;
+      let furthest = 0;
+      run(face, move === undefined ? 6 : 1.6, () => {
+        const parts = contours({ ...face.frame(), transform: [1, 0, 0, 1, 0, 0] }, ["back", "front"]);
+        expect(parts, start).toHaveLength(4);
+        furthest = Math.max(furthest, Math.abs(face.pose().flapLeft), Math.abs(face.pose().flapRight));
+        for (const part of parts) {
+          part.forEach((a, i) => {
+            const b = part[(i + 1) % part.length]!;
+            const c = part[(i + 2) % part.length]!;
+            // Clockwise on screen, so an outline without a dent never turns the other way.
+            if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) < -1e-4) dents++;
+          });
+        }
+      });
+      expect(dents, start).toBe(0);
+      // The ears really bend, which is what used to fold them.
+      if (start === "spin" || start === "flip") expect(furthest, start).toBeGreaterThan(35);
+    }
+  });
+});
+
+describe("a failed face", () => {
+  it.each(RIGS)("keeps a frown that can be read: %s", (rig) => {
+    const face = make("failed", rig);
+    run(face, 5);
+    const [left, right, mouth] = contours({ ...face.frame(), transform: [1, 0, 0, 1, 0, 0] }, ["eyes"]);
+    const xs = mouth!.map(([x]) => x);
+    const from = Math.min(...xs);
+    const wide = Math.max(...xs) - from;
+    /** Top and bottom of the mouth at a share of its width. */
+    const at = (share: number) => {
+      const x = from + wide * share;
+      const ys = mouth!.flatMap((a, i) => {
+        const b = mouth![(i + 1) % mouth!.length]!;
+        return a[0] <= x !== b[0] <= x ? [a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])] : [];
+      });
+      return [Math.min(...ys), Math.max(...ys)] as const;
+    };
+    const [start, middle, end] = [at(0.12), at(0.5), at(0.88)];
+    const height = ([top, bottom]: readonly [number, number]) => (top + bottom) / 2;
+    // At rest the mouth is 3.55 wide and its corners hang 0.42 below its middle.
+    expect(wide).toBeGreaterThan(3.3);
+    expect((height(start) + height(end)) / 2 - height(middle), "corners below the middle").toBeGreaterThan(0.18);
+    for (const [top, bottom] of [start, middle, end]) expect(bottom - top, "thickness").toBeGreaterThan(0.6);
+    for (const eye of [left!, right!]) for (const point of mouth!) expect(distanceInside(eye, point), "room to the eyes").toBeLessThan(-0.9);
+  });
+});
+
 describe("frames", () => {
   it("have five layers in paint order, clockwise contours and matching ends", () => {
     const area = (contour: readonly (readonly [number, number])[]) =>

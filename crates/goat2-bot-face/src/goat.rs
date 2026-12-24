@@ -19,17 +19,18 @@ pub(crate) fn directions(count: usize) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// A ball that gives a horn or an ear thickness.
+/// A point of a part's flat outline, or a ball that gives the part thickness.
 struct Ball {
     at: [f64; 2],
     z: f64,
+    /// 0 for a point of the flat outline.
     radius: f64,
 }
 
 /// A horn or an ear in shares of the head radii, y up.
 struct Solid {
     part: &'static Part,
-    flat: Vec<[f64; 2]>,
+    /// The points of the flat outline, then the balls.
     balls: Vec<Ball>,
     pivot: [f64; 2],
 }
@@ -39,7 +40,7 @@ pub(crate) struct GoatHead {
     solids: Vec<Solid>,
     around: Vec<[f64; 2]>,
     body_around: Vec<[f64; 2]>,
-    /// Drawn x, y and radius of a part's balls.
+    /// Drawn x, y and radius of a part's points and balls.
     drawn: Vec<[f64; 3]>,
 }
 
@@ -63,14 +64,14 @@ impl GoatHead {
         };
         let solids = PARTS.iter().map(|part| Solid {
             part,
-            flat: part.points.groups().map(|[x, y]| share(x, y)).collect(),
             balls: {
                 let ball = |[x, y, z, radius]: [f64; 4]| Ball {
                     at: share(x, y),
                     z,
                     radius,
                 };
-                part.balls.groups().map(ball).collect()
+                let flat = part.points.groups().map(|[x, y]| [x, y, part.z, 0.0]);
+                flat.chain(part.balls.groups()).map(ball).collect()
             },
             pivot: share(part.pivot[0], part.pivot[1]),
         });
@@ -128,7 +129,10 @@ impl GoatHead {
 }
 
 impl Turned {
-    /// Draws the outline of a part's balls and its flat outline, and returns its depth, or 0 when it is not near.
+    /// Draws one line around a part's flat outline and its balls, and returns its depth, or 0 when it is not near.
+    ///
+    /// The line is the furthest edge in each direction, so it never has a dent: an ear that bends folds its flat outline,
+    /// and an ear that turns shows balls on both sides of it.
     fn draw_part(
         &self,
         out: &mut FaceFrame,
@@ -144,19 +148,21 @@ impl Turned {
             (true, false) => pose.flap_right,
         };
         let bend = flap * RAD * part.side;
+        let thick = part.balls.groups::<4>().len() as f64;
         let mut depth = 0.0;
         drawn.clear();
         for ball in &solid.balls {
             let [x, y, z] = self.turn(solid, ball.at, ball.z, bend);
             drawn.push([x, y, ball.radius]);
-            depth += z / solid.balls.len() as f64;
+            if ball.radius > 0.0 {
+                depth += z / thick;
+            }
         }
         let layer = if depth < self.goat.back_depth {
             &mut out.back
         } else {
             &mut out.front
         };
-        // The outer edge in each direction is the ball that reaches furthest that way.
         for &[dx, dy] in around {
             let mut reach = f64::NEG_INFINITY;
             let mut best = [0.0; 3];
@@ -170,15 +176,10 @@ impl Turned {
             layer.add(best[0] + best[2] * dx, best[1] + best[2] * dy);
         }
         layer.close();
-        for &at in &solid.flat {
-            let [x, y, _] = self.turn(solid, at, part.z, bend);
-            layer.add(x, y);
-        }
-        layer.close();
         if depth <= self.goat.near_depth {
             return 0.0;
         }
-        out.near.copy_last(layer, 2);
+        out.near.copy_last(layer);
         depth
     }
 

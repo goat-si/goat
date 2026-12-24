@@ -36,10 +36,11 @@ const MOVES: [&str; 13] = [
     "wakeLids",
 ];
 /// What GOAT and the member shapes share.
-const FACE: [&str; 6] = [
+const FACE: [&str; 7] = [
     "eyes",
     "roundScale",
     "ball",
+    "mouthLift",
     "rollCentre",
     "groundY",
     "centre",
@@ -351,8 +352,14 @@ fn face(value: &Value) -> String {
     let shared = shared
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let ball = object("Ball", &value["ball"], &[]);
-    object("Face", &Value::Object(shared), &[("ball", ball)])
+    let own = [
+        ("ball", object("Ball", &value["ball"], &[])),
+        (
+            "mouth_lift",
+            literal(or(&value["mouthLift"], &Value::from(0.0))),
+        ),
+    ];
+    object("Face", &Value::Object(shared), &own)
 }
 
 /// For each move the one that takes its place, which is mostly itself.

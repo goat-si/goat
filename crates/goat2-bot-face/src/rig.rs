@@ -174,6 +174,8 @@ pub(crate) struct Face {
     pub(crate) eyes: [[f64; 2]; 2],
     pub(crate) round_scale: f64,
     pub(crate) ball: Ball,
+    /// How far the mouth moves up the face as the bot looks down, in units at a right angle. 0 for most shapes.
+    pub(crate) mouth_lift: f64,
     pub(crate) roll_centre: [f64; 2],
     pub(crate) ground_y: f64,
     pub(crate) centre: [f64; 2],
