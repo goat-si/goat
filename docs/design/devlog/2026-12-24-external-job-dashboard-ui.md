@@ -32,7 +32,7 @@ Base `0c1534da02`. Read in code on 2026-12-24.
 ### Contract adapter
 
 `apps/web/src/external-jobs/` works on its own view model (`model.ts`). `jobsStore.ts` holds the job state, the threads of each
-opened job and the past pages. `jobContract.ts` maps Lane 3A's wire names to them. Two parts of the
+opened job and the past and archived pages. `jobContract.ts` maps the generated types to them. Two parts of the
 contract live outside that file: `ThreadCard.externalJobId`, read through one function, and the frame routing for the job
 subscription in `packages/goat2-client/src/hostClient/`, which is in the entry bundle.
 
@@ -56,7 +56,8 @@ so presence, problem reports, voice, right panel reads and card lookup send noth
    launcher is in the list, a pinned thread and a manually moved thread keep their place. Copies are cached per source card.
 2. Finished jobs. Once the job state is complete, a thread of a job that is not active stays out of the rows. It stays
    while a search runs, while it is the open thread, and while it is pinned, snoozed, in a section the person made, moved by
-   hand, at work or waiting for the person. Lane 3A guarantees that such a job is in the past or archived pages.
+   hand, at work or waiting for the person. The host guarantees that such a job is in the past or archived pages. What such a
+   thread launched goes with it. An unread result under it, loaded or held by the host, keeps it and everything above it.
 3. One guard for commands. `ThreadSidebarCards` owns every sidebar callback, so it is the place where a job card id is
    turned into a job action (open, mark all read) or dropped. `canNestThread` refuses a job card as source and target, which
    covers dragging and the parent picker. The row menu for a job is its own short menu.
@@ -69,7 +70,8 @@ so presence, problem reports, voice, right panel reads and card lookup send noth
    line. Custom row slots do not apply to a job, so it falls back to the card form there. It has no hover preview.
 7. The Priority count includes the job as one row and not its threads, like a coordinator.
 8. "Past external jobs" sits after the list in every view, in the slot the Cloud section uses, as one closed line. It is
-   outside the virtual list, so no new item kind is needed. It is hidden during search and in Archived.
+   outside the virtual list, so no new item kind is needed. It is hidden during search and in Archived. Archived jobs have a
+   line of their own inside it, or in its place when no other finished job is left.
 9. New code goes into new modules. `ThreadSidebarList.tsx` has 997 lines and the limit is 1,000, so the launch paging block
    moves out of it first.
 
@@ -81,8 +83,8 @@ new-chat details button included.
 Order on the page, one flat column on the well:
 
 1. Header: client icon, title, client label, project and branch, status summary, then "Mark all read" and "Stop running".
-   Stop asks first and names how many threads it stops. If some threads did not stop, the header says how many and offers
-   to try again.
+   Stop asks first and names how many threads it stops. The threads it did not reach are listed with their machine and the
+   reason, and Stop stays until a try reaches them. A finished job has "Archive" or "Unarchive" in place of Stop.
 2. Needs you: flat rows with the request text. The first row's answer dock is open. The others open on press, and only an
    open dock subscribes to its thread. The dock is the only raised surface. It is the bot panel's `WorkerAnswerDock` as it is.
    The open question stays open when a newer one arrives, and after an answer focus goes to the job's title.
@@ -140,26 +142,38 @@ Tests come first and must fail before the change.
   gap between stored pages, reads after a view closed, an error that stayed after recovery, and the colour of the question
   mark. The fifth is under Known limits.
 
-### Observed at `530a2a5716` unless named
+- 2026-12-24: merged the host half, last at `25e484039e`. The handwritten types are gone. The merge showed that job reads carried
+  a `clientRequestId`, which the host refuses and the demo host had accepted. Reads now go through `awaitHostAnswer`, and the demo
+  host refuses the field too. Archive was added, and the threads that a stop did not reach are listed.
+- 2026-12-24: `foldExternalJobs` and `foldDescendants` go out on one subscription. The demo host serves both, and the browser
+  tests open held threads under a job's thread in the plain and in the virtual list.
+- 2026-12-24: final review of `b127ef1afa` (new independent reviewer, Opus 5.6, high) found no P0 and one P1. Enter on a job in the
+  search opened an empty New chat and sent the job's key as a thread id. Fixed in `93681501`, with a browser test that fails without
+  the fix. Round 2 on `93681501` passed with no P0 and no P1. Its P2 (unread results that the host holds back) and three of its P3
+  are fixed in `9ef5e81957`, which no reviewer has read.
+
+### Observed at `9ef5e81957`
 
 | Check | Result |
 |---|---|
-| Playwright `e2e/external-jobs.spec.ts` | 11 passed |
-| Unit tests in `src/external-jobs` | 36 passed |
-| All web unit tests, started at `0ada58b26b` | 11,609 passed, 19 failed, 3 skipped. 17 of the 19 fail on `7d4c0c8129` too. The other two hit their 5 s limit in cold runs and passed 3 of 3 runs alone |
-| All client tests | 4,129 passed |
-| Entry JS | 4,596,116 B raw and 1,379,288 B gzip |
-| Entry JS on `goat2` `7d4c0c8129` | 4,597,710 B raw and 1,379,343 B gzip |
-| First-frame JS for threads | 9,158,481 B raw and 2,908,454 B gzip, +30,052 B and +11,353 B, inside its budget |
-| Typecheck of web and client | pass |
+| Playwright `e2e/external-jobs.spec.ts` | 16 passed |
+| All web unit tests | 11,778 passed, 19 failed, 3 skipped. 17 of the 19 fail on `25e484039e` too. The other two passed when their files ran by themselves |
+| Browser-mode unit tests in `sidebar`, `threads`, `rightPanel` and `bot-home` | 152 passed, 1 failed (`pinnedAndSideChatFileLink`), the same on `25e484039e` |
+| All client tests | 4,172 passed |
+| Entry JS | 4,613,007 B raw and 1,384,695 B gzip |
+| Entry JS of the host half (`b16c7ba21e`, same web code as `25e484039e`) | 4,614,642 B raw and 1,384,702 B gzip |
+| First-frame JS for threads | 9,192,191 B raw and 2,918,740 B gzip, +33,937 B and +12,524 B, inside its budget |
+| Typecheck of web and client | exit 0 |
+| `check:ratchets` | exit 0, `device-action-and-frame-parity` 0/0, `rust-file-lines-over-1000` 118/118 |
 | `check:i18n`, `check:frontend`, `check:parity`, `check:regex-linear`, `lint:oxlint` | exit 0 |
-| `check-discipline`, `check-web-flat`, ratchets | no findings |
+| `check-discipline`, `check-web-flat` | no findings |
 
 The entry stays below its base because the pull request watch strings now load with the timeline (`i18n/groups/prWatch.ts`) and
-repeated code in the client was shortened.
+repeated code in the client was shortened. The gzip margin is 7 B, and chunk names alone move it by a few bytes.
 
-NOT RUN: a real host with external jobs. The browser tests use the demo host (`demo=external-jobs`), which follows the contract.
-NOT RUN: Desktop app build and a real screen reader.
+NOT RUN: a real host with external jobs. The browser tests use the demo host (`demo=external-jobs`). This machine does not meet the
+requirements for Rust builds.
+NOT RUN: the other browser-mode unit tests, Rust tests, the Desktop app build and a real screen reader.
 
 ### Known limits
 
@@ -169,6 +183,9 @@ NOT RUN: Desktop app build and a real screen reader.
 - On a host with external jobs the client never assumes that it holds every thread. The pane of a deleted thread therefore
   stays in a Space, and a reconnect reads the cards in full. Hosts with more than one page of threads already behave so.
 - Keys 1 to 9 do not pick an answer in the open question, as in the bot panel.
+- Cmd+1 to 9 count threads only, so the numbers after a job's row are one less than its place in the list.
+- A quiet thread under a settled launcher of a finished job becomes a row of its own while a thread that it launched still runs.
+- After a Stop from the row's menu that left threads out, Stop is available again once their machine is connected.
 
 ## Plan audit
 
@@ -186,5 +203,5 @@ Round 1, independent Opus 5.6 (high), 2026-12-24: no P0, five P1, nine P2, four 
 
 ## Open
 
-- The web merges together with Lane 3A's branch. The handwritten wire types in `jobContract.ts` are then replaced by the
-  generated ones.
+- The iOS and Android wire tests expect 89 host frame types, and there are now 90. The iOS app also needs an `external_jobs` case in `HostFrameRouteKind` and
+  `HostFrameDomain` before it is built with the new bindings. That belongs to the mobile lane.
