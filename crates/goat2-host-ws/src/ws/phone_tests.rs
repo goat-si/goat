@@ -77,6 +77,13 @@ fn phone_hello_serializes_with_exact_wire_rules() {
 
 #[test]
 fn phone_hello_lists_push_only_when_the_host_serves_it() {
+    // on every phone hello, whatever the host serves beside them
+    let pages = [
+        goat2_contracts::LAUNCH_PAGES_CAPABILITY,
+        goat2_contracts::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
+        goat2_contracts::FLEET_THREAD_PAGES_CAPABILITY,
+        goat2_contracts::ZERO_IDLE_BOOTSTRAP_CAPABILITY,
+    ];
     let services = PhoneServices::default();
     for push in [false, true] {
         let caps = phone_hello_for(&services, push, false).capabilities;
@@ -85,10 +92,13 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
             push,
             "{caps:?}"
         );
+        for page in pages {
+            assert!(caps.iter().any(|c| c == page), "{page} in {caps:?}");
+        }
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push) + 3,
+            base.len() + usize::from(push) + pages.len(),
             "nothing else changes"
         );
     }
