@@ -20,6 +20,7 @@ import si.goat.mobile.designsystem.components.HeaderCircleShadowOffsetY
 import si.goat.mobile.designsystem.components.HeaderCircleShadowRadius
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.R
 import si.goat.mobile.features.threads.detail.ComposerPlaceholder
 import si.goat.mobile.features.threads.detail.composerPlaceholder
 import si.goat.mobile.features.threads.detail.pendingRequestSlotMaxHeightDp
@@ -34,6 +35,14 @@ import si.goat.mobile.features.threads.detail.pendingRequestSlotMaxHeightDp
  * - P2 header: unclipped circular shadow geometry on GoatHeaderCircleButton and z-ordered headers.
  */
 class ComposerAndHeaderFixesTest {
+
+    @Test
+    fun eachPlaceholderShowsItsOwnSentence() {
+        assertEquals(
+            listOf(R.string.b29_composer_connect_host, R.string.b29_composer_decline_with_feedback, R.string.b29_composer_ask_anything),
+            listOf(ComposerPlaceholder.CONNECT_HOST, ComposerPlaceholder.DECLINE_WITH_FEEDBACK, ComposerPlaceholder.ASK_ANYTHING).map { it.text },
+        )
+    }
 
     @Test
     fun threadComposerPlaceholderUsesAskAnythingAndDeclineWithFeedback() {

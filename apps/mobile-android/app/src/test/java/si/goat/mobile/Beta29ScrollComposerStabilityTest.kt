@@ -689,6 +689,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             keys.commitText("한글", 1)
             frames(4)
             assertEquals("한글", typed())
+            assertTrue("Typing does compose the composer, so the count works", bar > 0)
         }
     }
 
