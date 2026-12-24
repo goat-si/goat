@@ -239,6 +239,12 @@ final class GoatBotFeedScrollTracker {
     let tail = ChatFeedTail()
     /// Where the rows on screen are.
     let places = ThreadFeedRowPlaces()
+    /// Holds the reader's place while rows above it are laid out again.
+    private(set) lazy var placeKeeper: GoatBotFeedPlaceKeeper = {
+        let keeper = GoatBotFeedPlaceKeeper(places: places)
+        keeper.holds = { [weak self] in self.map { $0.isAtRest && !$0.anchor.isFollowingBottom } ?? false }
+        return keeper
+    }()
     /// The rows that are not in the lazy stack, and the chat they belong to.
     private var eagerRows = ThreadFeedEagerRows()
     private var eagerChatID: String?

@@ -427,6 +427,7 @@ public struct GoatBotChatView: View {
                 .padding(.horizontal, GoatBotFullMetrics.feedGutter)
                 .padding(.top, 8)
                 .padding(.bottom, 12)
+                .modifier(GoatBotFeedPlaceProbe(keeper: scrollTracker.placeKeeper))
             }
             .id(chatID)
             .coordinateSpace(name: Self.scrollViewportSpace)
@@ -445,14 +446,7 @@ public struct GoatBotChatView: View {
                         GoatBotUnreadPillView(
                             count: unreadPill,
                             onJump: {
-                                scrollTracker.cancelPendingScroll()
-                                scrollTracker.anchor.releaseBottomFollowForJump()
-                                if isFollowingBottom { isFollowingBottom = false }
-                                viewModel.handleFeedScrollPosition(atEnd: false)
-                                viewModel.jumpToUnreadDivider()
-                                withAnimation(.easeOut(duration: 0.22)) {
-                                    proxy.scrollTo(GoatBotFeedRules.unreadDividerID, anchor: .top)
-                                }
+                                jumpToUnread(proxy: proxy)
                             },
                             onDismiss: { viewModel.dismissUnreadPill() }
                         )
@@ -483,15 +477,6 @@ public struct GoatBotChatView: View {
                 feedWidth = newWidth
                 if changed, scrollTracker.anchor.isFollowingBottom, !scrollTracker.anchor.userScrolling, !viewModel.feedItems.isEmpty {
                     anchorToBottom(proxy: proxy)
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                scrollTracker.anchor.handleScrollPhase(
-                    interacting: phase == .interacting,
-                    decelerating: phase == .decelerating
-                )
-                if phase == .interacting {
-                    scrollTracker.cancelPendingScroll()
                 }
             }
             .onScrollGeometryChange(for: GoatBotFeedScrollGeometry.self) { geometry in

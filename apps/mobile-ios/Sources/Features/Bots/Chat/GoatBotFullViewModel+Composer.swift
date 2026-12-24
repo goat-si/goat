@@ -217,6 +217,7 @@ extension GoatBotFullViewModel {
         guard enqueueMessage(text, attachments: attachments, followUp: followUp) else { return }
         composerText = ""
         attachments = []
+        draftStore?.flush()
         face.cues.messageSent()
     }
 

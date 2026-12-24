@@ -47,6 +47,7 @@ extension GoatBotFullViewModel {
         chats = target.chats
         chatID = target.chats.first?.id
         machineLabel = target.machineName
+        if composerText.isEmpty { showStoredDraft() }
     }
 
     /// Cancels active start, load, stream, home, and sync-retry tasks (wired to `GoatBotChatView.onDisappear`).

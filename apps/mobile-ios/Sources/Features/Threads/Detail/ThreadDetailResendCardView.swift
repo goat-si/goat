@@ -13,7 +13,7 @@ enum ThreadResendCardCopy {
 
     static func fallbackSummary(locale: Locale) -> String {
         isKorean(locale)
-            ? "메시지가 프로바이더에 전달되었는지 확인할 수 없습니다. 계속하려면 다시 보내거나 삭제하세요."
+            ? "메시지가 프로바이더에 전달되었는지 확인할 수 없습니다. 계속하려면 다시 보내거나 버리세요."
             : "This message may not have reached the provider. Resend or drop it to continue."
     }
 
@@ -22,7 +22,7 @@ enum ThreadResendCardCopy {
     }
 
     static func dropLabel(locale: Locale) -> String {
-        isKorean(locale) ? "삭제" : "Drop"
+        isKorean(locale) ? "버리기" : "Drop"
     }
 
     static func waitingLabel(locale: Locale) -> String {

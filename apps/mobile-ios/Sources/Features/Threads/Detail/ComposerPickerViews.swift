@@ -45,7 +45,7 @@ struct ComposerEffortStageView: View {
     }
 
     private var changeModelLabel: String {
-        let label = "Change model, current \(state.selectedModel?.displayName ?? state.config.modelLabel)"
+        let label = ComposerPickerL10n.changeModel(state.selectedModel?.displayName ?? state.config.modelLabel)
         return namedAccount.map { "\(label), \($0.fullLabel)" } ?? label
     }
 
@@ -59,7 +59,7 @@ struct ComposerEffortStageView: View {
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityAddTraits(.isHeader)
                     if state.showsDefaultTag(previewIndex: previewIndex) {
-                        Text("Default")
+                        Text(ComposerPickerL10n.defaultTag())
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .padding(.horizontal, 6)
@@ -111,7 +111,7 @@ struct ComposerEffortStageView: View {
                             .frame(width: 36, height: 36)
                     )
                     .contentShape(Rectangle())
-                    .accessibilityLabel("Speed, \(state.speedLevel.rawValue.capitalized)")
+                    .accessibilityLabel(ComposerPickerL10n.speed(state.speedLevel.rawValue.capitalized))
             }
         } else {
             // Keeps the title centred when the model has no speed choices (PHIL-04).
@@ -136,7 +136,7 @@ struct ComposerEffortStageView: View {
                         }
                     }
                     .contentShape(Rectangle())
-                    .accessibilityLabel("Options")
+                    .accessibilityLabel(ComposerPickerL10n.options())
             }
         } else {
             Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)

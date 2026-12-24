@@ -452,8 +452,11 @@ final class Build15Live21HostP0FixesTests: XCTestCase {
             source.contains("LazyVStack(alignment: .leading, spacing: 0)"),
             "GoatBotChatView.liveScrollFeed must place LazyVStack directly inside ScrollView (no outer VStack wrapping LazyVStack)"
         )
+        let scrolling = try String(
+            contentsOf: root.appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView+Scrolling.swift"), encoding: .utf8
+        )
         XCTAssertTrue(
-            source.contains(".onScrollPhaseChange") && source.contains(".id(chatID)"),
+            source.contains(".modifier(GoatBotFeedInteractionModifier(") && scrolling.contains("anchor.handleScrollPhase(") && source.contains(".id(chatID)"),
             "GoatBotChatView must guard isFollowingBottom with onScrollPhaseChange and reset ScrollView per chatID"
         )
     }
