@@ -353,6 +353,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
         log,
       }),
     quitApp: () => app.quit(),
+    quitLimit: m.createUpdateQuitLimit({ exitApp: () => app.exit(0), log }),
     // Windows & Unix: wait for the host this app started (or owns inside the app bundle).
     hostProcessId: () => (supervisor.state.mode === "owned" ? supervisor.state.pid : null),
     hostHandoff: {

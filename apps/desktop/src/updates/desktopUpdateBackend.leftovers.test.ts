@@ -56,7 +56,7 @@ interface Harness {
 async function macHarness(
   fakeOptions: (paths: { readonly dir: string; readonly updatesDir: string; readonly cacheDir: string }) => FakeInPlaceOptions = () => ({}),
   platform: NodeJS.Platform = "darwin",
-  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs">> = {},
+  options: Partial<Pick<CreateDesktopUpdaterBackendOptions, "hostHandoff" | "hostCore" | "rendererRestart" | "hostProcessId" | "runningWork" | "autoDownload" | "hasLiveWindow" | "openVerifiedArtifact" | "ipcMain" | "awayRecheckMs" | "quitLimit">> = {},
   fileName = "goat2-1.2.0-arm64.dmg",
 ): Promise<Harness> {
   const dir = await makeTempDir();
@@ -549,5 +549,43 @@ describe("startup sweep of update leftovers", () => {
     } finally {
       h.backend.dispose();
     }
+  });
+});
+
+describe("the quit of an unattended update has an end (#7237)", () => {
+  const recorded = () => {
+    const calls: string[] = [];
+    return { calls, quitLimit: { arm: (version: string) => { calls.push("arm " + version); }, disarm: () => { calls.push("disarm"); } } };
+  };
+  const ready = async (quitLimit: NonNullable<CreateDesktopUpdaterBackendOptions["quitLimit"]>) => {
+    const h = await macHarness(undefined, "darwin", { quitLimit, hostHandoff: handoff() });
+    h.backend.updates.configure();
+    await h.backend.updates.check();
+    await h.backend.updates.download();
+    return h;
+  };
+  const helperWait = (h: Harness) => h.inPlace.spawns.at(-1)?.args[12]; // SWAP_HELPER_SCRIPT $10 wait seconds
+
+  it("arms the limit for an automatic install, shortens the helper's wait, and disarms when the quit is taken back", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    h.backend.updates.setInstallPolicy("restart-when-idle");
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({ automatic: true });
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, ["arm 1.2.0"]);
+    assert.equal(helperWait(h), "180");
+    await h.backend.cancelHandOff();
+    assert.deepEqual(calls, ["arm 1.2.0", "disarm"]);
+  });
+
+  it("leaves an update the person started alone", async () => {
+    const { calls, quitLimit } = recorded();
+    const h = await ready(quitLimit);
+    calls.length = 0;
+    await h.backend.adapter.quitAndInstall({});
+    assert.equal(h.quitCalls(), 1);
+    assert.deepEqual(calls, []);
+    assert.equal(helperWait(h), "0");
   });
 });

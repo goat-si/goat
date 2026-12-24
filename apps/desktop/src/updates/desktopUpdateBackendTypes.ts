@@ -7,6 +7,7 @@ import type { FileUpdateStorage } from "./FileUpdateStorage.ts";
 import type { DetectedUpdateEnvironment } from "./detectUpdateEnvironment.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
+import type { UpdateQuitLimit } from "./updateQuitLimit.ts";
 import type { UpdateHostIdentity } from "./UpdaterPort.ts";
 import type { HostStopResult, ReplaceOutcome } from "../hostSupervisorContract.ts";
 import type { HostCoreSource } from "./hostCoreStatus.ts";
@@ -70,6 +71,8 @@ export interface CreateDesktopUpdaterBackendOptions<
   /** Escape hatch: forces immediate quit & relaunch on stalled restart or unlinked bundle. */
   readonly forceQuitAndRelaunch?: () => Promise<void> | void;
   readonly quitApp: () => void;
+  /** Ends the app when the quit of an unattended update hangs. */
+  readonly quitLimit?: UpdateQuitLimit;
   /**
    * Programs the in-place updater runs (ditto, hdiutil, plutil, codesign, tar) and the detached swap helper.
    * Defaults to the real argv-only execFile/spawn; tests inject fakes.

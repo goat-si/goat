@@ -5,6 +5,7 @@ import { createHostCoreStatus } from "./hostCoreStatus.ts";
 import { localizeHostReason } from "../app/hostReason.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
+import { UNATTENDED_HELPER_WAIT_S } from "./updateQuitLimit.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -626,7 +627,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         env,
         ...(retain ? { hostProcessId: null } : {}),
         ...(installingOnQuit ? { stayClosed: true } : {}),
-        ...(automatic ? { relaunchInBackground: true } : {}),
+        ...(automatic ? { relaunchInBackground: true, waitSeconds: UNATTENDED_HELPER_WAIT_S } : {}),
         beforeHandoff,
       };
 
@@ -700,6 +701,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     // Arm quittingForUpdate ONLY after staging & helper handoff succeeded, right before quitApp()!
     quittingForUpdate = true;
     if (!installingOnQuit) {
+      if (automatic) options.quitLimit?.arm(info.version);
       options.quitApp();
     }
     return undefined;
@@ -756,6 +758,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   }
 
   async function cancelHandOff(): Promise<void> {
+    options.quitLimit?.disarm();
     quittingForUpdate = false;
     preservedHost = null;
     await options.rendererRestart?.cancel().catch(() => undefined);
