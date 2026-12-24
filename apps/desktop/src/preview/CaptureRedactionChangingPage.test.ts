@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import { openHeadlessPage, TEST_CHROME, type HeadlessPage } from "./automation/testing/headlessChrome.test.harness.ts";
 import { prepareCaptureRedaction, type CaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
+import { decodePngRgba } from "./pngRedaction.ts";
 
 const KEY = "sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
 const SPIN = "<style>@keyframes spin{to{transform:rotate(1turn)}}#spin{width:40px;height:40px;animation:spin 2s linear infinite}</style><div id=spin></div>";
@@ -20,6 +21,13 @@ interface Case {
   readonly beforeFrame?: string;
   /** Runs after the page was read and before main's decision about it arrives. */
   readonly beforeDecision?: string;
+  /**
+   * The secret still stands on the page at the end: an expression for its Range or element. The capture may be accepted
+   * then, with every pixel there painted over.
+   */
+  readonly secretAt?: string;
+  /** Runs after the shadow roots were found and before the page is read. */
+  readonly beforeRead?: string;
 }
 
 const PUBLIC: ReadonlyArray<Case> = [
@@ -45,7 +53,9 @@ const PUBLIC: ReadonlyArray<Case> = [
     html: "<div style='height:3000px'>top</div><input type=email name=email><div style='height:3000px'></div>",
     change: ["scrollTo(0, 2700)"],
   },
-  { name: "an API page with an example key and a counter", html: "<pre>" + KEY + "</pre><p id=t>1</p>", change: ["t.textContent = '2 readers'"] },
+  { name: "an API page with an example key that stands still", html: "<pre>" + KEY + "</pre>", change: ["void 0"] },
+  { name: "a counter on a page with a closed sign-in dialog", html: "<dialog><input type=password name=password></dialog><p id=t>1</p>", change: ["t.textContent = '2'"] },
+  { name: "words that only look like the start of a secret", html: "<p id=t></p>", change: ["t.textContent = 'Open http://localhost:3000'", "t.textContent = 'Use Bearer tokens'", "t.textContent = 'Basic plan \u002e.. sk-learn 1.5'", "t.textContent = 'Order 6000 0000'", "t.textContent = '2222 3333 people'"] },
   { name: "a block that is replaced with every tick", html: "<main id=m><div><p>1</p></div></main>", change: ["m.innerHTML = '<div><p>2</p></div>'", "m.innerHTML = '<div><p>3</p></div>'"] },
   { name: "the name React takes from an input and puts back", html: "<input id=e type=range name=limit value=1>", change: ["e.name = ''; e.setAttribute('value', '2'); e.name = 'limit'"] },
   { name: "text that ticks beside an iframe while it is set up", html: "<p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "t.textContent = '2'", change: ["t.textContent = '3'", "t.textContent = '4'"] },
@@ -55,6 +65,7 @@ const PUBLIC: ReadonlyArray<Case> = [
   { name: "phone numbers and counts", html: "<p id=t></p>", change: ["t.textContent = 'Call 415-555-2671'", "t.textContent = '51234567'"] },
   { name: "a button that counts down", html: "<input id=e type=submit name=go value='Join (3)'>", change: ["e.value = 'Join (2)'", "e.value = 'Join (1)'"] },
   { name: "a web component that is added", html: "<main id=m></main>", change: ["const c = document.createElement('div'); c.attachShadow({ mode: 'open' }).innerHTML = '<p>New</p>'; m.append(c)"] },
+  { name: "a slider that moves while the capture is set up", html: "<input id=r type=range name=limit min=1 max=10 value=1><p id=t>1</p>", beforeDecision: "r.value = 4", change: ["r.value = 5; t.textContent = '5'"] },
   { name: "text that ticks after the page was read", html: "<p id=t>1</p>", beforeDecision: "t.textContent = '2'", change: ["t.textContent = '3'"] },
   { name: "a moving page with a harmless iframe", html: SPIN + "<iframe srcdoc='<p>map</p>'></iframe><div id=b>box</div>", change: ["b.style.marginLeft = '200px'", "b.style.marginLeft = '400px'"] },
 ];
@@ -91,13 +102,13 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a key appears while an iframe is set up", html: "<p id=t>1</p><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "t.textContent = '" + KEY + "'", change: ["t.textContent = '3'"] },
   { name: "an empty code field further down is scrolled to", html: "<div style='height:3000px'>top</div><input id=e name=otp><div style='height:3000px'></div>", change: ["scrollTo(0, 2700); e.value = '482913'", "e.value = ''; scrollTo(0, 0)"] },
   { name: "a known shadow root changes while its host is out of the page", html: "<main id=m><div id=h></div></main><script>window.k = h; window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<p>hello</p>'</script>", change: ["k.remove()", "r.innerHTML = '<p>" + KEY + "</p>'", "m.append(k)", "k.remove()"] },
-  { name: "a known shadow root changes out of the page before the decision", html: "<main id=m><div id=h></div></main><script>window.k = h; window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<p>hello</p>'</script>", beforeDecision: "k.remove(); requestAnimationFrame(() => { r.innerHTML = '<p>" + KEY + "</p>'; requestAnimationFrame(() => m.append(k)); })", change: ["void 0"] },
+  { name: "a known shadow root changes out of the page before the decision", html: "<main id=m><div id=h></div></main><script>window.k = h; window.r = h.attachShadow({ mode: 'closed' }); r.innerHTML = '<p>hello</p>'</script>", beforeDecision: "k.remove(); requestAnimationFrame(() => { r.innerHTML = '<p>" + KEY + "</p>'; requestAnimationFrame(() => m.append(k)); })", change: ["void 0"], secretAt: "r.firstChild" },
   { name: "a form whose field hides a DOM method", html: "<form id=f><input name=getRootNode></form>", change: ["f.append('" + KEY + "')"] },
   { name: "a form whose field hides a DOM method, in a batch with other text", html: "<form id=f>Results: <output id=n>3</output><input name=contains></form><p id=t>1</p>", change: ["n.textContent = '4'; f.append(' found')", "t.className = 'x'; t.textContent = '" + KEY + "'", "t.textContent = '1'"] },
   { name: "an element that comes from an iframe", html: "<main id=m></main><iframe id=f srcdoc='<div id=d><p>hello</p></div>'></iframe>", change: ["window.d = f.contentDocument.getElementById('d'); d.remove()", "d.firstChild.textContent = '" + KEY + "'", "m.append(d)", "d.remove()"] },
   { name: "disguised text is shown plain before the decision", html: "<p id=t style='-webkit-text-security:disc'>hunter2hunter2</p>", beforeDecision: "t.style = ''; t.textContent = 'hunter2hunter2'", change: ["void 0"] },
-  { name: "disguised text is replaced by plain text while an iframe is set up", html: "<div id=w><p style='-webkit-text-security:disc'>hunter2hunter2</p></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.innerHTML = '<p>hunter2hunter2</p>'", change: ["void 0"] },
-  { name: "a password field is replaced by its value while an iframe is set up", html: "<div id=w><input type=password value=hunter2hunter2></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.replaceChildren(); requestAnimationFrame(() => { w.innerHTML = '<span>hunter2hunter2</span>'; })", change: ["void 0"] },
+  { name: "disguised text is replaced by plain text while an iframe is set up", html: "<div id=w><p style='-webkit-text-security:disc'>hunter2hunter2</p></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.innerHTML = '<p>hunter2hunter2</p>'", change: ["void 0"], secretAt: "w.firstChild" },
+  { name: "a password field is replaced by its value while an iframe is set up", html: "<div id=w><input type=password value=hunter2hunter2></div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "w.replaceChildren(); requestAnimationFrame(() => { w.innerHTML = '<span>hunter2hunter2</span>'; })", change: ["void 0"], secretAt: "w.firstChild" },
   { name: "the value of a password field is copied into text", html: "<input id=p type=password value=hunter2hunter2><p id=t>1</p>", change: ["t.textContent = p.value", "t.textContent = '1'"] },
   { name: "a database address typed letter by letter", html: "<p id=t></p>", change: ["t.textContent = 'postgres://admin:S3cretPassw0rd99'", "t.textContent = ''"] },
   { name: "a JSON password typed letter by letter", html: "<p id=t></p>", change: ["t.textContent = '{\"password\": \"S3cretPassw0rd99'", "t.textContent = ''"] },
@@ -107,7 +118,18 @@ const SECRET: ReadonlyArray<Case> = [
   { name: "a key in a value a stylesheet can show", html: "<style>#t::after{content:attr(value)}</style><ul><li id=t></ul>", change: ["t.setAttribute('value', '" + KEY + "')", "t.removeAttribute('value')"] },
   { name: "two halves of a key joined by hiding what was between them", html: "<p><b>sk-proj-A1b2C3d4</b><i id=m> and </i><b>E5f6G7h8I9j0K1l2</b></p>", change: ["m.hidden = true"] },
   { name: "a label that turns into a password label before the decision", html: "<label><span id=s>Nickname</span> <input name=nick value=hunter2></label>", beforeDecision: "s.textContent = 'Password'", change: ["document.querySelector('input').style.marginLeft = '400px'"] },
-  { name: "an editable element that stops being one while an iframe is set up", html: "<div id=c contenteditable aria-label=Password>hunter2hunter2</div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "c.removeAttribute('contenteditable')", change: ["void 0"] },
+  { name: "an editable element that stops being one while an iframe is set up", html: "<div id=c contenteditable aria-label=Password>hunter2hunter2</div><iframe srcdoc='<p>map</p>'></iframe>", beforeFrame: "c.removeAttribute('contenteditable')", change: ["void 0"], secretAt: "c" },
+  { name: "a shadow root whose host leaves before the page is read and comes back", html: "<main id=m><div id=h></div></main><script>window.k = h; h.attachShadow({ mode: 'closed' }).innerHTML = '<p>" + KEY + "</p>'</script>", beforeRead: "k.remove()", change: ["m.append(k)", "k.remove()"] },
+  { name: "a card code is copied into text", html: "<input id=c name=cvc autocomplete=cc-csc value=482><p id=t>1</p>", change: ["t.textContent = 'Code ' + c.value", "t.textContent = '1'"] },
+  { name: "a password typed during the capture is copied into text", html: "<input id=p type=password><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "t.textContent = '1'"] },
+  { name: "a password typed into a closed dialog is copied into text", html: "<dialog><input id=p type=password></dialog><p id=t>1</p>", change: ["p.value = 'zebra-lamp-orbit'; t.textContent = p.value", "p.value = ''; t.textContent = '1'"] },
+  { name: "a code in an iframe is copied into the page", html: "<iframe id=f srcdoc='<input name=cvc autocomplete=cc-csc value=482>'></iframe><p id=t>1</p>", change: ["t.textContent = 'Code ' + f.contentDocument.querySelector('input').value", "t.textContent = '1'"] },
+  { name: "an American Express number typed letter by letter", html: "<p id=t></p>", change: ["t.textContent = '3782 822463 1000'", "t.textContent = ''"] },
+  { name: "a database address inside code", html: "<p id=t></p>", change: ["t.textContent = 'connect(\"postgres://admin:S3cretPassw0rd99\",{ssl:true})'", "t.textContent = ''"] },
+  { name: "half a key inside code", html: "<p id=t></p>", change: ["t.textContent = 'f(\"sk-proj-A1b2C3d\",{a:1})'", "t.textContent = ''"] },
+  { name: "half a key before a round cursor", html: "<p id=t></p>", change: ["t.textContent = 'sk-proj-A1b2C3d\u25cf'", "t.textContent = ''"] },
+  { name: "a long token typed up to its signature", html: "<p id=t></p>", change: ["t.textContent = 'eyJhbGciOiJIUzI1NiJ9.eyJ' + 'zdWIiOiIx'.repeat(90)", "t.textContent = ''"] },
+  { name: "a placeholder that turns into a password hint before the decision", html: "<input id=e name=nick value=hunter2hunter2>", beforeDecision: "e.placeholder = 'Password'", change: ["e.style.marginLeft = '400px'"] },
   { name: "text inside an editable element", html: "<div id=c contenteditable>draft</div>", change: ["c.firstChild.data = 'hunter2'"] },
   { name: "a masked key changes", html: "<p id=t>" + KEY + "</p>", change: ["t.textContent = 'plain'"] },
   { name: "a password field moves far", html: "<input id=p type=password value=hunter2 style='position:absolute;left:0'>", change: ["p.style.left = '400px'"] },
@@ -131,6 +153,17 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
     const reply = (await run("{ " + script + " } new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")) as { exceptionDetails?: unknown };
     assert.equal(reply.exceptionDetails, undefined, JSON.stringify(reply.exceptionDetails));
   };
+  /** Every pixel of the secret is the grey the capture paints. */
+  const assertPaintedOver = async (redaction: CaptureRedaction, secretAt: string): Promise<void> => {
+    const { data } = (await page.sendCommand("Page.captureScreenshot", { format: "png" })) as { data: string };
+    const reply = (await run(`(() => { const range = document.createRange(); range.selectNodeContents(${secretAt}); const { x, y, width, height } = range.getBoundingClientRect(); return { x, y, width, height }; })()`)) as { result: { value: { x: number; y: number; width: number; height: number } } };
+    const at = reply.result.value;
+    assert.ok(at.width > 20 && at.height > 5, "the secret is on the page");
+    const { width, rgba } = decodePngRgba(redaction.redactPng(Buffer.from(data, "base64")));
+    for (let y = Math.ceil(at.y); y < at.y + at.height - 1; y += 1)
+      for (let x = Math.ceil(at.x); x < at.x + at.width - 1; x += 1)
+        assert.deepEqual([...rgba.slice((y * width + x) * 4, (y * width + x) * 4 + 3)], [0x80, 0x80, 0x80], `the secret shows at ${x},${y}`);
+  };
   /** The check after the pixels: undefined when the screenshot may be used, else why not. */
   const capture = async (item: Case): Promise<unknown> => {
     const { frameTree } = (await page.sendCommand("Page.getFrameTree")) as { frameTree: { frame: { id: string } } };
@@ -142,7 +175,7 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       requestAnimationFrame(look);
     })`);
     let redaction: CaptureRedaction | undefined;
-    let { beforeFrame, beforeDecision } = item;
+    let { beforeFrame, beforeDecision, beforeRead } = item;
     const debuggee: RedactionDebuggee = {
       on: (event, listener) => page.on(event, listener as Parameters<HeadlessPage["on"]>[1]),
       off: (event, listener) => page.off(event, listener as Parameters<HeadlessPage["off"]>[1]),
@@ -150,6 +183,11 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         if (method === "DOM.getFrameOwner" && beforeFrame !== undefined) {
           const script = beforeFrame;
           beforeFrame = undefined;
+          await change(script);
+        }
+        if (beforeRead !== undefined && String((params as { expression?: unknown }).expression).includes("].collect(")) {
+          const script = beforeRead;
+          beforeRead = undefined;
           await change(script);
         }
         if (beforeDecision !== undefined && String((params as { expression?: unknown }).expression).includes("].apply(")) {
@@ -166,9 +204,10 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         ...(item.filledSecrets ? { filledSecrets: item.filledSecrets } : {}),
       });
       await redaction.verify();
-      assert.deepEqual([beforeFrame, beforeDecision], [undefined, undefined], "the page changed while the capture was set up");
+      assert.deepEqual([beforeFrame, beforeDecision, beforeRead], [undefined, undefined, undefined], "the page changed while the capture was set up");
       for (const script of item.change) await change(script);
       await redaction.verify();
+      if (item.secretAt !== undefined) await assertPaintedOver(redaction, item.secretAt);
       return undefined;
     } catch (error) {
       return error;
@@ -183,8 +222,9 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
       assert.equal(refused, undefined, String((refused as Error | undefined)?.cause ?? refused));
     });
   for (const item of SECRET)
-    it("refuses: " + item.name, async () => {
+    it((item.secretAt === undefined ? "refuses: " : "refuses or paints over: ") + item.name, async () => {
       const refused = await capture(item);
+      if (item.secretAt !== undefined && refused === undefined) return;
       assert.ok(refused instanceof PreviewCaptureRedactionError, String(refused));
       assert.equal(refused.reason, "verification-mismatch");
     });

@@ -22,7 +22,7 @@
 // again in this capture, so its frames stay masked; a miss while masking or verifying the top frame refuses the
 // capture. A deadline does not cancel the command, so a frame owner whose unmask (showOwner) timed out counts as
 // shown: that frame must keep verifying, and its navigation or a failed check refuses the capture.
-import { changesAreHarmless, decideFrame, maskedValues, matchesFilledSecret } from "./captureRedactionDecide.ts";
+import { changesAreHarmless, decideFrame, matchesFilledSecret } from "./captureRedactionDecide.ts";
 import { autoAttachCoordinatorFor, type AttachedFrameTarget, type AutoAttachLease } from "./AutoAttachCoordinator.ts";
 import { isWorkletTargetType } from "./cdpAutoAttach.ts";
 import {
@@ -148,6 +148,10 @@ interface FrameRecord {
   hiddenOwners: number;
   /** Anything in the frame is masked, rendered or not, as of its last check. */
   masked: boolean;
+  /** The frame masks text or a field whose value a page could show elsewhere. */
+  hides: boolean;
+  /** The frame changed text or a field after it was read. */
+  changed: boolean;
 }
 
 const randomToken = (): string => {
@@ -264,8 +268,8 @@ export const prepareCaptureRedaction = async (input: {
   const snapshots = new Map<string | undefined, DomNode>();
   /** Shadow roots the page helper reads, as session:backendNodeId. */
   const adoptedRoots = new Set<string>();
-  /** Values masked in some frame. A page that shows one as plain text while it is captured is refused. */
-  const masked = new Set<string>();
+  /** Changed texts this capture found harmless. */
+  const cleared = new Set<string>();
   let domGeneration = 0;
 
   const isFrameNavigated = (frame: FrameRecord): boolean => {
@@ -562,7 +566,7 @@ export const prepareCaptureRedaction = async (input: {
           continue;
         }
       }
-      const harmless = !result?.changed || changesAreHarmless(result.changed, [...(input.filledSecrets ?? []), ...masked]);
+      const harmless = !result?.changed || changesAreHarmless(result.changed, input.filledSecrets ?? [], cleared);
       if (!result?.ok || !harmless) {
         const error = new Error(
           harmless
@@ -577,6 +581,8 @@ export const prepareCaptureRedaction = async (input: {
       }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
       frame.masked = result.masked !== false;
+      frame.hides = result.hides !== false;
+      frame.changed = result.changed !== undefined;
       if (result.drifted === true) drifted.push(frame);
       if (Array.isArray(result.rects)) {
         const merged = frame.hasRectGeometry ? mergeDriftedGeometry(frame, result) : undefined;
@@ -605,6 +611,12 @@ export const prepareCaptureRedaction = async (input: {
       }
       frame.hiddenOwners = result.hiddenOwners ?? 0;
       frame.state = "verified";
+    }
+    // A frame could show what another one hides, and no rule finds a password or a short code. A frame of this process that
+    // could not be read counts as hiding something.
+    const hiding = [...frames.values()].find((frame) => frame.hides && (frame.state === "verified" || frame.sessionId === undefined));
+    if (hiding && [...frames.values()].some((frame) => frame.changed)) {
+      throw refuse("verification-mismatch", new Error(`the page changed while frame ${hiding.frameId} hides something`), { subreason: "mask-broken" });
     }
     // A page that moved shows no secret as long as nothing is masked in it, nor in any frame it carries along.
     const masksInside = (frame: FrameRecord): boolean =>
@@ -702,6 +714,8 @@ export const prepareCaptureRedaction = async (input: {
           hasRectGeometry: false,
           hiddenOwners: 0,
           masked: true,
+          hides: true,
+          changed: false,
         });
         for (const child of node.childFrames ?? []) walk(child, node.frame.id, false);
       };
@@ -744,7 +758,6 @@ export const prepareCaptureRedaction = async (input: {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
         const decision = decideFrame(collected, input.filledSecrets ? { filledSecrets: input.filledSecrets } : undefined);
-        for (const value of maskedValues(collected, decision)) masked.add(value);
         if (decision.show.length < collected.fields.length || decision.mask.length > 0 || decision.maskAllText) hidSomething = true;
         await callHelper(frame, "apply", decision);
       } catch (cause) {

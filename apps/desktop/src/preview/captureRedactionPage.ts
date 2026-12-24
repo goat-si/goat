@@ -45,7 +45,7 @@ export function captureRedactionPage(
   const isOurs = (candidate: CSSStyleSheet) => ruleTexts(candidate).some((text) => text.includes(key));
   const isPending = (candidate: CSSStyleSheet) => ruleTexts(candidate).some((text) => text.includes("#" + key + "p"));
 
-  const roots = new Set<Document | ShadowRoot>();
+  const roots = new Set<Document | ShadowRoot>(), knownRoots = new Set<ShadowRoot>();
   const shownElements = new WeakSet<Element>();
   const hiddenEmptyShown = new WeakSet<Element>();
   /** The value each shown field had when it was shown: a different value masks it again. */
@@ -57,7 +57,7 @@ export function captureRedactionPage(
   let changedFields = new WeakSet<Element>();
   let maskAllTextFlag = false;
   let fields: Element[] = [];
-  let fieldValues: string[] = [], fieldLabels: string[] = [];
+  let fieldValues: string[] = [], fieldSnapshots: string[] = [];
   let fieldHiddenEmpty: boolean[] = [];
   let texts: Text[] = [];
   let liveFields: Element[] = [];
@@ -113,8 +113,7 @@ export function captureRedactionPage(
         if (isOverlayInTopLayer() && typeof el.hidePopover === "function") el.hidePopover();
         el.showPopover();
         if (!isOverlayInTopLayer()) { topLayerPromotionFailed = true; return false; }
-        knownTopLayer.clear();
-        for (const o of others) knownTopLayer.add(o);
+        knownTopLayer.clear(); for (const o of others) knownTopLayer.add(o);
         topLayerPromotionFailed = false;
       } catch { topLayerPromotionFailed = true; return false; }
     }
@@ -232,9 +231,7 @@ export function captureRedactionPage(
       const layer = document.createElement("div");
       shadow.appendChild(style);
       shadow.appendChild(layer);
-      overlayHost = host;
-      overlayShadow = shadow;
-      overlayLayer = layer;
+      overlayHost = host; overlayShadow = shadow; overlayLayer = layer;
     }
     if (overlayHost.parentNode !== docEl) docEl.appendChild(overlayHost);
     return ensureOverlayTopmost(false) && overlayHost.isConnected && overlayHost.parentNode === docEl && overlayShadow !== null;
@@ -358,8 +355,7 @@ export function captureRedactionPage(
   };
 
   const isNodeInsideSkipped = (node: Node | null): boolean => {
-    if (!node) return false;
-    const el = node instanceof Element ? node : node.parentNode instanceof Element ? node.parentNode : null;
+    const el = node instanceof Element ? node : node?.parentNode instanceof Element ? node.parentNode : null;
     return el !== null && isSkippedElement(el);
   };
 
@@ -379,6 +375,7 @@ export function captureRedactionPage(
       if (type !== "attributes" || !(target instanceof Element)) continue;
       const wasShown = shownElements.has(target);
       if (wasShown) unshow(target);
+      if (!isLive && attributeName === "contenteditable") eachText(target, (text) => { maskText(text); });
       if (wasShown || ["open", "popover", "style", "class", "hidden"].includes(attributeName ?? "")) dirty = true;
     }
     if (isLive && dirty) syncOverlay();
@@ -387,11 +384,12 @@ export function captureRedactionPage(
   const isRestyle = (record: MutationRecord): boolean =>
     record.target === overlayHost || isNodeInsideSkipped(record.target) ||
     (record.type === "attributes" && ["style", "class"].includes(record.attributeName ?? "") && !shownElements.has(record.target as Element));
+  const judges = (): boolean => notes !== undefined && !(phase === "decided" && notes.hides());
   const onMutations = (records: ReadonlyArray<MutationRecord>): void => {
     const frozen = captureFrozen !== null;
     if (isLive || (!frozen && !(notes && phase !== "installed"))) { maskChanges(records); return; }
     // What is not judged is masked. While the page is frozen it may be in the pixels already: they are not used.
-    if (!(notes ? notes.note(records, phase === "decided") : records.every(isRestyle))) {
+    if (!(judges() ? notes?.note(records, phase === "decided") : records.every(isRestyle))) {
       if (frozen) domMutatedSinceFreeze = true;
       maskChanges(records);
     }
@@ -420,12 +418,13 @@ export function captureRedactionPage(
     if (roots.has(root)) return true;
     if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return false;
     roots.add(root);
+    if (root instanceof ShadowRoot) knownRoots.add(root);
     observer.observe(root, observed);
     root.addEventListener("input", onInput, true);
     root.addEventListener("change", onInput, true);
     if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
-      if (!notes?.noteRoot(root)) eachText(root, (text) => maskText(text));
+      if (!judges() || !notes?.noteRoot(root)) eachText(root, (text) => maskText(text));
       if (captureFrozen !== null) domMutatedSinceFreeze = true;
     }
     return true;
@@ -709,7 +708,7 @@ export function captureRedactionPage(
     ...(hasTextSecurityMask(element) ? { maskedByCss: true } : {}), ...(hiddenEmpty ? { hiddenEmpty: true } : {}),
   });
   const notes = changes?.({
-    FIELDS, OWNERS, roots, shownElements, shownOwners, hiddenEmptyShown, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
+    FIELDS, OWNERS, knownRoots, shownElements, shownOwners, hiddenEmptyShown, maskedTextNodes, maskedElements, maskAllText: () => maskAllTextFlag,
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); },
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
@@ -835,14 +834,13 @@ export function captureRedactionPage(
         maskedElements.delete(element);
         eachText(element, (text) => { maskedTextNodes.delete(text); });
       });
-      liveFields = [];
-      liveTexts = [];
+      liveFields = []; liveTexts = [];
       if (isLive) syncOverlay();
       return true;
     },
     collect: (budget: number): CollectedFrame => {
       fields = allFields();
-      fieldValues = fields.map(valueOf); fieldLabels = fields.map((el) => labelTextOf(el) ?? "");
+      fieldValues = fields.map(valueOf); fieldSnapshots = isLive ? [] : fields.map(fieldSnapshot);
       fieldHiddenEmpty = fields.map((el, i) => isHiddenEmptyField(el, fieldValues[i] ?? ""));
       texts = [];
       if (!isLive) {
@@ -893,7 +891,7 @@ export function captureRedactionPage(
       for (const index of decision.show) {
         const element = fields[index];
         if (!element || changedFields.has(element) || valueOf(element) !== fieldValues[index]) continue;
-        if (!isLive && (labelTextOf(element) ?? "") !== fieldLabels[index]) continue;
+        if (!isLive && fieldSnapshot(element) !== fieldSnapshots[index]) continue;
         if (fieldHiddenEmpty[index] === true && !plain.has(index)) {
           if (!isHiddenEmptyField(element, valueOf(element))) continue;
           hiddenEmptyShown.add(element);
@@ -901,11 +899,14 @@ export function captureRedactionPage(
         shownElements.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
-      for (const index of decision.mask) { const text = texts[index]; if (text) { maskText(text); notes?.checkMasks([text]); } }
+      for (const index of decision.mask) { const text = texts[index]; if (text) maskText(text); }
+      // A masked field that is gone by now may come back as plain text.
+      if (decision.mask.length > 0 || fields.some((el, index) => !el.isConnected && !decision.show.includes(index))) notes?.setHides();
       if (decision.maskAllText) {
         maskAllTextFlag = true;
         for (const root of roots) eachText(root, (text) => maskText(text));
       }
+      notes?.hides();
       if (isLive) { ensureOverlayTopmost(true); syncOverlay(); } else thaw();
       return true;
     },
@@ -924,7 +925,7 @@ export function captureRedactionPage(
       revalidateShownFields();
       if (!isLive && captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
-      let failures = geom.failures + (notes?.lostMask() ? 1 : 0), drifted = false;
+      let failures = geom.failures, drifted = false;
       if (!isLive) {
         if (captureFrozen === null) {
           domMutatedSinceFreeze = false;
@@ -965,7 +966,7 @@ export function captureRedactionPage(
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
         hiddenOwners: geom.hiddenOwners,
         ...(isLive ? {} : {
-          sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(),
+          sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true,
           ...(notes?.changed.texts.length || notes?.changed.fields.length ? { changed: notes.changed } : {}),
           ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}),
         }),

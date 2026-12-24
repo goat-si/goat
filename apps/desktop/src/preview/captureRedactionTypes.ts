@@ -68,6 +68,8 @@ export interface FrameVerification {
   readonly drifted?: boolean;
   /** Screenshots: the frame masks something, rendered or not. Absent counts as true. */
   readonly masked?: boolean;
+  /** Screenshots: the frame masks text or a field whose value it could show elsewhere. Absent counts as true. */
+  readonly hides?: boolean;
   /** Screenshots: every text run and shown field the page changed since the masks were first verified, to be judged. */
   readonly changed?: { readonly texts: ReadonlyArray<CollectedText>; readonly fields: ReadonlyArray<CollectedField> };
   /** Screenshots: how many elements that may have shown a shadow root were taken out of the page (helper takeOut). */

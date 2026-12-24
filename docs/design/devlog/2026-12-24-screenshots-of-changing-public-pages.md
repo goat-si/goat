@@ -37,13 +37,14 @@ as `https://trygoat.ai/ko/`. A page that shows a secret is still masked or refus
 - **The whole inline run is read**, also after something was removed, blanked or hidden, once with its hidden parts and
   once as it is seen, and again after a style or class write that may join noted blocks. New attribute values are judged
   as text, as a stylesheet can show them.
-- **Masked values stay secret.** Main compares every change with the values of the fields it masked and with text the page
-  itself disguises. Without that a page could show a password as plain text, which no rule recognises.
-- **A lost mask lasts.** When something masked is replaced before the final freeze, the capture is refused.
-- **Partly typed secrets.** A page that types a secret shows most of it before a rule matches. At the end of a text and
-  after each word that could be part of a secret, main asks the shared ruleset whether the text would go on into one. It
-  tries a few endings, completes card numbers, and compares starts of filled and masked secrets. There is no second list
-  of patterns, but the choice of words is a filter for speed.
+- **Nothing is judged while the tab hides something.** As soon as a frame masks text or a field that may hold a value,
+  any text change in any frame refuses the capture, as on the base. No rule recognises a password, a card code or a
+  one-time code that a page copies into plain text, and comparing values always misses a variant (review round 2). An
+  empty field in a closed dialog and `<input type="hidden">` do not count.
+- **Partly typed secrets.** A page that types a secret shows most of it before a rule matches. At the end of a text, and in
+  and after each word that could be part of a secret, main asks the shared ruleset whether the text would go on into one.
+  It tries a few endings, completes card numbers of 15 and 16 digits, and compares starts of filled secrets. There is no
+  second list of patterns, but the choice of words is a filter for speed. Bounded at 400,000 characters per check.
 - **Values that need no second look:** a slider, radio button, checkbox or colour field holds no text, and the value of a
   button is an attribute, which was noted.
 - **Shadow roots.** The page cannot see a closed root. One found while frozen refuses the capture. An open root of an added
@@ -79,10 +80,13 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
 ## Audit and review
 
 - Plan audit, on the first draft: 0 P0, 4 P1, 9 P2. The P1s are fixed.
-- Review round 1, on `2ae188975b`: 0 P0, 5 P1, 6 P2. All five P1s let a page show a secret that the base masks or refuses:
-  a known shadow root that changed out of the page, an exception in the callback, nodes from another frame, a masked item
-  replaced by its plain text, and typed secrets whose rule needs a delimiter. Each is fixed with a test that failed
-  before. One more of that kind was found while fixing them: the value of a masked field copied into text.
+- Review round 1, on `2ae188975b`: 0 P0, 5 P1, 6 P2. A known shadow root that changed out of the page, an exception in the
+  callback, nodes from another frame, a masked item replaced by its plain text, and typed secrets whose rule needs a
+  delimiter.
+- Review round 2, on `b1433dd825`: 0 P0, 3 P1, 5 P2. A shadow root whose host left before the page was read, short or new
+  values of masked fields copied into text, and typed American Express numbers and addresses inside code. The second one
+  led to the rule that nothing is judged while the tab hides something. It replaced the comparison with masked values.
+- Every P1 let a page show a secret that the base masks or refuses. Each is fixed with a test that failed before.
 
 ## Known limits
 
@@ -91,8 +95,10 @@ NOT RUN: the packaged app, macOS, Windows, a Retina display.
   hidden by a refusal when the page also changed text. Such a page is now judged like one without the text change.
 - **Wider than before:** two noted halves of a secret that a stylesheet edit, an attribute the helper does not watch or a
   slot puts side by side are not read again. The base refuses the text change and accepts the rest.
-- An ungrouped number of 8 to 11 digits is not taken for the start of a card number, as counters look the same.
-- Still refused: a page that has something masked, even off screen, and writes styles in every frame while an animation
-  runs (the Stripe home page, for its sample card number), a counter in the same line as something masked, changing text
-  on a page with more than 256 KiB of it, and a component that attaches a shadow root during the capture.
+- The first 11 digits of a card number, and up to ten letters after `Bearer`, `Basic` or `sk-`, are not taken for the start
+  of a secret, as counters and prose look the same.
+- Still refused, as on the base: changing text on a page that masks something, for example an API page with an example key
+  and a live counter, or a sign-in page with a ticker. Also a page that masks something, even off screen, and writes
+  styles in every frame while an animation runs (the Stripe home page, for its sample card number), changing text on a
+  page with more than 256 KiB of it, and a component that attaches a shadow root during the capture.
 - A value a script writes to a text field and takes back between two frames is not seen, as on the base. It is not painted.
