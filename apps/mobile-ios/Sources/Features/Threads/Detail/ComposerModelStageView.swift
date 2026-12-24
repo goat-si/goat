@@ -69,16 +69,20 @@ struct ComposerModelStageView: View {
     }
 
     private var providerDock: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(state.dockTabs, id: \.self) { tab in
-                    dockTab(tab)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(state.dockTabs, id: \.self) { tab in
+                        dockTab(tab).id(tab)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onAppear { proxy.scrollTo(state.activeTab) }
+            .onChange(of: state.activeTab) { _, tab in withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(tab) } }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     private func dockTab(_ tab: ComposerProviderTab) -> some View {
@@ -92,9 +96,9 @@ struct ComposerModelStageView: View {
                     Image(systemName: active ? "star.fill" : "star")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(active ? palette.icon.color : palette.iconMuted.color)
-                case .provider(let provider):
-                    ComposerProviderMark(providerLabel: provider, size: 14)
-                    Text(provider)
+                case .provider(let key):
+                    ComposerProviderMark(account: state.account(for: tab), size: 14, surface: active ? palette.card.color : nil)
+                    Text(state.account(for: tab)?.name ?? key)
                         .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
                 }
@@ -120,7 +124,9 @@ struct ComposerModelStageView: View {
     private func tabLabel(_ tab: ComposerProviderTab) -> String {
         switch tab {
         case .favorites: return "Favorites"
-        case .provider(let provider): return provider
+        case .provider(let key):
+            guard let account = state.account(for: tab) else { return key }
+            return state.namesAccount(account) ? account.fullLabel : account.name
         }
     }
 
@@ -134,6 +140,9 @@ struct ComposerModelStageView: View {
 
     private var heroCard: some View {
         VStack(spacing: 0) {
+            if let account = state.headerAccount {
+                ComposerAccountHeader(account: account, siblings: state.siblings(of: account)) { state.switchAccount(to: $0) }
+            }
             searchLine
             if rows.isEmpty {
                 Text(state.emptyStateText)
@@ -235,13 +244,17 @@ struct ComposerModelStageView: View {
         let favorite = isFavorite(model)
         let hidden = state.isHidden(model)
         let inert = state.isInert(model)
+        let account = state.rowAccount(for: model)
         return HStack(spacing: 0) {
             Button {
                 state.selectModel(id: model.id, providerInstanceID: model.providerInstanceID)
             } label: {
                 HStack(spacing: 8) {
                     if state.activeTab == .favorites {
-                        ComposerProviderMark(providerLabel: model.providerLabel, size: 15)
+                        ComposerProviderMark(
+                            account: ComposerProviderAccount(model: model), size: 15,
+                            surface: selected ? palette.rowSelected.color : palette.card.color
+                        )
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
@@ -250,6 +263,7 @@ struct ComposerModelStageView: View {
                                 .foregroundStyle(inert ? palette.foregroundMuted.color : palette.foreground.color)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                            if let account { ComposerAccountPill(account: account, onSelectedRow: selected) }
                             if state.isDefaultModel(model) {
                                 Text("Default")
                                     .font(.system(size: 12))
@@ -290,7 +304,7 @@ struct ComposerModelStageView: View {
                 [
                     model.displayName,
                     model.subtitle,
-                    model.providerLabel,
+                    account?.fullLabel ?? model.providerLabel,
                     state.isDefaultModel(model) ? "Default" : nil,
                     model.isLegacy ? "Legacy" : nil,
                     hidden ? "Hidden" : nil,

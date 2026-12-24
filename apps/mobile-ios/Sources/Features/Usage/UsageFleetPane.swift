@@ -195,7 +195,7 @@ struct UsageFleetPane: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(palette.foreground.color)
                                     Spacer()
-                                    Text(peer.online ? "Tokens & cost" : GoatL10n.string(.commonOffline, locale: effectiveLocale))
+                                    Text(peer.online ? GoatL10n.sourceText("Tokens & cost") : GoatL10n.string(.commonOffline, locale: effectiveLocale))
                                         .font(GoatTokens.Typography.caption)
                                         .foregroundStyle(palette.foregroundMuted.color)
                                     Image(systemName: "chevron.right")
@@ -214,17 +214,17 @@ struct UsageFleetPane: View {
                 }
                 if machines.isEmpty {
                     empty(
-                        title: "No machine connected",
-                        detail: "Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections.",
-                        action: "Open Connections",
+                        title: GoatL10n.sourceText("No machine connected"),
+                        detail: GoatL10n.sourceText("Fleet lists the threads running on the machines this phone is connected to. Check your network, or reconnect in Connections."),
+                        action: GoatL10n.sourceText("Open Connections"),
                         onAction: onOpenConnections
                     )
                 } else if running == 0 && attention == 0 {
                     empty(
-                        title: "Nothing running",
+                        title: GoatL10n.sourceText("Nothing running"),
                         detail: machines.count == 1
-                            ? "No thread is running on your 1 machine."
-                            : "No thread is running on your \(machines.count) machines.",
+                            ? GoatL10n.sourceText("No thread is running on your 1 machine.")
+                            : GoatL10n.sourceText("No thread is running on your \(machines.count) machines."),
                         action: GoatL10n.string(.actionNewThread, locale: effectiveLocale),
                         onAction: onStartThread
                     )

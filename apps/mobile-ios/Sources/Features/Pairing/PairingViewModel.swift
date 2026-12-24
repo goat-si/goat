@@ -110,6 +110,9 @@ public final class PairingViewModel: Identifiable {
     /// Why an invite from the iOS Camera cannot be used, when the parser can tell.
     var incomingLinkProblem: PairingFailureReason?
     public internal(set) var hubRemovalPrompt: HubRemovalPrompt?
+    /// Another computer answers under the name of a checked one.
+    public internal(set) var replacePrompt: CheckedMachineReplacement?
+    @ObservationIgnored var replaceContinuation: CheckedContinuation<Bool, Never>?
     public internal(set) var feedback: (event: PairingFeedback, count: Int) = (.success, 0)
     public internal(set) var activePenTask: Task<Void, Never>?
 
@@ -263,6 +266,7 @@ public final class PairingViewModel: Identifiable {
         penAttempt &+= 1
         penHeldInvite = nil
         answerHubRemoval(remove: false)
+        answerReplacement(replace: false)
         cancelRunningPen(discardPending: !resumingPen)
     }
 
@@ -370,7 +374,7 @@ public final class PairingViewModel: Identifiable {
                 return true
             }
             penLinkInput = payload
-            startPenPairing(.payload(payload))
+            startPenPairing(.payload(payload), source: source)
             return true
         case .hubLink, .empty, .sasCode, .unrecognized:
             showPenError(PairingCopy.rejectedInput(classified) ?? PairingCopy.pairFailedFallback)
@@ -465,6 +469,18 @@ public final class PairingViewModel: Identifiable {
         hubRemovalPrompt = nil
         hubRemovalContinuation?.resume(returning: remove)
         hubRemovalContinuation = nil
+    }
+
+    func askReplacement(_ prompt: CheckedMachineReplacement) async -> Bool {
+        answerReplacement(replace: false)
+        replacePrompt = prompt
+        return await withCheckedContinuation { replaceContinuation = $0 }
+    }
+
+    public func answerReplacement(replace: Bool) {
+        replacePrompt = nil
+        replaceContinuation?.resume(returning: replace)
+        replaceContinuation = nil
     }
 
     public func done() {

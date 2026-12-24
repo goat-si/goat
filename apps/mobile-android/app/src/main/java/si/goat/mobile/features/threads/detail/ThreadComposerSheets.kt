@@ -83,8 +83,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
-import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -92,6 +90,7 @@ import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.accountIn
 
 internal const val MODEL_PICKER_STAGE_TITLE = "Model & reasoning"
 internal const val MODEL_FILTER_HEADER = "Model filters"
@@ -272,6 +271,7 @@ internal fun PickerEffortStage(
     val traits = if (onTrait == null) emptyList() else model?.details?.traits.orEmpty()
     val effortHeading = picker.effortTitle(model)
     val showDefaultPill = picker.isDefaultEffort(model)
+    val accountName = model?.accountIn(draft)?.accountNameIfShared()
 
     Column(
         modifier = Modifier
@@ -331,24 +331,20 @@ internal fun PickerEffortStage(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button, onClick = onOpenModels)
                         .padding(horizontal = 8.dp)
-                        .semantics { contentDescription = "Change model, current ${draft.modelLabel}" },
+                        .semantics { contentDescription = listOfNotNull("Change model, current ${draft.modelLabel}", accountName).joinToString(", ") },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 ) {
-                    GoatProviderGlyph(
-                        provider = model?.provider ?: draft.providerInstanceId,
-                        modelId = draft.modelId,
-                        size = 14.dp,
-                        renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                        tint = colors.foreground,
-                    )
+                    ProviderAccountGlyph(model, draft, size = 14.dp, tint = colors.foreground)
                     Text(
                         text = draft.modelLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    accountName?.let { ProviderAccountPill(it, content = colors.foregroundMuted, container = colors.groupedCard) }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
@@ -610,6 +606,7 @@ private fun ModelListRow(
     val rowColors = modelRowColors(marking, colors)
     val inert = option.isUnavailable || isHidden
     val blockText = modelBlockText(option)
+    val accountName = option.accountNameIfShared().takeIf { showProviderIcon }
     val detail = listOfNotNull(option.subtitle?.takeIf { it.isNotBlank() }, blockText).joinToString(" · ")
     val starTint = when {
         marking.selectedFill -> rowColors.content
@@ -645,13 +642,7 @@ private fun ModelListRow(
                 },
         ) {
             if (showProviderIcon) {
-                GoatProviderGlyph(
-                    provider = option.provider,
-                    modelId = option.id,
-                    size = 15.dp,
-                    renderingMode = GoatGlyphRenderingMode.MONOCHROME,
-                    tint = rowColors.content,
-                )
+                ProviderAccountGlyph(option, size = 15.dp, tint = rowColors.content)
             }
             Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Row(
@@ -668,6 +659,13 @@ private fun ModelListRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    accountName?.let {
+                        ProviderAccountPill(
+                            name = it,
+                            content = rowColors.secondaryContent,
+                            container = if (marking.selectedFill) rowColors.content.copy(alpha = 0.16f) else colors.groupedCard,
+                        )
+                    }
                     tags.forEach { tag ->
                         Text(
                             text = tag,

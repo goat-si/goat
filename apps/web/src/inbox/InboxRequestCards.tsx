@@ -30,7 +30,7 @@ import { CodeCellApprovalContext } from "../requests/CodeCellApprovalContext.tsx
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { HandoffCard, type HandoffResolveAction } from "../components/chat/HandoffCard.tsx";
-import { SecretRequestCard } from "../components/chat/SecretRequestCard.tsx";
+import { SecretRequestCard } from "../secrets/deferredSecretRequestCard.tsx";
 import {
   ComputerUseApprovalDock,
   ComputerUsePermissionDock,

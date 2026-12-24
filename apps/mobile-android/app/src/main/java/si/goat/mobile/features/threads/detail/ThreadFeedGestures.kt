@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -74,7 +77,7 @@ internal class BottomPullConnection(private val thresholdPx: Float, private val 
 }
 
 /** Refresh by pulling down at the oldest message, or by pulling up past the newest one, where a thread usually rests. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ThreadFeedRefreshBox(
     isRefreshing: Boolean,
@@ -82,8 +85,10 @@ internal fun ThreadFeedRefreshBox(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // The end of the feed is flush: it does not stretch and spring back under a fast scroll.
+    val flush: @Composable BoxScope.() -> Unit = { CompositionLocalProvider(LocalOverscrollConfiguration provides null) { content() } }
     if (onRefresh == null) {
-        Box(modifier, content = content)
+        Box(modifier, content = flush)
         return
     }
     val latest = rememberUpdatedState(onRefresh)
@@ -93,7 +98,7 @@ internal fun ThreadFeedRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
         modifier = modifier.nestedScroll(bottomPull),
-        content = content,
+        content = flush,
     )
 }
 

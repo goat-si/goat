@@ -157,7 +157,7 @@ class CoreGoldenVectorsTest {
         }
     }
 
-    /** The fields ConnectAppsCore reads. The stand-in knows nothing of apps the provider or GOAT has closed, which Kotlin decides itself. */
+    /** The fields ConnectAppsCore reads. */
     @Test
     fun connectApps() {
         val fixture = fixture("connect_apps_projection.json")
@@ -173,11 +173,10 @@ class CoreGoldenVectorsTest {
             for (key in listOf("googleAiTransferPerBot", "googleAiTransferPerProvider")) expect.optJSONObject(key)?.let { all ->
                 for (id in all.keys()) assertEquals("${case.getString("name")} $key $id", rule(all.getJSONObject(id)), rule(data.getJSONObject(key).getJSONObject(id)))
             }
-            val closed = snapshot.optJSONArray("catalog")?.objects().orEmpty().filter { !it.isNull("unavailableReason") }.map { "app:" + it.getString("id") }
             val items = data.getJSONArray("items").objects().associateBy { it.getString("key") }
             for (key in expect.optJSONObject("itemsByKey")?.keys()?.asSequence().orEmpty()) {
                 val item = expect.getJSONObject("itemsByKey").getJSONObject(key)
-                if (!item.has("needsReauth") || key in closed || key !in items) continue
+                if (!item.has("needsReauth") || key !in items) continue
                 asked++
                 assertEquals("${case.getString("name")} $key", item.getBoolean("needsReauth") to item.getString("state"), items.getValue(key).let { it.getBoolean("needsReauth") to it.getString("state") })
             }

@@ -78,6 +78,9 @@ enum class GoatRouteName {
     SettingsEnvironmentSourceControl,
     SettingsEnvironmentAgentBehavior,
     SettingsProviderAccounts,
+
+    /** Native only: the 1Password accounts of one machine. */
+    SettingsSecretProviders,
     SettingsEnvironmentMaintenance,
     SettingsNotifications,
     SettingsThreads,

@@ -35,6 +35,8 @@ export interface MainQuitContext {
     preservedHost(): { readonly pid: number } | null;
     stopOwnedEngineGroups?(dataDir: string | undefined, ownedPid: number): Promise<void>;
     dispose(): void;
+    /** The downloaded version this quit would install, or null. */
+    installOnQuitVersion(): string | null;
     installOnQuit(): Promise<boolean>;
   };
   readonly passkey: () => { dispose(): Promise<void> | void };
@@ -98,6 +100,13 @@ export function createMainQuit(ctx: MainQuitContext): {
       await ctx.updater().cancelHandOff();
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
+    }
+    // A quit that installs an update takes an idle attached host of this app along: swapping only the app would leave
+    // it behind. Work keeps it, and with it the installed app, until a later quit.
+    const installs = !updating && !skipInstall && inst() && sup.state.mode === "attached" && ctx.updater().installOnQuitVersion();
+    if (installs) {
+      const { kind } = await sup.stopForUpdate(installs, false).catch((error: unknown) => ({ kind: String(error) }));
+      ctx.log("quit: attached host before the update to " + installs + ": " + (kind === "stopped" ? kind : "kept, " + kind));
     }
     keepHost = !updating && sup.state.mode === "attached";
     ctx.log(sup.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");

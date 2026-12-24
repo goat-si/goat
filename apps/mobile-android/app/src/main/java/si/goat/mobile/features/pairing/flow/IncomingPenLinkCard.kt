@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
  * Confirmation card shown when an incoming Pen pairing deep link opens the pairing route.
@@ -28,6 +29,7 @@ fun IncomingPenLinkCard(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val resolvedMachine = machine?.takeIf { it.isNotEmpty() }
     val invalid = !valid || (!inspecting && resolvedMachine == null)
@@ -39,9 +41,9 @@ fun IncomingPenLinkCard(
     ) {
         Text(
             text = if (invalid) {
-                "Invalid pairing link. Scan the QR code again."
+                tr("Invalid pairing link. Scan the QR code again.")
             } else {
-                "Pair with this machine?"
+                tr("Pair with this machine?")
             },
             style = PairingText.baseSemibold,
             color = colors.foreground,
@@ -49,12 +51,12 @@ fun IncomingPenLinkCard(
         )
         if (canConfirm) {
             Text(
-                text = "Unverified machine · $resolvedMachine",
+                text = tr("Unverified machine · $resolvedMachine"),
                 style = PairingText.sm,
                 color = colors.foreground,
             )
             Text(
-                text = "Continue only if you expected this invitation. Confirm the code on that machine before you approve.",
+                text = tr("Continue only if you expected this invitation. Confirm the code on that machine before you approve."),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )
@@ -65,14 +67,14 @@ fun IncomingPenLinkCard(
         ) {
             if (canConfirm) {
                 PairingPill(
-                    label = "Continue pairing",
+                    label = tr("Continue pairing"),
                     onClick = onConfirm,
                     tone = PairingPillTone.Primary,
                     enabled = !disabled,
                 )
             }
             PairingPill(
-                label = "Cancel",
+                label = tr("Cancel"),
                 onClick = onCancel,
                 tone = PairingPillTone.Text,
             )

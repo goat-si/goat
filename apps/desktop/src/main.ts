@@ -397,6 +397,7 @@ const supervisor = new HostSupervisor({
       );
     }
     runningWorkAdapterRef?.notifyHostStateChange();
+    if (subsystemsInstalled) desktopUpdaterBackend.hostChanged();
   },
 });
 

@@ -126,7 +126,9 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         cancelVisibilityRestores(for: slotID)
         onScreen.removeAll { $0 == slotID }
         onScreen.append(slotID)
-        let seen = onScreen.filter { $0 != slotID && isSeen($0) && policy.lruOrder.contains($0) }
+        // The ones nobody sees give way first.
+        keepSeenSlotsLongest()
+        let seen = policy.lruOrder.filter { $0 != slotID && isSeen($0) }
         _ = policy.touch(slotID)
         // A visual nobody sees yet never takes the place of one that is seen. It gets its own when it comes on screen.
         if !isSeen(slotID) { for slot in seen { policy.touch(slot) } }
@@ -236,6 +238,7 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         }
         let effective: GoatWebViewPoolState = inBackground ? .background : underMemoryWarning ? .memoryWarning : .normal
         let grew = effective.capacity > policy.capacity
+        keepSeenSlotsLongest()
         let evicted = policy.transition(to: effective)
         if grew {
             for slot in restorableOnScreenSlots() { policy.touch(slot) }
@@ -279,6 +282,11 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     }
 
     private func isSeen(_ slotID: String) -> Bool { visibleHolders[slotID]?.isEmpty == false }
+
+    /// Moves the slots that are seen behind the others, each group in its order. The pool lets go of the first ones.
+    private func keepSeenSlotsLongest() {
+        for slot in policy.lruOrder.filter(isSeen) { policy.touch(slot) }
+    }
 
     /// The ones that are seen come last, which is where a small pool takes them from.
     private func restorableOnScreenSlots() -> [String] {

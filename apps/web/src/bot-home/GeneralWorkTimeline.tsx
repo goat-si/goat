@@ -18,6 +18,8 @@ export function GeneralWorkTimeline(props: {
   elapsed: string | null;
   now: number;
   notice: ReactNode;
+  /** The open request's answer controls, or null. */
+  answer: ReactNode;
   stop: ReactNode;
   open: () => void;
 }) {
@@ -56,7 +58,7 @@ export function GeneralWorkTimeline(props: {
   const enabled = !pending && (!card.machine || remote) && !card.archivedAt;
   return (
     <section className="gw-track" data-worker-panel={props.threadId}>
-      <h2 data-panel-title="">{card.title}</h2>
+      <h2 data-panel-title="" tabIndex={-1}>{card.title}</h2>
       <div className="gw-meta" data-worker-meta="">
         <span className="gw-dot" aria-hidden="true" />
         {copy[state]}{props.elapsed && <span>· {props.elapsed}</span>}
@@ -71,6 +73,7 @@ export function GeneralWorkTimeline(props: {
       </div>
       {error && <div role="alert">{error}</div>}
       {props.notice}
+      {props.answer}
       <ol>
         {steps.map((s, i) => (
           <li key={s.id} data-state={s.state} data-next={steps[i + 1]?.state}>

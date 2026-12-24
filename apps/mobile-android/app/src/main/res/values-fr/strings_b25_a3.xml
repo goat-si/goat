@@ -204,7 +204,7 @@
         <item>Fusionner la demande de tirage</item>
         <item>État de la merge request, {0}</item>
         <item>Fusion indisponible</item>
-        <item>Fusionner {0} dans {1} via {2}. Les couches au-dessus de #{3} restent ouvertes.</item>
+        <item>Fusionner #{0} dans {1} via {2}. Les couches au-dessus de #{3} restent ouvertes.</item>
         <item>Fusionner {0} couches de la pile ?</item>
         <item>Fusionné</item>
         <item>Mocks</item>
@@ -368,7 +368,6 @@
         <item>à travers {0} fichiers</item>
         <item>pouce baissé</item>
         <item>pouce levé</item>
-        <item>{0} et {1}</item>
         <item>{0} approbations</item>
         <item>{0} en attente d’action</item>
         <item>{0} en retard sur {1}</item>

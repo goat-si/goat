@@ -452,6 +452,9 @@ impl WsHost for Host {
         sender: crate::api::SealedSender,
         command: Command,
     ) -> CommandReply {
+        if matches!(command, Command::RemoteVault { .. }) {
+            return Box::pin(remote_vault::from_connection(self, sender, command)).await;
+        }
         Box::pin(secret_intake::from_connection(self, sender, command)).await
     }
 
@@ -512,6 +515,10 @@ impl WsHost for Host {
 
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers_subscribe()
+    }
+
+    fn takes_sealed_answers(&self) -> bool {
+        self.secret_intake().is_some()
     }
 
     fn provider_handoff(&self) -> bool {

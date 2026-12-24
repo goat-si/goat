@@ -1,12 +1,5 @@
-import { DESKTOP_TEXT_EN, desktopText, localizeHostBlocked, type DesktopTextId } from "../i18n/desktopText.ts";
+import { desktopText, localizeHostBlocked, type DesktopTextId } from "../i18n/desktopText.ts";
 import type { HostState } from "../hostSupervisor.ts";
-
-export const HOST_REASON_IDS = ["hostReasonStopping", "hostReasonNotAttached", "hostReasonChanged", "hostReasonCancelled", "hostReasonDetached", "hostReasonStopRefused", "hostReasonRecord", "hostReasonService", "hostReasonNoOwner", "hostReasonOtherOwner", "hostReasonNoToken", "hostReasonNoGroup", "hostReasonProcess", "hostReasonLog", "hostReasonHealth", "hostReasonWorkUnknown"] as const;
-
-export function localizeHostReason(reason: string): string {
-  const id = HOST_REASON_IDS.find((key) => DESKTOP_TEXT_EN[key] === reason);
-  return id ? desktopText(id) : reason;
-}
 
 /** Windows load once the host's address and token are known. */
 export function hostReady(state: HostState): boolean {

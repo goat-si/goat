@@ -73,6 +73,7 @@ public enum GoatRouteName: String, CaseIterable, Sendable, Hashable, Identifiabl
     case settingsEnvironmentSourceControl = "SettingsEnvironmentSourceControl"
     case settingsEnvironmentAgentBehavior = "SettingsEnvironmentAgentBehavior"
     case settingsProviderAccounts = "SettingsProviderAccounts"
+    case settingsSecretProviders = "SettingsSecretProviders"
     case settingsEnvironmentMaintenance = "SettingsEnvironmentMaintenance"
     case settingsNotifications = "SettingsNotifications"
     case settingsThreads = "SettingsThreads"

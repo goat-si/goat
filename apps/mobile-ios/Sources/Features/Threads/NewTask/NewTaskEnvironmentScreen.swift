@@ -70,12 +70,12 @@ public struct NewTaskEnvironmentScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
-        .navigationTitle("Environment")
+        .navigationTitle(GoatL10n.sourceText("Environment"))
         .task {
             await flow.reloadIfNeeded()
         }
         .alert(flow.alert?.title ?? "", isPresented: flowAlertPresented) {
-            Button("OK", role: .cancel) { flow.alert = nil }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) { flow.alert = nil }
         } message: {
             if let message = flow.alert?.message {
                 Text(message)
@@ -156,7 +156,7 @@ public struct NewTaskEnvironmentScreen: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
-                    .accessibilityLabel("\(isExpanded ? "Hide" : "Show") connection details for \(row.label)")
+                    .accessibilityLabel(isExpanded ? GoatL10n.sourceText("Hide connection details for \(row.label)") : GoatL10n.sourceText("Show connection details for \(row.label)"))
                 }
             }
 
@@ -166,7 +166,7 @@ public struct NewTaskEnvironmentScreen: View {
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                     if row.canReconnect {
-                        GoatSecondaryButton(isReconnecting ? "Reconnecting…" : "Reconnect now") {
+                        GoatSecondaryButton(isReconnecting ? GoatL10n.sourceText("Reconnecting…") : GoatL10n.sourceText("Reconnect now")) {
                             reconnect(row.id)
                         }
                         .disabled(isReconnecting)
@@ -183,11 +183,11 @@ public struct NewTaskEnvironmentScreen: View {
             if flow.isLoadingContext {
                 ProgressView()
                     .tint(palette.iconMuted.color)
-                Text("Loading environments")
+                Text(GoatL10n.sourceText("Loading environments"))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                Text(flow.contextLoadError ?? "No environments available")
+                Text(flow.contextLoadError ?? GoatL10n.sourceText("No environments available"))
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .multilineTextAlignment(.center)

@@ -19,6 +19,7 @@ pub mod google_disconnect_http;
 #[cfg(test)]
 mod google_disconnect_http_tests;
 pub mod http_wire;
+mod machine_check_ws;
 pub mod mcp_oauth_http;
 pub(crate) mod mcp_oauth_loopback;
 pub mod mcp_oauth_relay;

@@ -15,6 +15,18 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub secret_receipt: Option<Box<crate::SecretReceipt>>,
+            /// Result of `remote_vault` with the action locate.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub remote_vault: Option<Box<crate::RemoteVaultReply>>,
+            /// Result of `machine_check`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub machine_check: Option<Box<crate::MachineCheckReply>>,
+            /// Result of `secret_providers`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub secret_providers: Option<Box<crate::SecretProvidersReply>>,
             /// Result of `memory_list_files`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]

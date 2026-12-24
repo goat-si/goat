@@ -47,6 +47,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case fleetUsageDelta = "fleet_usage_delta", memoryStatus = "memory_status", usage = "usage"
     case hostStatus = "host_status", phones = "phones", phonePairing = "phone_pairing"
     case phonePairingEnded = "phone_pairing_ended", phoneInviteEnded = "phone_invite_ended"
+    case machineCheckCode = "machine_check_code", machineCheckEnded = "machine_check_ended"
     case notificationDismissed = "notification_dismissed"
     case temporaryWebSessionAlert = "temporary_web_session_alert", phoneAlert = "phone_alert"
     case pushSealKey = "push_seal_key"
@@ -82,7 +83,7 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
         case .storageCleanupReport, .storageCleanupRun: .storageCleanup; case .artifactUpdated: .artifacts
         case .fleet, .fleetSummary, .fleetDelta: .fleet; case .fleetUsage, .fleetUsageDelta: .fleetUsage
         case .memoryStatus: .memory; case .usage: .usage; case .hostStatus: .hostStatus
-        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded: .phones
+        case .phones, .phonePairing, .phonePairingEnded, .phoneInviteEnded, .machineCheckCode, .machineCheckEnded: .phones
         case .notificationDismissed, .temporaryWebSessionAlert, .phoneAlert, .pushSealKey: .notifications
         case .vcsCommits, .vcsDiff, .vcsPatch, .vcsDiffFileContents, .gitActionProgress, .vcsStatusChanged, .vcsBranchChanged: .vcs
         case .checkpointRestore, .checkpointRedo: .checkpoints; case .error, .ping, .clientPong, .commandResult: .protocolFrame
@@ -362,6 +363,7 @@ public enum HostFrameRouter {
         case .fleetUsageDelta: .fleetUsageDelta; case .memoryStatus: .memoryStatus; case .usage: .usage
         case .hostStatus: .hostStatus; case .phones: .phones; case .phonePairing: .phonePairing
         case .phonePairingEnded: .phonePairingEnded; case .phoneInviteEnded: .phoneInviteEnded
+        case .machineCheckCode: .machineCheckCode; case .machineCheckEnded: .machineCheckEnded
         case .notificationDismissed: .notificationDismissed
         case .temporaryWebSessionAlert: .temporaryWebSessionAlert; case .phoneAlert: .phoneAlert
         case .pushSealKey: .pushSealKey

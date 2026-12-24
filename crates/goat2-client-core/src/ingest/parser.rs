@@ -526,6 +526,14 @@ pub fn route_host_frame(frame: &HostFrame, raw_json: &str) -> NormalizedHostFram
             NormalizedHostFrame::base(HostFrameRouteKind::PhoneInviteEnded, raw_json)
                 .with_sub_id(sub_id)
         }
+        HostFrame::MachineCheckCode { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckCode, raw_json)
+                .with_sub_id(sub_id)
+        }
+        HostFrame::MachineCheckEnded { sub_id, .. } => {
+            NormalizedHostFrame::base(HostFrameRouteKind::MachineCheckEnded, raw_json)
+                .with_sub_id(sub_id)
+        }
         HostFrame::NotificationDismissed {
             sequence,
             thread_id,

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">As chaves deste computador mudaram. Escaneie o código na tela dele para confirmá-lo novamente.</string>
+    <string name="b27_pair_new_keys_title">Substituir as chaves de %1$s?</string>
+    <string name="b27_pair_new_keys_body">Você já confirmou este computador neste telefone, e agora ele responde com outras chaves. Isso é normal se o GOAT foi configurado de novo nele. Caso contrário, outro computador pode estar usando o nome dele.</string>
+    <string name="b27_pair_new_keys_keep">Manter as salvas</string>
+    <string name="b27_pair_new_keys_replace">Substituir</string>
+</resources>

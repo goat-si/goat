@@ -36,6 +36,7 @@ internal object GoatToolNameTable {
         Check a checkpoint recovery|goat_thread_checkpoint_reconcile thread.checkpoint_reconcile
         Check a provider sign-in|goat_provider_login_status provider.login_status
         Check an SSH host's runtime|goat_ssh_host_status ssh.host_status
+        Check cloud access to repositories|cloud.preflight goat_cloud_preflight
         Check linked pull requests|goat_pull_request_list list_thread_pull_requests pull_request.list
         Check provider sync progress|goat_provider_sync_read goat_provider_sync_status provider.sync_read provider.sync_status
         Check pull request checks|goat_pull_request_checks pull_request.checks
@@ -94,8 +95,10 @@ internal object GoatToolNameTable {
         Hover in the preview browser|goat_preview_hover preview.hover preview_hover
         Interrupt a GOAT thread|goat_thread_interrupt t3_thread_interrupt thread.interrupt
         Join a device to the hub|goat_hub_device_join hub.device_join
+        Keep a cloud session awake|cloud.keep_awake goat_cloud_keep_awake
         Launch a cloud agent|cloud_agent.launch goat_cloud_agent_launch goat_cloud_launch
         Launch a project thread|goat_thread_launch t3_thread_launch thread.launch
+        Let a cloud session sleep|cloud.sleep goat_cloud_sleep
         Link a GOAT host|goat_host_link_create host_link.create
         Link a cloud provider's login|goat_provider_link provider.link
         Link a pull request|goat_pull_request_link link_pull_request pull_request.link
@@ -108,6 +111,7 @@ internal object GoatToolNameTable {
         List a Child's routes|goat_hub_device_routes hub.device_routes
         List addable providers|goat_provider_addable_list provider.addable_list
         List browser tab claims|browser_claim.list goat_browser_claim_list
+        List cloud agent providers|cloud.capabilities goat_cloud_capabilities
         List cloud credential holders|cloud_agent.holders goat_cloud_agent_holders goat_cloud_holders
         List cloud machines|cloud_machine.list goat_cloud_machine_list
         List cloud runs|cloud_agent.run_list goat_cloud_agent_run_list goat_cloud_run_list
@@ -144,6 +148,7 @@ internal object GoatToolNameTable {
         Press a key in the preview browser|goat_preview_press preview.press preview_press
         Preview an HTML page|goat_html_preview html.preview html_preview
         Propose a GOAT bot|channel.bot_propose goat_channel_bot_propose
+        Raise a cloud session's cost limit|cloud.raise_budget goat_cloud_raise_budget
         Read Child setup|goat_hub_child_status hub.child_status
         Read GOAT disk usage|goat_storage_usage storage.usage
         Read GOAT docs|docs.read goat_docs_read
@@ -169,6 +174,7 @@ internal object GoatToolNameTable {
         Read a turn's diff|goat_thread_turn_diff thread.turn_diff
         Read an operation|goat_operation_read operation.read
         Read an origin report receipt|goat_origin_report_receipt origin.report_receipt
+        Read cloud sessions|cloud.status goat_cloud_status
         Read environment preferences|environment.read goat_environment_read t3_environment_read
         Read environment settings|environment.settings_read goat_environment_settings_read
         Read environment usage|environment.usage goat_environment_usage
@@ -246,6 +252,7 @@ internal object GoatToolNameTable {
         Set up a Child|goat_hub_device_setup hub.device_setup
         Snapshot the preview page|goat_preview_snapshot preview.snapshot preview_snapshot
         Start a GOAT thread|t3_thread_start
+        Start a cloud session|cloud.start goat_cloud_start
         Start a provider sign-in|goat_provider_login_start provider.login_start
         Start a queued run|goat_queued_run_start queued_run.start
         Start a thread on another machine|goat_ssh_thread_launch ssh.thread_launch t3_ssh_thread_launch
@@ -253,6 +260,7 @@ internal object GoatToolNameTable {
         Steer with a queued message|goat_queue_promote_to_steer queue.promote_to_steer t3_queue_promote_to_steer
         Stop a GOAT task|channel.task_stop channel_task_stop goat_channel_task_stop
         Stop a cloud machine|cloud_machine.stop goat_cloud_machine_stop
+        Stop a cloud session|cloud.stop goat_cloud_stop
         Stop a provider sync|goat_provider_sync_cancel provider.sync_cancel
         Stop a workflow|goat_workflow_stop t3_workflow_stop workflow.stop
         Stop recording the preview browser|goat_preview_recording_stop preview.recording_stop preview_recording_stop
@@ -283,6 +291,7 @@ internal object GoatToolNameTable {
         Wait for an operation|goat_operation_wait operation.wait
         Wait for origin reports|goat_origin_report_wait goat_origin_reports_wait origin.report_wait origin.reports_wait
         Wait for the preview page|goat_preview_wait preview.wait preview.wait_for preview_wait_for
+        Wake a cloud session|cloud.wake goat_cloud_wake
         Watch a GOAT thread|goat_thread_watch thread.watch
         Watch a pull request|goat_pull_request_watch pull_request.watch watch_pull_request
         Withdraw an approval request|goat_handoff_withdraw handoff.withdraw

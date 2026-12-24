@@ -31,7 +31,8 @@ struct SecretRequestDockCard: View {
                     .truncationMode(.middle)
                 SecretRouteRow(state: route, machine: machine, showsDetail: false, onRetry: {}, onTrustHub: {})
             }
-            if let choices = card.vault?.choices, !choices.isEmpty { choiceRow(choices) }
+            // A saved item is a reference, and a machine takes none that came through another one.
+            if !route.isSealed, let choices = card.vault?.choices, !choices.isEmpty { choiceRow(choices) }
             HStack(spacing: 8) {
                 SecretPillButton(title: SecretVaultL10n.pick("입력", "Enter"), isPrimary: true, isDisabled: isBusy || !card.canRespond, action: onReview)
                 if let onTakeOver {
@@ -99,7 +100,7 @@ struct SecretRequestDock: View {
 
     var body: some View {
         SecretRequestDockCard(
-            card: card, route: route, machine: viewModel.secretMachineName(card.decisionID),
+            card: card.with(vault: SecretRouteStore.shared.details(routeKey, of: card.vault)), route: route, machine: viewModel.secretMachineName(card.decisionID),
             isBusy: flow.isSending || viewModel.isDecisionBusy(card.decisionID),
             onChoice: { choice in
                 let seen = route
@@ -122,7 +123,7 @@ struct SecretRequestDock: View {
             viewModel.sendErrorMessage = SecretVaultL10n.notice(.answeredElsewhere)
         }
         .sheet(isPresented: $isSheetPresented, onDismiss: reopenFlow) {
-            SecretRequestSheet(viewModel: viewModel, card: card, flow: flow, onTakeOver: takeOver)
+            SecretRequestSheet(viewModel: viewModel, card: card, flow: flow, onTakeOver: takeOver, onScan: scan, onAccounts: openAccounts)
         }
     }
 
@@ -130,6 +131,30 @@ struct SecretRequestDock: View {
     private func reopenFlow() {
         flow.close()
         flow = viewModel.secretFlow(for: card)
+    }
+
+    /// Opens the pairing sheet, whose camera compares the code with the saved keys before anything is dialled.
+    private var scan: ((String?) -> Void)? {
+        guard let navigator, navigator.canOpen(.pair) else { return nil }
+        return { environmentID in
+            isSheetPresented = false
+            navigator.navigate(.pair(GoatRouteParams(environmentID.map { ["routeFor": $0] } ?? ["intent": "add-server"])))
+        }
+    }
+
+    private var openAccounts: (() -> Void)? {
+        guard let navigator, navigator.canOpen(.settingsSecretProviders), let machineID = viewModel.machineID,
+              let route = GoatRoute.settingsPageRoute(.settingsSecretProviders, GoatRouteParams(["environmentId": Self.accountsMachine(viewModel.threadID, machineID)]))
+        else { return nil }
+        return {
+            isSheetPresented = false
+            navigator.navigate(route)
+        }
+    }
+
+    /// The machine that runs the thread, which can be behind the one it was opened on.
+    static func accountsMachine(_ threadID: String, _ machineID: String) -> String {
+        LiveGoatCoreClient.parseRemoteThreadPrefix(HostScopedThreadID.rawThreadID(from: threadID))?.nodeID ?? machineID
     }
 
     /// Handing back happens on the live browser screen itself.

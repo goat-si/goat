@@ -46,14 +46,14 @@ struct FilesTreeContent: View {
         if viewModel.isSearchActive, viewModel.searchMode == .contents {
             FilesContentResults(model: viewModel.contentSearch, onOpen: onOpenMatch)
         } else if viewModel.isSearchActive {
-            if viewModel.isSearching { ProgressView("Searching files") }
+            if viewModel.isSearching { ProgressView(GoatL10n.sourceText("Searching files")) }
             else if viewModel.searchResults.isEmpty {
-                emptyState("Try a different search.")
+                emptyState(GoatL10n.sourceText("Try a different search."))
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if viewModel.searchTruncated {
-                            Text("More search results available. Refine your search to see them.")
+                            Text(GoatL10n.sourceText("More search results available. Refine your search to see them."))
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,10 +99,10 @@ struct FilesTreeContent: View {
             }
         } else {
             switch viewModel.treeState {
-            case .idle, .loading: ProgressView("Loading files...")
+            case .idle, .loading: ProgressView(GoatL10n.sourceText("Loading files..."))
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Files unavailable")
+                    Text(GoatL10n.sourceText("Files unavailable"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.foreground.color)
                     Text(message)
@@ -111,7 +111,7 @@ struct FilesTreeContent: View {
                     Button {
                         Task { await viewModel.load() }
                     } label: {
-                        Text("Try again")
+                        Text(GoatL10n.sourceText("Try again"))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(palette.foreground.color)
                             .padding(.horizontal, 16)
@@ -123,7 +123,7 @@ struct FilesTreeContent: View {
                     .padding(.top, 4)
                 }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             case .loaded:
-                if viewModel.scopedEntries.isEmpty { emptyState("The workspace is empty.") }
+                if viewModel.scopedEntries.isEmpty { emptyState(GoatL10n.sourceText("The workspace is empty.")) }
                 else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
@@ -150,7 +150,7 @@ struct FilesTreeContent: View {
 
     private func emptyState(_ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("No files found")
+            Text(GoatL10n.sourceText("No files found"))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.foreground.color)
             Text(detail)

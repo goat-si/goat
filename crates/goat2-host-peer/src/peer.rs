@@ -115,6 +115,9 @@ pub const MESH_CAP_UI_SECRET_ANSWERS: &str = "ui_thread_control.secret_answers/1
 /// [MESH_CAP_UI_THREAD_CONTROL], with the phone they came from in [crate::rpc::EnvelopeDevice]. The
 /// sending host passes the envelope on and cannot read it.
 pub const MESH_CAP_UI_SECRET_ENVELOPES: &str = "ui_thread_control.secret_envelopes/1";
+/// Peer serves `PeerRpcBody::VaultPeer` and takes `remote_vault` for its own threads through
+/// [MESH_CAP_UI_THREAD_CONTROL].
+pub const MESH_CAP_REMOTE_VAULT: &str = "remote_vault/1";
 /// Peer accepts a person's side chat start (`start_thread` with `sideChatOf`, nothing else) and
 /// `fork_thread` (no `parent`) for its own threads through [MESH_CAP_UI_THREAD_CONTROL]: the side
 /// chat or fork is created on this machine, next to the thread.
@@ -300,6 +303,9 @@ pub const PHONE_BOT_MODEL_REQUEST_PREFIX: &str = "phone-hub-bot-model-v1:";
 /// `revoke_secret` in `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A typed value
 /// is stored there only and never echoed. A host sends them only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_SECRETS: &str = "ui_remote_settings.secrets/1";
+/// Peer lets a person on another machine edit and test its 1Password accounts (secret_providers in
+/// PeerRpcBody::UiSettings, ManageSettings and thread-control trust). Accounts are names, never credentials.
+pub const MESH_CAP_UI_SECRET_PROVIDERS: &str = "ui_remote_settings.secret_providers/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -469,6 +475,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_DELETE_ARCHIVE,
     MESH_CAP_UI_SECRET_ANSWERS,
     MESH_CAP_UI_SECRET_ENVELOPES,
+    MESH_CAP_REMOTE_VAULT,
     MESH_CAP_UI_SIDE_CHAT_FORK,
     MESH_CAP_UI_MORE_THREAD_COMMANDS,
     MESH_CAP_UI_THREAD_WORKSPACE,
@@ -525,6 +532,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_BOT_MEMORY_RESET,
     MESH_CAP_UI_BOT_CHANNEL_WRITES,
     MESH_CAP_UI_REMOTE_SECRETS,
+    MESH_CAP_UI_SECRET_PROVIDERS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,

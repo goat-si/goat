@@ -43,11 +43,21 @@ extension PreviewGoatCoreClient: SecretVaultActionsClient {
         route: SecretRouteTrust(tier: .penRelaySealed), allowsPhoneVaultSave: false, fileTtlSeconds: 3_600
     ))
 
-    func openSecretIntake(threadID: String, requestID: String) async throws -> SecretIntakeCheck { SecretIntakeCheck(reply: Self.intake) }
+    func openSecretIntake(threadID: String, requestID: String, request: SecretRequestFacts) async throws -> SecretIntakeCheck { SecretIntakeCheck(reply: Self.intake) }
     func answerThreadSecretRequest(
         threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
     ) async throws {}
     func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {}
     func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult { .refused }
     func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)? { nil }
+}
+
+/// The demo request has its item on another machine too.
+extension PreviewGoatCoreClient: RemoteVaultClient {
+    func locateRemoteVaultItems(threadID: String, requestID: String, origin: String) async throws -> [RemoteVaultItem] {
+        guard requestID == "req-secret-demo" else { return [] }
+        return [RemoteVaultItem(id: "sec_demo_remote", label: "npm release", origin: origin, hostID: "demo-mac-studio", hostName: "Mac Studio")]
+    }
+
+    func useRemoteVault(threadID: String, requestID: String, action: RemoteVaultAction) async throws {}
 }

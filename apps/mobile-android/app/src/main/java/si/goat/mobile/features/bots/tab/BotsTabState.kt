@@ -67,7 +67,7 @@ internal class BotsTabState(
     /** The search row under the header, as on Threads. */
     var searchOpen by mutableStateOf(false); private set
     var connectAppsOpen by mutableStateOf(false)
-    /** One for the header's dot, the entry under the list and the sheet, so they never disagree. */
+    /** One for the header's dot and the sheet, so they never disagree. */
     val connectApps by lazy { ConnectAppsController(LiveConnectAppsSource.of(client), scope) }
 
     /** Follows the computer this tab shows and reads its apps for the dot, at most once in a while. */

@@ -19,7 +19,7 @@ import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSegmentTabs } from "./Setting
 import { CARD_STYLE } from "./projects/styles.tsx";
 
 /** Secrets of another machine: these frames carry its machine (host_status remoteSecrets). */
-const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "create_secret", "rotate_secret", "revoke_secret"]);
+const SECRET_COMMAND_TYPES: ReadonlySet<string> = new Set(["list_secrets", "create_secret", "rotate_secret", "revoke_secret", "secret_providers"]);
 
 /** The scoped machine when it is another one; `openable` when this home host can open its secrets now. */
 function useRemoteScope(): { readonly machine: MachineRef | null; readonly label: string; readonly openable: boolean; readonly pending: boolean } | null {

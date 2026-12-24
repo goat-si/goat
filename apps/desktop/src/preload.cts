@@ -26,7 +26,7 @@ import type {
   DesktopPreviewRecordingInputEvent, DesktopPreviewRecordingPrivateEvent, DesktopPreviewTabState,
   DesktopRendererDeepLink, DesktopSnapShotEvent, DesktopSnapShotSettingsPatch, DesktopSnapShotState,
   DesktopUpdateChannel, DesktopUpdateInstallRequest, DesktopUpdateState, MacSnapShotIpcResult, MacSnapShotOptions,
-  OpenInEditorInput, PowerSaveBlockMode, StageModeTilingPreset, StageModeTilingState, StealthClipboardWriteRequest,
+  OpenInEditorInput, PowerSaveBlockMode, RestartHostResult, StageModeTilingPreset, StageModeTilingState, StealthClipboardWriteRequest,
   StealthClipboardWriteResult, ThreadPopoutOpenResult, ThreadPopoutRef, ThreadPopoutRequest, UpdateActionResult,
 } from "./preloadTypes.ts";
 
@@ -626,8 +626,10 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
   if (rs !== undefined && rs !== null) {
     if (typeof rs !== "object" || Array.isArray(rs)) return false;
     const r = rs as Record<string, unknown>;
-    if (typeof r["attemptId"] !== "string" || typeof r["startedAtMs"] !== "number" || !Number.isFinite(r["startedAtMs"]) || typeof r["deadlineMs"] !== "number" || !Number.isFinite(r["deadlineMs"]) || typeof r["preStaged"] !== "boolean" || (r["activeWorkCount"] !== null && (typeof r["activeWorkCount"] !== "number" || !Number.isSafeInteger(r["activeWorkCount"]) || r["activeWorkCount"] < 0)) || (r["activeWorkLabel"] !== undefined && typeof r["activeWorkLabel"] !== "string") || (r["stoppingStep"] !== undefined && (typeof r["stoppingStep"] !== "string" || !UPDATE_STOPPING_STEPS.has(r["stoppingStep"]))) || (r["stalled"] !== undefined && typeof r["stalled"] !== "boolean")) return false;
+    if (typeof r["attemptId"] !== "string" || typeof r["startedAtMs"] !== "number" || !Number.isFinite(r["startedAtMs"]) || typeof r["deadlineMs"] !== "number" || !Number.isFinite(r["deadlineMs"]) || typeof r["preStaged"] !== "boolean" || (r["activeWorkCount"] !== null && (typeof r["activeWorkCount"] !== "number" || !Number.isSafeInteger(r["activeWorkCount"]) || r["activeWorkCount"] < 0)) || (r["activeWorkLabel"] !== undefined && typeof r["activeWorkLabel"] !== "string") || (r["stoppingStep"] !== undefined && (typeof r["stoppingStep"] !== "string" || !UPDATE_STOPPING_STEPS.has(r["stoppingStep"]))) || (r["stalled"] !== undefined && typeof r["stalled"] !== "boolean") || (r["uiOnlyAvailable"] !== undefined && typeof r["uiOnlyAvailable"] !== "boolean")) return false;
   }
+  const hc = s["hostCore"];
+  if (hc != null && (!isObj(hc) || typeof hc["runningVersion"] !== "string" || typeof hc["shippedVersion"] !== "string" || typeof hc["replaceQueued"] !== "boolean" || (hc["busyThreads"] !== null && !isNonNegOpt(hc["busyThreads"])))) return false;
   const ed = s["errorDetail"];
   if (ed !== undefined && ed !== null) {
     if (typeof ed !== "object" || Array.isArray(ed)) return false;
@@ -888,6 +890,7 @@ const trustedDesktopApi = Object.freeze({
     request === undefined ? ipcRenderer.invoke("goat2:update-install") : ipcRenderer.invoke("goat2:update-install", request),
   forceQuitAndRelaunchUpdate: (): Promise<UpdateActionResult> => ipcRenderer.invoke("goat2:update-force-quit-and-relaunch"),
   openUpdateLog: (): Promise<boolean> => ipcRenderer.invoke("goat2:update-open-log"),
+  restartHostCore: (force: boolean): Promise<RestartHostResult> => ipcRenderer.invoke("goat2:update-restart-host", { force }),
   dismissPostUpdateNotice: (): Promise<DesktopUpdateState> => ipcRenderer.invoke("goat2:update-dismiss-post-update"),
   // GOAT 1 #3992: the workspace window mounted after an update applied; clears the awaiting-workspace install record.
   confirmUpdateWorkspace: (): Promise<ConfirmUpdateWorkspaceResult> =>

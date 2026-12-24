@@ -289,6 +289,7 @@ mod tests {
             "goat_memory_source",
             "goat_memory_status",
             "goat_secret_list",
+            "goat_secret_locate_peer_vault",
             "goat_skill_list",
             "goat_task_read",
             "machine.placement",
@@ -300,6 +301,7 @@ mod tests {
             "memory_source",
             "memory_status",
             "secret.list",
+            "secret.locate_peer_vault",
             "skill.list",
             "task.read",
         ];

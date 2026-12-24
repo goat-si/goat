@@ -39,6 +39,26 @@ private final class ProviderAuthRefreshSignal {
 @MainActor
 @Suite("Provider auth state races")
 struct SettingsProviderAuthRaceTests {
+    /// The view stops asking the moment the sign-in begins; the request must still run to its answer.
+    @Test func theSignInOfANewAccountOpensOnceAndSurvivesTheViewsTrigger() async {
+        let source = ProviderAuthRaceSource()
+        let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: source, canManage: { true })
+        let watcher = Task { await model.watch() }
+        await source.waitForStream()
+        source.emit(.init(instanceID: "p", phase: "idle", flowID: nil, authorizationURL: nil, message: nil, methods: [], interaction: nil))
+        while model.state == nil { await Task.yield() }
+        var finished = 0
+        let opening = model.openSignInOnce(status: "unauthenticated") { finished += 1 }
+        await source.waitForCommand()
+        #expect(finished == 0, "the page keeps its trigger until the computer answered")
+        #expect(model.openSignInOnce(status: "unauthenticated") { finished += 1 } == nil)
+        source.releaseCommand()
+        await opening?.value
+        #expect(model.state?.flowID == "flow")
+        #expect(finished == 1)
+        watcher.cancel(); await watcher.value
+    }
+
     @Test func olderCommandResponseCannotOverwriteNewerStreamState() async {
         let source = ProviderAuthRaceSource()
         let refreshed = ProviderAuthRefreshSignal()

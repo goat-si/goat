@@ -213,6 +213,7 @@ extension WorkspaceViewModel {
             && lhs.hasMoreThreads == rhs.hasMoreThreads
             && lhs.nextThreadsCursor == rhs.nextThreadsCursor
             && lhs.isBotsSyncing == rhs.isBotsSyncing
+            && lhs.awaitedMachineIDs == rhs.awaitedMachineIDs
             && lhs.activeMachine == rhs.activeMachine
             && arraysShareIdenticalStorage(lhs.machines, rhs.machines)
             && arraysShareIdenticalStorage(lhs.bots, rhs.bots)
@@ -300,6 +301,7 @@ extension WorkspaceViewModel {
             || previous.hasMoreThreads != next.hasMoreThreads
             || previous.nextThreadsCursor != next.nextThreadsCursor
             || previous.isBotsSyncing != next.isBotsSyncing
+            || previous.awaitedMachineIDs != next.awaitedMachineIDs
 
         if isCurrentlyLoaded
             && !machinesChanged && !activeMachineChanged && !botsChanged && !threadsChanged
@@ -481,7 +483,9 @@ extension WorkspaceViewModel {
         }
         let next = prepared.snapshot
         // A computer that was never listed is not gone. Its thread can be open before the list knows it, right after pairing.
-        let removedMachineIDs = Set(_latestSnapshot?.machines.map(\.id) ?? []).subtracting(next.machines.map(\.id))
+        // Neither is one that only a hub which has not answered yet can list, at a cold start.
+        let removedMachineIDs = Set(_latestSnapshot?.machines.map(\.id) ?? []).union(_latestSnapshot?.awaitedMachineIDs ?? [])
+            .subtracting(next.machines.map(\.id)).subtracting(next.awaitedMachineIDs)
         perfSnapshotApplyCount &+= 1
         snapshotCommitGeneration &+= 1
         _latestSnapshot = next

@@ -1011,7 +1011,7 @@
     <string name="b23_set_fleet_value">%1$s · %2$s dans le parc</string>
     <string name="b23_set_unknown_device">Appareil inconnu</string>
     <string name="b23_set_memory_on_device">Mémoire · %1$s</string>
-    <string name="b23_set_goat_connect_unavailable">GOAT Connect · Indisponible</string>
+    <string name="b23_set_goat_connect_unavailable">Connexion à distance indisponible</string>
     <string name="b23_set_connect_tailscale_for_now">Pour le moment, connectez-vous avec Tailscale.</string>
     <string name="b23_set_no_results">Aucun résultat</string>
     <string name="b23_set_no_settings_match">Aucun réglage ne correspond à « %1$s ».</string>

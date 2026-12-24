@@ -50,6 +50,7 @@ import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.bots.chat.GoatBotFaceMark
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val LAUNCH_GROUP_INDENT_DP = 16
 private const val LAUNCH_LINE_HEIGHT_DP = 30
@@ -248,6 +249,7 @@ internal fun ThreadListV2ShelfHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val localizedKind = when (entry.kind) {
         ThreadListV2ShelfKind.WORKING -> stringResource(R.string.threads_section_working)
         ThreadListV2ShelfKind.SNOOZED -> stringResource(R.string.threads_section_snoozed)
@@ -265,8 +267,8 @@ internal fun ThreadListV2ShelfHeader(
         accessibilityLabel = if (ko) "$localizedKind 스레드 ${entry.count}개" else "${entry.count} $kindName $noun",
         accessibilityHint = when {
             ko -> if (entry.expanded) "$localizedKind 스레드 접기" else "$localizedKind 스레드 펼치기"
-            entry.expanded -> "Collapses the $kindName threads."
-            else -> "Expands the $kindName threads."
+            entry.expanded -> tr("Collapses the $kindName threads.")
+            else -> tr("Expands the $kindName threads.")
         },
         onToggle = onToggle,
     )
@@ -338,9 +340,10 @@ internal fun ThreadListV2LaunchMoreRow(
     onShowMore: (parentKey: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val ko = rememberGroupsKorean()
     val next = minOf(THREAD_LIST_V2_LAUNCH_PAGE, entry.hidden)
-    val spoken = if (ko) "시작된 스레드 ${entry.hidden}개 중 ${next}개 더 보기" else "Show $next more of ${entry.hidden} launched threads"
+    val spoken = if (ko) "시작된 스레드 ${entry.hidden}개 중 ${next}개 더 보기" else tr("Show $next more of ${entry.hidden} launched threads")
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -371,6 +374,7 @@ internal fun ThreadListV2ShowMoreFooter(
     onShowLess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     if (!paging.isVisible) return
     Column(
         modifier = modifier
@@ -380,7 +384,7 @@ internal fun ThreadListV2ShowMoreFooter(
     ) {
         paging.primaryLabel?.let { label ->
             GoatDashedFooterButton(
-                label = label,
+                label = tr(label),
                 busy = paging.isLoading,
                 accessibilityHint = paging.primaryAccessibilityHint,
                 onClick = onLoadMore,
@@ -388,7 +392,7 @@ internal fun ThreadListV2ShowMoreFooter(
         }
         if (paging.canShowLess) {
             GoatDashedFooterButton(
-                label = "Show less",
+                label = tr("Show less"),
                 onClick = onShowLess,
             )
         }

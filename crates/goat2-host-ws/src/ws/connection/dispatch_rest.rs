@@ -9,7 +9,7 @@ use super::*;
     reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
 )]
 pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
-    let FrameCx { app, tx, subs, push_policy, phone, .. } = cx;
+    let FrameCx { app, tx, subs, push_policy, phone, local_window, .. } = cx;
     match frame {
         ClientFrame::QueryUsage { req_id, refresh, machine, fleet } => {
             let host = app.host.clone();
@@ -276,7 +276,7 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
             match app.host.phones() {
                 Some(phones) => {
                     let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                    let handle=tokio::spawn(async move { phones_feed(phones,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                    let handle=tokio::spawn(async move { phones_feed(phones,tx,id,local_window).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                 }
                 None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
             }

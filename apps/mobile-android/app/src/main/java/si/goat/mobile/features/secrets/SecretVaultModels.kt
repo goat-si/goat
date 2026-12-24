@@ -1,10 +1,7 @@
 package si.goat.mobile.features.secrets
 
-import java.io.ByteArrayOutputStream
 import java.net.IDN
 import java.net.URI
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -141,12 +138,18 @@ sealed interface SecretIntakeResult {
         val offer: SecretIntakeOffer? = null,
         /** The host sent an offer the app cannot read, so its address and computer were not compared. */
         val offerUnreadable: Boolean = false,
+        /** Null when the reply says nothing about saved items. An empty list means that there are none. */
+        val choices: List<VaultChoiceItem>? = null,
+        val skip: ReportedSkip? = null,
     ) : SecretIntakeResult
 
     /** An older host without the command. */
     data object Unsupported : SecretIntakeResult
     data object Failed : SecretIntakeResult
 }
+
+/** The reply named a reason. [reason] is null when this app does not know it. */
+data class ReportedSkip(val reason: SecretVaultSkipReason?)
 
 /** What a host's signed sealing offer is for. The signature itself is checked by the code that seals. */
 data class SecretIntakeOffer(
@@ -205,7 +208,14 @@ private fun isBase64Url(value: Any?, chars: Int): Boolean =
     value is String && value.length == chars && value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
 fun SecretVaultContext.withIntake(result: SecretIntakeResult): SecretVaultContext = when (result) {
-    is SecretIntakeResult.Reported -> copy(route = result.route, phoneVaultCreate = result.phoneVaultCreate)
+    is SecretIntakeResult.Reported -> {
+        // The reply is newer than the request, so the request counts only for what the reply leaves out.
+        val skip = if (result.skip == null) skip else result.skip.reason
+        copy(
+            route = result.route, phoneVaultCreate = result.phoneVaultCreate, skip = skip,
+            choices = if (skip == SecretVaultSkipReason.SANDBOX_BYPASS) emptyList() else result.choices ?: choices,
+        )
+    }
     SecretIntakeResult.Unsupported -> copy(route = SecretRouteTrust(SecretRouteTrustTier.NOT_REPORTED), phoneVaultCreate = false)
     SecretIntakeResult.Failed -> copy(route = SecretRouteTrust(SecretRouteTrustTier.CHECK_FAILED), phoneVaultCreate = false)
 }
@@ -220,6 +230,8 @@ fun parseSecretIntake(intake: JSONObject): SecretIntakeResult.Reported {
         phoneVaultCreate = intake.opt("phoneVaultCreate") == true,
         offer = offer,
         offerUnreadable = offer == null && intake.has("offer"),
+        choices = intake.optJSONArray("vaultChoices")?.let(::parseVaultChoices),
+        skip = (intake.opt("vaultSkip") as? String)?.let { ReportedSkip(SecretVaultSkipReason.fromWire(it)) },
     )
 }
 
@@ -398,89 +410,4 @@ object ComposerSecretReferences {
         val markers = names.distinct().joinToString(" ") { "[secret:$it]" }
         return if (text.isBlank()) markers else text.trimEnd() + " " + markers
     }
-}
-
-/**
- * The parts of a sealed envelope the device signature covers, in the draft layout of the host lane (board event 21).
- * Sealing itself happens in the shared Rust code; this class never holds a plain value.
- */
-class SealedSecretEnvelopePayload(
-    val version: Int,
-    val suite: String,
-    val hostId: String,
-    val threadId: String,
-    val requestId: String,
-    val kind: String,
-    val delivery: String?,
-    val canonicalOrigin: String?,
-    val expiresAtMs: Long,
-    val intakePublicKey: ByteArray,
-    val deviceId: String,
-    val deviceKeyId: ByteArray,
-    val ephemeralPublicKey: ByteArray,
-    val nonce: ByteArray,
-    val ciphertext: ByteArray,
-) {
-    init {
-        require(version in 0..0xFFFF) { "version" }
-        require(intakePublicKey.size == 32 && ephemeralPublicKey.size == 32) { "public key size" }
-        require(deviceKeyId.size == 16) { "device key id size" }
-        require(nonce.size == 12) { "nonce size" }
-    }
-
-    /** enc("goat2.secret-envelope.v1.device", fields 1 to 15). */
-    fun deviceTranscript(): ByteArray {
-        val out = ByteArrayOutputStream()
-        val purpose = DEVICE_PURPOSE.toByteArray(Charsets.UTF_8)
-        out.write(int32(purpose.size))
-        out.write(purpose)
-        val fields: List<ByteArray?> = listOf(
-            ByteBuffer.allocate(2).putShort(version.toShort()).array(),
-            suite.toByteArray(Charsets.UTF_8),
-            hostId.toByteArray(Charsets.UTF_8),
-            threadId.toByteArray(Charsets.UTF_8),
-            requestId.toByteArray(Charsets.UTF_8),
-            kind.toByteArray(Charsets.UTF_8),
-            delivery?.toByteArray(Charsets.UTF_8),
-            canonicalOrigin?.toByteArray(Charsets.UTF_8),
-            ByteBuffer.allocate(8).putLong(expiresAtMs).array(),
-            intakePublicKey,
-            deviceId.toByteArray(Charsets.UTF_8),
-            deviceKeyId,
-            ephemeralPublicKey,
-            nonce,
-            ciphertext,
-        )
-        fields.forEachIndexed { index, value ->
-            out.write(index + 1)
-            out.write(if (value == null) 0 else 1)
-            out.write(int32(value?.size ?: 0))
-            if (value != null) out.write(value)
-        }
-        return out.toByteArray()
-    }
-
-    override fun toString() = "SealedSecretEnvelopePayload(requestId=$requestId, [redacted])"
-
-    companion object {
-        const val SUITE_V1 = "x25519-hkdf-sha256-chacha20poly1305-ed25519"
-        const val DEVICE_PURPOSE = "goat2.secret-envelope.v1.device"
-
-        /** The first 16 bytes of SHA-256 over the raw Ed25519 public key. */
-        fun deviceKeyId(publicKey: ByteArray): ByteArray =
-            MessageDigest.getInstance("SHA-256").digest(publicKey).copyOf(16)
-
-        private fun int32(value: Int): ByteArray = ByteBuffer.allocate(4).putInt(value).array()
-    }
-}
-
-/** One comparison of the 6-digit number between this phone and a host reached without Pen. */
-data class DirectSasVerificationState(
-    val hostId: String,
-    val machineName: String,
-    val safetyNumber: String,
-    val hostPublicKey: String,
-) {
-    /** Six ASCII digits, or the comparison is impossible. */
-    val digits: String? get() = safetyNumber.takeIf { it.length == 6 && it.all { ch -> ch in '0'..'9' } }
 }

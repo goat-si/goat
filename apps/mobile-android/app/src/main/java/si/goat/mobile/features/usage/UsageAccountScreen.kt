@@ -63,6 +63,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 internal sealed interface UsageAccountDisplayState {
     data object Loading : UsageAccountDisplayState
@@ -460,6 +461,7 @@ private fun AccountResetCreditsCard(
     resetFeedbackIsError: Boolean,
     onRequestRedeem: (UsageResetCreditOption) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val summaryText = if (credits.bankedCount > 0) {
         val countFormatted = UsageFormatting.formatCount(credits.bankedCount)
@@ -540,7 +542,7 @@ private fun AccountResetCreditsCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = resetFeedback,
+                        text = tr.phrase(resetFeedback),
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = if (resetFeedbackIsError) colors.danger else colors.statusOnline,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

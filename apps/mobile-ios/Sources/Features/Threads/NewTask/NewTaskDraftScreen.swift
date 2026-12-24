@@ -79,7 +79,7 @@ public struct NewTaskDraftScreen: View {
             }
         }
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
-        .navigationTitle("New thread")
+        .navigationTitle(GoatL10n.sourceText("New thread"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -92,18 +92,18 @@ public struct NewTaskDraftScreen: View {
                         .foregroundStyle(palette.iconMuted.color.opacity(0.55))
                 }
                 .disabled(viewModel.isInteractionLocked)
-                .accessibilityLabel("Terminal")
-                .accessibilityHint("Available after the first message")
+                .accessibilityLabel(GoatL10n.sourceText("Terminal"))
+                .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
 
                 if viewModel.canOpenFiles {
                     Button {
                         openFiles()
                     } label: {
-                        Label("Files", systemImage: "folder")
+                        Label(GoatL10n.sourceText("Files"), systemImage: "folder")
                     }
                     .tint(palette.foreground.color)
                     .disabled(viewModel.isInteractionLocked)
-                    .accessibilityLabel("Open files")
+                    .accessibilityLabel(GoatL10n.sourceText("Open files"))
                     .accessibilityIdentifier("new-task-files")
                 }
 
@@ -114,8 +114,8 @@ public struct NewTaskDraftScreen: View {
                         .foregroundStyle(palette.foreground.color)
                 }
                 .disabled(viewModel.isInteractionLocked)
-                .accessibilityLabel("Git")
-                .accessibilityHint("Available after the first message")
+                .accessibilityLabel(GoatL10n.sourceText("Git"))
+                .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
             }
         }
         .task {
@@ -130,7 +130,7 @@ public struct NewTaskDraftScreen: View {
             }
         }
         .alert(viewModel.alert?.title ?? "", isPresented: alertPresented) {
-            Button("OK", role: .cancel) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {
                 viewModel.dismissAlert()
             }
         } message: {
@@ -196,7 +196,7 @@ public struct NewTaskDraftScreen: View {
                 Button {
                     onNavigate(.newTaskThreadSettings)
                 } label: {
-                    Text("Model unavailable. Open model settings.")
+                    Text(GoatL10n.sourceText("Model unavailable. Open model settings."))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.focus.color)
                         .padding(.horizontal, 12)
@@ -284,7 +284,7 @@ public struct NewTaskDraftScreen: View {
             #if os(iOS)
             ComposerTextEditor(
                 text: $viewModel.composerText,
-                placeholder: "Ask anything",
+                placeholder: GoatL10n.sourceText("Ask anything"),
                 textColor: UIColor(palette.foreground.color),
                 placeholderColor: UIColor(palette.iconMuted.color),
                 tintColor: UIColor(palette.focus.color),
@@ -295,7 +295,7 @@ public struct NewTaskDraftScreen: View {
             TextField(
                 "",
                 text: $viewModel.composerText,
-                prompt: Text("Ask anything").foregroundStyle(palette.iconMuted.color),
+                prompt: Text(GoatL10n.sourceText("Ask anything")).foregroundStyle(palette.iconMuted.color),
                 axis: .vertical
             )
             .textFieldStyle(.plain)
@@ -303,7 +303,7 @@ public struct NewTaskDraftScreen: View {
             .font(.system(size: 16, weight: .regular))
             .foregroundStyle(palette.foreground.color)
             .tint(palette.focus.color)
-            .accessibilityLabel("Ask anything")
+            .accessibilityLabel(GoatL10n.sourceText("Ask anything"))
             #endif
         }
         .padding(.horizontal, 14)
@@ -330,8 +330,8 @@ public struct NewTaskDraftScreen: View {
 
     private func showRequiresSavedThreadAlert() {
         viewModel.alert = NewTaskDraftAlert(
-            title: "Available after the first message",
-            message: "This action needs a saved thread."
+            title: GoatL10n.sourceText("Available after the first message"),
+            message: GoatL10n.sourceText("This action needs a saved thread.")
         )
     }
 
@@ -398,7 +398,7 @@ struct NewTaskDraftNoticeBanner: View {
                     .goatMinTouchTarget()
             }
             .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel("Dismiss notice")
+            .accessibilityLabel(GoatL10n.sourceText("Dismiss notice"))
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -431,7 +431,7 @@ struct NewTaskDraftCloneBanner: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(isFailed ? palette.danger.color : palette.foreground.color)
                     .lineLimit(1)
-                Text("Wait for the project clone to finish.")
+                Text(GoatL10n.sourceText("Wait for the project clone to finish."))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(2)

@@ -44,6 +44,7 @@ import si.goat.mobile.designsystem.components.GoatSwipeActionSpec
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private const val ROW_NESTING_INDENT_DP = 16
 private val NoOpOpenPullRequest: (GoatRoute) -> Unit = {}
@@ -83,14 +84,16 @@ internal fun ThreadListV2Row(
     onRowAction: (ThreadRowAction) -> Unit = {},
     liveTickNowMs: Long? = null,
 ) {
+    val tr = appCopy()
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
 
+    val stopLabel = stringResource(R.string.b29_stop_thread, entry.thread.title)
     val primarySpec = remember(swipeModel.primary, onRowAction) {
         swipeModel.primary?.let { primary ->
             GoatSwipeActionSpec(
-                label = primary.label,
+                label = tr(primary.label),
                 icon = primary.icon.toImageVector(),
-                accessibilityLabel = primary.accessibilityLabel,
+                accessibilityLabel = if (primary.action == ThreadRowAction.Stop) stopLabel else tr(primary.accessibilityLabel),
                 destructive = primary.destructive,
                 isPrimary = true,
                 onClick = { onRowAction(primary.action) },
@@ -100,9 +103,9 @@ internal fun ThreadListV2Row(
     val secondarySpec = remember(swipeModel.snoozeMenuEntries != null, entry.thread.title) {
         if (swipeModel.snoozeMenuEntries != null) {
             GoatSwipeActionSpec(
-                label = "Snooze",
+                label = tr("Snooze"),
                 icon = Icons.Outlined.Schedule,
-                accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
+                accessibilityLabel = tr("Choose when to snooze ${entry.thread.title}"),
                 destructive = false,
                 isPrimary = false,
                 onClick = { snoozeMenuOpen = true },

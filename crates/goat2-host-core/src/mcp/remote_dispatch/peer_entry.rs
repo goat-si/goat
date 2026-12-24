@@ -206,6 +206,10 @@ pub(super) fn boxed_ui_thread_control<'a>(
                 crate::core::commands::secret_intake::from_peer(host, &peer.node_id, device, frame);
             return encode_ui_reply(req_id, Box::pin(reply).await);
         }
+        if matches!(frame, goat2_contracts::ClientFrame::RemoteVault { .. }) {
+            let reply = goat2_host_mesh::remote_vault::host::on_asking_machine(host, frame);
+            return encode_ui_reply(req_id, Box::pin(reply).await);
+        }
         let workspace_binding = match Box::pin(validate_peer_workspace_control(host, &frame)).await
         {
             Ok(binding) => binding,
@@ -331,7 +335,8 @@ pub(super) fn boxed_ui_thread_control<'a>(
             Some(goat2_host_peer::thread_commands::ThreadCommandKind::Branch)
         )
         .then(|| peer_caller(peer, access));
-        let run = Box::pin(async {
+        let sender = goat2_host_mesh::secret_intake::plain::PlainSender::Node(peer.node_id.clone());
+        let run = Box::pin(sender.scope(async {
             if from_phone {
                 Box::pin(crate::core::commands::handle_remote_phone_workspace(
                     host, frame,
@@ -340,7 +345,7 @@ pub(super) fn boxed_ui_thread_control<'a>(
             } else {
                 Box::pin(WsHost::command(host, frame)).await
             }
-        });
+        }));
         let reply = match (workspace_binding, branch_caller) {
             (Some(binding), _) => {
                 Box::pin(PEER_WORKSPACE_BINDING.scope(Box::new(binding), run)).await

@@ -22,6 +22,7 @@ import ns_changes from "./ja/changes.json";
 import ns_chart from "./ja/chart.json";
 import ns_chat from "./ja/chat.json";
 import ns_childApprovals from "./ja/childApprovals.json";
+import ns_cloudAgents from "./ja/cloudAgents.json";
 import ns_codeCell from "./ja/codeCell.json";
 import ns_codexHooks from "./ja/codexHooks.json";
 import ns_composer from "./ja/composer.json";
@@ -94,6 +95,7 @@ import ns_rail from "./ja/rail.json";
 import ns_rail_hostPressureAgents from "./ja/rail.hostPressureAgents.json";
 import ns_relay from "./ja/relay.json";
 import ns_remote from "./ja/remote.json";
+import ns_remoteVault from "./ja/remoteVault.json";
 import ns_residency from "./ja/residency.json";
 import ns_rightPanel from "./ja/rightPanel.json";
 import ns_rollback from "./ja/rollback.json";
@@ -119,6 +121,7 @@ import ns_settings_lead from "./ja/settings.lead.json";
 import ns_settings_machines from "./ja/settings.machines.json";
 import ns_settings_memory from "./ja/settings.memory.json";
 import ns_settings_notifications from "./ja/settings.notifications.json";
+import ns_settings_onePassword from "./ja/settings.onePassword.json";
 import ns_settings_permissions from "./ja/settings.permissions.json";
 import ns_settings_projects from "./ja/settings.projects.json";
 import ns_settings_routines from "./ja/settings.routines.json";
@@ -185,6 +188,7 @@ const catalog = {
   ...ns_chart,
   ...ns_chat,
   ...ns_childApprovals,
+  ...ns_cloudAgents,
   ...ns_codeCell,
   ...ns_codexHooks,
   ...ns_composer,
@@ -257,6 +261,7 @@ const catalog = {
   ...ns_rail_hostPressureAgents,
   ...ns_relay,
   ...ns_remote,
+  ...ns_remoteVault,
   ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
@@ -282,6 +287,7 @@ const catalog = {
   ...ns_settings_machines,
   ...ns_settings_memory,
   ...ns_settings_notifications,
+  ...ns_settings_onePassword,
   ...ns_settings_permissions,
   ...ns_settings_projects,
   ...ns_settings_routines,

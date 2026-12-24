@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import si.goat.mobile.features.library.projects.signing.AndroidBiometricApprovalSigner
 import si.goat.mobile.features.bots.LiveGoatBotOutbox
 import android.content.Context
 import android.net.Uri
@@ -96,6 +97,7 @@ import si.goat.mobile.features.prs.data.PullRequestCoreCalls
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.settings.LiveSettingsSuiteService
 import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.provideraccounts.ProviderAccentPreferences
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
@@ -237,7 +239,7 @@ class LiveGoatCoreClient private constructor(
                 ctx.applicationContext.getSharedPreferences(CARDS_CURSORS_PREFS_NAME, Context.MODE_PRIVATE),
             )
         },
-    )
+    ).also { it.frames.usageAndCatalog.accentPreferences = ProviderAccentPreferences(alertContext ?: applicationContext) }
 
     private val penHttp = LiveGoatCoreClientHostConnector.createPenHttp(
         penChannel, runtime, { pairingController }, ioDispatcher, penHttpExecute ?: penHttpExecutorOverride,
@@ -326,6 +328,7 @@ class LiveGoatCoreClient private constructor(
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
             ioDispatcher = ioDispatcher, clockMs = clockMs,
+            approvalSigner = { applicationContext?.let(::AndroidBiometricApprovalSigner) },
         )
         hostDelegates.roster = roster; hostDelegates.actions = actions
         hostDelegates.push = pushController; hostDelegates.liveView = LiveGoatCoreClientLiveViewRpc(runtime, penHttp)

@@ -41,6 +41,7 @@ import kotlin.math.roundToLong
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.l10n.appCopy
 
 private val HEATMAP_GRADE_ALPHAS = floatArrayOf(0.07f, 0.25f, 0.45f, 0.70f, 1.0f)
 private val PLOT_HEIGHT = 180.dp
@@ -61,6 +62,7 @@ fun UsageChartCard(
     onSelectHeatmapDay: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val selectedOption = remember(chartOptions, showHeatmap, chartKind) {
         when {
@@ -76,7 +78,7 @@ fun UsageChartCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (metric == UsageMetric.COST) "Raw token cost" else "Processed tokens",
+                        text = if (metric == UsageMetric.COST) tr("Raw token cost") else tr("Processed tokens"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -96,9 +98,9 @@ fun UsageChartCard(
                     )
                     Text(
                         text = if (metric == UsageMetric.COST) {
-                            "* if billed at full API rate"
+                            tr("* if billed at full API rate")
                         } else {
-                            "Across ${UsageFormatting.formatCount(series.sessions)} ${if (series.sessions == 1) "session" else "sessions"}"
+                            tr("Across ${UsageFormatting.formatCount(series.sessions)} ${if (series.sessions == 1) "session" else "sessions"}")
                         },
                         style = MaterialTheme.typography.bodyMedium.tabular(),
                         color = colors.foregroundMuted,
@@ -129,12 +131,13 @@ fun UsageChartCard(
 
 @Composable
 private fun PeriodOnlyModelView(series: MergedUsageSeries, model: UsageModelSummary, range: UsageRange) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(shape = RoundedCornerShape(12.dp), color = colors.groupedCard, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("${model.displayName}, ${range.label}", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                val costLabel = if (model.costUsd == null) "Unpriced" else UsageFormatting.formatUsd(series.costUsd)
+                val costLabel = if (model.costUsd == null) tr("Unpriced") else UsageFormatting.formatUsd(series.costUsd)
                 Text(
                     text = "${UsageFormatting.formatTokens(series.totalTokens)} tokens · $costLabel",
                     style = MaterialTheme.typography.titleMedium.tabular(),
@@ -142,7 +145,7 @@ private fun PeriodOnlyModelView(series: MergedUsageSeries, model: UsageModelSumm
                 )
             }
         }
-        Text("Daily usage by model isn't available yet. This shows the total for the period.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        Text(tr("Daily usage by model isn't available yet. This shows the total for the period."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
     }
 }
 
@@ -153,6 +156,7 @@ private fun UsageHeatmapView(
     selectedDay: String?,
     onSelectDay: (String?) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val scrollState = rememberScrollState()
     var hasAutoScrolled by remember(heatmap.weeks, heatmap.scrolls) { mutableStateOf(false) }
@@ -184,7 +188,7 @@ private fun UsageHeatmapView(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.width(36.dp).padding(top = monthHeaderHeight).height(gridHeightDp)) {
-                for ((row, label) in listOf(1 to "Mon", 3 to "Wed", 5 to "Fri")) {
+                for ((row, label) in listOf(1 to tr("Mon"), 3 to tr("Wed"), 5 to tr("Fri"))) {
                     val topOffset = (row * stepDp + (cellDp - 16) / 2f).coerceAtLeast(0f).dp
                     Box(modifier = Modifier.offset(y = topOffset).height(16.dp), contentAlignment = Alignment.CenterStart) {
                         Text(label, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, softWrap = false)
@@ -261,9 +265,8 @@ private fun UsageHeatmapView(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            val activeLabel = if (heatmap.activeDayCount == 1) "active day" else "active days"
             Text(
-                text = "${UsageFormatting.formatCount(heatmap.activeDayCount)} $activeLabel",
+                text = tr("${UsageFormatting.formatCount(heatmap.activeDayCount)} ${if (heatmap.activeDayCount == 1) "active day" else "active days"}"),
                 style = MaterialTheme.typography.bodySmall.tabular(),
                 color = colors.foregroundMuted,
                 maxLines = 1,
@@ -271,7 +274,7 @@ private fun UsageHeatmapView(
                 modifier = Modifier.weight(1f),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Less", style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary)
+                Text(tr("Less"), style = MaterialTheme.typography.bodySmall, color = colors.foregroundTertiary)
                 for (alpha in HEATMAP_GRADE_ALPHAS) {
                     Box(modifier = Modifier.size(11.dp).clip(cellShape).background(colors.foreground.copy(alpha = alpha)))
                 }
@@ -290,13 +293,14 @@ private fun UsageColumnChartView(
     selectedColumnKey: String?,
     onSelectColumn: (String?) -> Unit,
 ) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val columns = series.columns
     val peak = remember(columns, metric) { columns.maxOfOrNull { it.valueFor(metric) } ?: 0.0 }
 
     if (columns.isEmpty() || peak <= 0.0) {
         Box(modifier = Modifier.fillMaxWidth().height(EMPTY_PLOT_HEIGHT), contentAlignment = Alignment.Center) {
-            Text("No activity in this window.", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr("No activity in this window."), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         }
         return
     }
@@ -328,7 +332,7 @@ private fun UsageColumnChartView(
             val summary = if (selectedColumn != null) {
                 "${selectedColumn.label}: ${formatChartMetricValue(selectedColumn.valueFor(metric), metric)}"
             } else {
-                "Usage chart, ${columns.size} intervals, peak ${formatChartMetricValue(peak, metric)}"
+                tr("Usage chart, ${columns.size} intervals, peak ${formatChartMetricValue(peak, metric)}")
             }
             Box(
                 modifier = Modifier
@@ -476,6 +480,7 @@ private fun DrawScope.drawStackedLines(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnInspectionCallout(column: UsageChartColumn, metric: UsageMetric, onClear: () -> Unit) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     val breakdown = remember(column, metric) { orderedNonZeroSlices(column, metric) }
     Surface(
@@ -490,7 +495,7 @@ private fun ColumnInspectionCallout(column: UsageChartColumn, metric: UsageMetri
                     Text(formatChartMetricValue(column.valueFor(metric), metric), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold).tabular(), color = colors.foreground, maxLines = 1)
                 }
                 TextButton(onClick = onClear, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
-                    Text("Clear", style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                    Text(tr("Clear"), style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
                 }
             }
             if (breakdown.isNotEmpty()) {

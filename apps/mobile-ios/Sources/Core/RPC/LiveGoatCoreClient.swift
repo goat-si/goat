@@ -9,6 +9,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     let bridge: any NativeClientBridgeProtocol
     let machineStore: NativePairedMachineStore
+    let machinePins: MachinePinStore
+    let approvalKey: any QrApprovalSigningKeyProvider
+    let socketKeys = SocketKeyBook()
+    /// Replaced by tests only, before the client connects.
+    var secretSealing: any SecretSealing = RustSecretSealing()
+    var secretSigner: any SecretApprovalSigning
     let identity: GoatAppIdentity
     let frames: LiveGoatCoreClientFrames
     let historyPages = ThreadHistoryPageStore()
@@ -150,11 +156,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.bridge = bridge
         self.identity = identity
         self.sealedPush = .live(identity: identity)
-        self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        let machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        self.machineStore = machineStore
+        self.machinePins = MachinePinStore(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        let approvalKey = KeychainQrApprovalSigningKeyProvider(backend: machineStore.keychainBackend, accessGroup: identity.keychainAccessGroup)
+        self.approvalKey = approvalKey
+        self.secretSigner = OwnerCheckedApprovalSigner(key: approvalKey, owner: DeviceOwnerAuthorizer())
         self.hotShellStore = hotShellStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         let cursorStore = cardCursorStore ?? (enableNetworkMonitor ? .liveDefault(bundleIdentifier: identity.bundleIdentifier) : .inMemory())
         self.frames = LiveGoatCoreClientFrames(cardCursorStore: cursorStore)
         self.cachedHotShellSnapshot = self.hotShellStore.readSync()
+        if let saved = self.cachedHotShellSnapshot { self.frames.catalog.awaitSavedMachines(saved.machines.map(\.id)) }
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)

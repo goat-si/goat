@@ -46,7 +46,9 @@ import si.goat.mobile.features.threads.detail.ThreadFeedList
 import si.goat.mobile.features.threads.detail.ThreadFeedRow
 import si.goat.mobile.features.threads.detail.ThreadOwnSends
 import si.goat.mobile.features.threads.detail.feedListIndexOf
-import si.goat.mobile.features.threads.detail.feedRecoveryTarget
+import si.goat.mobile.features.threads.detail.FeedPlace
+import si.goat.mobile.features.threads.detail.FeedRowOnScreen
+import si.goat.mobile.features.threads.detail.feedPlaceAfter
 import si.goat.mobile.preview.PreviewRichContentHost
 
 /** Android Beta .26, Part 2: the feed keeps its rows and the reader's place. AN-1 to AN-9 are the names of the audit. */
@@ -174,11 +176,11 @@ class Beta26FeedStabilityTest : Beta23BranchingHarness() {
 
     @Test
     fun an7_aShorterListKeepsTheReaderNearby() {
-        assertEquals(9, feedRecoveryTarget(firstVisibleItemIndex = 40, rowCount = 10, isOpening = false, isPinned = false))
-        assertEquals(4, feedRecoveryTarget(firstVisibleItemIndex = 4, rowCount = 10, isOpening = false, isPinned = false))
-        assertEquals(0, feedRecoveryTarget(firstVisibleItemIndex = 40, rowCount = 10, isOpening = false, isPinned = true))
-        assertEquals(0, feedRecoveryTarget(firstVisibleItemIndex = 40, rowCount = 10, isOpening = true, isPinned = false))
-        assertEquals(0, feedRecoveryTarget(firstVisibleItemIndex = 3, rowCount = 0, isOpening = false, isPinned = false))
+        val before = (50 downTo 1).map { "m$it" }
+        val shown = listOf(FeedRowOnScreen("m10", 40, 0))
+        assertEquals("The next older row", FeedPlace(0, 0), feedPlaceAfter(before, before.takeLast(9), FeedPlace(40, 0), shown))
+        assertEquals("The row itself", FeedPlace(4, 0), feedPlaceAfter(before, before.subList(36, 46), FeedPlace(40, 0), shown))
+        assertEquals("Nothing older is left", FeedPlace(9, 0), feedPlaceAfter(before, before.take(10), FeedPlace(40, 0), shown))
     }
 
     // ---- AN-3: a log that starts over ----

@@ -31,6 +31,7 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteParams
+import si.goat.mobile.designsystem.l10n.appCopy
 
 /** What a computer reports about where new work starts; machine ids are environment ids of this phone. */
 internal data class DefaultMachineInput(
@@ -175,11 +176,12 @@ internal fun rememberDefaultMachineView(active: Boolean, catalog: NewTaskCatalog
 
 @Composable
 internal fun DefaultMachineNotice(notice: DefaultMachineView.Notice) {
+    val tr = appCopy()
     val colors = GoatTheme.colors
     NewTaskGroupedCard {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(notice.title, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            Text(notice.detail, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr(notice.title), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Text(tr.message(notice.detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             notice.onRetry?.let { GoatSecondaryButton(text = stringResource(R.string.action_try_again), onClick = it) }
         }
     }

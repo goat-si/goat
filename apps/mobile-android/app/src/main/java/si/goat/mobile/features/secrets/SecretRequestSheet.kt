@@ -117,7 +117,9 @@ internal class SecretSheetActions(
     val onUseFromPhone: (PendingComposerSecretChip) -> Unit,
     val onDecline: () -> Unit,
     val onRetryCheck: () -> Unit,
-    val onCompareNumber: (() -> Unit)? = null,
+    val onCheckMachine: () -> Unit = {},
+    val onScanMachine: (() -> Unit)? = null,
+    val onSetUpSealing: () -> Unit = {},
     val onTakeOver: (() -> Unit)? = null,
     val onHandBack: (() -> Unit)? = null,
     val onFieldFocused: () -> Unit = {},
@@ -132,10 +134,11 @@ internal fun SecretRequestSheet(
     actions: SecretSheetActions,
     onDismiss: () -> Unit,
     gone: SecretRequestGone? = null,
+    setup: SealingSetupState? = null,
 ) {
     val text = rememberSecretVaultText()
     SecretModalSheet(title = text.sheetTitle, onDismiss = onDismiss) {
-        SecretRequestSheetContent(request, flow, enabled, phoneSecrets, actions, gone = gone)
+        SecretRequestSheetContent(request, flow, enabled, phoneSecrets, actions, gone = gone, setup = setup)
     }
 }
 
@@ -152,13 +155,14 @@ internal fun SecretRequestSheetContent(
     actions: SecretSheetActions,
     modifier: Modifier = Modifier,
     gone: SecretRequestGone? = null,
+    setup: SealingSetupState? = null,
 ) {
     val text = rememberSecretVaultText()
     val colors = GoatTheme.colors
     val type = GoatTheme.type
     val context = flow.context
     val draft = flow.draft
-    val fieldsEnabled = enabled && !flow.busy && !context.inputLocked
+    val fieldsEnabled = enabled && !flow.busy && !flow.isOver && !context.inputLocked
 
     LaunchedEffect(draft.hasValue, context) { flow.rememberTarget() }
 
@@ -184,12 +188,7 @@ internal fun SecretRequestSheetContent(
             if (context.route.tier == SecretRouteTrustTier.CHECK_FAILED || context.route.tier == SecretRouteTrustTier.UNVERIFIED) {
                 GoatSecondaryButton(text = text.retryCheck, onClick = actions.onRetryCheck, enabled = enabled && !flow.busy)
             }
-            if (context.route.tier == SecretRouteTrustTier.DIRECT_UNPINNED_SAS && actions.onCompareNumber != null && !flow.cannotCompareNumber) {
-                GoatSecondaryButton(text = text.compareNumber, onClick = actions.onCompareNumber, enabled = !flow.busy)
-            }
-            if (context.route.tier == SecretRouteTrustTier.HUB_NOT_SEALED) {
-                GoatSecondaryButton(text = text.trustHub, onClick = flow::trustHub, enabled = enabled && !flow.busy)
-            }
+            SecretSealingActions(flow, enabled && !flow.busy, actions, setup)
             SecretOriginRow(context)
         }
 
@@ -201,11 +200,17 @@ internal fun SecretRequestSheetContent(
             }
         }
 
+        RemoteVaultLocationBanner(flow, enabled = enabled && !flow.busy)
+
         context.previewImageDataUrl?.let { SecretPagePreview(it) }
 
         context.skip?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
 
-        if (context.choices.isNotEmpty() && draft.kind != InboxSecretKind.CARD) {
+        if (flow.hidesReferences && (context.choices.isNotEmpty() || request.providers.isNotEmpty() && draft.kind == InboxSecretKind.SECRET)) {
+            Text(text.sealedNeedsTyping, style = type.caption, color = colors.foregroundMuted)
+        }
+
+        if (context.choices.isNotEmpty() && draft.kind != InboxSecretKind.CARD && !flow.hidesReferences) {
             SecretChoiceGroup(text.savedChoicesTitle) {
                 context.choices.forEach { choice ->
                     GoatChip(
@@ -217,7 +222,7 @@ internal fun SecretRequestSheetContent(
             }
         }
 
-        if (draft.kind == InboxSecretKind.SECRET && request.providers.isNotEmpty() && !context.inputLocked) {
+        if (draft.kind == InboxSecretKind.SECRET && request.providers.isNotEmpty() && !context.inputLocked && !flow.hidesReferences) {
             val sources = listOf(InboxSecretProvider("", text.sourceValue)) + request.providers
             GoatSegmentedControl(
                 options = sources.map { it.label },
@@ -228,9 +233,11 @@ internal fun SecretRequestSheetContent(
 
         SecretFields(request, flow, fieldsEnabled, actions.onFieldFocused)
 
-        if (draft.kind == InboxSecretKind.SECRET && phoneSecrets.isNotEmpty()) {
+        // A chip with a provider holds an op:// reference and not a value.
+        val usableSecrets = if (flow.hidesReferences) phoneSecrets.filter { it.providerId.isEmpty() } else phoneSecrets
+        if (draft.kind == InboxSecretKind.SECRET && usableSecrets.isNotEmpty()) {
             SecretChoiceGroup(text.fromThisPhoneTitle) {
-                phoneSecrets.forEach { chip ->
+                usableSecrets.forEach { chip ->
                     GoatChip(label = text.useFromPhone(chip.name), enabled = fieldsEnabled, onClick = { actions.onUseFromPhone(chip) })
                 }
             }
@@ -366,15 +373,39 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
         flow.draft.timedOut && !flow.draft.hasValue -> text.timedOut
         flow.notice == SecretFlowNotice.VAULT_REFUSED -> text.vaultRefused(machine)
         flow.notice == SecretFlowNotice.VAULT_FAILED -> text.vaultFailed
+        flow.isOver -> text.sealedUnclear
+        flow.notice == SecretFlowNotice.SEAL_CANCELLED -> text.sealCancelled
+        flow.notice == SecretFlowNotice.SEAL_EXPIRED -> text.sealExpired
+        flow.notice == SecretFlowNotice.SEAL_NOT_SENT -> text.sealNotSent
+        flow.notice == SecretFlowNotice.SEAL_KEY_REPLACED -> text.sealKeyReplaced(flow.context.route.hubName)
         flow.draft.submission == SecretSubmission.NOT_SENT -> text.notSent
         else -> return
     }
     Text(
         text = message,
         style = GoatTheme.type.body,
-        color = if (flow.routeChanged || flow.draft.startedOver || flow.draft.timedOut) colors.warning else colors.danger,
+        color = when {
+            flow.routeChanged || flow.draft.startedOver || flow.draft.timedOut -> colors.warning
+            flow.notice == SecretFlowNotice.SEAL_CANCELLED -> colors.foregroundMuted
+            else -> colors.danger
+        },
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/** What the person can do about a way that is not sealed. The trust button is always there, and the others lead to a sealed one. */
+@Composable
+private fun SecretSealingActions(flow: SecretAnswerFlow, enabled: Boolean, actions: SecretSheetActions, setup: SealingSetupState?) {
+    val text = rememberSecretVaultText()
+    val route = flow.context.route
+    if (route.tier == SecretRouteTrustTier.HUB_NOT_SEALED) GoatSecondaryButton(text = text.trustHub, onClick = flow::trustHub, enabled = enabled)
+    if (flow.canCheckMachine) GoatSecondaryButton(text = text.checkMachine, onClick = actions.onCheckMachine, enabled = enabled)
+    if (flow.sealing == SealingState.OFFER_REFUSED) {
+        Text(text.offerRefused(route.targetMachine), style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
+    }
+    val scan = actions.onScanMachine
+    if (flow.canScanMachine && scan != null) GoatSecondaryButton(text = text.scanMachine, onClick = scan, enabled = enabled)
+    if (flow.canSetUpSealing && setup != null) SealingSetupStep(setup, route.hubName, enabled, actions.onSetUpSealing)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

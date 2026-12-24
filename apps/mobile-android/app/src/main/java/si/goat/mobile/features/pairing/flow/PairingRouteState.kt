@@ -75,6 +75,9 @@ sealed interface PairingDialog {
     /** confirmHubRemoval.ts: "Remove {hub}?". */
     data class RemoveOldHub(val hubLabel: String, val notice: String) : PairingDialog
 
+    /** A computer that was confirmed on this phone answers with other keys. */
+    data class ConfirmedMachineChanged(val machine: String) : PairingDialog
+
     /** "Client not supported" (ConnectionsNewRouteScreen.tsx:697-704). */
     data class ClientNotSupported(val message: String) : PairingDialog
 
