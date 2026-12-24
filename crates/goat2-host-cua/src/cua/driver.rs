@@ -41,6 +41,7 @@ mod reply;
 mod session;
 mod start;
 mod stdio_start;
+mod tree_diff;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
 pub(crate) mod win_token_guard;

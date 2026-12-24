@@ -58,7 +58,7 @@ were not reviewed again.
 ## Verification Proofs
 
 - The new tests of the pointer guard, the document viewer, the rollout, the archive contents and the late answer failed before their change.
-- `pnpm test` in `apps/desktop`: 2704 passed, 3 failed. The same 3 fail on `a0ded6bad10` on this Mac: `updaterSecurity` ("blocks https -> http"),
+- `pnpm test` in `apps/desktop`, after merging `goat2` at `2ac96e347e`: 2712 passed, 3 failed. The same 3 fail on `a0ded6bad10` on this Mac: `updaterSecurity` ("blocks https -> http"),
   `cliShim` ("never links an app another account could replace") and `ScreenTabChromium` ("does not count a layer that went away").
 - `node --test scripts/release/*.test.ts scripts/lib/*.test.ts`: one failure, `signpath-workflows` ("split cross-build"). It needs a newer bash than macOS has and fails on the base too.
 - `scripts/test-computer-use-helper.sh`: `OverlayOrderTests` and `OverlayFollowTests` pass. `HelperSafetyTests` fails on the base too (MacPass), and this lane does not touch it.

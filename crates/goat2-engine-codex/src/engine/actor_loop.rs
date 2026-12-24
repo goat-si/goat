@@ -121,8 +121,9 @@ impl Actor {
         for steer in self.steers.values() {
             take(steer.start_deadline);
         }
-        if let Some((_, until)) = self.owned.as_ref().and_then(|o| o.hold.as_ref()) {
-            take(Some(*until));
+        if let Some(owned) = &self.owned {
+            take(owned.hold.as_ref().map(|(_, until)| *until));
+            take(owned.mcp_progress.deadline(Instant::now()));
         }
         if let Some(Dispatch {
             phase: DispatchPhase::Guarding {

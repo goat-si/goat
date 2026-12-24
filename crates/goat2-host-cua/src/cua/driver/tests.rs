@@ -3022,19 +3022,28 @@ fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
         ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
         ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
     ];
-    apply_linux_wayland_env(&mut pure_wayland, Some(49));
+    apply_linux_wayland_env(&mut pure_wayland, Some(49), None);
     assert!(
         pure_wayland
             .iter()
             .any(|(k, v)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND" && v == "1")
     );
 
-    // GNOME 50+ on pure Wayland does NOT inject Wayland opt-in for session safety.
+    // GNOME 50+ on pure Wayland gets it only when winrects@cua is known to be absent.
+    for (winrects, on) in [(Some(false), true), (Some(true), false), (None, false)] {
+        let mut env = vec![
+            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
+            ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
+        ];
+        apply_linux_wayland_env(&mut env, Some(50), winrects);
+        let opted_in = env.iter().any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND");
+        assert_eq!(opted_in, on, "{winrects:?}");
+    }
     let mut gnome_50 = vec![
         ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
         ("XDG_CURRENT_DESKTOP".to_owned(), "ubuntu:GNOME".to_owned()),
     ];
-    apply_linux_wayland_env(&mut gnome_50, Some(50));
+    apply_linux_wayland_env(&mut gnome_50, Some(50), None);
     assert!(
         !gnome_50
             .iter()
@@ -3046,7 +3055,7 @@ fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
         ("DISPLAY".to_owned(), ":0".to_owned()),
         ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
     ];
-    apply_linux_wayland_env(&mut xwayland, None);
+    apply_linux_wayland_env(&mut xwayland, None, None);
     assert!(
         !xwayland
             .iter()
@@ -3058,7 +3067,7 @@ fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
         ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
         ("CUA_DRIVER_RS_ENABLE_WAYLAND".to_owned(), "0".to_owned()),
     ];
-    apply_linux_wayland_env(&mut explicit_off, None);
+    apply_linux_wayland_env(&mut explicit_off, None, None);
     assert_eq!(
         explicit_off
             .iter()

@@ -106,6 +106,31 @@ pub(crate) async fn freeze(handle: &TabHandle, on: bool) -> Result<(), ()> {
     Ok(())
 }
 
+/// Longest a capture waits for a page that still moves although its scripts and animations are off.
+const SETTLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
+const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+const MOVED: &str = "transient_frame_navigation";
+
+/// [capture_frozen] until the page rests. A public page that changes by itself stops when its scripts are
+/// off, except for what the browser still finishes: a smooth scroll, an image that arrives. Every try
+/// checks its own pixels against its own boxes, so waiting never weakens a mask.
+async fn capture_at_rest(handle: &TabHandle) -> Result<(Collected, Value), Value> {
+    let until = handle
+        .deadline
+        .min(tokio::time::Instant::now() + SETTLE_BUDGET);
+    loop {
+        match capture_frozen(handle).await {
+            Err(refusal)
+                if refusal["reason"] == MOVED
+                    && tokio::time::Instant::now() + SETTLE_PAUSE < until =>
+            {
+                tokio::time::sleep(SETTLE_PAUSE).await;
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Collects, captures and collects again while page scripts are off; refuses unless nothing moved.
 async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value> {
     // Every cookie and sensitive field value the page holds: text echoing one of them is masked too.
@@ -138,7 +163,7 @@ async fn capture_frozen(handle: &TabHandle) -> Result<(Collected, Value), Value>
         || !scripts::same_layout(&before.collection, &after.collection)
         || before.decision != after.decision
     {
-        return Err(refused("transient_frame_navigation"));
+        return Err(refused(MOVED));
     }
     Ok((before, shot))
 }
@@ -404,7 +429,7 @@ pub(super) async fn screenshot(handle: &TabHandle, request: &Map<String, Value>)
 /// paired person's live frame is captured plainly in [super::super::ops_live]).
 async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f64), Value> {
     let frozen = match freeze(handle, true).await {
-        Ok(()) => capture_frozen(handle).await,
+        Ok(()) => capture_at_rest(handle).await,
         Err(()) => Err(refused("redaction_refused")),
     };
     let _ = freeze(handle, false).await;
@@ -424,6 +449,9 @@ async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f6
         .map_err(|_| refused("redaction_refused"))
 }
 
+#[cfg(test)]
+#[path = "ops_screenshot_changing_tests.rs"]
+mod changing_tests;
 #[cfg(test)]
 #[path = "ops_screenshot_tests.rs"]
 mod tests;

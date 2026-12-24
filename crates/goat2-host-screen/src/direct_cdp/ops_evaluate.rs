@@ -15,23 +15,36 @@ use tokio::time::Instant;
 
 const MAX_EXPRESSION_UNITS: usize = 65_536;
 
-/// Whether the answer of a failed evaluate says the expression never ran: V8 could not parse it, so
-/// no page code is on the stack. A SyntaxError the running code threw (JSON.parse) has frames, and one
-/// from a rejected promise says so.
-fn failed_to_parse(evaluated: &Value) -> bool {
+/// How V8 writes a stack frame into an error's description.
+const FRAME: &str = "\n    at ";
+
+/// Whether a failed evaluate looks as if the expression never ran: a SyntaxError without any frame.
+/// V8 could not parse it then, so no code was on the stack. A SyntaxError the running code threw (JSON.parse) has
+/// frames, and one from a rejected promise says so. The frames are in the error's own description:
+/// `exceptionDetails.stackTrace` only comes while the console is on (ops_logs_console.rs).
+fn looks_unparsed(evaluated: &Value) -> bool {
+    let details = &evaluated["exceptionDetails"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let class = evaluated
         .pointer("/exceptionDetails/exception/className")
         .or_else(|| evaluated.pointer("/result/className"))
         .and_then(Value::as_str);
-    let details = &evaluated["exceptionDetails"];
-    let ran = details["stackTrace"]["callFrames"]
-        .as_array()
-        .is_some_and(|frames| !frames.is_empty())
-        || details["stackTrace"].get("parent").is_some()
-        || details["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("in promise"));
+    let ran = details.get("stackTrace").is_some()
+        || text(&details["exception"]["description"]).contains(FRAME)
+        || text(&details["text"]).contains("in promise");
     class == Some("SyntaxError") && !ran
+}
+
+/// Whether errors on this page carry frames at all. A page can turn them off
+/// (`Error.stackTraceLimit`, `Error.prepareStackTrace`); then a throw looks like a parse error.
+async fn errors_show_frames(handle: &TabHandle) -> bool {
+    let probe = json!({"expression": "throw new SyntaxError()", "returnByValue": true});
+    let answered = handle.cdp("Runtime.evaluate", probe).await;
+    answered.is_ok_and(|probe| {
+        probe["exceptionDetails"]["exception"]["description"]
+            .as_str()
+            .is_some_and(|description| description.contains(FRAME))
+    })
 }
 
 /// Runs evaluate.
@@ -65,10 +78,11 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     if evaluated.get("exceptionDetails").is_some() {
         // As the desktop answers: an expression that did not parse ran nothing and is refused; one
         // that threw may have acted before it did, so it is never reported as unsent.
-        // Chromium reports the stack only where Runtime is enabled. The extension transport never enables
-        // it, so there a parse error and a throw look alike and neither may be reported as unsent.
-        let has_stacks = handle.external_tab_id.is_none();
-        return if has_stacks && failed_to_parse(&evaluated) {
+        // An attached Chrome tab makes no such claim, as before.
+        return if handle.external_tab_id.is_none()
+            && looks_unparsed(&evaluated)
+            && errors_show_frames(handle).await
+        {
             refused("evaluation_failed")
         } else {
             evaluation_failed()
