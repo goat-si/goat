@@ -587,18 +587,16 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                       disabled={submitting}
                       onClick={() => toggleWeekday(index)}
                       style={{
-                        backgroundColor: selected
-                          ? INK
-                          : "var(--goat2-surface, #FFFFFF)",
+                        backgroundColor: selected ? "var(--raised-row-selected)" : "transparent",
                         border: selected
                           ? "1px solid transparent"
                           : "1px solid var(--goat2-border-strong, #DADADA)",
-                        borderRadius: "var(--radius-mark)",
+                        borderRadius: "var(--radius-control)",
                         cursor: submitting ? "default" : "pointer",
                         padding: "4px 8px",
                         ...text(
                           12,
-                          selected ? "var(--goat2-primary-ink, #FFFFFF)" : MUTED,
+                          selected ? INK : MUTED,
                           selected ? 500 : undefined,
                         ),
                       }}

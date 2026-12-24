@@ -130,6 +130,7 @@ export function StatusPill({
 } & Omit<HTMLAttributes<HTMLSpanElement>, "children" | "style">) {
   return (
     <span
+      data-status-pill={tone}
       {...rest}
       style={{
         display: "inline-flex",

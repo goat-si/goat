@@ -1412,31 +1412,15 @@ button.bh-group-row:focus-visible,
   gap: 8px;
   min-width: 0;
 }
-.bh-face-state-strip,
-.bh-face-style-row {
-  display: flex;
+/* The picker's choices use the shared segmented control (app.css .goat2-segmented); long sets wrap inside the track. */
+.bh-face-choice {
+  align-self: flex-start;
   flex-wrap: wrap;
-  gap: 4px;
 }
-.bh-face-state-chip {
-  appearance: none;
-  background: var(--goat2-canvas, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 999px;
-  color: var(--goat2-muted, #5D5D5D);
-  cursor: pointer;
-  font: inherit;
+.bh-face-ai-active-model {
+  color: var(--fg-muted);
   font-size: 12px;
-  font-weight: 500;
   line-height: 16px;
-  padding: 3px 8px;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-.bh-face-state-chip:hover { color: var(--goat2-ink, #0D0D0D); }
-.bh-face-state-chip[aria-pressed="true"] {
-  background: var(--goat2-ink, #0D0D0D);
-  border-color: var(--goat2-ink, #0D0D0D);
-  color: var(--goat2-primary-ink, #FFFFFF);
 }
 .bh-face-section-label {
   color: var(--goat2-muted, #5D5D5D);
@@ -1507,7 +1491,6 @@ button.bh-group-row:focus-visible,
   width: 100%;
 }
 .bh-face-ai-textarea:focus-visible,
-.bh-face-state-chip:focus-visible,
 .bh-face-shape-btn:focus-visible,
 .bh-face-color-swatch:focus-visible,
 .bh-face-upload-drop:focus-visible {

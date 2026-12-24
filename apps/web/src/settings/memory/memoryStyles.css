@@ -71,32 +71,7 @@
   opacity: 1;
 }
 
-/* Neutral entity-kind filter chips inside MemoryFileTree */
-.memory-entity-pill {
-  all: unset;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--goat2-border, #ECECEC);
-  background-color: var(--goat2-surface, #FFFFFF);
-  color: var(--goat2-muted, #595D66);
-  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-}
-
-.memory-entity-pill[aria-pressed="true"] {
-  border-color: var(--goat2-border-strong, #DADADA);
-  background-color: var(--goat2-surface-muted, #F3F3F3);
-  color: var(--goat2-ink, #111215);
-  font-weight: 600;
-}
-
+/* The dreaming spinner in the Memory status row */
 @keyframes memory-dream-spin {
   to {
     transform: rotate(360deg);

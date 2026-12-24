@@ -507,12 +507,12 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 onClick={() => toggleWeekday(day)}
                 style={{
                   appearance: "none",
-                  backgroundColor: active ? "var(--fg-primary)" : "var(--surface-well)",
+                  backgroundColor: active ? "var(--raised-row-selected)" : "transparent",
                   border: active
-                    ? "1px solid var(--fg-primary)"
+                    ? "1px solid transparent"
                     : "1px solid var(--border-bevel-inner)",
-                  borderRadius: "var(--radius-menu)",
-                  color: active ? "var(--fg-on-primary)" : "var(--fg-muted)",
+                  borderRadius: "var(--radius-control)",
+                  color: active ? "var(--fg-primary)" : "var(--fg-muted)",
                   cursor: disabled ? "default" : "pointer",
                   fontFamily: "var(--font-sans)",
                   fontSize: 12,
@@ -765,7 +765,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                   alignItems: "center",
                   backgroundColor: "var(--surface-code-well)",
                   border: "1px solid var(--border-subtle)",
-                  borderRadius: "var(--radius-menu)",
+                  borderRadius: "var(--radius-control)",
                   color: "var(--fg-primary)",
                   display: "inline-flex",
                   fontSize: 12,

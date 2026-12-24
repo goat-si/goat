@@ -58,8 +58,7 @@ it("shows detection badges, 3-CLI summary, and checking skeleton only while conn
   expect(host.querySelectorAll("[data-welcome-provider-skeleton]").length).toBe(0);
   expect(host.textContent).toContain("1 of 3 CLIs detected");
   const claudeRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Claude"))!;
-  expect(claudeRow.querySelector('[data-detection-badge="installed"]')?.textContent).toContain("Installed");
-  expect(claudeRow.querySelector('[data-detection-badge="installed"]')?.textContent).toContain("v2.1.10");
+  expect(claudeRow.querySelector('[data-detection-badge="installed"]')?.textContent).toBe("Installed v2.1.10");
   const codexRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Codex"))!;
   expect(codexRow.querySelector('[data-detection-badge="not_installed"]')?.textContent).toContain("Not installed");
 });

@@ -217,12 +217,7 @@ export function OnboardingJoinPeer({
                         style={{
                           fontSize: 12,
                           lineHeight: "16px",
-                          fontWeight: 500,
                           color: "var(--goat2-muted)",
-                          backgroundColor: "var(--goat2-surface-muted)",
-                          border: "1px solid var(--goat2-border)",
-                          borderRadius: "var(--radius-control)",
-                          paddingInline: 7,
                           flexShrink: 0,
                         }}
                       >

@@ -85,14 +85,6 @@ const NOTICE_BOX_STYLE: CSSProperties = {
   flexDirection: "column",
   gap: 6,
 };
-const PLAN_NAME_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-code-well)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-row)",
-  padding: "2px 9px",
-  whiteSpace: "nowrap",
-  ...text(12, MUTED, 500),
-};
 const ENTITLEMENT_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -438,7 +430,7 @@ export function AccountProfileCard({
             ) : null}
             {effectiveSession.profile.plan ? (
               <SettingRow label={webT("settings.account.planLabel")}>
-                <span data-account-plan="" style={PLAN_NAME_STYLE}>{effectiveSession.profile.plan.name}</span>
+                <StatusPill data-account-plan="" label={effectiveSession.profile.plan.name} />
               </SettingRow>
             ) : null}
             {effectiveSession.profile.plan?.entitlements && effectiveSession.profile.plan.entitlements.length > 0 ? (

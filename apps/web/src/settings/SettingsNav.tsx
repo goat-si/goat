@@ -7,6 +7,7 @@ import { setV1Location } from "../surfaces.ts";
 import { scrollToSettingsTarget } from "../surfaces.settings.ts";
 import { XIcon } from "../solarEntry.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
+import { StatusPill } from "./projects/styles.tsx";
 import "./settingsChrome.css";
 import {
   SETTINGS_ACCOUNT_PATH,
@@ -570,7 +571,7 @@ export function SettingsNav({
                       boxSizing: "border-box",
                       backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                       border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                      borderRadius: "var(--radius-menu)",
+                      borderRadius: "var(--radius-control)",
                       cursor: "pointer",
                       padding: "3px 9px",
                       ...text(12, INK, 500),
@@ -726,20 +727,7 @@ export function SettingsNav({
                       {s.displayLabel}
                     </span>
                     {s.path === SETTINGS_MEMORY_STORAGE_PATH && memoryReviewPending ? (
-                      <span
-                        data-settings-memory-review=""
-                        style={{
-                          ...text(12, MUTED, 500),
-                          backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                          border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-                          borderRadius: "var(--radius-control)",
-                          flexShrink: 0,
-                          padding: "0 7px",
-                          lineHeight: "16px",
-                        }}
-                      >
-                        {webT("settings.memory.dreamReview.pendingBadge")}
-                      </span>
+                      <StatusPill dot tone="warn" data-settings-memory-review="" label={webT("settings.memory.dreamReview.pendingBadge")} />
                     ) : null}
                   </button>
                 );

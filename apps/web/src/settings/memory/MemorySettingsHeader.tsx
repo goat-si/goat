@@ -1,15 +1,16 @@
 import { localizeHostError } from "../../i18n/hostErrors";
-// Header, status states, and 3-tab neutral segmented control for Settings > Memory.
-import type { KeyboardEvent } from "react";
+// Header and status states for Settings > Memory. The page is the overview; History and Configure open from the title row
+// and a Back control returns.
 import type { MemoryStatusFeed, MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { SettingsSubpageBackButton } from "../SettingsPageShell.tsx";
 import { SettingsScopeSentence } from "../settingsScope.tsx";
 import {
   CheckIcon,
   ClockIcon,
   CopyIcon,
-  FileTextIcon,
   FolderOpenIcon,
   SlidersIcon,
 } from "./memoryIcons.tsx";
@@ -17,7 +18,11 @@ import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export type MemorySettingsTab = "overview" | "history" | "configure";
 
-const TAB_ORDER: readonly MemorySettingsTab[] = ["overview", "history", "configure"];
+const MEMORY_VIEW_BUTTON_ID = "memory-tab-";
+const MEMORY_VIEWS = [
+  { id: "history", labelKey: "settings.memory.tab.history", Icon: ClockIcon },
+  { id: "configure", labelKey: "settings.memory.tab.configure", Icon: SlidersIcon },
+] as const;
 
 export interface MemorySettingsHeaderProps {
   readonly feed: MemoryStatusFeed;
@@ -67,30 +72,10 @@ export function MemorySettingsHeader({
 }: MemorySettingsHeaderProps) {
   const webT = useWebT();
 
-  const handleTabKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    current: MemorySettingsTab,
-  ) => {
-    const selectAndFocus = (tab: MemorySettingsTab) => {
-      onSelectTab(tab);
-      document.getElementById(`memory-tab-${tab}`)?.focus();
-    };
-    const idx = TAB_ORDER.indexOf(current);
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      const next = TAB_ORDER[(idx + 1) % TAB_ORDER.length];
-      if (next) selectAndFocus(next);
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      const prev = TAB_ORDER[(idx - 1 + TAB_ORDER.length) % TAB_ORDER.length];
-      if (prev) selectAndFocus(prev);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      selectAndFocus("overview");
-    } else if (event.key === "End") {
-      event.preventDefault();
-      selectAndFocus("configure");
-    }
+  // The open view's button stays in the title row, so going back returns the focus to it.
+  const handleBack = () => {
+    document.getElementById(MEMORY_VIEW_BUTTON_ID + activeTab)?.focus();
+    onSelectTab("overview");
   };
 
   return (
@@ -105,15 +90,40 @@ export function MemorySettingsHeader({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-          <h1 style={{ ...text(20, INK, 600), textWrap: "balance", margin: 0 }}>
-            {webT("settings.memory.title")}
-          </h1>
+          <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px" }}>
+            <h1 style={{ ...text(20, INK, 600), textWrap: "balance", margin: 0 }}>
+              {webT("settings.memory.title")}
+            </h1>
+            {status ? (
+              <div role="group" aria-label={webT("settings.memory.tabsAria")} data-memory-tabs="" style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                {MEMORY_VIEWS.map(({ id, labelKey, Icon }) => {
+                  const open = activeTab === id;
+                  return (
+                    <Button
+                      key={id}
+                      id={MEMORY_VIEW_BUTTON_ID + id}
+                      variant="ghost"
+                      size="compact"
+                      className="sm:text-[max(12px,0.75rem)]"
+                      aria-current={open ? "page" : undefined}
+                      data-pressed={open ? "" : undefined}
+                      data-memory-tab={id}
+                      onClick={() => onSelectTab(id)}
+                    >
+                      <Icon size={14} />
+                      <span>{webT(labelKey)}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
           <p style={{ ...text(13, MUTED), maxWidth: "65ch", margin: 0 }}>
             {webT("settings.memory.subtitle")}
           </p>
         </div>
         {status ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
             {hasMemoryRootPath ? (
               <button
                 type="button"
@@ -212,43 +222,8 @@ export function MemorySettingsHeader({
         </section>
       ) : null}
 
-      {status ? (
-        <div
-          role="tablist"
-          aria-label={webT("settings.memory.tabsAria")}
-          data-memory-tabs=""
-          className="goat2-segmented"
-          data-size="lg"
-          style={{ alignSelf: "flex-start" }}
-        >
-          {(
-            [
-              { id: "overview", label: webT("settings.memory.tab.overview"), icon: <FileTextIcon size={14} /> },
-              { id: "history", label: webT("settings.memory.tab.history"), icon: <ClockIcon size={14} /> },
-              { id: "configure", label: webT("settings.memory.tab.configure"), icon: <SlidersIcon size={14} /> },
-            ] as const
-          ).map((tab) => {
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                id={`memory-tab-${tab.id}`}
-                aria-selected={selected}
-                aria-controls={`memory-panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                data-memory-tab={tab.id}
-                className="goat2-segment"
-                onClick={() => onSelectTab(tab.id)}
-                onKeyDown={(event) => handleTabKeyDown(event, tab.id)}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {status && activeTab !== "overview" ? (
+        <SettingsSubpageBackButton pageLabel={webT("settings.memory.title")} dataAttr="memory" onBack={handleBack} />
       ) : null}
     </>
   );

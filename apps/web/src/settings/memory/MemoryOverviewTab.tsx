@@ -172,9 +172,9 @@ export function MemoryOverviewTab({
 
   return (
     <div
-      role="tabpanel"
+      role="region"
       id="memory-panel-overview"
-      aria-labelledby="memory-tab-overview"
+      aria-label={webT("settings.memory.tab.overview")}
       data-memory-panel="overview"
       style={{ display: "flex", flexDirection: "column", gap: 14 }}
     >

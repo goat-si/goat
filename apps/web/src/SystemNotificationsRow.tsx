@@ -10,7 +10,7 @@ import {
   type OsNotificationStatus,
 } from "./notifications/osNotificationStatus.ts";
 import { SettingsRow } from "./components/settings/settingsLayout";
-import { Badge } from "./components/ui/badge";
+import { StatusPill } from "./settings/projects/styles.tsx";
 import { Button } from "./components/ui/button";
 
 type Read = "checking" | "failed" | OsNotificationStatus;
@@ -83,9 +83,7 @@ function SystemNotificationsRowBody() {
           data-os-notification-state={status?.state ?? read}
         >
           {status ? (
-            <Badge variant="outline" size="sm">
-              {t(osNotificationLabelKey(status))}
-            </Badge>
+            <StatusPill label={t(osNotificationLabelKey(status))} />
           ) : null}
           {canOpen ? (
             <Button
