@@ -85,7 +85,7 @@ extension LiveVoiceV2SessionController {
         rtcTask = nil
         rtc?.stop()
         rtc = nil
-        isMicrophoneInterrupted = false
+        interruptedAt = nil
         isProviderChannelOpen = false
     }
 
@@ -108,7 +108,7 @@ extension LiveVoiceV2SessionController {
             audioLevels = VoiceInputMetering.appendNormalizedLevel(audioLevel, to: audioLevels)
         case .interrupted(let isInterrupted):
             guard isInterrupted != isMicrophoneInterrupted else { return }
-            isMicrophoneInterrupted = isInterrupted
+            interruptedAt = isInterrupted ? .now : nil
             await applyMicrophone()
         case .failed(let cause):
             // A connection that worked and went away gets one new try. A microphone the system took is final.

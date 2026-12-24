@@ -25,8 +25,9 @@ public final class LiveVoiceV2SessionController {
     /// Nothing the person says is heard: they muted the call, or the system has the page's microphone.
     public var isMuted: Bool { isMutedByPerson || isMicrophoneInterrupted }
     private var isMutedByPerson = false
-    /// Of the WebRTC page that is open now. It ends with that page.
-    var isMicrophoneInterrupted = false
+    /// When the system took the microphone of the WebRTC page that is open now. It ends with that page.
+    var interruptedAt: ContinuousClock.Instant?
+    var isMicrophoneInterrupted: Bool { interruptedAt != nil }
     public private(set) var isSpeakerEnabled: Bool = true
     /// The replies are read, not heard.
     public internal(set) var isReplySilenced = false
@@ -184,7 +185,7 @@ public final class LiveVoiceV2SessionController {
         operationToken &+= 1; let token = operationToken
         reconnectTask?.cancel(); reconnectTask = nil
         activeTarget = target; activeOffer = offer; activeModel = model; activeVoice = voice; activeLocale = locale
-        errorCause = nil; errorDetail = nil; isMutedByPerson = continuesCall && isMutedByPerson; isMicrophoneInterrupted = false; isReplySilenced = continuesCall && isReplySilenced; isInBackground = isInBackground && continuesCall; isOutputCut = false; isAudioPausedForInterruption = false
+        errorCause = nil; errorDetail = nil; isMutedByPerson = continuesCall && isMutedByPerson; interruptedAt = nil; isReplySilenced = continuesCall && isReplySilenced; isInBackground = isInBackground && continuesCall; isOutputCut = false; isAudioPausedForInterruption = false
         needsResync = false; lastSeq = 0; resyncRequestedForSeq = nil; activeOutputGeneration = nil; stoppedOutputGeneration = nil
         decidedRequestIDs.removeAll(); answeredSegments.removeAll(); earlierSegments = []; hasAttemptedReconnectForSession = false; audioLevel = 0; if !continuesCall { elapsedSeconds = 0 }
         audioLevels = Array(repeating: 0, count: VoiceInputMetering.waveformSampleCount)
@@ -247,13 +248,17 @@ public final class LiveVoiceV2SessionController {
         }
     }
 
-    public func toggleMute() async { await setMuted(!isMuted) }
+    public func toggleMute() async {
+        // A tap this soon after the system took the microphone was meant for the Mute button that was there before.
+        let wasMeantAsMute = !isMutedByPerson && (interruptedAt.map { $0.duration(to: .now) < .milliseconds(500) } ?? false)
+        await setMuted(wasMeantAsMute || !isMuted)
+    }
     public func setMuted(_ muted: Bool) async {
         if !muted && isAudioPausedForInterruption && phase.isActiveSession {
             guard await activateAudioForSession(token: operationToken, failureDetail: "Could not resume audio after interruption.", useFailSession: true) else { return }
             isAudioPausedForInterruption = false
         }
-        isMutedByPerson = muted; if !muted { isMicrophoneInterrupted = false }
+        isMutedByPerson = muted; if !muted { interruptedAt = nil }
         await applyMicrophone()
     }
 

@@ -54,7 +54,7 @@ final class Build32LiveVoiceUnmuteTests: XCTestCase {
         let (call, peer) = try await connected(computer, audio: audio)
         let sent = peer.sent.count
         audio.emit(.interruptionBegan)
-        audio.emit(.inputLevel(0))
+        for _ in 0..<200 { await Task.yield() }
         await call.handleAudioInterruption(began: true, shouldResume: false)
         XCTAssertFalse(call.isMuted, "Nobody muted this call")
         XCTAssertEqual(peer.sent.count, sent, "The page keeps its microphone")
@@ -112,6 +112,7 @@ final class Build32LiveVoiceUnmuteTests: XCTestCase {
         let (call, peer) = try await connected(Build26VoiceComputer([.codexWebrtc]))
         say(#"{"interrupted":true}"#, peer)
         await wait { call.isMuted }
+        call.interruptedAt = .now.advanced(by: .seconds(-1))
         await call.toggleMute()
         XCTAssertFalse(call.isMuted)
         XCTAssertEqual(peer.sent.last, LiveVoiceRtcCommand(mute: false))
@@ -163,6 +164,21 @@ final class Build32LiveVoiceUnmuteTests: XCTestCase {
 
     // MARK: - Calls that use the app's own microphone
 
+    /// The interruption arrives just before a tap on Mute. Nobody reads the new label that fast.
+    func testATapOnMuteNeverUnmutes() async throws {
+        let (call, peer) = try await connected(Build26VoiceComputer([.codexWebrtc]))
+        say(#"{"interrupted":true}"#, peer)
+        await wait { call.isMuted }
+        call.interruptedAt = .now
+        await call.toggleMute()
+        say(#"{"interrupted":false}"#, peer)
+        await wait { !call.isMicrophoneInterrupted }
+        XCTAssertTrue(call.isMuted, "The person pressed Mute")
+        await call.toggleMute()
+        XCTAssertFalse(call.isMuted)
+        await call.endSession()
+    }
+
     func testAFallbackToTheNativeMicrophoneStillYieldsToAPhoneCall() async throws {
         peers.first = .unsupported
         let computer = Build26VoiceComputer([.codexWebrtc, .geminiPcm])
@@ -197,7 +213,8 @@ final class Build32LiveVoiceUnmuteTests: XCTestCase {
 
     // MARK: - The page in the system's web view
 
-    /// WebKit's own mock microphone. Muting the capture from outside is what WebKit does to the track in an interruption.
+    /// WebKit's own mock microphone. Muting the capture from outside gives the page the same events as an interruption. It does not
+    /// suspend the capture unit as iOS does.
     func testUnmuteRestartsACaptureTheSystemStopped() async throws {
         let peer = LiveVoiceRtcWebPeer(forwardsProviderEvents: false)
         var events: [LiveVoiceRtcEvent] = []
@@ -233,6 +250,19 @@ final class Build32LiveVoiceUnmuteTests: XCTestCase {
         peer.send(LiveVoiceRtcCommand(mute: false))
         await wait("Unmute starts it again") { view.microphoneCaptureState == .active }
         await wait("and the page says so") { LiveVoiceRtcEvent(#"{"interrupted":false}"#).map { events.last == $0 } ?? false }
+
+        // A muted person still hears the replies after an interruption.
+        peer.send(LiveVoiceRtcCommand(mute: true))
+        _ = try await view.callAsyncJavaScript(
+            "audio.srcObject = new AudioContext().createMediaStreamDestination().stream; await audio.play(); audio.pause();",
+            contentWorld: .page
+        )
+        await view.setMicrophoneCaptureState(.muted)
+        await wait("interrupted again") { LiveVoiceRtcEvent(#"{"interrupted":true}"#).map { events.last == $0 } ?? false }
+        await view.setMicrophoneCaptureState(.active)
+        await wait("over again") { LiveVoiceRtcEvent(#"{"interrupted":false}"#).map { events.last == $0 } ?? false }
+        let isPlaying = try await view.callAsyncJavaScript("return !audio.paused", contentWorld: .page) as? Bool
+        XCTAssertEqual(isPlaying, true)
         peer.stop()
     }
 

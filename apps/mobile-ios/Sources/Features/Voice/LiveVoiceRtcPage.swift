@@ -132,10 +132,14 @@ enum LiveVoiceRtcPage {
     function sayInterrupted() {
       if (!stopped && stream) notify({interrupted:stream.getAudioTracks().some(t => t.muted)});
     }
-    // An interruption also stops the meter and the replies. The microphone gets a moment to start, then the page says if it did.
-    function wake() {
+    // An interruption also stops the meter and the replies.
+    function resumeSound() {
       if (context && context.state !== 'running') context.resume().catch(() => {});
       if (audio.srcObject && audio.paused) audio.play().catch(() => {});
+    }
+    // The microphone gets a moment to start, then the page says if it did.
+    function wake() {
+      resumeSound();
       clearTimeout(check);
       check = setTimeout(sayInterrupted, 1500);
     }
@@ -201,7 +205,8 @@ enum LiveVoiceRtcPage {
       stream.getAudioTracks().forEach(t => {
         t.enabled = !muted;
         t.onended = () => failed();
-        t.onmute = t.onunmute = sayInterrupted;
+        t.onmute = sayInterrupted;
+        t.onunmute = () => { resumeSound(); sayInterrupted(); };
         peer.addTrack(t,stream);
       });
       await peer.setLocalDescription(await peer.createOffer());
