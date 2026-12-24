@@ -1015,7 +1015,7 @@ export default function DiffPanel({
   return (
     <DiffPanelShell mode={mode} header={headerRow}>
       {!activeThread ? (
-        <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
+        <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-secondary-label">
           {t("changes.panel.selectThread")}
         </div>
       ) : !isGitRepo && diffSelection.kind !== "tool-call" ? (
@@ -1034,7 +1034,7 @@ export default function DiffPanel({
         hostList.runId ? (
           <DiffPanelAwaitingCheckpoint runActive={false} />
         ) : (
-          <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
+          <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-secondary-label">
             {t("changes.panel.noTurns")}
           </div>
         )
@@ -1105,7 +1105,7 @@ export default function DiffPanel({
                   }
                 />
               ) : (
-                <div className="flex h-full items-center justify-center px-3 py-2 text-xs text-muted-foreground/70">
+                <div className="flex h-full items-center justify-center px-3 py-2 text-xs text-secondary-label">
                   <p>
                     {hasNoNetChanges
                       ? t("changes.panel.noNetChanges")
@@ -1114,7 +1114,7 @@ export default function DiffPanel({
                 </div>
               )
             ) : visibleFiles.length === 0 && testFileCount > 0 ? (
-              <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70">
+              <div className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-secondary-label">
                 <p>
                   {t(testFileCount === 1 ? "changes.panel.testHiddenOne" : "changes.panel.testHiddenOther", { count: testFileCount })}
                 </p>
@@ -1123,7 +1123,7 @@ export default function DiffPanel({
             ) : shownFileEntries.length === 0 && fileFilter && visibleFiles.length > 0 ? (
               <div
                 data-diff-panel-filter-empty=""
-                className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground/70"
+                className="flex h-full flex-wrap items-center justify-center gap-2 px-3 py-2 text-xs text-secondary-label"
               >
                 <p>{t("changes.panel.filterEmpty")}</p>
                 {onResetFileFilter ? (
@@ -1274,7 +1274,7 @@ export default function DiffPanel({
             ) : (
               <div className="min-h-0 flex-1 overflow-auto p-2">
                 <div className="space-y-2">
-                  <p className="text-2xs text-muted-foreground/75">
+                  <p className="text-2xs text-secondary-label">
                     {renderablePatch?.kind === "raw" ? renderablePatch.reason : null}
                   </p>
                   <pre
