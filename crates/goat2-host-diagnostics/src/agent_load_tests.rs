@@ -194,3 +194,30 @@ fn a_stat_line_with_a_bracket_in_its_name_is_read() {
         })
     );
 }
+
+#[test]
+fn a_process_descends_from_every_parent_above_it_and_from_no_reused_pid() {
+    let mut rows = vec![
+        row(10, 1, 10, 0, 0),
+        row(20, 10, 20, 0, 0),
+        row(30, 20, 30, 0, 0),
+        row(40, 1, 40, 0, 0),
+    ];
+    assert!(descends(&rows, 30, 20));
+    assert!(descends(&rows, 30, 10));
+    assert!(!descends(&rows, 30, 40));
+    assert!(!descends(&rows, 30, 30));
+    assert!(!descends(&rows, 99, 10));
+    // Pid 20 was given to a process that started after 30 did.
+    rows[1].started = 31;
+    assert!(!descends(&rows, 30, 10));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn this_process_descends_from_its_parent_and_not_from_itself() {
+    // SAFETY: getppid has no preconditions.
+    let parent = u32::try_from(unsafe { libc::getppid() }).unwrap();
+    assert!(this_process_descends_from(parent));
+    assert!(!this_process_descends_from(std::process::id()));
+}

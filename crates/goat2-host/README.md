@@ -95,6 +95,10 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
   shuts it down. `POST /lifecycle/stop-if-owned` is the app ending the host it started: refused (409) once
   detached, while detach is refused once stopping (one lock decides). `goat2-host stop` verifies the
   recorded server and sends the stop on the same connection, then waits for its process to exit.
+- `goat2 host restart [--force]` (#7237) stops the data dir's host and waits until another start of it answers. Without
+  `--force` the host decides idle under its admission fence (`POST /lifecycle/stop-if-idle` with `x-goat-explicit-stop: 1`) and
+  a busy one keeps running. The app or the service manager that runs the host starts the next one, otherwise this command
+  does (`goat2_host_service::host_restart`). It never signals a process.
 
 ## Launch contract (lane G)
 

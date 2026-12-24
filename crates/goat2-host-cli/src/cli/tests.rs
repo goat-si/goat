@@ -3739,3 +3739,27 @@ fn join_qr_without_a_terminal_names_no_command_to_get_the_code() {
         json!({"status": "ok", "state": "pending_approval", "shownOnTerminal": false})
     );
 }
+
+#[test]
+fn host_restart_takes_only_force() {
+    let command = |args: &[&str]| parse_slice(args).map(|parsed| parsed.command);
+    assert_eq!(
+        command(&["host", "restart"]),
+        Ok(CliCommand::HostRestart { force: false })
+    );
+    assert_eq!(
+        command(&["host", "restart", "--force", "--json"]),
+        Ok(CliCommand::HostRestart { force: true })
+    );
+    for bad in [
+        &["host"][..],
+        &["host", "stop"],
+        &["host", "restart", "--now"],
+    ] {
+        assert_eq!(
+            command(bad).unwrap_err().code,
+            "invalid_arguments",
+            "{bad:?}"
+        );
+    }
+}
