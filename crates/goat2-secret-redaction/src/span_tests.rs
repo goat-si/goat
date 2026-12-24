@@ -4,6 +4,7 @@
 use crate::markers::MarkerFormats;
 use crate::rules::RULES;
 use crate::spans::{RedactSpan, merge_spans, redact_snapshot_with};
+use crate::{SecretMatchScope, find_first_secret_match};
 use crate::{redact_diagnostic_preserving_auth_scheme, redact_text, redact_text_with_replacement};
 
 /// The merge as #6453 shipped it (a second list of the full length), kept as the reference.
@@ -282,4 +283,24 @@ fn an_exhausted_format_table_fails_closed() {
         ),
         "Authorization: Bearer ***"
     );
+}
+
+#[test]
+fn one_time_code_uris_are_text_context_and_vault_tokens_are_high_confidence() {
+    let rule = |text: &str, scope| find_first_secret_match(text, scope).map(|m| m.rule_id);
+    // A program's string table may hold the bare URI template, which is no secret.
+    let template = "\0otpauth://totp/%s:%s\0";
+    assert_eq!(rule(template, SecretMatchScope::HighConfidenceOnly), None);
+    assert_eq!(
+        rule(template, SecretMatchScope::AllText),
+        Some("otpauth-uri")
+    );
+    let token = ["\0op", "s_ey", "JzaWduSW5BZGRyZXNzIjoiZXhhbXBsZSJ9\0"].concat();
+    let key = ["\0A", "3-ABCDEF-GHJKLM-NPQRS-TVWXY-Z2345-6789A\0"].concat();
+    for (text, id) in [
+        (&token, "onepassword-service-token"),
+        (&key, "onepassword-secret-key"),
+    ] {
+        assert_eq!(rule(text, SecretMatchScope::HighConfidenceOnly), Some(id));
+    }
 }

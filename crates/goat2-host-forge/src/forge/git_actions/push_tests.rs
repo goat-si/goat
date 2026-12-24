@@ -674,3 +674,52 @@ async fn round2_create_pr_stops_if_rewound_remote_rejects_push() {
         "PR creation must not run after rejected push"
     );
 }
+
+/// A push whose upstream bookkeeping meets another git's config.lock still records the upstream.
+#[cfg(unix)]
+#[tokio::test]
+async fn recording_the_upstream_waits_out_a_config_lock() {
+    let (_dir, _, work) = repo();
+    let lock = super::git_config::testing::LockedConfig::new(&work, 2);
+    let changed = record_pushed_upstream(&lock.git, &work, "topic", "origin", "topic")
+        .await
+        .unwrap();
+    assert!(changed);
+    assert_eq!(lock.writes(), 4, "two refused writes, then one per key");
+    let git = Git::default();
+    for (key, value) in [("remote", "origin"), ("merge", "refs/heads/topic")] {
+        let read = read_config_value(&git, &work, &format!("branch.topic.{key}")).await;
+        assert_eq!(read.as_deref(), Some(value));
+    }
+}
+
+/// The git that held the lock recorded the base itself: its value stays and the push goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_base_recorded_by_the_lock_holder_stays() {
+    let (_dir, _, work) = repo();
+    let lock = super::git_config::testing::LockedConfig::new(&work, 100);
+    let upstream = push::Upstream {
+        reference: "origin/main".into(),
+        remote: "origin".into(),
+        branch: "main".into(),
+    };
+    let config = work.join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let holder = async {
+        while lock.writes() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let recorded = "[branch \"topic\"]\n\tgoat2-merge-base = develop\n";
+        std::fs::write(&config, format!("{before}{recorded}")).unwrap();
+    };
+    let (kept, ()) = tokio::join!(
+        push::preserve_base(&lock.git, &work, "topic", &upstream),
+        holder
+    );
+    kept.unwrap();
+    assert_eq!(lock.writes(), 1);
+    let git = Git::default();
+    let base = read_config_value(&git, &work, "branch.topic.goat2-merge-base").await;
+    assert_eq!(base.as_deref(), Some("develop"));
+}

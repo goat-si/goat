@@ -194,9 +194,7 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     ) {
         Ok(frame) => frame,
         Err(captured) => {
-            let Ok(image) =
-                image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg)
-            else {
+            let Some(image) = decode_capture(&captured) else {
                 return refused("unavailable");
             };
             if image.width() == 0 || image.height() == 0 {
@@ -228,6 +226,11 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         return refused("image_too_large");
     }
     ok_value(value, false)
+}
+
+/// The browser's own JPEG capture, unless it is over the decode limits.
+pub(super) fn decode_capture(captured: &[u8]) -> Option<image::DynamicImage> {
+    crate::screen::bounded_image::decode_as(captured, image::ImageFormat::Jpeg).ok()
 }
 
 /// One encoded live frame.
