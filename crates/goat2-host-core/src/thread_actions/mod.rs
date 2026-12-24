@@ -432,13 +432,18 @@ impl Host {
             });
 
         // Run blocking filesystem snapshot copy and fail-closed receipt persistence off the async runtime.
+        // The thread's board is closed for the copy and stays closed until the delete is done.
         let persist_result = {
             let data_dir = data_dir.clone();
             let snapshot_dir = snapshot_dir.clone();
             let (store, thread_id) = (self.inner.store.clone(), id.clone());
+            let board = self.board().store().clone();
             let card_clone = card.clone();
             let receipt_clone = receipt.clone();
-            tokio::task::spawn_blocking(move || -> Result<(), String> {
+            tokio::task::spawn_blocking(move || {
+                let closed = (board.close_for_delete(&thread_id)).map_err(|err| {
+                    format!("the thread could not be deleted: its board is still in use ({err})")
+                })?;
                 persist_delete_snapshot(
                     &*store,
                     &thread_id,
@@ -450,15 +455,19 @@ impl Host {
                     receipt_clone,
                     deleted_ms,
                 )
+                .map(|()| closed)
             })
             .await
             .map_err(|err| format!("soft-delete persistence task failed: {err}"))
             .and_then(|res| res)
         };
-        if let Err(message) = persist_result {
-            self.retire_actor(id, &actor);
-            return Err(Refusal::new(Reason::Internal, message));
-        }
+        let board_closed = match persist_result {
+            Ok(closed) => closed,
+            Err(message) => {
+                self.retire_actor(id, &actor);
+                return Err(Refusal::new(Reason::Internal, message));
+            }
+        };
 
         let delete_pause = DELETE_AFTER_RECEIPT_PAUSE
             .lock()
@@ -489,6 +498,7 @@ impl Host {
             ));
         }
         let (seq, result) = self.delete_published(id);
+        drop(board_closed);
         self.retire_actor(id, &actor);
         let cleanup = if self.inner.store.card(id).is_some() {
             self.inner
@@ -730,7 +740,12 @@ impl Host {
             None => None,
         };
         tokio::task::spawn_blocking(move || {
-            host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)
+            let card =
+                host.restore_deleted_thread_blocking(&receipt_id, bot_id.as_ref(), max_bot_tabs)?;
+            // Its board came back with it: check what it owes and when its waits end, as a start does.
+            let board = goat2_contracts::BoardId::for_owner(&card.id);
+            host.board().effects().schedule_check(&board, 0, true);
+            Ok(card)
         })
         .await
         .map_err(|err| {

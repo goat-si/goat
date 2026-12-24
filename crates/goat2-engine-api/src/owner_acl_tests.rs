@@ -707,7 +707,7 @@ fn a_file_with_two_entries_for_this_user_is_made_exact() {
         shown(&file)
     );
     assert!(pinned.is_strictly_owner_only_file().unwrap());
-    assert!(pinned.is_new_owner_only_file().unwrap());
+    assert!(pinned.is_owner_only_file_of_user_or_admins().unwrap());
     pinned.make_exact().unwrap();
     assert_eq!(
         pinned.verdict().unwrap(),
@@ -719,12 +719,89 @@ fn a_file_with_two_entries_for_this_user_is_made_exact() {
     set_protected_dacl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;WD)"));
     let pinned = Pinned::open(&file, Kind::File).unwrap();
     assert!(!pinned.is_strictly_owner_only_file().unwrap());
-    assert!(!pinned.is_new_owner_only_file().unwrap());
+    assert!(!pinned.is_owner_only_file_of_user_or_admins().unwrap());
     let line = pinned.describe_acl().unwrap();
     assert!(line.starts_with("reason=foreign_account "), "{line}");
     let dir = Pinned::create(&root.path().join("dir"), Kind::Dir).unwrap();
     assert!(!dir.is_strictly_owner_only_file().unwrap());
-    assert!(!dir.is_new_owner_only_file().unwrap());
+    assert!(!dir.is_owner_only_file_of_user_or_admins().unwrap());
+}
+
+/// #7004: what an elevated GOAT's SQLite leaves in the private folder is owned by Administrators and
+/// names this user alone. Any other owner, and any entry for another account (Administrators and
+/// SYSTEM included), is still refused.
+#[test]
+fn a_file_of_an_elevated_process_that_names_only_this_user_is_owner_only() {
+    let me = user_sid();
+    let only_user = |text: &str| {
+        let sd = sddl(text).unwrap();
+        let user = TokenUser::current().unwrap();
+        names_only_user(sd.0, user.sid()).unwrap()
+    };
+    for owner in [me.as_str(), "BA"] {
+        for dacl in [
+            format!("D:(A;ID;FA;;;{me})"),
+            format!("D:AI(A;ID;FA;;;{me})"),
+            format!("D:P(A;;FA;;;{me})"),
+        ] {
+            assert!(only_user(&format!("O:{owner}{dacl}")), "O:{owner}{dacl}");
+        }
+        for dacl in [
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;BU)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;WD)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;AU)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FA;;;BA)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FA;;;SY)"),
+            format!("D:(D;ID;FW;;;BG)(A;ID;FA;;;{me})"),
+            "D:(A;ID;FA;;;BA)".to_owned(),
+            "D:P".to_owned(),
+            "D:NO_ACCESS_CONTROL".to_owned(),
+            String::new(),
+        ] {
+            assert!(!only_user(&format!("O:{owner}{dacl}")), "O:{owner}{dacl}");
+        }
+    }
+    for owner in ["O:WD", "O:BU", "O:SY", "O:AU", ""] {
+        let text = format!("{owner}D:(A;ID;FA;;;{me})");
+        assert!(!only_user(&text), "{text}");
+    }
+}
+
+/// The change number rises with every change of the object, a repaired permission included, and a
+/// folder shows in its times that something in it was removed.
+#[test]
+fn a_change_shows_in_the_change_number_or_the_times() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("dir");
+    drop(Pinned::create(&dir, Kind::Dir).unwrap());
+    let (file, other) = (dir.join("file"), dir.join("other"));
+    drop(Pinned::create(&other, Kind::File).unwrap());
+    drop(Pinned::create(&file, Kind::File).unwrap());
+    let pin = |path: &Path, kind| Pinned::open_readonly(path, kind).unwrap();
+    let number = |path: &Path, kind| pin(path, kind).change_number().unwrap();
+    let Some(made) = number(&file, Kind::File) else {
+        eprintln!("NOT RUN: this volume keeps no change journal");
+        return;
+    };
+    let (created, changed) = pin(&file, Kind::File).times().unwrap();
+    assert_eq!(
+        created, changed,
+        "a new file is unchanged since it was made"
+    );
+    assert_eq!(
+        number(&file, Kind::File),
+        Some(made),
+        "reading is no change"
+    );
+    icacls(&file, &["/grant", "*S-1-1-0:R"]);
+    let exposed = number(&file, Kind::File).unwrap();
+    assert!(exposed > made);
+    icacls(&file, &["/remove:g", "*S-1-1-0"]);
+    assert!(number(&file, Kind::File).unwrap() > exposed);
+    assert!(number(&other, Kind::File).unwrap() < made, "not changed");
+    let before = pin(&dir, Kind::Dir).times().unwrap().1;
+    std::fs::remove_file(&other).unwrap();
+    assert!(pin(&dir, Kind::Dir).times().unwrap().1 > before);
 }
 
 /// A file another program holds is told apart from a path that holds something else.

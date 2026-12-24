@@ -351,6 +351,22 @@ impl BoardWake {
         }
     }
 
+    /// The thread that owned the board was deleted: nothing can match any more, and no waiter is
+    /// left to close.
+    pub(crate) fn board_deleted(
+        board: &BoardId,
+        waiter: &BoardWaiterView,
+        thread: &ThreadId,
+    ) -> Self {
+        Self {
+            text: format!(
+                "{BOARD_WAKE_TEXT_PREFIX}Your board.wait on board {board} ended: the thread that owned the board was deleted, and the board with it."
+            ),
+            confirm: WakeConfirm::Doorbell,
+            ..Self::waiter(board, waiter, thread, None)
+        }
+    }
+
     /// Host-native 0-token stall monitor alert citing `#seq` (ID/seq-only notice boundary; joins
     /// existing queued delivery wakes for the same board via [wake_joins]).
     pub fn stall_alert(

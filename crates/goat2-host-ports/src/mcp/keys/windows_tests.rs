@@ -773,3 +773,133 @@ fn a_foreign_side_file_that_appears_after_the_check_fails_the_open() {
     assert!(marker(data.path()).exists(), "not recorded");
     assert_fails_closed(data.path());
 }
+
+/// Marks the store refused as an older build did: the owner-only marker, made last, and some time
+/// after the host that left the files was gone.
+fn record_as_an_older_build(data: &Path) {
+    // discipline-allow: test-fixed-sleep the file system's clock has to move on (it ticks every 1 to 16 ms)
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    drop(Pinned::create(&marker(data), Kind::File).unwrap());
+}
+
+/// A log only this user can reach, in a shape older builds refused: two entries for this user.
+fn leave_a_log_older_builds_refused(data: &Path) -> PathBuf {
+    let wal = side_file(data, "-wal");
+    icacls(&wal, &["/grant", &format!("*{}:F", user_sid())]);
+    assert_eq!(verdict(&wal), Verdict::Other);
+    wal
+}
+
+/// #7004: a refusal an older build recorded for a log that was private all along is lifted, and
+/// every outcome is still there.
+#[test]
+fn a_false_refusal_from_an_older_build_is_lifted() {
+    let data = tempfile::tempdir().unwrap();
+    let (args, ok, t0) = write_outcomes_and_crash(data.path());
+    leave_a_log_older_builds_refused(data.path());
+    record_as_an_older_build(data.path());
+    let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+    assert!(handle.durable().is_some(), "still refused: {reason:?}");
+    assert!(!marker(data.path()).exists(), "the marker is left");
+    drop(handle);
+    assert_outcomes_kept(data.path(), &args, &ok, t0);
+}
+
+/// A refusal of a store another account could reach holds after the permissions are repaired, also
+/// when a log explains why an older build could have refused it: what is there now is not what was
+/// refused.
+#[test]
+fn a_true_refusal_holds_after_a_repair_even_beside_a_log_older_builds_refused() {
+    type Exposed = fn(&Path) -> PathBuf;
+    let exposed: [(&str, Exposed); 3] = [
+        ("the log", |data| side_file(data, "-wal")),
+        ("the database", |data| data.join(DIR).join(FILE)),
+        ("the folder", |data| data.join(DIR)),
+    ];
+    for (what, path) in exposed {
+        let data = tempfile::tempdir().unwrap();
+        write_outcomes_and_crash(data.path());
+        let path = path(data.path());
+        leave_a_log_older_builds_refused(data.path());
+        icacls(&path, &["/grant", "*S-1-1-0:R"]);
+        record_as_an_older_build(data.path());
+        icacls(&path, &["/remove:g", "*S-1-1-0"]);
+        assert_eq!(
+            verdict(&side_file(data.path(), "-wal")),
+            Verdict::Other,
+            "{what}: the log no longer explains the refusal"
+        );
+        assert_fails_closed(data.path());
+        assert!(
+            marker(data.path()).exists(),
+            "{what}: the marker was removed"
+        );
+    }
+}
+
+/// The marker must be the one the refusal wrote. One that was changed since is newer than it
+/// looks, and could make a later repair look older than the refusal.
+#[test]
+fn a_refusal_whose_marker_was_changed_holds() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes_and_crash(data.path());
+    leave_a_log_older_builds_refused(data.path());
+    record_as_an_older_build(data.path());
+    // discipline-allow: test-fixed-sleep the file system's clock has to move on (it ticks every 1 to 16 ms)
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(marker(data.path()))
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    drop(file);
+    assert_fails_closed(data.path());
+    assert!(marker(data.path()).exists());
+}
+
+/// A side file removed after the refusal may have been the one that let others in.
+#[test]
+fn a_refusal_holds_when_a_side_file_was_removed_since() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes_and_crash(data.path());
+    leave_a_log_older_builds_refused(data.path());
+    let shm = side_file(data.path(), "-shm");
+    leave_side_file(&shm, b"");
+    icacls(&shm, &["/grant", "*S-1-1-0:R"]);
+    record_as_an_older_build(data.path());
+    std::fs::remove_file(&shm).unwrap();
+    assert_fails_closed(data.path());
+    assert!(marker(data.path()).exists());
+}
+
+/// #7004: a log left by an elevated GOAT names this user alone, but Administrators own it (icacls
+/// does not show that). It is taken over and every outcome is still there. Only an elevated process
+/// can make such a file, so a standard one checks the rule on descriptors alone (owner_acl's tests).
+#[test]
+fn a_log_left_by_an_elevated_host_is_taken_over() {
+    let data = tempfile::tempdir().unwrap();
+    let (args, ok, t0) = write_outcomes_and_crash(data.path());
+    let wal = side_file(data.path(), "-wal");
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let owned = std::process::Command::new("icacls")
+        .no_console_window()
+        .arg(&wal)
+        .args(["/setowner", "*S-1-5-32-544"])
+        .output()
+        .unwrap();
+    if !owned.status.success() {
+        eprintln!("NOT RUN: this process is not elevated and cannot give a file to Administrators");
+        return;
+    }
+    let line = Pinned::open_readonly(&wal, Kind::File)
+        .unwrap()
+        .describe_acl()
+        .unwrap();
+    assert!(line.contains(" owner=S-1-5-32-544 "), "{line}");
+    let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+    assert!(handle.durable().is_some(), "refused: {reason:?}");
+    assert!(!marker(data.path()).exists());
+    drop(handle);
+    assert_outcomes_kept(data.path(), &args, &ok, t0);
+}

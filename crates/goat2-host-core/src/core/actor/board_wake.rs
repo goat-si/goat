@@ -70,6 +70,10 @@ pub(crate) fn start(h: &Host) {
                     host.board().effects().waiter_parked(&board, at);
                 }
                 hand_over(&host, owed).await;
+                // Every board was opened to find that out: keep only those still in use open.
+                if let Err(e) = host.board().close_idle_boards().await {
+                    tracing::warn!(%e, "idle boards stay open");
+                }
             }
             Err(e) => tracing::warn!(%e, "board wake recovery failed"),
         }
@@ -97,6 +101,8 @@ pub(crate) fn start(h: &Host) {
                     spawn(host.clone(), async move { hand_over(&host, wakes).await });
                 }
                 Ok(_) => {}
+                // Deleted with its thread, which told whoever waited on it (board_deleted).
+                Err(e) if e.code() == BoardErrorCode::NotFound => {}
                 Err(e) => {
                     tracing::warn!(%e, "board deadline check failed");
                     retry();
@@ -110,13 +116,42 @@ fn spawn(h: Host, work: impl std::future::Future<Output = ()> + Send + 'static) 
     h.track(&tokio::spawn(work));
 }
 
+/// Tells the threads that waited on a deleted thread's board. No board owes them this, so it is
+/// tried until each took it or is gone too.
+pub(crate) fn board_deleted(h: &Host, mut wakes: Vec<BoardWake>) {
+    let weak = h.downgrade();
+    if wakes.is_empty() {
+        return;
+    }
+    spawn(h.clone(), async move {
+        while let Some(host) = weak.upgrade() {
+            wakes.retain(|wake| host.inner.store.card(&wake.thread).is_some());
+            wakes = refused(&host, wakes).await;
+            if wakes.is_empty() {
+                break;
+            }
+            drop(host);
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+}
+
 /// A refused hand-off stays owed on the board and is handed over again at the next start.
 async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
+    refused(h, wakes).await;
+}
+
+/// Hands `wakes` over and returns those their thread did not take.
+async fn refused(h: &Host, wakes: Vec<BoardWake>) -> Vec<BoardWake> {
+    let mut left = Vec::new();
     for wake in wakes {
         use crate::bot::runtime::BoardWakeAdmit;
         let ticket = match h.bot_runtime().board_wake_admit(h, &wake).await {
             BoardWakeAdmit::Deliver(ticket) => ticket,
-            BoardWakeAdmit::Hold => continue,
+            BoardWakeAdmit::Hold => {
+                left.push(wake);
+                continue;
+            }
             BoardWakeAdmit::Drop => {
                 let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
                 let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
@@ -132,8 +167,11 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
             }
             let confirmed = h.board().with_store(move |st| st.confirm_wake(&wake)).await;
             let _ = confirmed.inspect_err(|e| tracing::warn!(%e, "board wake unconfirmed"));
+        } else {
+            left.push(wake);
         }
     }
+    left
 }
 
 /// Host-native 0-token stall monitor loop: wakes on board activity or poll interval, inspects only
@@ -151,12 +189,19 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
         let now = goat2_host_ports::thread_rules::now_ms().max(0) as u64;
         for board_id in boards {
             let id = board_id.clone();
-            let Ok((_, mut snap)) = host
+            let (_, mut snap) = match host
                 .board()
                 .with_store(move |st| st.stall_snapshot(&id))
                 .await
-            else {
-                continue;
+            {
+                Ok(found) => found,
+                Err(e) => {
+                    // A post that raced the thread's deletion can bring its board back here.
+                    if e.code() == BoardErrorCode::NotFound {
+                        host.board().note_board_tombstoned(&board_id);
+                    }
+                    continue;
+                }
             };
             for m in &mut snap.members {
                 let card = host.inner.store.card(&m.thread_key);
@@ -166,8 +211,16 @@ async fn run_stall_monitor(weak: crate::core::WeakHost) {
                 m.held = thread_held(&host, &m.thread_key);
                 m.remote = card.is_none();
             }
-            if let StallDecision::EmitWake { wake, .. } = host.board().evaluate_stall(&snap, now) {
-                hand_over(&host, vec![*wake]).await;
+            match host.board().evaluate_stall(&snap, now) {
+                StallDecision::EmitWake { wake, .. } => hand_over(&host, vec![*wake]).await,
+                // Not watched any more: its files are free until the board is used again.
+                StallDecision::Dormant { .. } | StallDecision::Capped { .. } => {
+                    let closed = host.board().with_store(move |st| st.close_idle(&board_id));
+                    if let Err(e) = closed.await {
+                        tracing::warn!(%e, "a dormant board stays open");
+                    }
+                }
+                StallDecision::Healthy(_) | StallDecision::Pending { .. } => {}
             }
         }
         let interval = host.board().stall_poll_interval();

@@ -201,6 +201,16 @@ pub(super) struct SuperviseArgs {
     pub(super) wake_mode: ProcessWakeMode,
 }
 
+/// Waits a moment for a process's last output, then ends the task that reads it: the task holds the
+/// log open, and an open file keeps a deleted thread's folder there on Windows (#7234).
+pub(super) async fn end_output(task: Option<tokio::task::JoinHandle<()>>) {
+    let Some(mut task) = task else { return };
+    if (tokio::time::timeout(Duration::from_secs(2), &mut task).await).is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 pub(super) async fn supervise_process(args: SuperviseArgs) {
     let SuperviseArgs {
         sink,
@@ -248,12 +258,8 @@ pub(super) async fn supervise_process(args: SuperviseArgs) {
     };
     let _ = platform_job.take();
 
-    if let Some(t) = stdout_task {
-        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
-    }
+    end_output(stdout_task).await;
+    end_output(stderr_task).await;
     if let Some(t) = monitor_handle {
         let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
     }

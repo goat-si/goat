@@ -17,7 +17,7 @@ use crate::error::{BoardError, BoardResult, ReadOnlyReason};
 use crate::loop_guard::{HopCheck, LoopGuard};
 use crate::plan::empty_plan;
 use crate::state::{BoardState, RECENT_EVENTS_CAPACITY};
-use crate::wake::BoardEffectiveWakePolicy;
+use crate::wake::{BoardEffectiveWakePolicy, BoardWake};
 
 use super::StatsCounters;
 use super::journal::{self, JournalHeader, Recovery};
@@ -668,6 +668,24 @@ impl BoardHandle {
         result?;
         self.records_since_snapshot = 0;
         Ok(())
+    }
+
+    /// Writes the snapshot when something is not in it yet; false when that failed.
+    pub(super) fn settle_snapshot(&mut self) -> bool {
+        self.records_since_snapshot == 0 || self.write_snapshot().is_ok()
+    }
+
+    /// The wakes that tell every other thread parked on this board that the board is gone.
+    pub(super) fn parked_elsewhere(&self) -> Vec<BoardWake> {
+        let mut waiters: Vec<_> = self.state.waiters.values().collect();
+        waiters.sort_by(|a, b| a.waiter_id.cmp(&b.waiter_id));
+        (waiters.into_iter())
+            .filter_map(|waiter| {
+                let member = self.state.members.get(&waiter.member_id)?;
+                (member.active && member.thread_key != self.owner)
+                    .then(|| BoardWake::board_deleted(&self.board_id, waiter, &member.thread_key))
+            })
+            .collect()
     }
 
     /// Drop idempotency entries older than the window (their events may stay).
