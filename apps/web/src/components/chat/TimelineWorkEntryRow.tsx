@@ -1,7 +1,9 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import "./TimelineWorkLog.css";
 import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";
-import { useWebT, webT } from "../../i18n/index";
+import { useWebLocale, useWebT, type WebLocale } from "../../i18n/index";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
+import { computerUseSummaryLabel } from "../../timeline/computerUseText.ts";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
 import { ScreenRunInlineSummary, ScreenRunRowIcon } from "./ScreenRunInline";
@@ -118,9 +120,16 @@ export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: Env
   return threadId && title ? { threadId, title } : null;
 }
 
-export function threadReadLabel(label: string, target: ReturnType<typeof useThreadReadTarget>) {
-  const prefix = target && threadReadLabelPrefix(label);
-  return prefix ? { ...target, prefix, text: webT("threadView.quotedAfter", { label: prefix, title: target.title }) } : null;
+/** label is the shared English label: threadReadLabelPrefix reads it before it is translated. */
+export function threadReadLabel(
+  label: string,
+  target: ReturnType<typeof useThreadReadTarget>,
+  locale: WebLocale,
+) {
+  const english = target && threadReadLabelPrefix(label);
+  if (!english) return null;
+  const prefix = localizeWorkLabel(english, locale);
+  return { ...target, prefix, text: `${prefix} “${target.title}”` };
 }
 
 export function ThreadReadLabel({
@@ -256,6 +265,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const decoration = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "");
   const screenMeta = decoration?.screenRun;
   const tr = useWebT();
+  const locale = useWebLocale();
   const audit = decoration?.autoReview;
   const auditLabel = audit ? tr(`timeline.autoReview.${audit}`) : null;
   const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
@@ -411,18 +421,22 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? workEntryCommandDisplayParts(workEntry, workspaceRoot)
       : null;
   const commandDirectory = commandParts?.directory ?? null;
+  const sharedLabel =
+    displayLabel ??
+    // Like Codex: verb and file name; the tooltip keeps every full path.
+    (workEntry.projectedItem?.item.type === "file_change"
+      ? fileChangeRowLabel(workEntry.projectedItem.item)
+      : workEntryDisplayLabel(workEntry, workspaceRoot));
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? tr("botHome.liveThinking")
         : tr("ux.runtime.summary.thought.one")
       : questionHeading ||
-        (screenPresentation?.title ?? computerUse?.summary ??
-          displayLabel ??
-          // Like Codex: verb and file name; the tooltip keeps every full path.
-          (workEntry.projectedItem?.item.type === "file_change"
-            ? fileChangeRowLabel(workEntry.projectedItem.item)
-            : (commandParts?.text ?? workEntryDisplayLabel(workEntry, workspaceRoot))));
+        (screenPresentation?.title ??
+          (computerUse?.summary ? computerUseSummaryLabel(computerUse, locale) : null) ??
+          commandParts?.text ??
+          localizeWorkLabel(sharedLabel, locale));
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
       ? getQuestionAnswerPreview(workEntry.questionAnswer)
@@ -540,7 +554,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       : isReasoning || workLogEntryIsToolLike(workEntry)
         ? "text-secondary-label/85"
         : "text-foreground/80";
-  const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
+  const threadLabel = isReasoning ? null : threadReadLabel(sharedLabel, threadTarget, locale);
   const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));
   const labelClassName = cn(
     commandDirectory || auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",

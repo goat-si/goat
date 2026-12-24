@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "正在编辑 {label}",
+  "threadView.announceMore": "{text} 更多内容见线程。",
+  "threadView.announceSearch": "正在搜索 {label}",
+  "threadView.announceWebSearch": "正在网上搜索 {label}",
   "threadView.answerQuestionFirst": "请先回答未处理的问题，再回复。",
   "threadView.archiveFailed": "无法归档",
   "threadView.archivedNamed": "已归档 {title}",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "将计划保存到工作区",
   "threadView.planSaved": "计划已保存到工作区",
   "threadView.proposedPlan": "建议的计划",
-  "threadView.quotedAfter": "{label}“{title}”",
   "threadView.renameFailed": "无法重命名",
   "threadView.reopenFailed": "无法重新打开",
   "threadView.reorderFailed": "无法重新排列置顶线程",

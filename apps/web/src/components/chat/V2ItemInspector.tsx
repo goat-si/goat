@@ -21,7 +21,8 @@ import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivi
 import { ExternalLinkIcon, GitBranchIcon, RotateCcwIcon } from "~/components/solar";
 import { memo, type ReactNode, Suspense, use } from "react";
 
-import { useWebT } from "../../i18n/index";
+import { useWebLocale, useWebT } from "../../i18n/index";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
 import { capToolOutput } from "./toolOutputDisplayCap";
 import { canOpenLinksInApp, resolveLinkTarget } from "../../browser/browserLinkTarget";
 import { useOpenLink } from "../../browser/useOpenLink";
@@ -458,6 +459,7 @@ function WebSearchResultLink(props: {
 
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
@@ -579,10 +581,11 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       {item.type === "dynamic_tool" ? (
         <ToolCallBody
           toolName={item.toolName}
-          title={
+          title={localizeWorkLabel(
             dynamicToolTitle(item.toolName, item.input, item.title) ??
-            (item.title?.trim() || item.toolName || t("threadView.tool"))
-          }
+              (item.title?.trim() || item.toolName || t("threadView.tool")),
+            locale,
+          )}
           args={computerUseDisplayInput(item.toolName, item.input)}
           {...outputState}
           onImageExpand={props.onImageExpand}

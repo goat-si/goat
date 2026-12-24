@@ -79,6 +79,7 @@ import {
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
 import type { WorkLogLineCounts } from "@goat2/client/line-counts";
 import "../../i18n/groups/threadView.ts";
+import { localizeWorkLabel } from "../../i18n/workLabels.ts";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -636,8 +637,9 @@ export function LiveWorkEntryTimelineRow({
   const questionHeading = row.entry.questionAnswer
     ? getQuestionTextPreview(row.entry.questionAnswer)
     : "";
-  const label = questionHeading || liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, locale);
-  const threadLabel = threadReadLabel(label, threadTarget);
+  const sharedLabel = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, locale);
+  const label = questionHeading || localizeWorkLabel(sharedLabel, locale);
+  const threadLabel = questionHeading ? null : threadReadLabel(sharedLabel, threadTarget, locale);
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
   const thoughtLine =
@@ -745,9 +747,10 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const locale = useWebLocale();
   return (
     <WorkGroupHeader
-      label={row.summary}
+      label={localizeWorkLabel(row.summary, locale)}
       iconName={row.summaryToolIcon ?? row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
       toolIcon={row.toolIcon}
       failed={row.hasFailure}

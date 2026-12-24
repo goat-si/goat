@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "{label} wird bearbeitet",
+  "threadView.announceMore": "{text} Mehr im Thread.",
+  "threadView.announceSearch": "Suche nach {label}",
+  "threadView.announceWebSearch": "Websuche nach {label}",
   "threadView.answerQuestionFirst": "Beantworte zuerst die offene Frage und antworte dann.",
   "threadView.archiveFailed": "Archivieren fehlgeschlagen",
   "threadView.archivedNamed": "{title} archiviert",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Plan im Arbeitsbereich speichern",
   "threadView.planSaved": "Plan im Arbeitsbereich gespeichert",
   "threadView.proposedPlan": "Vorgeschlagener Plan",
-  "threadView.quotedAfter": "{label} „{title}“",
   "threadView.renameFailed": "Umbenennen fehlgeschlagen",
   "threadView.reopenFailed": "Erneutes Öffnen fehlgeschlagen",
   "threadView.reorderFailed": "Angeheftete Threads konnten nicht umsortiert werden",

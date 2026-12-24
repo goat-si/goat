@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "Editing {label}",
+  "threadView.announceMore": "{text} More in the thread.",
+  "threadView.announceSearch": "Searching for {label}",
+  "threadView.announceWebSearch": "Searching the web for {label}",
   "threadView.answerQuestionFirst": "Answer the open question first, then reply.",
   "threadView.archiveFailed": "Could not archive",
   "threadView.archivedNamed": "Archived {title}",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Save plan to workspace",
   "threadView.planSaved": "Plan saved to workspace",
   "threadView.proposedPlan": "Proposed plan",
-  "threadView.quotedAfter": "{label} “{title}”",
   "threadView.renameFailed": "Could not rename",
   "threadView.reopenFailed": "Could not reopen",
   "threadView.reorderFailed": "Failed to reorder pinned threads",

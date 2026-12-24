@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "Редактируется {label}",
+  "threadView.announceMore": "{text} Продолжение в треде.",
+  "threadView.announceSearch": "Поиск: {label}",
+  "threadView.announceWebSearch": "Поиск в интернете: {label}",
   "threadView.answerQuestionFirst": "Сначала ответьте на открытый вопрос, потом отвечайте здесь.",
   "threadView.archiveFailed": "Не удалось архивировать",
   "threadView.archivedNamed": "{title}: в архиве",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Сохранить план в рабочей области",
   "threadView.planSaved": "План сохранён в рабочей области",
   "threadView.proposedPlan": "Предложенный план",
-  "threadView.quotedAfter": "{label} «{title}»",
   "threadView.renameFailed": "Не удалось переименовать",
   "threadView.reopenFailed": "Не удалось открыть снова",
   "threadView.reorderFailed": "Не удалось изменить порядок закреплённых тредов",

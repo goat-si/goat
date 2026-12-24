@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "{label} を編集中",
+  "threadView.announceMore": "{text} 続きはスレッドにあります。",
+  "threadView.announceSearch": "{label} を検索中",
+  "threadView.announceWebSearch": "ウェブで {label} を検索中",
   "threadView.answerQuestionFirst": "先に未回答の質問に答えてから返信してください。",
   "threadView.archiveFailed": "アーカイブできませんでした",
   "threadView.archivedNamed": "{title} をアーカイブしました",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "計画をワークスペースに保存",
   "threadView.planSaved": "計画をワークスペースに保存しました",
   "threadView.proposedPlan": "提案された計画",
-  "threadView.quotedAfter": "{label}「{title}」",
   "threadView.renameFailed": "名前を変更できませんでした",
   "threadView.reopenFailed": "再開できませんでした",
   "threadView.reorderFailed": "ピン留めしたスレッドを並べ替えられませんでした",

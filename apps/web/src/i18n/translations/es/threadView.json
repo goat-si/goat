@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "Editando {label}",
+  "threadView.announceMore": "{text} Más en el hilo.",
+  "threadView.announceSearch": "Buscando {label}",
+  "threadView.announceWebSearch": "Buscando {label} en la web",
   "threadView.answerQuestionFirst": "Responde primero a la pregunta abierta y luego contesta.",
   "threadView.archiveFailed": "No se pudo archivar",
   "threadView.archivedNamed": "{title} archivado",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Guardar plan en el espacio de trabajo",
   "threadView.planSaved": "Plan guardado en el espacio de trabajo",
   "threadView.proposedPlan": "Plan propuesto",
-  "threadView.quotedAfter": "{label} «{title}»",
   "threadView.renameFailed": "No se pudo cambiar el nombre",
   "threadView.reopenFailed": "No se pudo reabrir",
   "threadView.reorderFailed": "No se pudieron reordenar los hilos fijados",

@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "Editando {label}",
+  "threadView.announceMore": "{text} Mais na conversa.",
+  "threadView.announceSearch": "Pesquisando {label}",
+  "threadView.announceWebSearch": "Pesquisando {label} na web",
   "threadView.answerQuestionFirst": "Responda primeiro à pergunta aberta e depois responda aqui.",
   "threadView.archiveFailed": "Não foi possível arquivar",
   "threadView.archivedNamed": "{title} arquivada",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Salvar plano no espaço de trabalho",
   "threadView.planSaved": "Plano salvo no espaço de trabalho",
   "threadView.proposedPlan": "Plano proposto",
-  "threadView.quotedAfter": "{label} “{title}”",
   "threadView.renameFailed": "Não foi possível renomear",
   "threadView.reopenFailed": "Não foi possível reabrir",
   "threadView.reorderFailed": "Não foi possível reordenar as conversas fixadas",

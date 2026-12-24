@@ -1,4 +1,8 @@
 {
+  "threadView.announceEditing": "Modification de {label}",
+  "threadView.announceMore": "{text} La suite est dans le fil.",
+  "threadView.announceSearch": "Recherche de {label}",
+  "threadView.announceWebSearch": "Recherche de {label} sur le Web",
   "threadView.answerQuestionFirst": "Répondez d’abord à la question ouverte, puis répondez ici.",
   "threadView.archiveFailed": "Impossible d’archiver",
   "threadView.archivedNamed": "{title} archivé",
@@ -63,7 +67,6 @@
   "threadView.planSaveTitle": "Enregistrer le plan dans l’espace de travail",
   "threadView.planSaved": "Plan enregistré dans l’espace de travail",
   "threadView.proposedPlan": "Plan proposé",
-  "threadView.quotedAfter": "{label} « {title} »",
   "threadView.renameFailed": "Impossible de renommer",
   "threadView.reopenFailed": "Impossible de rouvrir",
   "threadView.reorderFailed": "Impossible de réordonner les fils épinglés",
