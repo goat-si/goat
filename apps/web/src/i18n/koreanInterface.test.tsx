@@ -200,7 +200,7 @@ it.each(["command", "file-read", "file-change", "permission", "mcp-elicitation"]
     expectKorean(wordsOf(container), 5);
   });
 
-it("shows a failed thread, its questions and its approvals without an English word", async () => {
+it("shows a failed thread, its questions and its approvals without an English word, whether or not a reason came with the failure", async () => {
   const at = "2026-12-01T10:00:00.000Z";
   const end = "2026-12-01T10:12:00.000Z";
   const world = demoWorld();
@@ -216,7 +216,10 @@ it("shows a failed thread, its questions and its approvals without an English wo
     done(6, "retried", { type: "error", status: "failed", retry: { attempt: 3, maxAttempts: 5, retryDelayMs: null }, failure: { class: "transport_error", message: "연결이 끊겼습니다", code: null, retryable: true } } as unknown as Parameters<typeof makeItem>[4]),
     done(7, "limit", { type: "error", status: "failed", failure: { class: "usage_limit", message: "내일 다시 시도하세요", code: null, retryable: false } } as unknown as Parameters<typeof makeItem>[4]),
     done(8, "command", { type: "command_execution", input: "w", output: "", exitCode: 1 } as unknown as Parameters<typeof makeItem>[4]),
-    makeLine(9, end, { type: "run.finished", runId: "run", outcome: "failed", reason: "요청이 너무 많습니다" }),
+    done(9, "handoff", { type: "handoff", contextHandoffId: "h", fromProviderInstanceIds: ["codex"], toProviderInstanceId: "claudeAgent", toModel: "claude-opus-5-5", strategy: "full_thread_summary", summary: "", handoffStatus: "ready", coveredRunOrdinals: { from: 1, to: 3 } } as unknown as Parameters<typeof makeItem>[4]),
+    makeLine(10, end, { type: "run.finished", runId: "run", outcome: "failed", reason: "요청이 너무 많습니다" }),
+    makeLine(11, end, { type: "run.started", runId: "silent", inputIds: [], generation: 1, engineRef: null }),
+    makeLine(12, end, { type: "run.finished", runId: "silent", outcome: "failed" }),
   ] as LogLine[];
   world.threads.t1 = { card, lines: [...lines] };
   const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
@@ -231,5 +234,6 @@ it("shows a failed thread, its questions and its approvals without an English wo
     await act(async () => { for (const button of closed) button.click(); });
   }
   expect(container.textContent).toContain("요청이 너무 많습니다");
+  expect(container.textContent).toContain("턴 3개를 넘겼어요");
   expectKorean(wordsOf(container), 10);
 });

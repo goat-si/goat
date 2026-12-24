@@ -115,6 +115,8 @@
   "threadView.goalUsageLimited": "目标已达到使用限制",
   "threadView.guestNamed": "{name}（访客）",
   "threadView.guestTag": "（访客）",
+  "threadView.handedOffOne": "已交接 {count} 轮",
+  "threadView.handedOffOther": "已交接 {count} 轮",
   "threadView.historyArchived": "已归档",
   "threadView.historyArchivedDetail": "工具历史已归档，打开时恢复",
   "threadView.historyDeleted": "历史已删除",

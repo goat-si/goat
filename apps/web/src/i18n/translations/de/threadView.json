@@ -115,6 +115,8 @@
   "threadView.goalUsageLimited": "Ziel hat ein Nutzungslimit erreicht",
   "threadView.guestNamed": "{name} (Gast)",
   "threadView.guestTag": "(Gast)",
+  "threadView.handedOffOne": "{count} Turn übergeben",
+  "threadView.handedOffOther": "{count} Turns übergeben",
   "threadView.historyArchived": "archiviert",
   "threadView.historyArchivedDetail": "Werkzeugverlauf archiviert, wird beim Öffnen wiederhergestellt",
   "threadView.historyDeleted": "Verlauf gelöscht",

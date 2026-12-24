@@ -115,6 +115,8 @@
   "threadView.goalUsageLimited": "목표가 사용 한도에 걸렸어요",
   "threadView.guestNamed": "{name} (게스트)",
   "threadView.guestTag": "(게스트)",
+  "threadView.handedOffOne": "턴 {count}개를 넘겼어요",
+  "threadView.handedOffOther": "턴 {count}개를 넘겼어요",
   "threadView.historyArchived": "보관됨",
   "threadView.historyArchivedDetail": "도구 기록은 보관됐고, 열면 되돌아와요",
   "threadView.historyDeleted": "기록 삭제됨",

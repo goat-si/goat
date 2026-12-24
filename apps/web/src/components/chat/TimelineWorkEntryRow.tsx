@@ -352,7 +352,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       >
         {!warning ? (
           <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            <CardPreview text={failureItem.failure.message} />
+            <CardPreview text={localizeWorkLabel(failureItem.failure.message, locale)} />
           </p>
         ) : null}
         {failureItem.failure.log ? (

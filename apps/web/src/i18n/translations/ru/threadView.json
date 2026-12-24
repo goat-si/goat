@@ -115,6 +115,8 @@
   "threadView.goalUsageLimited": "Цель упёрлась в лимит использования",
   "threadView.guestNamed": "{name} (гость)",
   "threadView.guestTag": "(гость)",
+  "threadView.handedOffOne": "передано ходов: {count}",
+  "threadView.handedOffOther": "передано ходов: {count}",
   "threadView.historyArchived": "в архиве",
   "threadView.historyArchivedDetail": "История инструментов в архиве, восстановится при открытии",
   "threadView.historyDeleted": "история удалена",

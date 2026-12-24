@@ -664,6 +664,10 @@ function ProviderSwitchRow(props: {
   readonly failed: boolean;
 }) {
   const t = useWebT();
+  // The projection writes the count into an English title (timeline/projectThread.ts).
+  const turns = /^handed off (\d+) turns?$/.exec(props.detail ?? "")?.[1];
+  const detail =
+    turns === undefined ? props.detail : t(turns === "1" ? "threadView.handedOffOne" : "threadView.handedOffOther", { count: turns });
   const name = useAtomValue(
     providerSwitchDisplayNameAtom(JSON.stringify([props.environmentId, props.toInstanceId])),
   );
@@ -673,7 +677,7 @@ function ProviderSwitchRow(props: {
       label={t(props.failed ? "chat.switchFailed" : props.pending ? "chat.switchPending" : "chat.switchDone", { provider: name })}
       icon={ArrowRightLeftIcon}
       tone={props.failed ? "danger" : "neutral"}
-      detail={props.detail}
+      detail={detail}
     />
   );
 }
