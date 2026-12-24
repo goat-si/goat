@@ -268,6 +268,10 @@ remoteProviderFlows?: boolean,
  */
 secretIntake?: boolean,
 /**
+ * This host takes `remote_vault`.
+ */
+remoteVault?: boolean,
+/**
  * This host takes `machine_check` from its paired phones and shows the digits in its window.
  */
 machineCheck?: boolean,

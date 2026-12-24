@@ -341,6 +341,15 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "requestId",
             "envelope",
         ],
+        // remote_vault/1: never `machine` (no second hop).
+        Some("remote_vault") => &[
+            "type",
+            "reqId",
+            "clientRequestId",
+            "threadId",
+            "requestId",
+            "action",
+        ],
         // ui_thread_control.side_chat_fork/1: a person's side chat of, or fork of, one of this
         // host's threads. No `parent` (an agent's child fork), no `capabilities` (bot session
         // ceiling), and no launch fields: a start must be a user side chat (checked below), which

@@ -10,7 +10,7 @@ mod gate;
 mod keys;
 pub mod plain;
 mod retry;
-mod wire;
+pub(crate) mod wire;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{
     RequestId, SealedSecretEnvelope, SecretDelivery, SecretIntakeOffer, SecretRequestKind, ThreadId,
 };
+use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::{
     self, IntakeKey, MAX_TTL_MS, Meta, Offer, OfferRequest, SealError,
 };
@@ -159,6 +160,11 @@ impl SecretIntake {
             removals: Arc::default(),
             offers: Mutex::default(),
         }
+    }
+
+    /// This machine's Pen identity, read for this use.
+    pub fn identity(&self) -> Option<PenIdentity> {
+        self.keys.host_identity()
     }
 
     pub fn ledger(&self) -> Result<&BurnLedger, IntakeError> {

@@ -713,7 +713,7 @@ pub(super) async fn connection(
                             // Removing the phone later has to find the answer it sent.
                             let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
-                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
+                            let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. } | ClientFrame::RemoteVault { .. })
                                 .then(|| sealed_sender.clone());
                             let refused_pick = !own_device && matches!(&frame, ClientFrame::AnswerSecretRequest { answer, .. } if answer.picks_saved_item());
                             tokio::spawn(async move {

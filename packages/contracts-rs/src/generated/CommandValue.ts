@@ -133,6 +133,7 @@ import type { PullRequestSearchResult } from "./PullRequestSearchResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { PullRequestViewedFiles } from "./PullRequestViewedFiles.ts";
 import type { PullRequestWorkflowRuns } from "./PullRequestWorkflowRuns.ts";
+import type { RemoteVaultReply } from "./RemoteVaultReply.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RotateWebhookTokenResult } from "./RotateWebhookTokenResult.ts";
 import type { RunId } from "./RunId.ts";
@@ -461,6 +462,10 @@ secretIntake?: SecretIntakeReply,
  * Result of `answer_secret_envelope`.
  */
 secretReceipt?: SecretReceipt,
+/**
+ * Result of `remote_vault` with the action locate.
+ */
+remoteVault?: RemoteVaultReply,
 /**
  * Result of `machine_check`.
  */

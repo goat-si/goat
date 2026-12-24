@@ -1,0 +1,229 @@
+//! Running the provider programs that GOAT drives (codex, claude, and git and gh for the repository check): their
+//! environment, the empty repository they start in, and a run with an end.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use goat2_engine_api::ProviderTarget;
+use goat2_engine_api::home::home_dir;
+use goat2_engine_api::private_fs::create_private_dir_all;
+use goat2_engine_api::process::{GroupGuard, scrub_inherited_env_for_provider};
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use goat2_engine_codex::home_layout;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+
+use crate::cloud::repos::Repository;
+use crate::drivers::DriverError;
+
+/// The most that is kept of a program's output. The rest is read and dropped.
+const MAX_OUTPUT: usize = 256 * 1024;
+
+pub(in crate::drivers) fn missing(program: &str) -> DriverError {
+    DriverError::Refused(format!(
+        "{program} was not found on this machine, so nothing was started. Install it, or set its path in the account's settings."
+    ))
+}
+
+pub(in crate::drivers) fn not_prepared() -> DriverError {
+    DriverError::Refused(
+        "The folder for this start could not be prepared, so nothing was started.".into(),
+    )
+}
+
+/// A private folder that is removed with this value.
+pub(in crate::drivers) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(in crate::drivers) fn new() -> io::Result<Self> {
+        Self::within(&std::env::temp_dir())
+    }
+
+    pub(in crate::drivers) fn within(base: &Path) -> io::Result<Self> {
+        let name = format!("goat2-cloud-{}", uuid::Uuid::new_v4().simple());
+        let path = base.join(name);
+        create_private_dir_all(&path)?;
+        Ok(Self(path))
+    }
+
+    pub(in crate::drivers) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes dir an empty Git repository that knows only its GitHub address. Written by hand: no template, hook or setting of
+/// this machine gets in, and there is no commit that a program could upload.
+pub(in crate::drivers) fn write_repository(
+    dir: &Path,
+    repo: &Repository,
+    branch: Option<&str>,
+) -> io::Result<()> {
+    let git = dir.join(".git");
+    std::fs::create_dir_all(git.join("objects"))?;
+    std::fs::create_dir_all(git.join("refs").join("heads"))?;
+    let branch = branch.unwrap_or("main");
+    std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n"))?;
+    let config = format!(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+        address(repo)
+    );
+    std::fs::write(git.join("config"), config)
+}
+
+/// The repository's public address. Its parts hold only letters, digits, dots, dashes and underscores.
+pub(in crate::drivers) fn address(repo: &Repository) -> String {
+    format!("https://github.com/{}/{}.git", repo.owner(), repo.name())
+}
+
+/// A command for a provider's program, without what an enclosing GOAT or agent session left in the environment and without
+/// provider keys of the environment.
+pub(in crate::drivers) fn command(program: &Path, args: &[String], cwd: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(cwd).no_console_window();
+    scrub_inherited_env_for_provider(&mut command, &[]);
+    goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
+    command
+}
+
+/// The account's codex, with the home a thread of the account would get.
+pub(super) fn codex(
+    target: &ProviderTarget,
+    args: &[String],
+    cwd: &Path,
+) -> Result<Command, DriverError> {
+    let launch = target.launch.as_ref();
+    let program = (launch.and_then(|l| l.binary.clone())).unwrap_or_else(|| "codex".into());
+    let path = std::env::var_os("PATH");
+    let program =
+        goat2_engine_codex::process::resolve_program(&program, path.as_deref(), Some(cwd))
+            .map_err(|_| missing("Codex"))?;
+    let mut command = command(&program, args, cwd);
+    if let Some(launch) = launch {
+        command.envs(&launch.env);
+    }
+    if target.home.is_some() || target.shared_home.is_some() {
+        let inherited =
+            || (std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty())).map(PathBuf::from);
+        let layout = home_layout::resolve(
+            (target.shared_home.clone().or_else(inherited)).as_deref(),
+            target.home.as_deref(),
+            &home_dir().unwrap_or_default(),
+        );
+        layout.materialize().map_err(|error| {
+            tracing::warn!(%error, "a Codex home could not be prepared");
+            not_prepared()
+        })?;
+        if let Some(home) = layout.codex_home() {
+            command.env("CODEX_HOME", home);
+        }
+    }
+    Ok(command)
+}
+
+/// Starts a command as the leader of its own process group. The child is killed when it is dropped.
+pub(in crate::drivers) fn spawn(command: Command) -> io::Result<Child> {
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    command.no_console_window();
+    spawn_locked(|| command.spawn())
+}
+
+/// What a program said and how it ended. The code is None when a signal ended it.
+#[derive(Debug, Default)]
+pub(in crate::drivers) struct Output {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::drivers) enum RunError {
+    /// Nothing ran.
+    NotStarted,
+    /// It ran and did not end in time.
+    TimedOut,
+}
+
+/// Reads into kept until the end, so what came is there also when the end does not come.
+async fn read_some(from: Option<impl AsyncRead + Unpin>, kept: &mut Vec<u8>) {
+    let Some(mut from) = from else { return };
+    let mut buffer = [0; 8192];
+    while let Ok(count @ 1..) = from.read(&mut buffer).await {
+        let room = MAX_OUTPUT.saturating_sub(kept.len()).min(count);
+        kept.extend_from_slice(&buffer[..room]);
+    }
+}
+
+/// Runs a command to its end. Its whole group is killed at the limit and when the caller goes away.
+pub(in crate::drivers) async fn run(
+    mut command: Command,
+    input: Option<String>,
+    limit: Duration,
+) -> Result<Output, RunError> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    command
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn(command).map_err(|_| RunError::NotStarted)?;
+    let mut group = GroupGuard::new(child.id());
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let write = async move {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            // A program that ends without reading its input says why itself.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+    };
+    let (mut said, mut errors) = (Vec::new(), Vec::new());
+    let work = async {
+        let talk = async {
+            tokio::join!(
+                write,
+                read_some(stdout, &mut said),
+                read_some(stderr, &mut errors)
+            )
+        };
+        tokio::pin!(talk);
+        tokio::select! {
+            _ = &mut talk => child.wait().await,
+            status = child.wait() => {
+                // A helper can hold the output open after its program is gone.
+                let _ = tokio::time::timeout(Duration::from_secs(1), talk).await;
+                status
+            }
+        }
+    };
+    let status = (tokio::time::timeout(limit, work).await).map_err(|_| RunError::TimedOut)?;
+    group.disarm();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Ok(Output {
+        code: status.ok().and_then(|status| status.code()),
+        stdout: text(&said),
+        stderr: text(&errors),
+    })
+}
+
+/// Removes inherited variables whose name matches.
+pub(in crate::drivers) fn forget(command: &mut Command, matches: impl Fn(&str) -> bool) {
+    let names: Vec<OsString> = (std::env::vars_os().map(|(name, _)| name))
+        .filter(|name| matches(&name.to_string_lossy()))
+        .collect();
+    for name in names {
+        command.env_remove(name);
+    }
+}

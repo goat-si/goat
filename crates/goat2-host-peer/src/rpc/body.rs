@@ -658,6 +658,11 @@ pub enum PeerRpcBody {
         caller_thread_id: ThreadId,
         call: BoardPeerCall,
     },
+    /// Vault metadata for one site, or a one-time sealed send, asked of the machine that has the item
+    /// ([crate::peer::MESH_CAP_REMOTE_VAULT]). Needs [crate::peer::PeerCapability::ControlThreads] (full peers only).
+    VaultPeer {
+        call: VaultPeerCall,
+    },
     /// The board owner's machine wakes one of the receiver's threads it launched
     /// ([crate::peer::MESH_CAP_BOARD]). The receiver records the wake before it answers, so a resend
     /// is answered without a second wake. Sent only to a peer that advertises [crate::peer::MESH_CAP_BOARD].

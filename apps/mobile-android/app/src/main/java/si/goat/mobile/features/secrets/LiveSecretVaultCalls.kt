@@ -88,3 +88,11 @@ internal fun liveSecretVaultCalls(
         intakeAdvertised = { transport -> SecretIntakeHosts.advertises(statusRpc, transport) },
     )
 }
+
+internal fun liveRemoteVaultCalls(runtime: LiveGoatCoreClientRuntime, threadId: String, statusRpc: LiveViewHostRpc?): RemoteVaultCalls =
+    LiveRemoteVaultCalls(
+        call = { transport, method, params, id -> runtime.performCanonicalRpc(transport, method, params, id) },
+        threadId = threadId,
+        // The same status frame carries both flags, so waiting for the first one is enough.
+        supported = { transport -> SecretIntakeHosts.advertises(statusRpc, transport) != null && RemoteVaultHosts.supports(transport) },
+    )

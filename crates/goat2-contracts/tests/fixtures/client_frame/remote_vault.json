@@ -1,0 +1,16 @@
+{
+  "type": "remote_vault",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "action": {
+    "type": "transfer_once",
+    "vaultHost": {
+      "nodeId": "node-a",
+      "name": "Mac Studio"
+    },
+    "itemId": "sec_1",
+    "canonicalOrigin": "https://deploy.example"
+  }
+}
