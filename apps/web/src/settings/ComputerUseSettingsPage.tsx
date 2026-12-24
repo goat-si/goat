@@ -52,6 +52,8 @@ import {
 } from "./PermissionsPage.tsx";
 import { SETTINGS_COMPUTER_USE_PATH } from "./SettingsMode.tsx";
 import { ComputerUseSetupDialog } from "./setup/ComputerUseSetupDialog.tsx";
+import { StatusPill } from "./projects/styles.tsx";
+import { CARD_SURFACE } from "../cardSurface.ts";
 
 export { SETTINGS_COMPUTER_USE_PATH };
 
@@ -61,9 +63,7 @@ type PermissionPane = GuidePane;
 const showCopyFailure = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: "var(--surface-well)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: 12,
+  ...CARD_SURFACE,
   padding: "18px 20px",
   display: "flex",
   flexDirection: "column",
@@ -499,7 +499,6 @@ export function ComputerUseSettingsMain({
     <div
       data-settings-page="computer-use"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -736,33 +735,8 @@ export function ComputerUseSettingsMain({
                 <h2 style={{ ...text(15, INK, 600), margin: 0 }}>
                   {t(isMac ? "settings.computerUse.helper.title" : "settings.computerUse.helper.titleDriver")}
                 </h2>
-                <span
-                  data-cua-helper-source={helper.source}
-                  style={{
-                    backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                    border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                    borderRadius: 999,
-                    padding: "2px 9px",
-                    ...text(12, helper.isSharedHelper ? INK : MUTED, 500),
-                  }}
-                >
-                  {helper.sourceBadge}
-                </span>
-                {helper.isSharedHelper ? (
-                  <span
-                    data-cua-zero-regrant=""
-                    style={{
-                      backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
-                      border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                      borderRadius: 999,
-                      padding: "2px 9px",
-                      ...text(12, INK, 500),
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {t("settings.computerUse.helper.zeroRegrant")}
-                  </span>
-                ) : null}
+                <StatusPill data-cua-helper-source={helper.source} label={helper.sourceBadge} />
+                {helper.isSharedHelper ? <StatusPill data-cua-zero-regrant="" label={t("settings.computerUse.helper.zeroRegrant")} /> : null}
                 <ComputerUseStatusPill label={helper.healthLabel} tone={helper.healthTone} />
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>

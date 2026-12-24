@@ -20,6 +20,7 @@ pub use delta_base::DELTA_BASE_DIR;
 pub use publish::*;
 pub use release::*;
 pub use run::*;
+pub(crate) use serial::{FEED_SERIAL_FILE, FEED_SERIAL_LOCK};
 pub use signature::*;
 pub use stage::*;
 
@@ -100,6 +101,17 @@ pub fn default_prefix() -> Result<PathBuf, String> {
             .ok_or("no LOCALAPPDATA for the default prefix")?
             .join("goat2-host"))
     }
+}
+
+/// The install prefix `exe` runs from (`<prefix>/versions/<v>/<name>`, or the macOS service's own copy
+/// `<prefix>/current/<label>/<name>`), links resolved; None for any other binary (the desktop app's, a build).
+#[must_use]
+pub fn prefix_of(exe: &Path) -> Option<PathBuf> {
+    let exe = fs::canonicalize(exe).ok()?;
+    let holder = exe.parent()?.parent()?;
+    matches!(holder.file_name()?.to_str()?, "versions" | "current")
+        .then(|| holder.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 impl Options {

@@ -457,12 +457,17 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         return result
     }
 
+    /// GitHub is signed in to under Source Control, so it is no app to connect. An older computer still lists it.
+    private static func isSourceControl(_ platform: String?) -> Bool { platform?.lowercased() == "github" }
+
     /// The apps the computer can connect. Every field but `id` may be missing: older computers send no topic, no
     /// recommendation and no install permission, and a missing permission means no.
     static func parseConnectorCatalog(_ snapshot: [String: Any], botsAreKnown: Bool = true) -> SettingsConnectorCatalog {
         typealias Store = LiveGoatCoreClientBotSettingsStore
         let entries = (snapshot["catalog"] as? [Any] ?? []).compactMap { item -> SettingsConnectorCatalogEntry? in
             guard let obj = item as? [String: Any], let id = Store.nonEmpty(obj["id"]) else { return nil }
+            let channelPlatform = Store.nonEmpty(obj["channelPlatform"])
+            guard !isSourceControl(channelPlatform) else { return nil }
             return SettingsConnectorCatalogEntry(
                 id: id,
                 displayName: Store.nonEmpty(obj["displayName"]) ?? id,
@@ -471,7 +476,7 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
                 availability: Store.nonEmpty(obj["availability"]) ?? "ready",
                 macOSOnly: (obj["macosOnly"] as? Bool) ?? false,
                 oauthSupported: (obj["oauthSupported"] as? Bool) ?? false,
-                channelPlatform: Store.nonEmpty(obj["channelPlatform"]),
+                channelPlatform: channelPlatform,
                 topic: Store.nonEmpty(obj["topic"]),
                 featured: (obj["featured"] as? Bool) ?? false,
                 unavailableReason: Store.nonEmpty(obj["unavailableReason"]),
@@ -628,9 +633,9 @@ extension LiveGoatCoreClient: SettingsConnectorDetailsServing {
         }
     }
 
-    private static func parseConnectorBuiltIns(_ raw: [[String: Any]]) -> [SettingsConnectorBuiltIn] {
+    static func parseConnectorBuiltIns(_ raw: [[String: Any]]) -> [SettingsConnectorBuiltIn] {
         raw.compactMap { obj in
-            guard let platform = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["platform"]) else { return nil }
+            guard let platform = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["platform"]), !isSourceControl(platform) else { return nil }
             return SettingsConnectorBuiltIn(
                 platform: platform,
                 displayName: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["displayName"]) ?? platform.capitalized,

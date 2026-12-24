@@ -193,6 +193,10 @@
     <string name="rich_template_prompt_email">この %1$s を使って次の内容のメールを下書き…</string>
     <string name="rich_template_prompt_slack">この %1$s を使って次の内容の Slack メッセージを下書き…</string>
     <string name="rich_details_expanded">展開済み</string>
+    <string name="rich_mark_good">良好</string>
+    <string name="rich_mark_warning">警告</string>
+    <string name="rich_mark_danger">危険</string>
+    <string name="rich_mark_important">重要</string>
     <string name="rich_details_collapsed">折りたたみ済み</string>
     <string name="rich_details_collapse">折りたたむ</string>
     <string name="rich_details_expand">展開</string>

@@ -339,6 +339,10 @@ internal class LiveGoatRichContentHost(
             if (env.isNotBlank() && tid.isNotBlank()) seen.add(HeldThreadRef(env, tid))
         }
         workspaceFlow.value.threads.forEach { addRef(it.id, it.environmentId) }
+        for (bot in workspaceFlow.value.bots) {
+            val home = bot.rosterEnvironmentId.orEmpty()
+            (listOfNotNull(bot.sessionThreadId) + bot.chatThreadIds).forEach { addRef(it, home) }
+        }
         threadFlows.keys.forEach { addRef(it, "") }
         return seen.toList()
     }

@@ -34,7 +34,7 @@ final class ConnectAppsTextTests: XCTestCase {
             connectors: [ConnectAppsFixtures.connector("notes-server", name: "Notes server")], builtIns: ConnectAppsFixtures.builtIns(),
             catalog: SettingsConnectorCatalog(entries: ConnectAppsFixtures.entries + [ConnectAppsFixtures.entry("brand-new", "Brand New")])
         ))
-        XCTAssertEqual(projection.apps.count, 19)
+        XCTAssertEqual(projection.apps.count, 18)
         for locale in locales {
             for app in projection.apps {
                 for text in [ConnectAppsWords.about(app, locale: locale), ConnectAppsWords.button(app).string(locale)] {

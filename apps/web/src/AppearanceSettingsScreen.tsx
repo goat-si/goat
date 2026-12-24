@@ -50,10 +50,10 @@ import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
 import { useTheme, type ThemeMode } from "./hooks/useTheme";
 import {
   DEFAULT_THEME_PALETTE_ID,
-  applyThemePaletteToDom,
   getThemeSwatchColors,
 } from "./appearanceThemeImport.ts";
 import {
+  applyShownPalette,
   connectAppearanceHost,
   getPaletteSupportedModes,
   removeImportedCustomTheme,
@@ -67,6 +67,7 @@ import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
 import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
+import { ThemeStudioRow } from "./appearance/ThemeStudioRow.tsx";
 import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
 
 function ThemePreviewArtwork({ mode }: { readonly mode: ThemeMode }) {
@@ -292,7 +293,7 @@ export function AppearanceSettingsScreen() {
         }
       }
     }
-    applyThemePaletteToDom(activePaletteId, resolvedTheme, customThemes, environmentTheme);
+    applyShownPalette(resolvedTheme);
   }, [activePaletteId, resolvedTheme, customThemes, environmentTheme]);
 
   const highContrast = settings.appearanceContrast > DEFAULT_APPEARANCE_CONTRAST;
@@ -715,6 +716,8 @@ export function AppearanceSettingsScreen() {
                 })}
               </div>
             </SettingsRow>
+
+            <ThemeStudioRow />
 
             <ThemeImportRow
               resolvedTheme={resolvedTheme}

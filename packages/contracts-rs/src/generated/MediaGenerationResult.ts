@@ -24,6 +24,18 @@ savedPath?: string, mimeType: string, sizeBytes: number, width?: number, height?
  */
 sha256: string, prompt: string, revisedPrompt?: string, aspectRatio?: string, referenceCount: number, keyframeCount: number, hasAudio?: boolean, transparentBackground?: boolean,
 /**
+ * Output tier the request asked for or the model used (`1K`, `2K`, `720p`, or a pixel size).
+ */
+resolution?: string,
+/**
+ * Rendering effort the request asked for (`low`, `medium`, `high`), when the model offers one.
+ */
+quality?: string,
+/**
+ * Actual file format of the output, read from its bytes (`png`, `jpeg`, `webp`).
+ */
+outputFormat?: string,
+/**
  * Compact metadata payload mirrored for timeline card promotion.
  */
 mediaGen: CompactMediaGenRef,

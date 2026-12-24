@@ -8,7 +8,7 @@ final class S8P11PickerKeyTests: XCTestCase {
     func testNoModelsSaysNoAvailableModelsOnFavorites() {
         let state = ComposerPickerState(models: [], config: ComposerConfiguration(), stage: .models)
         XCTAssertEqual(state.activeTab, .favorites)
-        XCTAssertEqual(state.emptyStateText, "No available models")
+        XCTAssertEqual(state.emptyStateText(locale: Locale(identifier: "en")), "No available models")
     }
 
     /// A thread whose view model has no machine id keeps that key, so the routed sheet finds the same, loaded view

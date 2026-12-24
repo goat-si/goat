@@ -2,6 +2,7 @@
 // The engine and the drawing are in a worker (face.worker.ts). faceStage.ts loads this file when a face first has to move.
 import type { FaceMove } from "@goat2/bot-face/engine/still";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
+import { CLEAR, isNearBlack } from "./edgeLight.tsx";
 import type { FaceSubject, FaceTarget } from "./faceStage.ts";
 import { type FaceInks, type FaceInput, type FacePicture, faceSheet, type FromFaceWorker, type ToFaceWorker } from "./faceWire.ts";
 import { nextStartSeed } from "./startSeeds.ts";
@@ -173,6 +174,7 @@ export class LiveFace {
         eyes: token("--g3d-eye", "#FFFFFF"),
         near: token("--g3d-near", "#30333A"),
         memberEyes: token("--goat2-bot-face-eyes", "#FFFFFF"),
+        edge: color !== null && isNearBlack(color) ? token("--g3d-edge", CLEAR) : null,
       },
       sheet,
     };

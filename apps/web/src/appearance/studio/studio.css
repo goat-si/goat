@@ -1,0 +1,167 @@
+/* The Theme Studio panel: an opaque overlay (DESIGN.md L3) at the right edge, over the app it restyles. */
+.theme-studio-panel {
+  position: fixed;
+  z-index: 40;
+  inset-block: 52px 12px;
+  inset-inline-end: 12px;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 24px));
+  overflow: hidden;
+  border: var(--hairline-width, 1px) solid var(--border-strong);
+  border-radius: 12px;
+  outline: none;
+  background: var(--surface-popover);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.18);
+  color: var(--fg-primary);
+}
+
+.theme-studio-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: var(--hairline-width, 1px) solid var(--border-subtle);
+  padding: 10px 12px 12px;
+}
+
+.theme-studio-tab {
+  border-radius: 6px;
+  padding: 4px 8px;
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+
+  &:hover {
+    background: var(--surface-row-hover);
+  }
+
+  &[aria-selected="true"] {
+    background: var(--surface-row-selected);
+    color: var(--fg-primary);
+    font-weight: 500;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .theme-studio-tab[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+.theme-studio-hint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.theme-studio-percent {
+  text-align: end;
+}
+
+.theme-studio-quiet {
+  border-radius: 4px;
+  padding: 2px 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+
+  &:hover:not(:disabled) {
+    color: var(--fg-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+  }
+}
+
+.theme-studio-swatch {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: var(--hairline-width, 1px) solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+
+  &::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+
+  &::-webkit-color-swatch {
+    border: 0;
+    border-radius: 5px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+.theme-studio-code {
+  flex: 1;
+  min-height: 220px;
+  resize: none;
+  overflow: auto;
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 10px;
+  outline: none;
+  background: var(--surface-code-well);
+  color: var(--fg-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+
+  &:focus-visible {
+    border-color: var(--ring);
+  }
+}
+
+.theme-studio-outline {
+  position: fixed;
+  /* Under the panel, which it never outlines. */
+  z-index: 39;
+  top: 0;
+  left: 0;
+  border-radius: 4px;
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--fg-primary) 8%, transparent);
+  pointer-events: none;
+
+  & > span {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    border-radius: 4px;
+    padding: 2px 6px;
+    background: var(--fg-primary);
+    color: var(--fg-on-primary);
+    font: 500 12px/1.4 var(--font-mono, monospace);
+    white-space: nowrap;
+  }
+
+  &[data-label-inside] > span {
+    bottom: auto;
+    top: 0;
+  }
+}
+
+.theme-studio-outline[hidden] {
+  display: none;
+}

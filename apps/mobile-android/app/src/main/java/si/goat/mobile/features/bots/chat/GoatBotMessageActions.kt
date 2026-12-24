@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 
 /**
  * Long-press and accessibility actions for GOAT Bot chat bubbles, matching RN
@@ -162,14 +163,14 @@ object GoatBotMessageActionsResolver {
 
 internal fun copyBotMessageToClipboard(context: Context, text: String): Boolean = runCatching {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return false
-    manager.setPrimaryClip(ClipData.newPlainText("Message", text))
+    manager.setPrimaryClip(ClipData.newPlainText("Message", InlineMarkScanner.strip(text)))
     true
 }.getOrDefault(false)
 
 internal fun shareBotMessage(context: Context, text: String): Boolean = runCatching {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_TEXT, InlineMarkScanner.strip(text))
     }
     val chooser = Intent.createChooser(send, null).apply {
         if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

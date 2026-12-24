@@ -330,6 +330,25 @@ impl PhoneEngine for RoutingPhoneEngine {
         }
     }
 
+    async fn follow_device_resume(&self, device_id: &str) {
+        if let Some(local) = self.local.as_ref() {
+            local.follow_device_resume(device_id).await;
+        }
+    }
+
+    async fn stop_for_device_support_off(&self) -> Value {
+        match self.local.as_ref() {
+            Some(local) => local.stop_for_device_support_off().await,
+            None => json!({ "privacyCurtainActive": false, "devices": [] }),
+        }
+    }
+
+    async fn resume_after_device_support_on(&self) {
+        if let Some(local) = self.local.as_ref() {
+            local.resume_after_device_support_on().await;
+        }
+    }
+
     async fn resume_all(&self) -> Value {
         match self.local.as_ref() {
             Some(local) => local.resume_all().await,
@@ -352,6 +371,17 @@ impl PhoneEngine for RoutingPhoneEngine {
     async fn revoke_device_control(&self, device_id: &str) {
         if let Some(local) = self.local.as_ref() {
             local.revoke_device_control(device_id).await;
+        }
+    }
+
+    fn pause_source(&self, device_id: &str) -> Option<&'static str> {
+        self.local.as_ref().and_then(|l| l.pause_source(device_id))
+    }
+
+    async fn recover_transition_pause(&self, device_id: &str, may_start: bool) -> bool {
+        match self.local.as_ref() {
+            Some(local) => local.recover_transition_pause(device_id, may_start).await,
+            None => false,
         }
     }
 

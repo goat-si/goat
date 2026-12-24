@@ -90,6 +90,9 @@ fn main() {
     {
         std::process::exit(goat2_host_service::decommission::run_from_args(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some(goat2_host::cli::uninstall_cmd::HOST_SUBCOMMAND) {
+        std::process::exit(goat2_host::cli::uninstall_cmd::run_in_host(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("chrome-bridge") {
         std::process::exit(goat2_host_screen::chrome_bridge::installer::run_cli(
             &args[1..],

@@ -338,6 +338,16 @@ pub trait PhoneEngineBridge: Send + Sync {
     /// Clears only ephemeral transition pause state (never operator pause, human takeover, or
     /// emergency stop) after an emulator/simulator session closes or shuts down (#6793).
     async fn clear_ephemeral_pause(&self, _device_id: &str) {}
+    /// Why `device_id` is paused: `operator`, `human_takeover`, `emergency_stop`,
+    /// `sidecar_transition` or `unknown`.
+    fn pause_source(&self, _device_id: &str) -> Option<&'static str> {
+        None
+    }
+    /// Ends the pause of an emulator or simulator that works, when no person is known to have paused
+    /// it. True when it ended. `may_start` allows starting the sidecar for it.
+    async fn recover_transition_pause(&self, _device_id: &str, _may_start: bool) -> bool {
+        false
+    }
     /// The control epoch `thread_id` holds on a companion phone, when the phone engine would let that
     /// thread act on it right now. For host operations that are not phone commands.
     async fn admit_control(&self, _device_id: &str, _thread_id: &str) -> Result<u64, &'static str> {

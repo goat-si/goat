@@ -26,7 +26,7 @@ use super::ledger::InboundBegin;
 use super::manifest::{SidecarSlotManifest, secret_ref};
 use super::pump::{EventOrigin, MAX_INBOUND_ATTEMPTS};
 use super::*;
-use crate::unified_runtime::{ChannelReplyItem, UnifiedInboundMessage};
+use crate::unified_runtime::{ChannelReplyItem, OnAccepted, UnifiedInboundMessage};
 
 const TOKEN: &str = "sc_tok_bridge_secret_4c3b2a19";
 const WAIT: Duration = Duration::from_secs(10);
@@ -60,7 +60,11 @@ impl FakeSink {
 
 #[async_trait]
 impl UnifiedChannelInboundSink for FakeSink {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        _: OnAccepted<'_>,
+    ) -> Result<ThreadId, String> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         let _held = self.hold.lock().await;
         if self.fail_deliver.load(Ordering::SeqCst) {

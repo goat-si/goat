@@ -1,0 +1,16 @@
+{
+  "themeGuard.css.dismiss": "关闭主题 CSS 提示",
+  "themeGuard.css.invalid": "不支持此主题的 CSS，因此只应用了它的颜色。",
+  "themeGuard.css.resource": "主题 CSS 不能加载图片，因此只应用了此主题的颜色。",
+  "themeGuard.exitSafe": "退出安全模式",
+  "themeGuard.keep": "保留",
+  "themeGuard.layoutChange": "布局更改",
+  "themeGuard.resetDefault": "重置为默认",
+  "themeGuard.reviewDetail": "若不保留，{name} 将在 {seconds} 秒后还原。",
+  "themeGuard.reviewTitle": "保留此外观？",
+  "themeGuard.safeCrashLoop": "GOAT 使用自定义外观三次未能完成启动，因此以默认外观启动。",
+  "themeGuard.safeRequested": "本次会话已关闭自定义主题和布局。",
+  "themeGuard.safeTitle": "安全外观模式",
+  "themeGuard.savePreset": "保存预设",
+  "themeGuard.undo": "撤销"
+}

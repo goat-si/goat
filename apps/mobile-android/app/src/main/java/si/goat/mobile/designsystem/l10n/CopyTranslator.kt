@@ -9,8 +9,10 @@ import si.goat.mobile.R
 
 /**
  * Localizes app copy at render time. The logic files keep canonical English sentences, so each sentence is looked up
- * by its English pattern ("b25_pr_source", "b29_copy_source") and rendered from the phone's language ("b25_pr_text",
- * "b29_copy_text", same order). Text without a pattern, such as a branch name, is returned as is.
+ * by its English pattern ("b25_pr_source", "b29_copy_source", "b30_picker_source") and rendered from the phone's language
+ * ("b25_pr_text", "b29_copy_text", "b30_picker_text", same order). Text without a pattern, such as a branch name, is returned as is.
+ *
+ * Threads have a table of their own ([threads]: "b31_thread_source", "b31_thread_text"), so their short words stay out of other pages.
  *
  * In a source pattern "{0}" is copied verbatim, "{0*}" is itself app copy that gets translated, and "{0#}" is only a number.
  */
@@ -18,6 +20,9 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
     private class Pattern(shape: String, val template: String, val translated: Set<Int>, val order: List<Int>, val start: Int, val literal: Int, val opening: String, val sentence: Boolean) {
         val regex by lazy(LazyThreadSafetyMode.NONE) { Regex(shape, RegexOption.DOT_MATCHES_ALL) }
     }
+
+    /** The phone reads the app in English, so there is nothing to translate. */
+    val isSource: Boolean = source == target
 
     private val exact = HashMap<String, String>()
     private val patterns: List<Pattern>
@@ -88,7 +93,11 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
         private val WORD = Regex("[A-Za-z']+")
         private const val NUMBER = "(\\d[\\d.,'\u00A0\u202F]*[KMB+]?)"
 
+        private val SOURCES = listOf(R.array.b25_pr_source, R.array.b29_copy_source, R.array.b30_picker_source)
+        private val TEXTS = listOf(R.array.b25_pr_text, R.array.b29_copy_text, R.array.b30_picker_text)
+
         @Volatile private var cached: Pair<String, CopyTranslator>? = null
+        @Volatile private var cachedThreads: Pair<String, CopyTranslator>? = null
 
         private fun normalize(text: String) = text.replace('\u2019', '\'')
 
@@ -96,9 +105,19 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
             val language = resources.configuration.locales.toLanguageTags()
             cached?.takeIf { it.first == language }?.let { return it.second }
             return CopyTranslator(
-                (resources.getStringArray(R.array.b25_pr_source) + resources.getStringArray(R.array.b29_copy_source)).toList(),
-                (resources.getStringArray(R.array.b25_pr_text) + resources.getStringArray(R.array.b29_copy_text)).toList(),
+                SOURCES.flatMap { resources.getStringArray(it).asList() },
+                TEXTS.flatMap { resources.getStringArray(it).asList() },
             ).also { cached = language to it }
+        }
+
+        /** The copy of threads, queues and composer menus. */
+        fun threads(resources: Resources): CopyTranslator {
+            val language = resources.configuration.locales.toLanguageTags()
+            cachedThreads?.takeIf { it.first == language }?.let { return it.second }
+            return CopyTranslator(
+                resources.getStringArray(R.array.b31_thread_source).asList(),
+                resources.getStringArray(R.array.b31_thread_text).asList(),
+            ).also { cachedThreads = language to it }
         }
     }
 }
@@ -109,4 +128,12 @@ internal fun appCopy(): CopyTranslator {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     return remember(context, configuration) { CopyTranslator.from(context.resources) }
+}
+
+/** The [CopyTranslator] of threads, queues and composer menus. */
+@Composable
+internal fun threadCopy(): CopyTranslator {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    return remember(context, configuration) { CopyTranslator.threads(context.resources) }
 }

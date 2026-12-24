@@ -113,7 +113,8 @@ public enum ThreadRowEmphasis {
 /// RN `ThreadListV2Row`: a card row (title, status or time, origin line) or a slim settled/snoozed row,
 /// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
 struct ThreadRowView: View, Equatable {
-    @Environment(\.goatPalette) private var palette
+    @Environment(\.goatPalette) var palette
+    @Environment(\.threadRowSlots) private var rowSlots
     @Environment(\.locale) private var locale
     @Environment(\.workspaceTabActive) private var isTabActive
     @Environment(\.scenePhase) private var scenePhase
@@ -150,7 +151,7 @@ struct ThreadRowView: View, Equatable {
     var showsMachineLabel = true
     /// The row can mark its wake read (the Woke label's dismiss action).
     var canDismissWoke = false
-    /// Selected in split-view sidebar: prevents receding emphasis (RN `shouldRecedeThreadRow`).
+    /// Open beside the list: filled, and never receding (RN `shouldRecedeThreadRow`).
     var isSelected = false
     /// Phone card rows carry RN's `ml-5 h-px bg-border-subtle` trailing divider (`thread-list-v2-items.tsx:1300-1302`).
     var showsTrailingDivider = true
@@ -175,13 +176,15 @@ struct ThreadRowView: View, Equatable {
             && lhs.showsTrailingDivider == rhs.showsTrailingDivider
     }
 
-    private var thread: ThreadSummary { row.thread }
+    var thread: ThreadSummary { row.thread }
+    /// A slim row has one line, so there is nothing to arrange.
+    private var slots: ThreadRowSlots? { isSlim ? nil : rowSlots }
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     /// The thread's latest words, or nil when there are none. A worker told to stay silent answers with a marker such as
     /// NO_REPLY, which is not one.
     nonisolated static func previewLine(_ thread: ThreadSummary) -> String? {
-        let text = thread.previewText
+        let text = InlineMarkScanner.strip(thread.previewText, isExcerpt: true)
         return text.isEmpty || MobileWireFeedBridge.isNoReplySuppressed(text) ? nil : text
     }
 
@@ -198,8 +201,8 @@ struct ThreadRowView: View, Equatable {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 0) {
                 VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
-                    titleLine
-                    if !isSlim {
+                    if let slots { slottedLines(slots) } else { titleLine }
+                    if !isSlim, slots == nil {
                         let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
                                                         showsMachine: showsMachineLabel)
                         HStack(spacing: 6) {
@@ -228,6 +231,8 @@ struct ThreadRowView: View, Equatable {
                                     .lineLimit(1)
                             }
                         }
+                    }
+                    if !isSlim {
                         if showsPreview, let preview = Self.previewLine(thread) {
                             Text(preview)
                                 .font(.footnote)
@@ -257,6 +262,13 @@ struct ThreadRowView: View, Equatable {
                     .padding(.leading, 20 + indentWidth)
             }
         }
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.rowSelected.color)
+                    .padding(.horizontal, 8)
+            }
+        }
         .contentShape(Rectangle())
         .background {
             ThreadRowVisibilityProbe(rowKey: row.id, state: $visibilityState)
@@ -268,7 +280,7 @@ struct ThreadRowView: View, Equatable {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
         .threadRowDismissWokeAction(canDismissWoke && ThreadRowTrailing.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
@@ -304,13 +316,17 @@ struct ThreadRowView: View, Equatable {
         return primary ? palette.primary.color : palette.foregroundMuted.color
     }
 
+    var title: some View {
+        Text(thread.title)
+            .font(isSlim ? .subheadline : .body)
+            .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
+            .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)
+    }
+
     private var titleLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             leadingMark
-            Text(thread.title)
-                .font(isSlim ? .subheadline : .body)
-                .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
-                .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)
+            title
                 .lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: 8)
@@ -320,7 +336,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     @ViewBuilder
-    private var trailing: some View {
+    var trailing: some View {
         HStack(spacing: 6) {
             if ThreadRowTrailing.showsQueuedIcon(row) {
                 // RN `QueuedMessageIcon` (`queued-message-icon.tsx`); the row label already says it.
@@ -377,22 +393,44 @@ struct ThreadRowView: View, Equatable {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(status.label)
             case .time:
-                // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while row is offscreen, tab hidden, or backgrounded (OPT-19).
-                if shouldTick {
-                    TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
-                        Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date))
-                            .font(.footnote)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .goatTabularDigits()
-                    }
-                } else {
-                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: Date()))
+                // An arrangement places the time itself.
+                if slots == nil { timeLabel }
+            case .none:
+                EmptyView()
+            }
+        }
+    }
+
+    /// An arrangement gives the time a place of its own, so a row with nothing else at the end keeps no gap there.
+    var showsTrailing: Bool {
+        if ThreadRowTrailing.showsQueuedIcon(row) || row.pinned { return true }
+        return switch ThreadRowTrailing.resolve(row, snoozeWakeLabel: resolvedSnoozeWakeLabel, canDismissWoke: canDismissWoke) {
+        case .time, .none: false
+        case .wake, .woke, .status: true
+        }
+    }
+
+    /// The relative time of a row that shows no status, nothing for another row.
+    @ViewBuilder
+    var slottedTime: some View {
+        if ThreadRowTrailing.resolve(row, snoozeWakeLabel: resolvedSnoozeWakeLabel, canDismissWoke: canDismissWoke) == .time { timeLabel }
+    }
+
+    private var timeLabel: some View {
+        Group {
+            // RN redraws the label when it next changes (`lib/time.ts:32-44`), paused while row is offscreen, tab hidden, or backgrounded (OPT-19).
+            if shouldTick {
+                TimelineView(ThreadRelativeTimeSchedule(since: thread.updatedAt)) { context in
+                    Text(ThreadRelativeTime.label(since: thread.updatedAt, now: context.date, locale: effectiveLocale))
                         .font(.footnote)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
                 }
-            case .none:
-                EmptyView()
+            } else {
+                Text(ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale))
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
             }
         }
     }
@@ -423,7 +461,7 @@ struct ThreadRowView: View, Equatable {
     }
 
     @ViewBuilder
-    private var leadingMark: some View {
+    var leadingMark: some View {
         if let provider = ThreadRowLeadingMark.providerID(for: thread) {
             GoatProviderGlyph(provider: provider, size: 14)
                 .foregroundStyle(palette.foreground.color)
@@ -435,7 +473,7 @@ struct ThreadRowView: View, Equatable {
 
     /// RN's row pull request badge (`thread-list-v2-items.tsx:1199-1238`): glyph and monospaced label in the state's
     /// tint; its own tap target inside the row.
-    private func pullRequestBadge(_ pullRequest: ThreadRowPullRequest) -> some View {
+    func pullRequestBadge(_ pullRequest: ThreadRowPullRequest) -> some View {
         let badge = pullRequest.badge
         return Button { onOpenPullRequest(pullRequest.route) } label: {
             HStack(spacing: 3) {
@@ -461,14 +499,14 @@ struct ThreadRowView: View, Equatable {
             return snoozeWakeLabel
         }
         return row.lifecycle.snoozedUntil.map {
-            GoatMobileiOSCore.snoozeWakeLabel(until: $0, now: Date(), calendar: .current)
+            GoatMobileiOSCore.snoozeWakeLabel(until: $0, now: Date(), calendar: .current, locale: effectiveLocale)
         }
     }
 
     private var accessibilityLabel: String {
         ThreadRowTrailing.accessibilityLabel(
             row,
-            timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date()),
+            timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,
             locale: effectiveLocale
         )

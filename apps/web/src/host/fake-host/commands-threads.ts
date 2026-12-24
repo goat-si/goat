@@ -4,7 +4,7 @@ import {
 effectiveThreadCwd
 } from "../threadCwd.ts";
 import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
-import { canNestThread, isParentRow } from "../../sidebar/threadParent.ts";
+import { canDetachThread, canNestThread, isParentRow } from "../../sidebar/threadParent.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
 import { persistenceEnabled, withoutPersistence } from "@goat2/client/persistence";
 import { listFakeRefs } from "../fakeRefs.ts";
@@ -937,6 +937,15 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         const parent = frame.parentThreadId;
         const lookup = (id: string) => this.world.threads[id]?.card;
         if (!t || t.card.machine?.nodeId !== frame.machine?.nodeId) return this.fail("thread_not_found", "No such thread.");
+        if (frame.detach === true) {
+          if (parent !== null) return this.fail("invalid_request", "detach takes a null parentThreadId");
+          if (!canDetachThread(t.card)) return this.fail("not_allowed", "Thread " + t.card.id + " is already a top-level thread.");
+          this.append(t, { type: "thread.changed", parent: null, launchedBy: null });
+          const { organizedParentThreadId: _placed, launchedBy: _launcher, ...card } = t.card;
+          t.card = card;
+          this.touch(t, { parent: null, kind: card.kind === "worker" ? "user" : card.kind });
+          return this.ok({ threadId: t.card.id });
+        }
         if (!isParentRow(t.card)) return this.fail("not_allowed", "This thread cannot be moved.");
         if (parent !== null) {
           const target = lookup(parent);

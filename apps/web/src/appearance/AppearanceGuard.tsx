@@ -23,7 +23,7 @@ const GUARD_OS_FONT_STACK: Readonly<Record<HostOs, string>> = {
   linux: '"Inter", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif',
 };
 
-function buildGuardCss(os: HostOs): string {
+export function buildGuardCss(os: HostOs): string {
   const font = GUARD_OS_FONT_STACK[os];
   const smoothing = os === "darwin" ? "-webkit-font-smoothing: antialiased;" : "-webkit-font-smoothing: auto;";
   return `
@@ -72,11 +72,11 @@ function GuardBar() {
     return (
       <div className="bar" role="status" data-guard="safe-mode">
         <div className="text">
-          <span className="title">{webT("settings.appearance.guard.safeTitle")}</span>
+          <span className="title">{webT("themeGuard.safeTitle")}</span>
           <span className="detail">
             {safeReason === "crash-loop"
-              ? webT("settings.appearance.guard.safeCrashLoop")
-              : webT("settings.appearance.guard.safeRequested")}
+              ? webT("themeGuard.safeCrashLoop")
+              : webT("themeGuard.safeRequested")}
           </span>
         </div>
         <div className="actions">
@@ -84,10 +84,10 @@ function GuardBar() {
             setBusy(true);
             void resetAppearanceToDefault().finally(() => setBusy(false));
           }}>
-            {webT("settings.appearance.guard.resetDefault")}
+            {webT("themeGuard.resetDefault")}
           </button>
           <button type="button" className="primary" data-guard-action="exit" onClick={() => exitSafeAppearance()}>
-            {webT("settings.appearance.guard.exitSafe")}
+            {webT("themeGuard.exitSafe")}
           </button>
         </div>
       </div>
@@ -97,7 +97,7 @@ function GuardBar() {
   const deadline = Date.parse(review.expiresAt);
   const seconds = Number.isFinite(deadline) ? Math.max(0, Math.min(15, Math.ceil((deadline - now) / 1000))) : 0;
   const theme = appearance.environmentTheme;
-  const name = theme && review.applied.themeId === theme.id ? theme.label : webT("settings.appearance.guard.layoutChange");
+  const name = theme && review.applied.themeId === theme.id ? theme.label : webT("themeGuard.layoutChange");
   const act = (action: Parameters<typeof sendAppearanceThemeAction>[0]) => {
     setBusy(true);
     void sendAppearanceThemeAction(action).finally(() => setBusy(false));
@@ -105,14 +105,14 @@ function GuardBar() {
   return (
     <div className="bar" role="alertdialog" aria-live="polite" data-guard="review" data-generation={review.generation}>
       <div className="text">
-        <span className="title">{webT("settings.appearance.guard.reviewTitle")}</span>
+        <span className="title">{webT("themeGuard.reviewTitle")}</span>
         <span className="detail" data-guard-countdown={seconds}>
-          {webT("settings.appearance.guard.reviewDetail", { name, seconds })}
+          {webT("themeGuard.reviewDetail", { name, seconds })}
         </span>
       </div>
       <div className="actions">
         <button type="button" data-guard-action="undo" disabled={busy} onClick={() => act({ kind: "revert", generation: review.generation })}>
-          {webT("settings.appearance.guard.undo")}
+          {webT("themeGuard.undo")}
         </button>
         {theme ? (
           <button type="button" data-guard-action="save" disabled={busy} onClick={() => act({
@@ -120,11 +120,11 @@ function GuardBar() {
             generation: review.generation,
             saveAs: { id: presetId(theme.id), label: theme.label },
           })}>
-            {webT("settings.appearance.guard.savePreset")}
+            {webT("themeGuard.savePreset")}
           </button>
         ) : null}
         <button type="button" className="primary" data-guard-action="keep" disabled={busy} onClick={() => act({ kind: "keep", generation: review.generation })}>
-          {webT("settings.appearance.guard.keep")}
+          {webT("themeGuard.keep")}
         </button>
       </div>
     </div>

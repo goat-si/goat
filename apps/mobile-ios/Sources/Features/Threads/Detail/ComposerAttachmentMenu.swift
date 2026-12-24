@@ -41,7 +41,7 @@ struct ComposerAttachmentMenu: View {
         .menuOrder(.fixed)
         .buttonStyle(.plain)
         .disabled(isLocked)
-        .accessibilityLabel("Add attachment")
+        .accessibilityLabel(GoatL10n.sourceText("Add attachment"))
     }
 }
 
@@ -95,10 +95,10 @@ struct ComposerAttachmentPickers: ViewModifier {
                 presenting: cameraRefusal
             ) { refusal in
                 if refusal.offersSettings {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Open Settings") { Self.openSettings() }
+                    Button(GoatL10n.sourceText("Cancel"), role: .cancel) {}
+                    Button(GoatL10n.sourceText("Open Settings")) { Self.openSettings() }
                 } else {
-                    Button("OK", role: .cancel) {}
+                    Button(GoatL10n.sourceText("OK"), role: .cancel) {}
                 }
             } message: { refusal in
                 Text(refusal.message)
@@ -108,7 +108,7 @@ struct ComposerAttachmentPickers: ViewModifier {
                 isPresented: Binding(get: { attachmentLimitAlert != nil }, set: { if !$0 { attachmentLimitAlert = nil } }),
                 presenting: attachmentLimitAlert
             ) { _ in
-                Button("OK", role: .cancel) {}
+                Button(GoatL10n.sourceText("OK"), role: .cancel) {}
             } message: { alert in
                 Text(alert.message)
             }

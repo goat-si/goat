@@ -76,6 +76,8 @@ export const createPreviewManager = (
     /** #5783: the person's Leave/Cancel answer to a person-owned tab's beforeunload. */
     readonly onBeforeUnload?: BeforeUnloadPrompt;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
+    /** A guest joined its tab: notices (recordPageNotice) reach its agent from now on. */
+    readonly onGuestRegistered?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
     /** Browser 4.1: registered browser partitions (agent profile readback) and the download records. */
     readonly browserPartitions?: { readonly partitionOf: (session: unknown) => string | undefined; readonly has: (partition: string) => boolean };
@@ -293,6 +295,7 @@ export const createPreviewManager = (
   const registerWebview = async (tabId: string, webContentsId: number): Promise<void> => {
     detachFindListener(tabId);
     await tabs.registerWebview(tabId, webContentsId);
+    options?.onGuestRegistered?.(webContentsId);
     if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId);
     if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
     const wc = port.fromId(webContentsId);
@@ -823,6 +826,7 @@ export const createPreviewManager = (
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void =>
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
+    recordPageNotice: tabs.recordPageNotice,
     closeTab,
     reserveIdleTabClose: tabs.reserveIdleTabClose,
     beginIdleTabCleanup: tabs.beginIdleTabCleanup,

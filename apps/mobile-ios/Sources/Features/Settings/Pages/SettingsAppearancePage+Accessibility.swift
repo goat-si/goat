@@ -109,7 +109,7 @@ extension GoatColorPalette {
     }
 }
 
-private extension GoatHexColor {
+extension GoatHexColor {
     /// The first step from this color toward `extreme` that reaches the contrast on every background.
     func strengthened(toward extreme: GoatHexColor, on backgrounds: [GoatHexColor], minimum: Double) -> GoatHexColor {
         for step in 0...20 {

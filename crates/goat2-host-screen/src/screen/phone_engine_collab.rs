@@ -31,6 +31,14 @@ impl Goat2PhoneEngine {
         }
     }
 
+    /// Whether a person is using the phone right now.
+    pub(super) fn is_person_active(&self, device_id: &str) -> bool {
+        matches!(
+            self.collab.gate(&collab_key(device_id)),
+            CollabGate::Yield { .. }
+        )
+    }
+
     pub(super) fn collab_observed(&self, device_id: &str) {
         self.collab.mark_observed(&collab_key(device_id));
     }

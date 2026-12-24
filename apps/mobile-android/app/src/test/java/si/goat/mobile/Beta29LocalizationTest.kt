@@ -119,7 +119,11 @@ class Beta29LocalizationTest {
     }
 
     private fun copyArray(folder: String, name: String): List<String> {
-        val file = if (name.startsWith("b25_pr_")) "strings_b25_a3.xml" else "strings_b29_l10n.xml"
+        val file = when {
+            name.startsWith("b25_pr_") -> "strings_b25_a3.xml"
+            name.startsWith("b30_picker_") -> "strings_b30_l1.xml"
+            else -> "strings_b29_l10n.xml"
+        }
         val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$folder/$file")).getElementsByTagName("string-array")
         val list = (0 until nodes.length).map { nodes.item(it) as Element }.single { it.getAttribute("name") == name }.getElementsByTagName("item")
         return (0 until list.length).map { index -> ESCAPES.fold(list.item(index).textContent) { text, (raw, plain) -> text.replace(raw, plain) } }
@@ -144,9 +148,29 @@ class Beta29LocalizationTest {
 
     /** The catalog the app uses: the pull request phrases and the rest. */
     private fun shipped(locale: String) = CopyTranslator(
-        copyArray("values", "b25_pr_source") + copyArray("values", "b29_copy_source"),
-        copyArray("values-$locale", "b25_pr_text") + copyArray("values-$locale", "b29_copy_text"),
+        copyArray("values", "b25_pr_source") + copyArray("values", "b29_copy_source") + copyArray("values", "b30_picker_source"),
+        copyArray("values-$locale", "b25_pr_text") + copyArray("values-$locale", "b29_copy_text") + copyArray("values-$locale", "b30_picker_text"),
     )
+
+    /** The last of two equal sentences would win without a word. */
+    @Test
+    fun thePickerCopyRepeatsNoOtherSentence() {
+        val older = (copyArray("values", "b25_pr_source") + copyArray("values", "b29_copy_source")).toSet()
+        val own = copyArray("values", "b30_picker_source")
+        assertEquals(own.size, own.toSet().size)
+        assertEquals(emptyList<String>(), own.filter { it in older })
+        assertEquals("the English phone reads the same words", own, copyArray("values", "b30_picker_text"))
+    }
+
+    /** "Drop" is also the shape of a face. Only that text may say it in Korean as a drop of water. */
+    @Test
+    fun droppingAMessageIsNotADropOfWater() {
+        val korean = texts("values-ko")
+        assertEquals("버리기", korean.strings["b30_resend_drop"])
+        val water = korean.strings.filterValues { "물방울" in it }.keys + korean.arrays.filterValues { items -> items.any { "물방울" in it } }.keys
+        assertEquals(setOf("bot_roster_shape_drop"), water)
+        for (locale in LOCALES) texts("values-$locale").strings.let { assertFalse(locale, it["b30_resend_drop"] == it["bot_roster_shape_drop"]) }
+    }
 
     @Test
     fun wordsOfTheComputerAndNamesAreNotRewritten() {

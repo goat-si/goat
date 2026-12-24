@@ -241,7 +241,8 @@ public struct ThreadDetailView: View {
         .sheet(isPresented: localModelPickerPresented) {
             ComposerModelPickerSheet(
                 models: viewModel.availableModels,
-                currentConfig: viewModel.composerConfig, favorites: .thread(viewModel)
+                currentConfig: viewModel.composerConfig, favorites: .thread(viewModel),
+                onModelPick: { viewModel.pickedModel($0) }
             ) { updated in
                 Task { await viewModel.updateComposerConfiguration(updated) }
             }

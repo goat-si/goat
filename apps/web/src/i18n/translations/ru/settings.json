@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "Открыть каталог",
   "settings.connectors.openChannelSettings": "Настроить канал {name}",
   "settings.connectors.openChannels": "Открыть каналы",
-  "settings.connectors.openSourceControl": "Открыть контроль версий",
-  "settings.connectors.openSourceControlSettings": "Открыть настройки контроля версий для {name}",
   "settings.connectors.pendingApprovalsTitle": "Ожидают подтверждения",
   "settings.connectors.placement.localHost": "Локальный хост",
   "settings.connectors.placement.machineBound": "Машина: {machine}",

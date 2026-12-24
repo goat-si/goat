@@ -71,11 +71,7 @@ public struct ComposerPickerSession: Sendable, Equatable {
             manageHidden: state.manageHidden
         )
         next.searchQuery = state.searchQuery
-        if case .provider(let provider) = state.chosenTab, !next.providers.contains(provider) {
-            next.chosenTab = nil
-        } else {
-            next.chosenTab = state.chosenTab
-        }
+        next.keepAccounts(of: state)
         state = next
     }
 }
@@ -100,13 +96,29 @@ public struct ComposerRailPhrase: Sendable, Equatable {
     public let modelLabel: String
     public let effortLabel: String?
     public let isPersistent: Bool
+    /// The running account: its brand and corner dot.
+    public let account: ComposerProviderAccount?
+    /// Its name, when the provider has more than one account.
+    public let accountName: String?
 
+    /// - Parameters:
+    ///   - model: the running model, for the account's exact brand and colour. Without it both are read from the instance id.
+    ///   - models: every model on offer, to know whether the provider has several accounts.
     public init(
         config: ComposerConfiguration,
         descriptors: [ProviderOptionDescriptor] = [],
         supportsEffort: Bool,
-        providerLabel: String? = nil
+        providerLabel: String? = nil,
+        model: ComposerModelOption? = nil,
+        models: [ComposerModelOption] = []
     ) {
+        let account = model.map(ComposerProviderAccount.init(model:))
+            ?? ComposerProviderAccount(providerInstanceID: config.providerInstanceID, label: providerLabel)
+        let hasSiblings = account.map { own in
+            models.contains { !$0.isProviderPaused && $0.providerKey != own.id && ComposerProviderAccount(model: $0).isSibling(of: own) }
+        } ?? false
+        self.account = account
+        self.accountName = account.flatMap { $0.isExtra || hasSiblings ? $0.name : nil }
         let speed = ComposerSpeedMenuModel.derive(descriptors: descriptors, selections: config.optionSelections)
         self.boltCount = speed?.level.boltCount ?? 0
         self.providerLabel = providerLabel
@@ -125,7 +137,13 @@ public struct ComposerRailPhrase: Sendable, Equatable {
     }
 
     public var accessibilityLabel: String {
-        var parts = ["Model \(modelLabel)"]
+        "Model " + spokenWords
+    }
+
+    /// The button shows only the account's mark, so its words name the provider as well.
+    var spokenWords: String {
+        var parts = [modelLabel]
+        if let account { parts.append(accountName == nil ? account.name : account.fullLabel) }
         if isPersistent {
             parts.append("Persistent")
         } else if let effortLabel {

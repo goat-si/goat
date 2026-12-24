@@ -11,7 +11,6 @@ export function ShortcutsSettingsMain({ hash }: { readonly hash?: string | undef
     <V1Boundary
       data-settings-page="keybindings"
       style={{
-        backgroundColor: "var(--background)",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

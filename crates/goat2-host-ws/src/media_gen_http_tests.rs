@@ -25,6 +25,10 @@ async fn library_auth_files_ranges_and_mutations() {
         height: None,
         duration_ms: None,
         has_audio: None,
+        resolution: None,
+        quality: None,
+        output_format: None,
+        transparent_background: None,
         mime_type: "image/png".into(),
         size_bytes: bytes.len() as u64,
         sha256: "test".into(),
@@ -266,6 +270,10 @@ fn library_video_item(
         height: None,
         duration_ms: None,
         has_audio: None,
+        resolution: None,
+        quality: None,
+        output_format: None,
+        transparent_background: None,
         mime_type: "video/mp4".into(),
         size_bytes: bytes.len() as u64,
         sha256: "test".into(),
@@ -421,4 +429,152 @@ async fn library_video_range_reads_only_the_requested_bytes() {
             .unwrap();
         assert_eq!(body.as_ref(), &bytes[start..=end], "{range}");
     }
+}
+
+#[tokio::test]
+async fn capabilities_handler_serves_the_option_lists() {
+    async fn dispatch<S>(mut router: S, request: axum::http::Request<Body>) -> Response
+    where
+        S: axum::ServiceExt<
+                axum::http::Request<Body>,
+                Response = Response,
+                Error = std::convert::Infallible,
+            >,
+    {
+        router.call(request).await.unwrap()
+    }
+    let (_tmp, state) = make_state(false);
+    let request = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/media-gen/capabilities")
+        .header("authorization", "Bearer secret-tok")
+        .body(Body::empty())
+        .unwrap();
+    let response = dispatch(build_routes(state), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let model = |id: &str| {
+        body["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["modelId"] == id)
+            .unwrap_or_else(|| panic!("{id} missing"))
+            .clone()
+    };
+    let openai = model("gpt-image-2.6-sunburst");
+    assert_eq!(
+        openai["outputFormats"],
+        serde_json::json!(["png", "jpeg", "webp"])
+    );
+    assert_eq!(
+        openai["qualities"],
+        serde_json::json!(["auto", "low", "medium", "high"])
+    );
+    assert_eq!(
+        openai["aspectRatios"],
+        serde_json::json!(["1:1", "3:2", "2:3"])
+    );
+    assert_eq!(
+        openai["outputSizes"],
+        serde_json::json!([
+            {"aspectRatio": "1:1", "width": 1024, "height": 1024},
+            {"aspectRatio": "3:2", "width": 1536, "height": 1024},
+            {"aspectRatio": "2:3", "width": 1024, "height": 1536}
+        ])
+    );
+    assert!(openai.get("outputSizesApproximate").is_none());
+    // A model with no choice omits the lists, which clients read as empty.
+    let google = model("gemini-nano-banana-3");
+    for key in [
+        "outputFormats",
+        "qualities",
+        "outputSizes",
+        "outputSizesApproximate",
+    ] {
+        assert!(google.get(key).is_none(), "{key}");
+    }
+    assert_eq!(google["resolutions"], serde_json::json!(["1K", "2K", "4K"]));
+    // codex_cli publishes prompt targets the result may miss.
+    let codex = model("codex-cli-image");
+    assert_eq!(codex["outputSizesApproximate"], true);
+    assert_eq!(codex["outputSizes"].as_array().map(Vec::len), Some(7));
+    assert_eq!(codex["resolutions"], serde_json::json!([]));
+    for cli in ["antigravity-cli-image", "grok-cli-image"] {
+        let m = model(cli);
+        assert_eq!(m["resolutions"], serde_json::json!([]), "{cli}");
+        assert!(m.get("outputSizes").is_none(), "{cli}");
+    }
+}
+
+#[tokio::test]
+async fn generate_handler_refuses_an_unoffered_quality_before_spending() {
+    let (_tmp, state) = make_state(false);
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", "Bearer secret-tok".parse().unwrap());
+    let response = handle_generate_image(
+        State(state.clone()),
+        RawQuery(None),
+        headers.clone(),
+        Body::from(r#"{"prompt":"cup","provider":"google","model":"gemini-nano-banana-3","quality":"high"}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = handle_generate_image(
+        State(state),
+        RawQuery(None),
+        headers,
+        Body::from(
+            r#"{"prompt":"cup","provider":"openai","aspectRatio":"3:2","resolution":"1024x1024"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn library_handler_lists_the_recorded_options() {
+    use goat2_host_media_gen::library::MediaLibrary;
+    let (_tmp, state) = make_state(false);
+    let lib = MediaLibrary::new(&state.data_dir).unwrap();
+    let mut item = library_video_item(
+        &lib,
+        &state.data_dir,
+        3,
+        b"\0\0\0\x18ftypmp42abcdefgh",
+        "goat-video.mp4",
+    );
+    item.id = format!("ml_{:032x}", 4);
+    item.resolution = Some("1536x1024".into());
+    item.quality = Some("high".into());
+    item.output_format = Some("webp".into());
+    item.transparent_background = Some(true);
+    item.url = None;
+    item.thumb_url = None;
+    item.urls_expire_at_ms = None;
+    lib.record(item, None).unwrap();
+    let mut auth = HeaderMap::new();
+    auth.insert("authorization", "Bearer secret-tok".parse().unwrap());
+    let listed = library_http::list(State(state), auth, RawQuery(None)).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(listed.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let recorded = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["resolution"] == "1536x1024")
+        .expect("item with options");
+    assert_eq!(recorded["quality"], "high");
+    assert_eq!(recorded["outputFormat"], "webp");
+    assert_eq!(recorded["transparentBackground"], true);
 }

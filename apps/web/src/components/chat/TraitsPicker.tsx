@@ -845,6 +845,7 @@ function ComposerTraitsPicker({
               aria-label={reasoningDescriptor.label}
               aria-disabled={reasoningLocked || undefined}
               data-effort-segmented=""
+              data-fill=""
               onKeyDown={(event) => {
                 if (isImeComposingEvent(event) || reasoningLocked || steps.length === 0) return;
                 if (event.key === "ArrowRight" || event.key === "ArrowDown") {
@@ -862,7 +863,7 @@ function ComposerTraitsPicker({
                 }
               }}
               className={cn(
-                "flex w-full items-center gap-0.5 rounded-lg bg-(--surface-bevel-outer) p-[3px]",
+                "goat2-segmented w-full",
                 reasoningLocked && "opacity-64",
               )}
             >
@@ -882,15 +883,9 @@ function ComposerTraitsPicker({
                         controller.handleSelectChange(reasoningDescriptor, option.id);
                       }
                     }}
-                    className={cn(
-                      "min-w-0 flex-1 cursor-pointer truncate rounded-[6px] px-2 py-1 text-center text-xs outline-none transition-[background-color,color] duration-90 ease-out hover:duration-0 focus-visible:ring-2 focus-visible:ring-ring",
-                      reasoningLocked && "cursor-not-allowed",
-                      active
-                        ? "bg-(--surface-row-active) font-semibold text-(--fg-primary) ring-1 ring-inset ring-(--border-bevel-inner) shadow-xs"
-                        : "font-medium text-(--fg-muted) hover:bg-(--surface-row-hover) hover:text-(--fg-primary)",
-                    )}
+                    className="goat2-segment"
                   >
-                    {option.label}
+                    <span className="truncate">{option.label}</span>
                   </button>
                 );
               })}

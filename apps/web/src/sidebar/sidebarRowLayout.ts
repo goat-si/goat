@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react";
 import type { ThreadListSection } from "@goat2/client/thread-list-section";
 import { resolveNestedRowVariant } from "../components/sidebar/settledLaunchShelf.ts";
 import { useAppearancePaletteState } from "../appearanceHostSync.ts";
+import { getDeviceRowSlots, subscribeDeviceRowSlots } from "./deviceRowSlots.ts";
 import { isSafeAppearance } from "../appearanceSafeMode.ts";
 import type { SidebarRowLayoutSlot } from "../appearanceLayout.ts";
 
@@ -109,6 +110,8 @@ export function resolveSidebarRowVariant(
 export interface EffectiveSidebarRows {
   readonly layout: SidebarRowLayout;
   readonly detailLine: boolean;
+  /** layout.sidebarRowSlots, or this device's own arrangement on a host that does not keep one. Read by the row. */
+  readonly slots?: unknown;
 }
 
 /**
@@ -135,5 +138,10 @@ export function resolveEffectiveSidebarRows(person: SidebarRowLayout, agent: unk
 export function useEffectiveSidebarRows(): EffectiveSidebarRows {
   const person = useSidebarRowLayout();
   const { layout } = useAppearancePaletteState();
-  return resolveEffectiveSidebarRows(person, isSafeAppearance() ? null : layout?.sidebarRowLayout);
+  const device = useSyncExternalStore(subscribeDeviceRowSlots, getDeviceRowSlots, () => null);
+  if (isSafeAppearance()) return resolveEffectiveSidebarRows(person, null);
+  const host = (layout as { readonly sidebarRowSlots?: object } | null)?.sidebarRowSlots;
+  // The host answers a cleared arrangement with an empty one.
+  const slots = (host && Object.keys(host).length > 0 ? host : null) ?? device ?? undefined;
+  return { ...resolveEffectiveSidebarRows(person, layout?.sidebarRowLayout), slots };
 }

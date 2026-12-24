@@ -13,6 +13,7 @@ import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../
 import { localizeHostError } from "../../i18n/hostErrors";
 import { SECURITY_RED } from "../../fleet/machineActions.tsx";
 import { FAINT, INK, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
@@ -25,22 +26,13 @@ export type StepDownHandler = (
   targetNodeId?: string,
 ) => void | FleetHubMutationResult | Promise<void | FleetHubMutationResult>;
 
-/** Monochrome Hub badge (FE-COLOR-RESTRAINT-01). */
-export function HubBadge({ compact = false }: { readonly compact?: boolean }) {
+/** The Hub's role beside its name, as text in full ink. */
+export function HubBadge() {
   const webT = useWebT();
   return (
     <span
       data-machine-hub-badge=""
-      style={{
-        alignItems: "center",
-        backgroundColor: INK,
-        borderRadius: 999,
-        display: "inline-flex",
-        flexShrink: 0,
-        paddingBlock: compact ? 1 : 2,
-        paddingInline: compact ? 6 : 8,
-        ...mText(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 600),
-      }}
+      style={{ flexShrink: 0, ...mText(12, 16, INK, 600) }}
     >
       {webT("settings.machines.hub.badge")}
     </span>
@@ -162,9 +154,8 @@ export function HubConfirmPanel({
           data-hub-sleep-warning=""
           role="note"
           style={{
-            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            backgroundColor: "var(--surface-code-well)",
             borderRadius: 8,
-            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
             paddingBlock: 8,
             paddingInline: 10,
             ...mText(12, 17, INK, 500),
@@ -333,8 +324,7 @@ export function HubRecoveryBanner({
       role="alert"
       data-hub-recovery-banner={isSuperseded ? "superseded" : isQuorumLost ? "quorum_lost" : "hub_offline"}
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
         display: "flex",
         flexDirection: "column",
@@ -535,9 +525,7 @@ export function HubRoleSection({
       aria-label={webT("settings.machines.hub.sectionTitle")}
       data-machine-hub-role={machine.status.machine.nodeId}
       style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+        ...CARD_SURFACE,
         display: "flex",
         flexDirection: "column",
         gap: 10,

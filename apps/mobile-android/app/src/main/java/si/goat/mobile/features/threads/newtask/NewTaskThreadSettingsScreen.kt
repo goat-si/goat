@@ -150,6 +150,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             models = state.availableModels,
             picker = picker.forDisplay(activeModel),
             onSelectTab = { picker = picker.selectTab(it) },
+            onSelectAccount = { picker = picker.selectAccount(it) },
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
             onChoose = { option ->

@@ -3423,6 +3423,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 workspace_strategy: None,
                 message: None,
                 notify_on_completion: None,
+                linked: None,
                 report_delivery: None,
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,

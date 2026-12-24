@@ -44,7 +44,7 @@ public struct GoatBotHomeWorkItem: Identifiable, Sendable, Equatable {
     ) {
         self.id = thread.id
         self.thread = thread
-        self.summary = summary ?? thread.previewText
+        self.summary = summary ?? InlineMarkScanner.strip(thread.previewText)
         self.isSnoozed = isSnoozed
         self.childThreads = childThreads
         self.activityEntries = activityEntries

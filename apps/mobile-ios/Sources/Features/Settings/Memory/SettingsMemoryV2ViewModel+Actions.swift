@@ -17,7 +17,7 @@ public extension SettingsMemoryV2ViewModel {
 
     func confirmRevert(_ run: SettingsMemoryV2HistoryRun) async {
         guard let handler = actions.onRevertRun else {
-            notice = "Revert is not available for this connection."
+            notice = GoatL10n.sourceText("Revert is not available for this connection.")
             return
         }
         do {
@@ -26,15 +26,15 @@ public extension SettingsMemoryV2ViewModel {
             confirmRevertRunID = nil
             var parts = ["Reverted \(feedback.restoredCount) file(s)."]
             if feedback.skippedTombstoned > 0 {
-                parts.append("\(feedback.skippedTombstoned) permanently forgotten item(s) stayed removed.")
+                parts.append(GoatL10n.sourceText("\(feedback.skippedTombstoned) permanently forgotten item(s) stayed removed."))
             }
             if !feedback.mergedPaths.isEmpty {
-                parts.append("Preserved later edits in: \(feedback.mergedPaths.joined(separator: ", "))")
+                parts.append(GoatL10n.sourceText("Preserved later edits in: \(feedback.mergedPaths.joined(separator: ", "))"))
             }
             notice = parts.joined(separator: " ")
         } catch {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            notice = msg.isEmpty ? "Could not revert this run." : msg
+            notice = msg.isEmpty ? GoatL10n.sourceText("Could not revert this run.") : msg
         }
     }
 
@@ -68,20 +68,20 @@ public extension SettingsMemoryV2ViewModel {
     func startDreamNow() async {
         await runAction(actions.onDreamNow) {
             self.overrideDreamStage = .some(.collect)
-            self.notice = "Consolidation started on Home leader."
+            self.notice = GoatL10n.sourceText("Consolidation started on Home leader.")
         }
     }
 
     func cancelDream() async {
         await runAction(actions.onCancelDream) {
             self.overrideDreamStage = .some(nil)
-            self.notice = "Consolidation cancelled."
+            self.notice = GoatL10n.sourceText("Consolidation cancelled.")
         }
     }
 
     func toggleSemantic(_ enabled: Bool) async {
         guard let handler = actions.onToggleSemantic else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(enabled) }) {
@@ -91,17 +91,17 @@ public extension SettingsMemoryV2ViewModel {
 
     func runSemanticAction(_ action: String) async {
         guard let handler = actions.onSemanticAction else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(action) }) {
-            self.notice = action == "download" ? "Model download started." : "Search index rebuild started."
+            self.notice = action == "download" ? GoatL10n.sourceText("Model download started.") : GoatL10n.sourceText("Search index rebuild started.")
         }
     }
 
     func toggleSync(_ enabled: Bool) async {
         guard let handler = actions.onToggleSync else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(enabled) }) {
@@ -110,12 +110,12 @@ public extension SettingsMemoryV2ViewModel {
     }
 
     func syncNow() async {
-        await runAction(actions.onSyncNow) { self.notice = "Sync started." }
+        await runAction(actions.onSyncNow) { self.notice = GoatL10n.sourceText("Sync started.") }
     }
 
     func toggleBotExcludeShared(botID: String, excluded: Bool) async {
         guard let handler = actions.onToggleBotExcludeShared else {
-            notice = "This action is not available for this connection."
+            notice = GoatL10n.sourceText("This action is not available for this connection.")
             return
         }
         await runAction({ try await handler(botID, excluded) }) {
@@ -130,7 +130,7 @@ public extension SettingsMemoryV2ViewModel {
 
     func compactStorage() async {
         guard let handler = actions.onCompact else {
-            notice = "Compact is not available for this connection."
+            notice = GoatL10n.sourceText("Compact is not available for this connection.")
             return
         }
         do {
@@ -138,7 +138,7 @@ public extension SettingsMemoryV2ViewModel {
             notice = SettingsMemoryV2Helpers.compactNotice(freedBytes: freed)
         } catch {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            notice = msg.isEmpty ? "Could not compact memory." : msg
+            notice = msg.isEmpty ? GoatL10n.sourceText("Could not compact memory.") : msg
         }
     }
 }

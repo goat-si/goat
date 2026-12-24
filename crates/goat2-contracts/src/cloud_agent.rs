@@ -151,6 +151,14 @@ pub struct CloudAgentCapabilities {
     pub keep_awake: bool,
     pub spending_limit: bool,
     pub resource_samples: bool,
+    /// Whether a session takes messages from here. Absent: yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub send: Option<bool>,
+    /// Whether a session can be stopped from here. Absent: yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stop: Option<bool>,
 }
 
 crate::open_enum! {
@@ -177,6 +185,10 @@ pub struct CloudAgentAccountAccess {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub health: Option<ProviderAccountHealth>,
+    /// What this account can do, when that differs from its provider's entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capabilities: Option<CloudAgentCapabilities>,
 }
 
 /// One provider in the `overview` answer.

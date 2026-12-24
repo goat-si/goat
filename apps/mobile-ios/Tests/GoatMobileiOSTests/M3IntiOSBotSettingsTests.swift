@@ -211,7 +211,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         bridge.penHttpRequestHandler = { req in
             switch (req.method, req.path) {
             case ("GET", "/api/connectors/snapshot"):
-                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
+                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"machineId":"env-mbp","isLocal":true,"connectors":[{"id":"gmail","displayName":"Gmail","enabled":true,"onboardingState":"needs_auth","health":"needs_auth","surfaceHash":"h1","spec":{"tierKind":"oauth","oauth_supported":true}}],"channels":[{"platform":"github","displayName":"GitHub","connected":true,"settingsPath":"/settings/source-control"},{"platform":"slack","displayName":"Slack","connected":true,"settingsPath":"/settings/bots-channels?channel=slack"}],"standingGrants":[{"grantId":"g1","accountId":"a1","connectorId":"gmail","action":"send","recipientOrTarget":"team@example.com"}],"pendingApprovals":[{"kind":"install_preview","approvalId":"ap1","approvalHash":"ah1","connectorId":"linear","displayName":"Linear","serverUrl":"https://mcp.linear.app","allowedDomains":["linear.app"],"scopes":["read"],"readTools":["list_issues"],"writeTools":[],"externalSendTools":[],"origin":{"threadId":"t1","botName":"GOAT","role":"main","depth":0}}]}"#)
             case ("GET", "/api/connectors/bots"):
                 return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"bots":[{"botId":"goat","name":"GOAT Bot","role":"main","connectors":{"defaultAccess":"read_only","policyVersion":1,"connectors":{"gmail":{"access":"read_write"}}}}]}"#)
             case ("POST", "/api/connectors/oauth/login"):
@@ -230,7 +230,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         XCTAssertEqual(bots.first?.connectorAccess["gmail"], .readWrite)
         XCTAssertEqual(grants.first?.id, "g1")
         XCTAssertEqual(approvals.first?.id, "ap1")
-        XCTAssertEqual(builtIns.first?.platform, "github")
+        XCTAssertEqual(builtIns.map(\.platform), ["slack"], "GitHub is under Source Control")
 
         try await client.setBotSettingsConnectorEnabled(id: "gmail", enabled: false)
         let authURL = try await client.performSettingsConnectorAction(.startOAuth(server: "gmail", mobileScheme: "goat2-dev"))
@@ -263,10 +263,16 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
             rawJSON: #"{"type":"settings","subId":"s","settings":{"proactiveBot":{"enabled":true,"proactivityLevel":"balanced","morningBriefingEnabled":true,"morningBriefingTime":"09:00","morningBriefingWeekdays":[1,2,3,4,5],"contextualNudgesEnabled":true,"paused":false,"sources":{"threadsEnabled":true,"githubEnabled":false,"slackEnabled":false,"slackChannelIds":[],"discordEnabled":false,"discordChannelIds":[]},"mutedRepos":["org/repo"],"mutedChannels":[],"mutedProjects":[],"dailyTokenBudget":50000,"nudgeCooldownMinutes":30}}}"#
         )
 
+        // The host pushes its bots with the cards. It refuses list_bots for itself on a phone connection.
+        bridge.emitInboundFrame(
+            environmentID: "env-mbp",
+            socketID: socketID,
+            rawJSON: #"{"type":"bot_changed","subId":"c","bot":{"botId":"goat","name":"GOAT Bot","purpose":"Main","face":{"shape":"classic","color":"slate","goat":true,"imageUrl":"/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"},"role":"main","sessionThreadId":"thr-main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"approvedFallbacks":[{"selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consent":{"fromProvider":"codex","selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consentedAt":"2026-12-19T00:00:00Z","scope":"bot"}}],"excludeSharedMemory":true}}"#
+        )
+        await client.waitForDrainIdle()
+
         bridge.rpcResponder = { method, paramsJSON in
             switch method {
-            case "list_bots":
-                return (true, #"{"bots":[{"botId":"goat","name":"GOAT Bot","purpose":"Main","face":{"shape":"classic","color":"slate","goat":true,"imageUrl":"/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"},"role":"main","sessionThreadId":"thr-main","defaultModelSelection":{"instanceId":"codex","model":"gpt-5.4"},"approvedFallbacks":[{"selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consent":{"fromProvider":"codex","selection":{"instanceId":"claude","model":"claude-opus-4-6"},"consentedAt":"2026-12-19T00:00:00Z","scope":"bot"}}],"excludeSharedMemory":true}]}"#, nil)
             case "proactive_action":
                 let action = ((try? JSONSerialization.jsonObject(with: Data(paramsJSON.utf8)) as? [String: Any])?["action"] as? [String: Any])?["action"] as? String
                 switch action {
@@ -532,7 +538,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
                 environmentID: "env-sec", botID: "goat",
                 update: .init(name: nil, avatarImageURL: nil, colorChanged: true, color: "cobalt")
             )
-            XCTFail("saveSettingsBotProfile must throw when list_bots fails instead of clobbering BotFace")
+            XCTFail("saveSettingsBotProfile must throw while the bots are not known instead of clobbering BotFace")
         } catch {}
         XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "update_bot" }))
     }

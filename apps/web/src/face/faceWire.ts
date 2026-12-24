@@ -15,6 +15,8 @@ export interface FaceInks {
   readonly eyes: string;
   readonly near: string;
   readonly memberEyes: string;
+  /** The light on the edge of a body that is nearly black, or null for a body that needs none. */
+  readonly edge: string | null;
 }
 
 /** The canvas in device pixels. */

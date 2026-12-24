@@ -70,6 +70,14 @@ describe("Web desktop updates hardening (D3, D6)", () => {
     expect(withoutDetail).toContain("update helper exit code 4");
   });
 
+  it("says that another setup or uninstall ran when the installer stopped for it (exit 11)", () => {
+    const state = baseState({ notAppliedVersion: "2.0.0", lastInstallFailure: { version: "2.0.0", installerExitCode: 11, folder: null, helperExitCode: 5, reason: "installer" } });
+    expect(describeLastInstallFailure(state, "en")).toBe(
+      "Update v2.0.0 did not install because another GOAT setup or uninstall was running or had just finished. Check for updates again.",
+    );
+    expect(describeLastInstallFailure(state, "de")).not.toContain("11");
+  });
+
   it("D3: describeDesktopUpdateStatus offers install retry for retryable error_permission with downloadedVersion", () => {
     const summaryPerm = describeDesktopUpdateStatus(
       baseState({

@@ -245,7 +245,7 @@ struct UsageAccountPage: View {
                 .background(palette.screen.color)
             } else {
                 ScrollView {
-                    Text("This account is no longer reporting limits on the selected environments.")
+                    Text(GoatL10n.sourceText("This account is no longer reporting limits on the selected environments."))
                         .font(GoatTokens.Typography.body)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .multilineTextAlignment(.center)

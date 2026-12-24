@@ -43,7 +43,7 @@
     <string name="b23_mem_filter_reverts">Zurücksetzungen</string>
     <string name="b23_mem_kind_revert">Zurücksetzung</string>
     <string name="b23_mem_kind_edit">Bearbeitung</string>
-    <string name="b23_mem_retention_never">Nie</string>
+    <string name="b23_mem_retention_never">Nie löschen</string>
     <string name="b23_mem_retention_30">30 Tage</string>
     <string name="b23_mem_retention_90">90 Tage</string>
     <string name="b23_mem_group_core">Kern</string>
@@ -238,7 +238,6 @@
     <string name="b23_conn_oauth_state">OAuth-State</string>
     <string name="b23_conn_auth_code">Autorisierungscode</string>
     <string name="b23_conn_complete_sign_in">Anmeldung abschließen</string>
-    <string name="b23_conn_cta_source_control">Versionsverwaltung öffnen</string>
     <string name="b23_conn_cta_channels">Kanäle öffnen</string>
     <string name="b23_conn_built_in">Integriert</string>
     <string name="b23_conn_not_connected">Nicht verbunden</string>

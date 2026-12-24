@@ -1,5 +1,6 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
 import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
+import { webT } from "../../i18n/index.ts";
 import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
@@ -7,6 +8,7 @@ import { stagePaletteItems } from "../stagePaletteItems";
 import { persistencePaletteItems } from "../persistencePaletteItems";
 import { diffPaletteItems } from "../diffPaletteItems";
 import { snapShotPaletteItems } from "../snapShotPaletteItems";
+import { topSectionPaletteItems } from "../topSectionPaletteItems";
 import { isCssHighlightSupported } from "../../privacy/privacyMaskController.ts";
 import { privacyMaskPaletteItem } from "../../privacy/privacyMaskPaletteItem.tsx";
 import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
@@ -242,6 +244,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       run: toggleActivity,
     });
   }
+  actionItems.push(...topSectionPaletteItems());
   if (projects.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
@@ -435,8 +438,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
       kind: "action",
       value: "action:promote-thread",
       searchTerms: ["promote", "delegated", "task", "subagent", "top-level", "detach"],
-      title: "Promote to thread",
-      description: "Detach this delegated task into its own thread",
+      title: webT("sidebar.move.detach"),
       icon: <ArrowUpFromLineIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await promoteThread(threadRef);

@@ -58,8 +58,8 @@ export async function applyThemeCss(css: string | undefined): Promise<void> {
   if (!css) return;
   if (css.length > THEME_CSS_MAX_LENGTH) throw new Error("Theme CSS is too large");
   // css-tree is large: it loads only when a theme carries CSS, as GOAT 1 does.
-  const { sanitizeThemeCss } = await import("./lib/themeCssSanitizer.ts");
-  const scoped = sanitizeThemeCss(css);
+  const { exemptProtectedParts, sanitizeThemeCss } = await import("./lib/themeCssSanitizer.ts");
+  const scoped = exemptProtectedParts(sanitizeThemeCss(css));
   if (current !== revision) return;
   document.documentElement.setAttribute(THEME_ROOT_ATTRIBUTE, "");
   if (sheet === null) {

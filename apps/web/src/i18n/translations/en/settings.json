@@ -165,8 +165,6 @@
   "settings.connectors.openCatalog": "Browse catalog",
   "settings.connectors.openChannelSettings": "Configure {name} channel",
   "settings.connectors.openChannels": "Open Channels",
-  "settings.connectors.openSourceControl": "Open Source Control",
-  "settings.connectors.openSourceControlSettings": "Open Source Control settings for {name}",
   "settings.connectors.pendingApprovalsTitle": "Pending owner approvals",
   "settings.connectors.placement.localHost": "Local host",
   "settings.connectors.placement.machineBound": "Machine: {machine}",

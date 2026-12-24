@@ -432,7 +432,10 @@ extension LiveGoatCoreClient {
                     isLegacy: option.isLegacy,
                     isHidden: option.isHidden,
                     canHide: option.canHide,
-                    isUnavailable: option.isUnavailable
+                    isUnavailable: option.isUnavailable,
+                    providerDriver: option.providerDriver,
+                    providerAccentColor: option.providerAccentColor,
+                    providerAccountLabel: option.providerAccountLabel
                 )
             } else {
                 enrichedOption = option

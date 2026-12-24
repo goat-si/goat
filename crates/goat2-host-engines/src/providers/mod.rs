@@ -169,6 +169,7 @@ mod fence_install;
 #[cfg(all(test, unix))]
 mod fence_support_tests;
 pub mod install_recipes;
+mod installer_output;
 mod instances;
 mod launch;
 mod lifecycle;

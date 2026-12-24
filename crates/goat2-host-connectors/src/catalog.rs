@@ -12,30 +12,6 @@ use goat2_contracts::{
 /// Entries users can install or open from the starter catalog.
 pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     vec![
-        // --- Built-In 1st-Party Integrations ---
-        StarterCatalogEntry {
-            id: "github".to_owned(),
-            display_name: "GitHub".to_owned(),
-            category: ConnectorCatalogCategory::FirstPartyChannel,
-            tier: ConnectorTier::Tier1Mcp,
-            availability: StarterCatalogAvailability::Ready,
-            auth_mode: ConnectorAuthMode::FirstPartyChannel,
-            requires_app_registration: false,
-            description: "Built-in GitHub App and Source Control integration for repositories, pull requests, and reviews."
-                .to_owned(),
-            default_url: None,
-            transport: "builtin".to_owned(),
-            oauth_supported: false,
-            byo_client_id_supported: false,
-            requires_draft_to_send_approval: false,
-            macos_only: false,
-            guidance_note: Some(
-                "Manage GitHub sign-in in Settings > Source Control. Add external GitHub MCP servers via Custom MCP if needed."
-                    .to_owned(),
-            ),
-            channel_platform: Some("github".to_owned()),
-            phase2_recipe_kind: None,
-        },
         // --- Official Remote MCP ---
         StarterCatalogEntry {
             id: "notion".to_owned(),
@@ -364,10 +340,34 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     ]
 }
 
-// Older clients may still submit these IDs. Keep the metadata for the registry's
-// NotInstallable response without advertising unavailable recipes in discovery.
-fn reserved_recipes() -> Vec<StarterCatalogEntry> {
+// IDs that are never listed but stay known. Older clients may still submit them and get the
+// registry's NotInstallable response, and the MCP gateway keeps treating a server of that name as
+// managed. GitHub is here because people sign in to it under Settings > Source Control.
+fn reserved_entries() -> Vec<StarterCatalogEntry> {
     vec![
+        StarterCatalogEntry {
+            id: "github".to_owned(),
+            display_name: "GitHub".to_owned(),
+            category: ConnectorCatalogCategory::FirstPartyChannel,
+            tier: ConnectorTier::Tier1Mcp,
+            availability: StarterCatalogAvailability::Ready,
+            auth_mode: ConnectorAuthMode::FirstPartyChannel,
+            requires_app_registration: false,
+            description: "Built-in GitHub App and Source Control integration for repositories, pull requests, and reviews."
+                .to_owned(),
+            default_url: None,
+            transport: "builtin".to_owned(),
+            oauth_supported: false,
+            byo_client_id_supported: false,
+            requires_draft_to_send_approval: false,
+            macos_only: false,
+            guidance_note: Some(
+                "Manage GitHub sign-in in Settings > Source Control. Add external GitHub MCP servers via Custom MCP if needed."
+                    .to_owned(),
+            ),
+            channel_platform: Some("github".to_owned()),
+            phase2_recipe_kind: None,
+        },
         StarterCatalogEntry {
             id: "generic-rest-api-key".to_owned(),
             display_name: "Generic REST + API Key".to_owned(),
@@ -437,17 +437,7 @@ pub fn find_catalog_entry(id: &str) -> Option<StarterCatalogEntry> {
     starter_catalog()
         .into_iter()
         .find(|e| e.id == id)
-        .or_else(|| reserved_recipes().into_iter().find(|e| e.id == id))
-}
-
-/// Built-in GitHub App / Source Control summary surfaced in the unified Connectors Hub.
-pub fn builtin_github_summary(connected: bool) -> ConnectorChannelSummary {
-    ConnectorChannelSummary {
-        platform: "github".to_owned(),
-        display_name: "GitHub".to_owned(),
-        connected,
-        settings_path: "/settings/source-control".to_owned(),
-    }
+        .or_else(|| reserved_entries().into_iter().find(|e| e.id == id))
 }
 
 /// Default channel summaries surfaced in the unified Connectors Hub.
@@ -505,10 +495,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let service = ConnectorService::open(dir.path()).unwrap();
-        let recipes = reserved_recipes();
-        assert_eq!(recipes.len(), 3);
-        for recipe in recipes {
-            let id = recipe.id;
+        let reserved = reserved_entries();
+        assert_eq!(reserved.len(), 4);
+        for entry in reserved {
+            let id = entry.id;
             assert!(!catalog.iter().any(|entry| entry.id == id));
             assert!(matches!(
                 service.install_from_catalog_human(&id, ConnectorPlacement::RemoteUrl),
