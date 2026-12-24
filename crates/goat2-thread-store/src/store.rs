@@ -41,6 +41,7 @@ mod read_after;
 mod read_after_tests;
 mod recovery;
 mod recovery_append;
+mod rollups;
 mod rows;
 mod types;
 mod write;
@@ -49,6 +50,7 @@ pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
 pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
+pub use rollups::{FirstCards, GroupCards, PassClaim, Rollups};
 use types::injected;
 pub use types::*;
 
@@ -407,6 +409,8 @@ pub struct Store {
     writers: Mutex<crate::writers::Writers>,
     /// Called when something waits for [Store::flush] ([Store::set_flush_waker]).
     flush_waker: Mutex<Option<FlushWaker>>,
+    /// Background passes over the group rollups.
+    passes: rollups::Passes,
     /// Declared last so it drops last: the lock is released only after every log file and the
     /// index connection above have closed.
     /// None only for a read-only store whose data folder has no lock file (it creates none).

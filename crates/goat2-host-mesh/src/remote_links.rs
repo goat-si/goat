@@ -361,7 +361,8 @@ pub const PEER_SILENCE_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3 * goat2_contracts::limits::PING_INTERVAL_SECS);
 
 /// The frame types a card link reads; any other type is skipped (a newer peer's additive frame).
-const PEER_FRAMES_READ: [&str; 7] = [
+const PEER_FRAMES_READ: [&str; 8] = [
+    "group_rollups",
     "card_changed",
     "card_removed",
     "cards_reset",
@@ -379,12 +380,36 @@ pub async fn start_cards<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    start_cards_with(socket, after, false).await
+}
+
+/// Whether a peer that sent this hello reports its group rows ([goat2_contracts::CardsOptions::group_rollups]).
+pub fn reports_rollups(hello: &goat2_contracts::MeshHello) -> bool {
+    hello
+        .capabilities
+        .iter()
+        .any(|c| c == goat2_host_peer::peer::MESH_CAP_GROUP_ROLLUPS)
+}
+
+/// [start_cards], also asking for the peer's group rows: only of a peer that [reports_rollups], since an older one
+/// refuses the whole subscription for a field it does not know.
+pub async fn start_cards_with<S>(
+    socket: tokio_tungstenite::WebSocketStream<S>,
+    after: Option<(Epoch, u64)>,
+    group_rollups: bool,
+) -> Result<WsConn<S>, LinkError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let (mut sink, read) = socket.split();
     let subscribe = ClientFrame::SubscribeCards {
         include_remote: None,
         sub_id: SUB_ID.to_owned(),
         after: after.map(|(epoch, seq)| CardCursor::local(epoch, seq)),
-        options: None,
+        options: group_rollups.then(|| goat2_contracts::CardsOptions {
+            group_rollups: true,
+            ..Default::default()
+        }),
         project_page: None,
     };
     let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
@@ -528,6 +553,28 @@ fn card_frame(
             epoch,
             ..
         } if sub_id == SUB_ID => Some(SourceFrame::Reset(epoch)),
+        HostFrame::GroupRollups {
+            sub_id,
+            node_id: None,
+            epoch,
+            seq,
+            reset,
+            rows,
+            totals,
+            group_count,
+            unread_pending,
+            ..
+        } if sub_id == SUB_ID => Some(SourceFrame::Rollups(Box::new(
+            goat2_mesh::rollups::RollupFrame {
+                epoch,
+                seq,
+                reset,
+                rows,
+                totals,
+                group_count,
+                unread_pending,
+            },
+        ))),
         HostFrame::CardsCaughtUp { sub_id, cursor, .. } if sub_id == SUB_ID => {
             Some(SourceFrame::CaughtUp {
                 epoch: cursor.epoch,

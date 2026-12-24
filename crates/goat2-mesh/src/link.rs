@@ -60,6 +60,8 @@ pub enum SourceFrame {
     },
     /// `cards_reset`: the remote's store answered with another epoch; its cards follow.
     Reset(Epoch),
+    /// `group_rollups`: the remote's exact counts per group.
+    Rollups(Box<crate::rollups::RollupFrame>),
     /// `cards_caught_up` with the remote's cursor.
     CaughtUp {
         epoch: Epoch,
@@ -541,13 +543,18 @@ async fn pump<S: CardSource>(
         {
             feed.bots_changed();
         }
+        let mut rollups = Vec::new();
         let replay = feed.apply(|p| {
             let mut out = Vec::new();
             for frame in batch {
-                out.extend(apply(p, frame));
+                match frame {
+                    SourceFrame::Rollups(frame) => rollups.push(*frame),
+                    frame => out.extend(apply(p, frame)),
+                }
             }
             (out, p.needs_replay())
         });
+        feed.rollups(rollups);
         if replay {
             return true;
         }
@@ -559,7 +566,7 @@ async fn pump<S: CardSource>(
 
 fn apply(p: &mut MachineCards, frame: SourceFrame) -> Vec<CardChange> {
     match frame {
-        SourceFrame::BotsChanged => Vec::new(),
+        SourceFrame::BotsChanged | SourceFrame::Rollups(_) => Vec::new(),
         SourceFrame::Changed(card) => p.changed(*card),
         SourceFrame::Removed {
             thread_id,

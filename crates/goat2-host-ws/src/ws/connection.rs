@@ -721,6 +721,7 @@ pub(super) async fn connection(
                                     let execute = async {
                                         // B-08: Settings > Bots > API is answered here (keys never reach the command path).
                                         if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if matches!(frame, ClientFrame::MarkGroupRead { .. }) { Box::pin(super::project_pages_rollups::mark_group_read(&host, frame)).await }
                                         else if let Some(sender) = machine_check_sender { crate::machine_check_ws::command(host.phones().as_deref(), &sender, frame) }
                                         else if refused_pick { Err(crate::api::command_error(crate::api::Reason::NotAllowed, "a saved item can only be chosen in GOAT on this computer or on your own phone")) }
                                         else if let Some(sender) = sealed_sender { Box::pin(host.sealed_secret_command(sender, frame)).await }

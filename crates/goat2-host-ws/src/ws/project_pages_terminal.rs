@@ -272,7 +272,9 @@ pub(in crate::ws) fn terminal(
                 }
             }
         }
-        ProjectCardRequest::Initial { .. } => Err("expected terminal project request"),
+        ProjectCardRequest::Initial { .. } | ProjectCardRequest::Group { .. } => {
+            Err("expected terminal project request")
+        }
         request => {
             let node = match &request {
                 ProjectCardRequest::Lookup { node_id, .. }
@@ -280,7 +282,8 @@ pub(in crate::ws) fn terminal(
                 ProjectCardRequest::Initial { .. }
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
-                | ProjectCardRequest::List { .. } => unreachable!(),
+                | ProjectCardRequest::List { .. }
+                | ProjectCardRequest::Group { .. } => unreachable!(),
             };
             if node.is_some() && !include_remote {
                 return Err("remote project reads require includeRemote");
@@ -409,7 +412,8 @@ pub(in crate::ws) fn terminal(
                 ProjectCardRequest::Initial { .. }
                 | ProjectCardRequest::Children { .. }
                 | ProjectCardRequest::Search { .. }
-                | ProjectCardRequest::List { .. } => unreachable!(),
+                | ProjectCardRequest::List { .. }
+                | ProjectCardRequest::Group { .. } => unreachable!(),
             }
             send_terminal_cards(
                 host,

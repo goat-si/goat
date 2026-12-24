@@ -150,7 +150,10 @@ impl Store {
         slot.fold = fold_state;
         {
             let slot = &mut *slot;
-            lock(&self.shared).put(&mut slot.card, &slot.fold, card_changed);
+            let mut shared = lock(&self.shared);
+            // One lock hold: a group read sees the news and the card together or neither.
+            shared.cards.rollups.note_lines(slot.id.as_str(), &lines);
+            shared.put(&mut slot.card, &slot.fold, card_changed);
         }
         if write_through {
             // The log is the source; a failed cache write keeps the row dirty and is retried.
@@ -274,6 +277,7 @@ impl Store {
                 self.want_flush();
             }
         }
+        self.persist_rollups();
         // A read-only store's index is never maintained (it is read as it is, or lives in memory).
         if self.read_only.is_none() {
             if wrote {

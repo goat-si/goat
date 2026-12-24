@@ -384,6 +384,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ReorderQueued { .. }
         | ClientFrame::PromoteToSteer { .. }
         | ClientFrame::MarkRead { .. }
+        | ClientFrame::MarkGroupRead { .. }
         | ClientFrame::CreateBot { .. }
         | ClientFrame::ResolveBotProposal { .. }
         | ClientFrame::UpdateBot { .. }

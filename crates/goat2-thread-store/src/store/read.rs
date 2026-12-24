@@ -183,13 +183,7 @@ impl Store {
             // docs/structure/30_wire.md: no tombstones in Part 1; a cursor from before a deletion resets.
             Some(c) if c.card_seq < shared.last_deletion_seq => Some(ResetReason::ThreadMissing),
             Some(c) => {
-                let mut cards: Vec<ThreadCard> = shared
-                    .cards
-                    .values()
-                    .filter(|card| card.card_seq > c.card_seq)
-                    .cloned()
-                    .collect();
-                cards.sort_by_key(|card| card.card_seq);
+                let cards: Vec<ThreadCard> = shared.cards.after(c.card_seq).cloned().collect();
                 return CardsRead {
                     reset: None,
                     cards,

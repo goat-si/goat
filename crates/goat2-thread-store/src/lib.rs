@@ -24,6 +24,7 @@ mod line;
 mod log;
 mod purge_rules;
 pub mod remote_card_cache;
+pub mod rollups;
 mod segment;
 pub mod sqlite_space;
 mod store;
@@ -58,9 +59,10 @@ pub use limit_auto_resume::{
 pub use purge_rules::{Asked, ConnectorPurge};
 pub use store::{
     Appended, CardFilter, CardStatusCounts, CardUpdate, CardsRead, ColdPolicy, ColdReport,
-    ConnectorPurgeReport, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page, Problem, Repaired,
-    Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
-    ThreadUpdate, VolumeProblem, data_dir_volume_problem,
+    ConnectorPurgeReport, Faults, FirstCards, FlushWaker, GroupCards, IndexOutcome, LOCK_WAIT,
+    Page, PassClaim, Problem, Repaired, Rollups, Settled, SizedPage, Snapshot, StartupReport,
+    StartupTimings, Store, StoreOptions, ThreadRead, ThreadUpdate, VolumeProblem,
+    data_dir_volume_problem,
 };
 
 #[doc(hidden)]

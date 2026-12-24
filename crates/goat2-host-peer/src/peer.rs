@@ -103,6 +103,9 @@ pub const MESH_CAP_UI_REMOTE_BOARD: &str = "ui_thread_board/1";
 pub const MESH_CAP_UI_THREAD_ARTIFACTS: &str = "ui_thread_control.artifacts/1";
 /// Peer accepts `mark_read`, thread commands, and Plan changes through [MESH_CAP_UI_THREAD_CONTROL].
 pub const MESH_CAP_UI_MARK_READ: &str = "ui_thread_control.mark_read/1";
+/// Peer reports exact thread counts per group beside its cards (`subscribe_cards.options.groupRollups`), and answers
+/// `projectPage.group` and `mark_group_read` for its own threads on its thread stream.
+pub const MESH_CAP_GROUP_ROLLUPS: &str = "group_rollups/1";
 pub const MESH_CAP_UI_THREAD_COMMANDS: &str = "ui_thread_control.commands/1";
 pub const MESH_CAP_UI_THREAD_INTERACTION: &str = "ui_thread_control.interaction_mode/1";
 /// Peer accepts `delete_thread` and `archive_thread` through [MESH_CAP_UI_THREAD_CONTROL] from a full
@@ -503,6 +506,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_SEARCH_THREADS_SCOPED,
     MESH_CAP_UI_THREAD_VIEW,
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
+    MESH_CAP_GROUP_ROLLUPS,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
     MESH_CAP_UI_ISSUE_GET,

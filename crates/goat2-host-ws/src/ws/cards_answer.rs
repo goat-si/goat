@@ -248,6 +248,53 @@ pub(super) async fn cards_answer(
         }
         cursor = after_operational.cursor;
     }
+    send_bots(host, tx, sub_id, client);
+    // The store's cursor, read under its lock: the answer covers every change up to it, a
+    // deletion included. The newest card's seq would sit below a later deletion, and every
+    // answer for that cursor would be a reset.
+    // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
+    // remote cards keep their own positions (RemoteSide).
+    seen.floor = seen.floor.max(cursor.card_seq);
+    match remote {
+        None => {
+            if let Some(pages) = &mut client.pages {
+                pages.flush(tx, sub_id);
+            }
+            send(
+                tx,
+                HostFrame::CardsCaughtUp {
+                    remotes_truncated: Vec::new(),
+                    sub_id: sub_id.to_owned(),
+                    cursor: cursor.clone(),
+                    delta: false,
+                },
+            );
+            client.cursor = Some(cursor);
+        }
+        Some(r) => {
+            r.local = Some(cursor);
+            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
+                r.caught_up(tx, sub_id, client);
+            }
+        }
+    }
+    // A resumed client can already hold cards that are absent from this delta. After a host
+    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
+    if resuming && !bootstrap {
+        for card in host.store().cards_after(None).cards {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id);
+            }
+        }
+    }
+    host.refresh_snapshot_cards(deferred);
+    seen
+}
+
+/// The bots a client gets with an answer, their work rows, and what the main bot has waiting. Bots the client may
+/// still show that are gone are removed first.
+pub(super) fn send_bots(host: &Arc<dyn WsHost>, tx: &Tx, sub_id: &str, client: &mut CardsClient) {
     let mut bots = host.bots();
     if !client.local_management {
         bots.retain(|b| b.archived_at.is_none() || host.bot_event_visible(&b.bot_id));
@@ -304,46 +351,5 @@ pub(super) async fn cards_answer(
             },
         );
     }
-    // The store's cursor, read under its lock: the answer covers every change up to it, a
-    // deletion included. The newest card's seq would sit below a later deletion, and every
-    // answer for that cursor would be a reset.
-    // Local cards at or below the store's cursor are covered by this answer (CardsSeen::floor);
-    // remote cards keep their own positions (RemoteSide).
-    seen.floor = seen.floor.max(cursor.card_seq);
     client.bots = current;
-    match remote {
-        None => {
-            if let Some(pages) = &mut client.pages {
-                pages.flush(tx, sub_id);
-            }
-            send(
-                tx,
-                HostFrame::CardsCaughtUp {
-                    remotes_truncated: Vec::new(),
-                    sub_id: sub_id.to_owned(),
-                    cursor: cursor.clone(),
-                    delta: false,
-                },
-            );
-            client.cursor = Some(cursor);
-        }
-        Some(r) => {
-            r.local = Some(cursor);
-            if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
-                r.caught_up(tx, sub_id, client);
-            }
-        }
-    }
-    // A resumed client can already hold cards that are absent from this delta. After a host
-    // restart their historical unread cache is cold too, so arrange a refresh for those cards.
-    if resuming && !bootstrap {
-        for card in host.store().cards_after(None).cards {
-            let (card, unknown) = host.serve_snapshot_card(card);
-            if unknown {
-                deferred.push(card.id);
-            }
-        }
-    }
-    host.refresh_snapshot_cards(deferred);
-    seen
 }

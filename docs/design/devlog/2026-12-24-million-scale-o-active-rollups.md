@@ -1,0 +1,195 @@
+# Million-thread host engine: group rollups and zero-idle bootstrap
+
+## Goal
+
+With 1,000,000 stored child threads, a client that opts in gets its first thread list from work that grows with the
+active threads and the groups on screen. It receives the active cards, a small recent window and exact counts per
+group. It never receives, and the host never scans, the idle children. Clients that do not opt in see no change.
+
+## Baseline & Audit Evidence
+
+Baseline `0c1534da02` (origin/goat2, 2026-12-24). All findings below are inferred from reading code at that commit.
+
+- `crates/goat2-thread-store/src/store/read.rs` `cards_after_locked`: a subscription without a cursor clones and sorts
+  every card. With a cursor it still walks every card.
+- `crates/goat2-host-ws/src/ws/cards_answer.rs` serves every card before `project_pages.rs` hides the old ones, and
+  `project_pages_hidden.rs` keeps one id per hidden card per subscription.
+- `crates/goat2-host-ws/src/ws/project_pages_terminal.rs`: each `children` page copies every card again.
+- `crates/goat2-thread-store/src/store/card_counts.rs` `CardSet`: every card change passes `insert`, `remove` or
+  `clear`, so an index kept there cannot miss one.
+- `crates/goat2-host-ports/src/bot/attention.rs`: `unread` is not store data. It is "newest news line > read mark",
+  with read marks in `ui-state.json` and the news position found lazily by reading the log tail.
+- `crates/goat2-thread-store/src/store/write.rs` `append_locked_at`: a line that leaves the card unchanged does not
+  move `cardSeq`. So `cardSeq` cannot tell whether news arrived after the client looked.
+- `crates/goat2-mesh/src/cards.rs`: a hub holds at most 2,000 quiet cards per machine and only counts the rest as
+  `omitted`.
+- `crates/goat2-contracts/src/push.rs` `CardsOptions` refuses unknown fields, so a new field may go only to a peer
+  whose hello advertises it.
+
+## Decisions
+
+1. **The index lives in `CardSet`** (`rollups.rs`, no I/O). Per thread it keeps the group, the counted state, the
+   update time and the read state. Per group it keeps counts and members ordered by update time. Counts change by +1/-1.
+   Ordered members cost O(log n) per change.
+2. **Group membership depends only on the thread's own card.** Archiving a launcher therefore never regroups its children.
+   Order: `organizedParentThreadId`, `parent`, `sideChatOf`, `launchedBy`, bot, project, other.
+   `organizedParentThreadId: null` (moved to the top level) skips the parent and launcher steps.
+3. **Archived threads are in no count.** `needsYou` wins over `running`, so one thread is never in both.
+4. **`rollupSeq` is its own counter.** It moves on every count change, every news line and every thread that joins a
+   group. `untilSeq` is a `rollupSeq`. The counter starts again with each store epoch, so `mark_group_read` carries the
+   epoch and a stale one is refused. A client must not retry by itself: the new row can cover news nobody saw.
+5. **The store keeps the news position.** `append` records news in the same lock hold as the card. Each thread also keeps
+   how far its lines were looked at. Lines folded on another path (recovery, an older build) leave the thread pending.
+6. **SQLite.** `cards.sqlite` gains `thread_marks` and `group_rollups` with `CREATE TABLE IF NOT EXISTS`. The schema
+   version stays 1, because a new version would rebuild every index from the thread folders. A mark row names the thread's
+   log epoch, so a thread created again under the same id never inherits it, and is limited to the card's `appliedSeq`. A
+   group read writes its marks and its group row in one transaction. `group_rollups` is checked against the loaded cards
+   at open and corrected when it differs.
+7. **Read marks reach `ui-state.json` through `mark_read`.** The store takes the higher of its mark and the file's at
+   open. A group read queues its threads, and the queue runs the existing `mark_read` command for each at a limited
+   rate. That writes the file, withdraws held notifications and tells older clients and peers. At open, every store mark
+   above the file's is queued again. `serve_with` and `serve_snapshot_with` use the higher mark at once and never call
+   the store while they hold the attention lock.
+8. **Unknown history is reported.** A thread whose newest news line is not known yet is counted in `unreadPending`. A
+   background pass resolves those threads with the existing 256-line rule and stores the answers. A group read marks a
+   pending thread read, because it has had no news in this epoch.
+9. **The budget is a hard limit on cards that are not active.** Parents of active children use it first, then recent
+   top-level threads from this machine and linked machines, newest first.
+10. **Remote pages and remote group reads go to the owning machine** over the existing peer thread stream, gated by the mesh
+    capability `group_rollups/1`. A page needs `ReadCards`. A group read needs `ControlThreads`, checked per request, as
+    `mark_read` needs over the RPC stream.
+11. **A hub asks for rows with `options.groupRollups: true`** on its card link, only when the peer's hello lists
+    `group_rollups/1`. A new owner epoch replaces all rows of that machine.
+12. **Cards paged from another machine follow the hub's numbering.** The hub stamps them with its own sequence and keeps
+    watching them, so later refreshes and removals arrive although the hub does not hold the card. A card the hub drops
+    only to stay under its cap is not reported as removed in this mode.
+13. **Recovery is a new bootstrap.** After an overflow or a store reset the client gets `cards_reset` and the bounded
+    answer again. No path in this mode walks the stored cards.
+14. **"Sent" is tracked per connection.** Every page or lookup on the connection adds its cards, so their refreshes arrive.
+
+## Wire contract
+
+Capability `zero_idle_bootstrap/1`, in `phone_hello.hello.capabilities` and as `host_status.zeroIdleBootstrap: true`.
+It covers everything below. Never send these fields to a host without it.
+
+### 1. Bootstrap
+
+```json
+{"type":"subscribe_cards","subId":"c","after":null,"includeRemote":true,
+ "projectPage":{"kind":"initial","zeroIdleChildren":true,"initialBudget":35}}
+```
+
+- `initialBudget` is 1..=200, default 50. It is valid only with `zeroIdleChildren`.
+- `sort` must be absent or `updated_at`. `launchChildren` and `crossMachineLaunchChildren` must be absent.
+- Answer order: `card_changed` for active cards and the window, bots as today, `group_rollups` with `reset: true` once
+  for this host and once per linked machine, `card_page` with no pages, `cards_caught_up`.
+- Active means running, queued, needs you, failed and unread, or pinned, and not archived. Each bot's session thread is always sent.
+- Afterwards every changed card is sent live, as today. A refresh (same `cardSeq`) arrives for every card this connection
+  was sent, by the subscription or by any page or lookup, and for any card that is active.
+- After an overflow the host sends `cards_reset` without `machine`, then the whole answer again. Drop all cards, all rows and
+  all page cursors at that reset.
+- A machine that joins late sends its active cards and rows. It gets window cards only if the budget is not used up.
+
+### 2. Group rows
+
+```ts
+type GroupRollups = {
+  type: "group_rollups"; subId: string;
+  nodeId?: string;        // absent: this host
+  epoch: string; seq: number;
+  reset?: boolean;        // true: drop this machine's rows first
+  rows: GroupRollupSummary[];
+  totals: { total; running; needsYou; failedUnread; unread };  // numbers, every group of the machine
+  groupCount: number;     // groups with total > 0, also those not in rows
+  unreadPending?: number; // threads whose unread state is not known yet
+  omittedCount?: number;  // only for a machine without this capability: threads the counts miss
+  stale?: boolean;        // the machine is offline: these are its last known counts
+};
+type GroupRollupSummary = {
+  groupKey: string;       // opaque
+  kind: "thread" | "bot" | "project" | "other";
+  ownerThreadId?: string; ownerNodeId?: string; // kind thread. ownerNodeId: launched from that machine
+  ownerMissing?: boolean; // the owner on this machine is archived or deleted
+  botId?: string; projectId?: string;
+  // running includes queued. A thread that needs you is not counted as running.
+  total: number; running: number; needsYou: number; failedUnread: number; unread: number;
+  latestActivityAt?: string; latestSeq: number;
+};
+```
+
+- A row replaces the row with the same (`nodeId`, `groupKey`). `total: 0` removes it. `cards_reset` with a
+  `machine` removes that machine's rows.
+- A `reset` frame for a machine always follows that machine's `cards_reset`. A new `epoch` always comes with `reset: true`.
+- A linked machine without a frame has not reported yet. Show its counts as unknown.
+- When an owner is archived, deleted or restored, its group's row is sent again with the new `ownerMissing`.
+- Changes arrive as `group_rollups` without `reset`, at most one frame per machine every 500 ms.
+- A reset carries at most 500 rows: groups that own a sent card, then bot, project and other groups, then the most recent.
+  Any other row arrives with the page or live change that sends its owner's card, or when it changes.
+
+### 3. One group's threads
+
+```json
+{"type":"subscribe_cards","subId":"g1","after":null,"includeRemote":true,
+ "projectPage":{"kind":"group","groupKey":"thread:abc","nodeId":"node-b","filter":"completed","limit":25,"before":null}}
+```
+
+- One-shot read with a fresh `subId`, as `children` is. `filter` is `all` (default), `active` or `completed`.
+  `completed` is everything that is not running, queued or needing you. `limit` is 1..=100, default 25.
+- Answer: `card_changed` per card, newest update first, `group_rollups` for groups those cards own, then one
+  `card_page` whose single page has `groupKey`, `before`, `totalCount` and `remaining`. `before: null` ends it.
+- `remaining` is exact for the first page and may drift by threads that moved while paging. `before` decides whether more
+  exist.
+- Errors end the read with `error` and the `subId`: `bad_frame`, `remote_unreachable` or `remote_outdated`.
+
+### 4. Group read
+
+```json
+{"type":"mark_group_read","reqId":"r","clientRequestId":"k","groupKey":"thread:abc",
+ "untilSeq":812,"epoch":"<epoch of the row>","machine":{"nodeId":"node-b","name":"B"}}
+```
+
+- `untilSeq` is the `latestSeq` of the row the person saw. It covers only direct members of that group on that
+  machine whose newest news is at or below it. A thread with later news stays unread.
+- Result: `command_result` with `value.groupRead: { groupKey, marked, unread, latestSeq }`, and one `group_rollups`
+  frame. Cards the client already holds also get their usual `card_changed`.
+- An unknown group, an `untilSeq` above the current sequence or another epoch is refused with `invalid_request` and changes
+  nothing. Do not retry automatically. Show the current row and let the person choose again, with a new
+  `clientRequestId`.
+- The request is idempotent within one epoch. An offline or older machine answers `remote_unreachable` or
+  `remote_outdated`.
+- There is no `mark_read_many`. Use `mark_group_read` for a group and `mark_read` for single threads.
+
+## Test plan
+
+Tests are written first and shown failing before the code that satisfies them.
+
+- Rollups after a random sequence of create, run, finish, fail, read, archive, delete and reparent equal a full scan.
+- 100,000 rows: bootstrap returns at most budget + active cards, and its counts equal a full scan.
+- Reopen, a missing table, a damaged table row and an append by an older build all end with exact counts.
+- Group read: news above `untilSeq` stays unread, including news that did not move `cardSeq`. One frame goes out.
+- A linked machine with more than 1,500 threads reports exact counts, and its deep pages come from the owner.
+- Older clients: the existing `project_pages` tests pass unchanged.
+
+## Plan audit
+
+Independent review, Opus 5.6 (high), 2026-12-24, on the first version of this plan: no P0, nine P1, nine P2.
+All P1 findings changed the plan. They are decisions 4 to 7 and 10 to 14 and the retry, reset and error rules of the
+contract. One differs from the proposed fix: the reviewer wanted the remote group read on the RPC stream. It stays on
+the thread stream with its own `ControlThreads` check, because the RPC route needs new host-core code.
+Pre-existing and unchanged: a mark in `ui-state.json` names no log epoch, so a thread created again under a deleted id can
+inherit a short stale mark after a crash.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/0ca755dc` | Phase 2 lane 2A | this entry | in progress |
+
+## Verification Proofs
+
+NOT RUN: everything so far.
+
+## Open Gaps
+
+- The peer card link still replays every card of a linked machine when it connects without a cursor.
+- The store still loads every card into memory at start.

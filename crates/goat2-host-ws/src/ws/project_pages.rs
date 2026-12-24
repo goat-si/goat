@@ -260,6 +260,7 @@ fn window(
             node_id,
             project_id,
             parent_thread_id: parent,
+            group_key: None,
             before,
             total_count,
             remaining,

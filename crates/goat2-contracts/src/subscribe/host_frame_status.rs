@@ -448,6 +448,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 cross_machine_launch_pages: bool,
+                /// This host serves the zero-idle first answer, group rows, group pages and `mark_group_read`
+                /// (capability [crate::ZERO_IDLE_BOOTSTRAP_CAPABILITY]). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                zero_idle_bootstrap: bool,
                 /// This host serves cursor-paged all-threads / per-machine listing across the fleet
                 /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

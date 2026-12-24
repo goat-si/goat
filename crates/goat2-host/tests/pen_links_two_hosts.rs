@@ -48,6 +48,8 @@ const UI_TOKEN: &str = "bridge1-ui-token";
 mod fleet_decommission;
 #[path = "pen_links_two_hosts/fleet_drain.rs"]
 mod fleet_drain;
+#[path = "pen_links_two_hosts/group_rollups.rs"]
+mod group_rollups;
 
 /// Duplex wrapper that breaks reads/writes immediately when `online` is flipped to `false`,
 /// matching real Pen/TCP stream teardown when a peer drops offline.

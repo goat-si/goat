@@ -601,6 +601,10 @@ impl ThreadStore for SearchingStore {
         self.inner.subscribe_cards(after)
     }
 
+    fn rollups(&self) -> Option<crate::store::Rollups<'_>> {
+        self.inner.rollups()
+    }
+
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
         self.inner.delete(id)?;
         self.queue(id, 0, Work::Deleted);

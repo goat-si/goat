@@ -55,6 +55,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         launch_pages: false,
         cross_machine_launch_pages: false,
         fleet_thread_pages: false,
+        zero_idle_bootstrap: false,
         remote_assets: false,
         remote_artifacts: false,
         thread_groups: false,
