@@ -8,7 +8,7 @@ import { parse, parseAllDocuments } from "yaml";
 const REPO_ROOT = new URL("../../../../", import.meta.url);
 const RUNNER_PACKAGES = ["contracts", "shared", "pen-protocol"];
 
-/** Older releases have published advisories (docs/design/devlog/2026-12-24-vite-plus-security-bump.md). */
+/** Every older release has published high advisories (docs/design/devlog/2026-12-24-vite-plus-security-bump.md). */
 const OLDEST_SAFE_VERSION = "1.11.1";
 
 const read = (path: string) => NodeFS.readFileSync(new URL(path, REPO_ROOT), "utf8");
@@ -39,7 +39,7 @@ function isAtLeast(version: string, minimum: string): boolean {
   return index === -1 || (actual[index] ?? 0) > (wanted[index] ?? 0);
 }
 
-it("pins one vite-plus version everywhere, without known advisories", () => {
+it("pins one vite-plus version everywhere, not older than the oldest accepted one", () => {
   const versions = vitePlusVersions();
   const pinned = versions["pnpm-workspace.yaml catalog"] ?? "";
 

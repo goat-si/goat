@@ -36,6 +36,9 @@ Base `origin/goat2` `ad85f5ca06` (2026-12-24).
   (1.10.0), type-aware lint moves from oxlint-tsgolint to tsrs (1.7.0), newer oxlint and oxfmt rules. The repo uses
   none of these commands. What reaches it is vitest 5.0.5 to 5.1.2 in the three suites, the version `apps/web` already
   runs.
+- New in the tree: `tsrs` 7.1.0-rc.5 (Apache-2.0, a release candidate that vite-plus pins exactly) replaces
+  `oxlint-tsgolint`, and `yuku` 0.30.1 (MIT) replaces `yuku-core` and `yuku-parser` 0.19.0. Neither has an install script,
+  and `vp test run` loads neither.
 - The Dependabot ignore stays: Dependabot cannot move the `packageExtensions` pin with the others.
 
 ## Plan (class C3: a shared dev toolchain and the lockfile)
