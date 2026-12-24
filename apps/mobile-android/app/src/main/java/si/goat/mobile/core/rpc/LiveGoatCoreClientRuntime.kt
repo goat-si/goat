@@ -116,7 +116,7 @@ internal class LiveGoatCoreClientRuntime(
     internal val presenceSequence = AtomicLong()
     internal val activeThreadIdsByEnv = ConcurrentHashMap<String, String>()
     /** The screens that show each thread now. See [LiveGoatCoreClientRuntimeRouting.leaveThread]. */
-    internal val threadScreens = ConcurrentHashMap<String, Set<Any>>()
+    internal val threadScreens = ThreadsOnScreen()
     /** Threads whose inherited history is too large for one frame of their computer. */
     internal val withoutInherited = ConcurrentHashMap.newKeySet<String>()
     /** Sockets that were asked for an answer and still have time to give it. */

@@ -29,4 +29,14 @@
     <string name="launched_status_done">Listo</string>
     <string name="launched_completed">Completados</string>
     <string name="launched_more_active">Hay más hilos en curso de los que se muestran aquí.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s trabajo anterior</item>
+        <item quantity="many">%1$s trabajos anteriores</item>
+        <item quantity="other">%1$s trabajos anteriores</item>
+    </plurals>
+    <string name="launched_past_title">Trabajos anteriores</string>
+    <string name="launched_past_empty">No hay trabajos anteriores.</string>
+    <string name="launched_open_past_jobs">Mostrar trabajos anteriores</string>
+    <string name="launched_jobs_loading">Cargando trabajos</string>
+    <string name="launched_jobs_load_failed">No se pudieron cargar los trabajos.</string>
 </resources>

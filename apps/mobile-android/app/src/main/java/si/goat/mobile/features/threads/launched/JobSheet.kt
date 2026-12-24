@@ -12,10 +12,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.MergeType
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,9 +31,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -40,10 +50,13 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.components.GoatChip
 import si.goat.mobile.designsystem.components.GoatInboxActionCard
+import si.goat.mobile.designsystem.components.GoatInboxError
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.components.GoatSheetHeader
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.iconMuted
 import si.goat.mobile.features.bots.LocalMarkdownClient
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxQueueClient
@@ -72,17 +85,22 @@ internal fun requestOf(thread: LaunchedThread, items: List<InboxQueueItem>): Inb
 /** One external job. A section without content is not drawn. */
 @Composable
 internal fun ColumnScope.JobSheetContent(
-    state: JobSheetState, coreClient: GoatCoreClient, onLoadMore: () -> Unit, onRetry: () -> Unit, onClose: () -> Unit, rows: ThreadsScreenRowScope,
+    state: JobSheetState, coreClient: GoatCoreClient, onLoadMore: () -> Unit, onRetry: () -> Unit, onMarkAllRead: () -> Unit, onClose: () -> Unit,
+    rows: ThreadsScreenRowScope,
 ) = OnSheet {
     val colors = GoatTheme.colors
+    val copy = appCopy()
     val list = rememberLazyListState()
     val hostCount = rows.state.fleetMachines.size
     Column(Modifier.fillMaxWidth().fillMaxHeight(LAUNCHED_SHEET_HEIGHT)) {
-        GoatSheetHeader(state.job.title, onClose = onClose, closeContentDescription = stringResource(R.string.action_close))
+        GoatSheetHeader(state.job.title, onClose = onClose, closeContentDescription = stringResource(R.string.action_close)) {
+            if (state.hasUnread) MarkAllReadButton(onMarkAllRead)
+        }
         Text(
             listOf(state.job.clientLabel, stringResource(state.job.status.label())).filter { it.isNotBlank() }.joinToString(" · "),
             Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted,
         )
+        state.readFailure?.let { GoatInboxError(copy.message(it), Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         LoadNearTheEnd(list, state.hasMore && !state.isLoading && !state.loadFailed, state.completed.size, onLoadMore)
         LazyColumn(Modifier.fillMaxSize(), list) {
             if (state.pullRequests.isNotEmpty() || state.artifacts.isNotEmpty()) item(key = "chips") { JobChips(state) }
@@ -113,8 +131,12 @@ private fun JobChips(state: JobSheetState) {
     val navigator = LocalGoatNavigator.current
     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         state.pullRequests.forEach { pr ->
-            val word = pr.stateLabel()?.let { " · " + stringResource(it) }.orEmpty()
-            GoatChip("#" + pr.number + " " + pr.title + word, onClick = { runCatching { links.openUri(pr.url) } })
+            val (icon, word) = pr.look()
+            val spoken = stringResource(R.string.thread_pr_single, pr.number, stringResource(word)) + ", " + pr.title
+            GoatChip(
+                "#" + pr.number, Modifier.semantics { contentDescription = spoken },
+                leading = { Icon(icon, null, Modifier.size(14.dp), tint = GoatTheme.colors.iconMuted) }, onClick = { runCatching { links.openUri(pr.url) } },
+            )
         }
         state.artifacts.forEach { artifact ->
             val route = GoatRoute.ArtifactViewer(
@@ -166,10 +188,11 @@ private fun RustJobStatus.label(): Int = when (this) {
     RustJobStatus.DONE -> R.string.launched_status_done
 }
 
-/** An open pull request is the normal case and gets no word. */
-private fun RustJobPullRequest.stateLabel(): Int? = when {
-    state.equals("merged", ignoreCase = true) -> R.string.pr_status_merged
-    state.equals("closed", ignoreCase = true) -> R.string.pr_status_closed
-    isDraft -> R.string.pr_status_draft
-    else -> null
+/** The shape alone tells the states apart. */
+private fun RustJobPullRequest.look(): Pair<ImageVector, Int> = when {
+    state.equals("merged", ignoreCase = true) -> Icons.AutoMirrored.Outlined.MergeType to R.string.thread_pr_merged
+    state.equals("closed", ignoreCase = true) -> Icons.Rounded.Block to R.string.thread_pr_closed
+    isDraft -> Icons.Rounded.Edit to R.string.thread_pr_draft
+    state.equals("open", ignoreCase = true) -> Icons.AutoMirrored.Outlined.CallSplit to R.string.thread_pr_open
+    else -> Icons.AutoMirrored.Outlined.CallSplit to R.string.thread_pr_pending
 }

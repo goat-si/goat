@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.ThreadPrLinkKind
 import si.goat.mobile.core.models.BotSummary
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.launched.ExternalJobItem
+import si.goat.mobile.features.threads.launched.PastJobs
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -237,6 +238,14 @@ sealed interface ThreadListV2Entry {
         val parts: List<RustGroupSummaryPart>,
         override val key: String = "v2-job:" + item.environmentId + ":" + item.job.jobId,
     ) : ThreadListV2Entry
+
+    /** The last line of the list. A tap opens the jobs that ended. */
+    data class PastJobsRow(
+        val computers: List<PastJobs>,
+        override val key: String = "v2-past-jobs",
+    ) : ThreadListV2Entry {
+        val count: Long get() = computers.sumOf { it.count }
+    }
 
     data class ShelfHeader(
         val kind: ThreadListV2ShelfKind,

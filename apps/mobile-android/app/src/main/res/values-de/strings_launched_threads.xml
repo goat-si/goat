@@ -27,4 +27,13 @@
     <string name="launched_status_done">Fertig</string>
     <string name="launched_completed">Abgeschlossen</string>
     <string name="launched_more_active">Es sind mehr Threads aktiv, als hier angezeigt werden.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s früherer Job</item>
+        <item quantity="other">%1$s frühere Jobs</item>
+    </plurals>
+    <string name="launched_past_title">Frühere Jobs</string>
+    <string name="launched_past_empty">Keine früheren Jobs.</string>
+    <string name="launched_open_past_jobs">Frühere Jobs anzeigen</string>
+    <string name="launched_jobs_loading">Jobs werden geladen</string>
+    <string name="launched_jobs_load_failed">Die Jobs konnten nicht geladen werden.</string>
 </resources>

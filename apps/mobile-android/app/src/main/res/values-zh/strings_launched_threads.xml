@@ -25,4 +25,12 @@
     <string name="launched_status_done">完成</string>
     <string name="launched_completed">已完成</string>
     <string name="launched_more_active">还有更多正在运行的线程未在此显示。</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="other">%1$s 个过往任务</item>
+    </plurals>
+    <string name="launched_past_title">过往任务</string>
+    <string name="launched_past_empty">没有过往任务。</string>
+    <string name="launched_open_past_jobs">显示过往任务</string>
+    <string name="launched_jobs_loading">正在加载任务</string>
+    <string name="launched_jobs_load_failed">无法加载任务。</string>
 </resources>

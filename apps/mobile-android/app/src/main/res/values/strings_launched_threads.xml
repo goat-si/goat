@@ -27,4 +27,13 @@
     <string name="launched_status_done">Done</string>
     <string name="launched_completed">Completed</string>
     <string name="launched_more_active">More threads are running than shown here.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s past job</item>
+        <item quantity="other">%1$s past jobs</item>
+    </plurals>
+    <string name="launched_past_title">Past jobs</string>
+    <string name="launched_past_empty">No past jobs.</string>
+    <string name="launched_open_past_jobs">Show past jobs</string>
+    <string name="launched_jobs_loading">Loading jobs</string>
+    <string name="launched_jobs_load_failed">Could not load the jobs.</string>
 </resources>

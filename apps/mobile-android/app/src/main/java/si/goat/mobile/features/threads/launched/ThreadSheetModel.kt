@@ -118,12 +118,7 @@ internal class ThreadSheetModel(
 
     private fun counts(): RustGroupCounts = group.counts.let { if (it == countsWhenRead) it.copy(unread = 0L) else it }
 
-    private fun asRead(thread: LaunchedThread): LaunchedThread {
-        val upTo = readUpTo[thread.thread.id]?.takeIf { thread.sequence <= it } ?: return thread
-        return thread.copy(
-            thread = thread.thread.copy(unreadCount = 0), metadata = thread.metadata?.copy(hasUnseenCompletion = false, wokeAtEpochMs = null), sequence = maxOf(upTo, thread.sequence),
-        )
-    }
+    private fun asRead(thread: LaunchedThread): LaunchedThread = thread.readUpTo(readUpTo[thread.thread.id])
 
     private fun publish() {
         synchronized(lock) {

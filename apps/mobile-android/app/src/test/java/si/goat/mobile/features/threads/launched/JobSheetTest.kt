@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.launched
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -11,9 +12,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.RustJobStatus
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.list.LaunchedSlice
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.buildThreadListV2Partition
@@ -80,6 +83,45 @@ class JobSheetTest {
         assertEquals("c1", computers.jobs.last().params.getString("completedCursor"))
     }
 
+    private fun JobSheetModel.unread() = state.value.let { (it.running + it.completed).filter { thread -> thread.isUnread }.titles() }
+
+    @Test
+    fun readingAJobTakesOneRequestAndLooksReadAtOnce() = test {
+        val computers = FakeComputers()
+        val sheet = sheet(computers)
+        assertFalse("Nothing is unread before the answer", sheet.state.value.hasUnread)
+        computers.give(jobDetail(active = listOf("runs"), completed = listOf("d1", "d2"), unread = listOf("d1", "d2")))
+        assertTrue(sheet.state.value.hasUnread)
+        repeat(2) { sheet.markAllRead() }
+        assertEquals("One request, also after a second tap", listOf(ExternalJobRef(HOST, "a")), computers.jobReads)
+        assertEquals(emptyList<String>(), sheet.unread())
+        assertFalse(sheet.state.value.hasUnread)
+        computers.jobReadAnswer.complete(CoreActionResult.Accepted)
+        computers.give(jobDetail(active = listOf("runs"), completed = listOf("d1", "d2")))
+        assertFalse(sheet.state.value.hasUnread)
+        assertEquals(null, sheet.state.value.readFailure)
+        computers.changedJobs.emit(ExternalJobRef(HOST, "a"))
+        computers.give(jobDetail(active = listOf("runs"), completed = listOf("d1", "d2"), unread = listOf("d2"), sequence = 2))
+        assertEquals("News after the tap is unread", listOf("d2"), sheet.unread())
+        assertTrue(sheet.state.value.hasUnread)
+    }
+
+    @Test
+    fun aJobThatCouldNotBeReadIsUnreadAgainAndSaysWhy() = test {
+        val computers = FakeComputers()
+        val sheet = sheet(computers)
+        computers.give(jobDetail(completed = listOf("d1"), unread = listOf("d1")))
+        sheet.markAllRead()
+        computers.jobReadAnswer.complete(CoreActionResult.Rejected("The computer said no."))
+        assertEquals("The computer said no.", sheet.state.value.readFailure)
+        assertEquals(listOf("d1"), sheet.unread())
+        assertTrue(sheet.state.value.hasUnread)
+        computers.jobReadAnswer = CompletableDeferred()
+        sheet.markAllRead()
+        assertEquals("A new try starts without the old failure", null, sheet.state.value.readFailure)
+        assertEquals(2, computers.jobReads.size)
+    }
+
     @Test
     fun aLongLineBreaksBetweenItsCountsAndNotInsideOne() {
         assertEquals("1,475\u00A0threads · 42\u00A0unread", withWholeCounts("1,475 threads · 42 unread"))
@@ -96,14 +138,14 @@ class JobSheetTest {
         val jobs = listOf(externalJob("needs", RustJobStatus.NEEDS_YOU), externalJob("works"))
         val input = ThreadListV2Input(
             threads = listOf(asks.thread, runs.thread), metadataByThreadId = listOf(asks, runs).associate { it.thread.id to it.metadata!! },
-            jobs = jobs, nowEpochMs = 2_000L,
+            launched = LaunchedSlice(jobs = ExternalJobLists(jobs)), nowEpochMs = 2_000L,
         )
         assertEquals("What asks goes first, then what runs", listOf("Job needs", "asks", "Job works", "runs"), rows(input))
         val header = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.PriorityHeader>().single()
         assertEquals("The header counts jobs too", 4, header.count)
         val job = buildThreadListV2Partition(input).entries.filterIsInstance<ThreadListV2Entry.JobRow>().last()
         assertEquals("8 threads · 2 running · Job", job.parts.words())
-        assertEquals("Another machine's jobs are not on this one", listOf("asks", "runs"), rows(input.copy(selectedMachineId = HOST, jobs = jobs.map { it.copy(environmentId = "env_2") })))
-        assertEquals("A list without jobs has none", listOf("asks", "runs"), rows(input.copy(jobs = emptyList())))
+        assertEquals("Another machine's jobs are not on this one", listOf("asks", "runs"), rows(input.copy(selectedMachineId = HOST, launched = LaunchedSlice(jobs = ExternalJobLists(jobs.map { it.copy(environmentId = "env_2") })))))
+        assertEquals("A list without jobs has none", listOf("asks", "runs"), rows(input.copy(launched = LaunchedSlice())))
     }
 }

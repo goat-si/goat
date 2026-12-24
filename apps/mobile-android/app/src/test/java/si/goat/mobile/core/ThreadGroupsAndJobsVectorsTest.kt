@@ -147,6 +147,28 @@ class ThreadGroupsAndJobsVectorsTest {
         }
     }
 
+    /** The shared vectors have no list of ended jobs yet. */
+    @Test
+    fun endedJobsAreCountedAndListed() {
+        val case = cases("jobs").first { it.getBoolean("supported") }
+        val held = rust.externalJobs()
+        held.setSupported(true)
+        held.applyFrameJson(case.getJSONObject("frame").toString())
+        assertEquals(case.getJSONObject("frame").getLong("pastTotal"), held.pastTotal())
+        held.disconnected()
+        assertEquals("The last count stays", case.getJSONObject("frame").getLong("pastTotal"), held.pastTotal())
+        held.setSupported(false)
+        assertEquals(0L, held.pastTotal())
+        assertJson("first", JSONObject("""{"state":"past","limit":25}"""), rust.pastJobsParamsJson(null))
+        assertJson("next", JSONObject("""{"state":"past","limit":25,"cursor":"c"}"""), rust.pastJobsParamsJson("c"))
+        val jobs = case.getJSONObject("frame").getJSONArray("active")
+        val page = checkNotNull(rust.parseJobListJson(JSONObject().put("jobs", jobs).put("total", 40).put("nextCursor", "c").toString()))
+        assertEquals(jobs.objects().map { it.getString("title") }, page.jobs.map { it.title })
+        assertEquals(40L to "c", page.total to page.nextCursor)
+        assertEquals(null, rust.parseJobListJson("""{"jobs":[],"total":0}""")?.nextCursor)
+        for (unreadable in listOf("{}", "no", """{"jobs":[{}],"total":1}""")) assertEquals(unreadable, null, rust.parseJobListJson(unreadable))
+    }
+
     @Test
     fun aJobSheetKeepsItsLoadedPagesWhenItRefreshes() = cases("jobSheets").forEach { case ->
         val sheet = rust.jobSheet("a")

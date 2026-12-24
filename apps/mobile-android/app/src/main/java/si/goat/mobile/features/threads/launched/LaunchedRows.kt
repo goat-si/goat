@@ -7,12 +7,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.RustExternalJob
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -55,17 +61,20 @@ import si.goat.mobile.features.threads.list.ThreadsScreenRowScope
 /** "1,475 threads · 13 running · 42 unread" in the language and number format of the phone. */
 internal fun groupSummaryText(resources: Resources, parts: List<RustGroupSummaryPart>): String {
     val numbers = NumberFormat.getIntegerInstance(resources.configuration.locales[0])
-    fun quantity(count: Long) = count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     return parts.joinToString(" · ") {
         when (it) {
-            is RustGroupSummaryPart.Threads -> resources.getQuantityString(R.plurals.launched_threads, quantity(it.count), numbers.format(it.count))
-            is RustGroupSummaryPart.NeedsYou -> resources.getQuantityString(R.plurals.launched_needs_you, quantity(it.count), numbers.format(it.count))
+            is RustGroupSummaryPart.Threads -> counted(resources, R.plurals.launched_threads, it.count)
+            is RustGroupSummaryPart.NeedsYou -> counted(resources, R.plurals.launched_needs_you, it.count)
             is RustGroupSummaryPart.Running -> resources.getString(R.string.launched_running, numbers.format(it.count))
             is RustGroupSummaryPart.Unread -> resources.getString(R.string.launched_unread, numbers.format(it.count))
             RustGroupSummaryPart.Job -> resources.getString(R.string.launched_job)
         }
     }
 }
+
+private fun counted(resources: Resources, words: Int, count: Long): String = resources.getQuantityString(
+    words, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), NumberFormat.getIntegerInstance(resources.configuration.locales[0]).format(count),
+)
 
 /** The same line for the eye: it breaks between two counts and never inside one, also where a language breaks between any two letters. */
 internal fun withWholeCounts(summary: String): String = summary.split(" · ").joinToString(" · ") { count ->
@@ -93,30 +102,51 @@ internal fun GroupSummaryText(parts: List<RustGroupSummaryPart>, modifier: Modif
     )
 }
 
+/** The chevron and the line behind it, on the rows that open a sheet. The chevron stands at the middle of the first line, at every text size. */
+@Composable
+internal fun LineThatOpens(modifier: Modifier = Modifier, line: @Composable () -> Unit) {
+    val middle = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.fontSize.toPx() } * HALF_DIGIT_HEIGHT
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ThreadsFoldChevron(expanded = false, Modifier.alignBy { it.measuredHeight / 2 + middle.roundToInt() })
+        Box(Modifier.alignByBaseline()) { line() }
+    }
+}
+
+/** Of the text size, above the baseline. */
+private const val HALF_DIGIT_HEIGHT = 0.36f
+
 /** The line under a coordinator. It opens the sheet of its threads. */
 @Composable
 internal fun LaunchedGroupLine(parts: List<RustGroupSummaryPart>, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
+    // The line belongs to the thread above it. The rest of the touch target is the gap to the next one.
+    LineThatOpens(
+        modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.launched_open_threads), onClick = onOpen)
             .padding(horizontal = 20.dp, vertical = 2.dp),
-        // The line belongs to the thread above it. The rest of the touch target is the gap to the next one.
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val lineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
-        Box(Modifier.height(lineHeight), contentAlignment = Alignment.Center) { ThreadsFoldChevron(expanded = false) }
-        GroupSummaryText(parts)
-    }
+    ) { GroupSummaryText(parts) }
 }
 
-/** An active job among the coordinators: its title, the client that started it, and its line. */
+/** The last line of the list. It opens the jobs that ended. */
 @Composable
-internal fun JobListRow(entry: ThreadListV2Entry.JobRow, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PastJobsLine(count: Long, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    val resources = LocalContext.current.resources
+    val configuration = LocalConfiguration.current
+    val text = remember(count, configuration) { counted(resources, R.plurals.launched_past_jobs, count) }
+    LineThatOpens(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.launched_open_past_jobs), onClick = onOpen)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+    ) { Text(text, style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted) }
+}
+
+/** A job: its title, the client that started it, and its line. A long title is cut before the client is. */
+@Composable
+internal fun JobListRow(job: RustExternalJob, parts: List<RustGroupSummaryPart>, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
-    val job = entry.item.job
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -128,14 +158,20 @@ internal fun JobListRow(entry: ThreadListV2Entry.JobRow, onOpen: () -> Unit, mod
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                job.title, Modifier.weight(1f), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                job.title, Modifier.weight(1f, fill = false), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (job.counts.unread > 0L) FontWeight.SemiBold else FontWeight.Medium),
             )
-            Text(job.clientLabel, Modifier.weight(1f, fill = false), color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            Text(
+                job.clientLabel, Modifier.widthIn(max = MAX_CLIENT_WIDTH), color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
-        GroupSummaryText(entry.parts)
+        LineThatOpens { GroupSummaryText(parts) }
     }
 }
+
+/** A client name is cut only when it would leave no room for the title. */
+private val MAX_CLIENT_WIDTH = 180.dp
 
 /** Both sheets take this share of the screen, whatever they hold. */
 internal const val LAUNCHED_SHEET_HEIGHT = 0.92f
@@ -162,21 +198,29 @@ internal fun SheetThreadRow(entry: ThreadListV2Entry.ThreadRow, scope: ThreadsSc
     }
 }
 
+/** In the header of a sheet with unread threads. */
+@Composable
+internal fun MarkAllReadButton(onClick: () -> Unit) = IconButton(onClick) {
+    Icon(Icons.Outlined.DoneAll, stringResource(R.string.threads_priority_mark_all_read), tint = GoatTheme.colors.foreground)
+}
+
 /** Loading, a failure with Retry, or nothing. */
 @Composable
-internal fun SheetFooter(isLoading: Boolean, hasFailed: Boolean, onRetry: () -> Unit) {
+internal fun SheetFooter(
+    isLoading: Boolean, hasFailed: Boolean, onRetry: () -> Unit, loading: Int = R.string.launched_loading, failed: Int = R.string.launched_load_failed,
+) {
     if (!isLoading && !hasFailed) return
-    val loading = stringResource(R.string.launched_loading)
+    val loadingText = stringResource(loading)
     Row(
         Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isLoading) {
-            Box(Modifier.fillMaxWidth().semantics { contentDescription = loading }, contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().semantics { contentDescription = loadingText }, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = GoatTheme.colors.foregroundMuted, strokeWidth = 2.dp)
             }
         } else {
-            Text(stringResource(R.string.launched_load_failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted)
+            Text(stringResource(failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.foregroundMuted)
             TextButton(onRetry) { Text(stringResource(R.string.action_retry), color = GoatTheme.colors.foreground) }
         }
     }

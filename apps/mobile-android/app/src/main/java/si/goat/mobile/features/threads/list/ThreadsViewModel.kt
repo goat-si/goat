@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,8 +13,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -139,11 +136,6 @@ class ThreadsViewModel(
     internal val sheets = LaunchedSheets(::launched, scope, clockEpochMs)
     private val priorityReads = ThreadsPriorityReads(scope, ::launched, partitionLocal, clockEpochMs, ::applyActionFeedback)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val launchedSliceFlow = launchedFlow.flatMapLatest { client ->
-        if (client == null) flowOf(LaunchedSlice()) else combine(client.groupCounts, client.externalJobs, ::LaunchedSlice)
-    }.distinctUntilChanged()
-
     @Volatile
     private var lastPartition: ThreadListV2PartitionResult = emptyThreadListV2PartitionResult()
 
@@ -165,7 +157,7 @@ class ThreadsViewModel(
         metadataFlow,
         draftsFlow,
         seams.map { it.projects }.distinctUntilChanged(),
-        launchedSliceFlow,
+        launchedFlow.launchedSlices(),
     ) { metadata, drafts, projects, launched ->
         ThreadsPartitionSeamInputs(metadata, drafts, projects, launched)
     }
@@ -201,7 +193,7 @@ class ThreadsViewModel(
             workspace = inputs.workspace,
             filters = inputs.filters,
             localState = inputs.localState,
-            seamInputs = inputs.seams.copy(metadata = metadataFlow.value),
+            seamInputs = inputs.seams.copy(metadata = metadataFlow.value, launched = inputs.seams.launched.keepingRowsOf(lastPartition)),
             hasPrioritySeam = listClient != null,
             availableActionCalls = actionsController.availableActionCalls,
             nowEpochMs = clockEpochMs(),

@@ -25,4 +25,12 @@
     <string name="launched_status_done">완료</string>
     <string name="launched_completed">완료됨</string>
     <string name="launched_more_active">여기에 보이는 것보다 더 많은 스레드가 실행 중입니다.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="other">지난 작업 %1$s개</item>
+    </plurals>
+    <string name="launched_past_title">지난 작업</string>
+    <string name="launched_past_empty">지난 작업이 없습니다.</string>
+    <string name="launched_open_past_jobs">지난 작업 보기</string>
+    <string name="launched_jobs_loading">작업 불러오는 중</string>
+    <string name="launched_jobs_load_failed">작업을 불러오지 못했습니다.</string>
 </resources>

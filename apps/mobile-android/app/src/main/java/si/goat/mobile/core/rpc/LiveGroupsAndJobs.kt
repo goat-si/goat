@@ -11,12 +11,15 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupCounts
+import si.goat.mobile.core.ffi.RustJobThreadPlace
 import si.goat.mobile.core.ffi.RustThreadGroup
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.launched.ExternalJobItem
+import si.goat.mobile.features.threads.launched.ExternalJobLists
 import si.goat.mobile.features.threads.launched.ExternalJobRef
+import si.goat.mobile.features.threads.launched.PastJobs
 
 /**
  * The group counts and external jobs of every paired computer, and the pages that open sheets wait for. The rules live in the shared core.
@@ -53,8 +56,8 @@ internal class LiveGroupsAndJobs(
 
     private val _groupCounts = MutableStateFlow<Map<String, RustGroupCounts>>(emptyMap())
     val groupCounts: StateFlow<Map<String, RustGroupCounts>> = _groupCounts
-    private val _jobs = MutableStateFlow<List<ExternalJobItem>>(emptyList())
-    val jobs: StateFlow<List<ExternalJobItem>> = _jobs
+    private val _jobs = MutableStateFlow(ExternalJobLists())
+    val jobs: StateFlow<ExternalJobLists> = _jobs
     private val _changedJobs = MutableSharedFlow<ExternalJobRef>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val changedJobs: SharedFlow<ExternalJobRef> = _changedJobs
 
@@ -93,7 +96,7 @@ internal class LiveGroupsAndJobs(
 
     /** Asks for jobs once on every connection, and only a computer that has them. */
     private fun noteJobSupport(environmentId: String, socketId: String, isSupported: Boolean) {
-        if (!isSupported && !hosts.containsKey(environmentId)) return
+        if (!isSupported && hosts[environmentId]?.jobs?.isSupported() != true) return
         val host = host(environmentId)
         host.jobs.setSupported(isSupported)
         if (!isSupported) {
@@ -106,7 +109,11 @@ internal class LiveGroupsAndJobs(
     }
 
     private fun refreshJobs() {
-        _jobs.value = hosts.entries.sortedBy { it.key }.flatMap { (id, host) -> host.jobs.active().map { ExternalJobItem(id, it) } }
+        val sorted = hosts.entries.sortedBy { it.key }
+        _jobs.value = ExternalJobLists(
+            active = sorted.flatMap { (id, host) -> host.jobs.active().map { ExternalJobItem(id, it) } },
+            past = sorted.map { (id, host) -> PastJobs(id, host.jobs.pastTotal()) }.filter { it.count > 0L },
+        ) { job, isQuiet, isPinned -> hosts[job.environmentId]?.jobs?.place(job.jobId, isQuiet, isPinned) ?: RustJobThreadPlace.OWN_ROW }
     }
 
     /** A machine that is paired itself and also linked to another computer reports its groups twice. Its own report is used. */
@@ -162,7 +169,12 @@ internal class LiveGroupsAndJobs(
 
     /** The last counts and jobs stay on screen until the computer sends them again. */
     fun disconnect(environmentId: String) {
-        hosts[environmentId]?.let { it.jobsSocketId = null; it.jobs.disconnected() }
+        hosts[environmentId]?.let { host ->
+            host.jobsSocketId = null
+            host.jobs.disconnected()
+            // Until the jobs come again it is not certain which ones ended, so their threads get rows.
+            if (host.jobs.isSupported()) refreshJobs()
+        }
         waits.filterValues { it.environmentId == environmentId }.keys
             .forEach { finish(it, CoreValueResult.Failure("Host is not connected.", isUnavailable = true)) }
     }

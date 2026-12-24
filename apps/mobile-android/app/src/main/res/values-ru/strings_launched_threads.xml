@@ -31,4 +31,15 @@
     <string name="launched_status_done">Готово</string>
     <string name="launched_completed">Завершённые</string>
     <string name="launched_more_active">Выполняется больше тредов, чем показано здесь.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s прошлое задание</item>
+        <item quantity="few">%1$s прошлых задания</item>
+        <item quantity="many">%1$s прошлых заданий</item>
+        <item quantity="other">%1$s прошлого задания</item>
+    </plurals>
+    <string name="launched_past_title">Прошлые задания</string>
+    <string name="launched_past_empty">Прошлых заданий нет.</string>
+    <string name="launched_open_past_jobs">Показать прошлые задания</string>
+    <string name="launched_jobs_loading">Загрузка заданий</string>
+    <string name="launched_jobs_load_failed">Не удалось загрузить задания.</string>
 </resources>

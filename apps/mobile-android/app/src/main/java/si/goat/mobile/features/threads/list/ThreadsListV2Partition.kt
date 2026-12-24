@@ -1,13 +1,11 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
-import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
 import si.goat.mobile.features.threads.isSubagentExcludedFromThreadsList
-import si.goat.mobile.features.threads.launched.ExternalJobItem
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 
@@ -35,9 +33,7 @@ data class ThreadListV2Input(
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
     val settledLimit: Int = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-    /** The hosts' own counts by coordinator. A coordinator that is missing is counted on this phone. */
-    val groupCounts: Map<String, RustGroupCounts> = emptyMap(),
-    val jobs: List<ExternalJobItem> = emptyList(),
+    val launched: LaunchedSlice = LaunchedSlice(),
     val priorityHolds: Map<String, Boolean> = emptyMap(),
     val priorityReleases: Set<String> = emptySet(),
     val hasPrioritySeam: Boolean = false,
@@ -324,7 +320,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             )
         }
     }
-    val roots = scoped.filterNot { it.id in foldedChildIds }
+    val roots = withoutJobThreads(scoped.filterNot { it.id in foldedChildIds }, childrenByParentId, input)
 
     val priority = mutableListOf<Pair<Int, ThreadSummary>>()
     val pinned = mutableListOf<ThreadSummary>()
@@ -385,8 +381,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val settledTotal = orderedSettled.size
     val scopedDrafts = input.pendingDrafts.filter { draft -> pendingDraftInScope(draft, input) }
 
-    val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap, input.groupCounts)
-    val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap, input.groupCounts)
+    val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap, input.launched.groupCounts)
+    val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap, input.launched.groupCounts)
     val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(it, metaMap[it.id]) }
 
     val entries = ArrayList<ThreadListV2Entry>(scoped.size + 8)
@@ -551,6 +547,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
 
+    pastJobsRow(input)?.let(entries::add)
     val hiddenBrowse = (if (input.settledShelfExpanded) hiddenSettledCount else 0) + input.unloadedMoreCount.coerceAtLeast(0)
     val canPageBrowse = input.settledShelfExpanded || input.hasUnloadedMorePages || settledTotal == 0
     val canLoadMore = canPageBrowse && (hiddenBrowse > 0 || input.isLoadingMore || input.isLoadMoreFailed)

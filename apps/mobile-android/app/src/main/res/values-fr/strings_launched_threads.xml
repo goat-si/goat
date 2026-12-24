@@ -29,4 +29,14 @@
     <string name="launched_status_done">Terminé</string>
     <string name="launched_completed">Terminés</string>
     <string name="launched_more_active">D’autres fils en cours ne sont pas affichés ici.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s tâche passée</item>
+        <item quantity="many">%1$s tâches passées</item>
+        <item quantity="other">%1$s tâches passées</item>
+    </plurals>
+    <string name="launched_past_title">Tâches passées</string>
+    <string name="launched_past_empty">Aucune tâche passée.</string>
+    <string name="launched_open_past_jobs">Afficher les tâches passées</string>
+    <string name="launched_jobs_loading">Chargement des tâches</string>
+    <string name="launched_jobs_load_failed">Impossible de charger les tâches.</string>
 </resources>

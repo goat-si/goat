@@ -20,6 +20,12 @@ interface ThreadGroupsFfi {
     /** Parameters of `external_job_detail`. */
     fun jobDetailParamsJson(jobId: String, completedCursor: String?): String
 
+    /** Parameters of `external_job_list` for the jobs that ended. */
+    fun pastJobsParamsJson(cursor: String?): String
+
+    /** Reads `externalJobList` of a `command_result`. Null when it cannot be read. */
+    fun parseJobListJson(listJson: String): RustJobListPage?
+
     fun threadGroups(): RustThreadGroups
     fun groupSheet(): RustGroupSheet
     fun externalJobs(): RustExternalJobs
@@ -124,6 +130,8 @@ data class RustExternalJob(
 
 enum class RustJobThreadPlace { OWN_ROW, ACTIVE_JOB, ENDED_JOB }
 
+data class RustJobListPage(val jobs: List<RustExternalJob>, val total: Long, val nextCursor: String?)
+
 /** The external jobs of one host. */
 interface RustExternalJobs {
     /** `host_status.externalJobs`. Send no job request while this is false. */
@@ -136,6 +144,9 @@ interface RustExternalJobs {
 
     /** In shown order. */
     fun active(): List<RustExternalJob>
+
+    /** How many jobs of the host ended. */
+    fun pastTotal(): Long
 
     /** [quiet] means the thread neither runs nor needs the person. */
     fun place(jobId: String?, quiet: Boolean, pinned: Boolean): RustJobThreadPlace

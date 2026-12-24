@@ -144,7 +144,7 @@ class LaunchedThreadsWireTest {
         computer.hostStatus { }
         computer.jobs("a")
         assertEquals(0, computer.jobRequests())
-        assertEquals(emptyList<Any>(), computer.launched.externalJobs.value)
+        assertEquals(emptyList<Any>(), computer.launched.externalJobs.value.active)
     }
 
     @Test
@@ -153,9 +153,9 @@ class LaunchedThreadsWireTest {
         repeat(2) { computer.hostStatus { put("externalJobs", true) } }
         assertEquals(1, computer.jobRequests())
         computer.jobs("a", "b")
-        assertEquals(setOf("a", "b"), computer.launched.externalJobs.value.map { it.job.jobId }.toSet())
+        assertEquals(setOf("a", "b"), computer.launched.externalJobs.value.active.map { it.job.jobId }.toSet())
         computer.hostStatus { put("externalJobs", false) }
-        assertEquals(emptyList<Any>(), computer.launched.externalJobs.value)
+        assertEquals(emptyList<Any>(), computer.launched.externalJobs.value.active)
     }
 
     @Test

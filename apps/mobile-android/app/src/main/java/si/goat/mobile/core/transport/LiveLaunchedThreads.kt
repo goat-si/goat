@@ -1,5 +1,6 @@
 package si.goat.mobile.core.transport
 
+import java.util.UUID
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import si.goat.mobile.core.auth.CoreActionResult
@@ -13,10 +14,13 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.LiveThreadCardParser
+import si.goat.mobile.features.threads.launched.ExternalJobItem
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 import si.goat.mobile.features.threads.launched.LaunchedGroupPage
 import si.goat.mobile.features.threads.launched.LaunchedGroupSource
 import si.goat.mobile.features.threads.launched.LaunchedThread
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.launched.PastJobsPage
 import si.goat.mobile.features.threads.launched.ThreadReadPlan
 import si.goat.mobile.features.threads.launched.ThreadReadRequest
 
@@ -29,6 +33,7 @@ internal class LiveLaunchedThreads(
     override val groupCounts get() = held.groupCounts
     override val externalJobs get() = held.jobs
     override val changedJobs get() = held.changedJobs
+    override val threadsOnScreen get() = runtime.threadScreens.ids
 
     override fun groupSources(coordinatorId: String): List<LaunchedGroupSource> {
         val owner = runtime.resolveScopedThreadId(coordinatorId)
@@ -76,12 +81,38 @@ internal class LiveLaunchedThreads(
     }
 
     override suspend fun loadExternalJob(environmentId: String, paramsJson: String): CoreValueResult<String> =
-        when (val answer = runtime.performCanonicalRpc(environmentId, "external_job_detail", JSONObject(paramsJson), null)) {
+        askForJobs(environmentId, "external_job_detail", paramsJson, "externalJobDetail")
+
+    /** The part [key] of the answer. Empty when the answer cannot be read. */
+    private suspend fun askForJobs(environmentId: String, method: String, paramsJson: String, key: String): CoreValueResult<String> =
+        when (val answer = runtime.performCanonicalRpc(environmentId, method, JSONObject(paramsJson), null)) {
             is CoreValueResult.Failure -> answer
             is CoreValueResult.Success -> CoreValueResult.Success(
-                runCatching { JSONObject(answer.value) }.getOrNull()?.let { (it.optJSONObject("externalJobDetail") ?: it).toString() }.orEmpty(),
+                runCatching { JSONObject(answer.value) }.getOrNull()?.let { (it.optJSONObject(key) ?: it).toString() }.orEmpty(),
             )
         }
+
+    override suspend fun loadPastJobs(environmentId: String, before: String?): CoreValueResult<PastJobsPage> {
+        val answer = askForJobs(environmentId, "external_job_list", DirectThreadGroupsUniFfi.pastJobsParamsJson(before), "externalJobList")
+        val list = when (answer) {
+            is CoreValueResult.Failure -> return answer
+            is CoreValueResult.Success -> DirectThreadGroupsUniFfi.parseJobListJson(answer.value)
+        } ?: return CoreValueResult.Failure("The computer sent jobs this app cannot read.")
+        return CoreValueResult.Success(PastJobsPage(list.jobs.map { ExternalJobItem(environmentId, it) }, list.nextCursor))
+    }
+
+    override suspend fun markJobRead(job: ExternalJobRef): CoreActionResult {
+        val params = JSONObject().put("jobId", job.jobId)
+        return when (val answer = runtime.performCanonicalRpc(job.environmentId, METHOD_MARK_JOB_READ, params, UUID.randomUUID().toString())) {
+            is CoreValueResult.Failure ->
+                if (answer.isUnavailable) CoreActionResult.Unavailable(answer.message) else CoreActionResult.Rejected(answer.message, reason = answer.errorCode)
+            is CoreValueResult.Success -> {
+                // Threads on other machines can fail one by one.
+                val failed = runCatching { JSONObject(answer.value) }.getOrNull()?.optJSONObject("externalJobAction")?.optJSONArray("failed")?.optJSONObject(0)
+                if (failed == null) CoreActionResult.Accepted else CoreActionResult.Rejected(failed.optString("message"))
+            }
+        }
+    }
 
     override fun launchedThreads(environmentId: String, cards: List<String>): List<LaunchedThread> =
         cards.mapNotNull { card -> runCatching { JSONObject(card) }.getOrNull()?.let { read(environmentId, it) } }
@@ -142,6 +173,7 @@ internal class LiveLaunchedThreads(
 
     companion object {
         const val METHOD_MARK_GROUP_READ = "mark_group_read"
+        const val METHOD_MARK_JOB_READ = "external_job_mark_read"
         const val NOT_LOADED = "This thread is still loading. Try again in a moment."
         private const val PAGE_TIMEOUT_MS = 20_000L
     }

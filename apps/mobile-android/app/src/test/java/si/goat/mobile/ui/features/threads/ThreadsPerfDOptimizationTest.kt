@@ -614,7 +614,7 @@ class ThreadsPerfDOptimizationTest {
     @Test
     fun swipeRowAndThreadsScreenAvoidIntrinsicEffectsReflectionAndEagerMenu() {
         val swipeSrc = source("designsystem/components/GoatRowInteractionComponents.kt")
-        val screenSrc = source("features/threads/list/ThreadsScreen.kt")
+        val screenSrc = source("features/threads/list/ThreadsScreen.kt") + source("features/threads/list/ThreadsListContentTypes.kt")
         val componentsSrc = source("features/threads/list/ThreadsComponents.kt")
 
         assertFalse("GoatSwipeActionRow must not use IntrinsicSize.Min", swipeSrc.contains("IntrinsicSize.Min"))

@@ -16,6 +16,8 @@ import expo.modules.goatpenrs.core.externalJobDetailParamsJson as nativeJobDetai
 import expo.modules.goatpenrs.core.groupPageJson as nativeGroupPageJson
 import expo.modules.goatpenrs.core.groupSummaryParts as nativeGroupSummaryParts
 import expo.modules.goatpenrs.core.initialCardsPageJson as nativeInitialCardsPageJson
+import expo.modules.goatpenrs.core.parseJobListJson as nativeParseJobListJson
+import expo.modules.goatpenrs.core.pastJobsParamsJson as nativePastJobsParamsJson
 import expo.modules.goatpenrs.core.sheetPageSubId as nativeSheetPageSubId
 
 /** thread_groups_ffi.rs and external_jobs_ffi.rs through the generated bindings. */
@@ -40,6 +42,9 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
     override fun sheetPageSubId(unique: String): String = nativeSheetPageSubId(unique)
 
     override fun jobDetailParamsJson(jobId: String, completedCursor: String?): String = nativeJobDetailParamsJson(jobId, completedCursor)
+    override fun pastJobsParamsJson(cursor: String?): String = nativePastJobsParamsJson(cursor)
+    override fun parseJobListJson(listJson: String): RustJobListPage? =
+        nativeParseJobListJson(listJson)?.let { RustJobListPage(it.jobs.map(::job), it.total.toLong(), it.nextCursor) }
 
     override fun threadGroups(): RustThreadGroups = NativeThreadGroups(ThreadGroupsHandle())
     override fun groupSheet(): RustGroupSheet = NativeGroupSheet(GroupSheetHandle())
@@ -71,6 +76,7 @@ private class NativeExternalJobs(private val handle: ExternalJobsHandle) : RustE
     override fun applyFrameJson(frameJson: String) = handle.applyFrameJson(frameJson)
     override fun disconnected() = handle.disconnected()
     override fun active() = handle.active().map(::job)
+    override fun pastTotal() = handle.pastTotal().toLong()
     override fun place(jobId: String?, quiet: Boolean, pinned: Boolean) = RustJobThreadPlace.valueOf(handle.place(jobId, quiet, pinned).name)
 }
 

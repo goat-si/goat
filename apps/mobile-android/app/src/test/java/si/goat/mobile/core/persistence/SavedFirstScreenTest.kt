@@ -12,6 +12,7 @@ import si.goat.mobile.core.auth.HostConnectionSummary
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.launched.ExternalJobRef
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2Input
 import si.goat.mobile.features.threads.list.ThreadListV2PartitionResult
@@ -45,6 +46,14 @@ class SavedFirstScreenTest {
         return buildThreadListV2Partition(
             ThreadListV2Input(threads = threads, hostCount = 30, nowEpochMs = now, launchPages = deriveLaunchPagesIndex(threads, emptyMap())),
         )
+    }
+
+    @Test
+    fun aSavedThreadStillKnowsItsExternalJob() {
+        val saved = workspace(2).let { it.copy(threads = listOf(it.threads[0].copy(externalJob = ExternalJobRef("env-hub", "job")), it.threads[1])) }
+        val json = HotShellDiskSnapshot.fromWorkspace(saved, now)!!.toJsonString()
+        val threads = HotShellDiskSnapshot.fromJsonString(json)!!.toColdWorkspaceSnapshot(now)!!.threads
+        assertEquals(listOf(ExternalJobRef("env-hub", "job"), null), threads.map { it.externalJob })
     }
 
     @Test

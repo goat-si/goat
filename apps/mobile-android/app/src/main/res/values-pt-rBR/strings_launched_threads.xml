@@ -29,4 +29,14 @@
     <string name="launched_status_done">Pronto</string>
     <string name="launched_completed">Concluídas</string>
     <string name="launched_more_active">Há mais conversas em execução do que as mostradas aqui.</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="one">%1$s trabalho anterior</item>
+        <item quantity="many">%1$s trabalhos anteriores</item>
+        <item quantity="other">%1$s trabalhos anteriores</item>
+    </plurals>
+    <string name="launched_past_title">Trabalhos anteriores</string>
+    <string name="launched_past_empty">Nenhum trabalho anterior.</string>
+    <string name="launched_open_past_jobs">Mostrar trabalhos anteriores</string>
+    <string name="launched_jobs_loading">Carregando trabalhos</string>
+    <string name="launched_jobs_load_failed">Não foi possível carregar os trabalhos.</string>
 </resources>

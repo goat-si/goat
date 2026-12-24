@@ -406,14 +406,14 @@ internal object LiveGoatCoreClientRuntimeRouting {
 
     fun enterThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String, screen: Any) {
         if (environmentId.isBlank() || rawThreadId.isBlank()) return
-        rt.threadScreens.compute(HostScopedThreadId.format(environmentId, rawThreadId)) { _, screens -> screens.orEmpty() + screen }
+        rt.threadScreens.enter(HostScopedThreadId.format(environmentId, rawThreadId), screen)
         setActiveThreadPresence(rt, environmentId, rawThreadId)
     }
 
     /** False while another screen still shows the thread: a page that slides out leaves after the next one came. */
     fun leaveThread(rt: LiveGoatCoreClientRuntime, environmentId: String, rawThreadId: String, screen: Any): Boolean {
         if (environmentId.isBlank() || rawThreadId.isBlank()) return false
-        rt.threadScreens.computeIfPresent(HostScopedThreadId.format(environmentId, rawThreadId)) { _, screens -> (screens - screen).ifEmpty { null } }
+        rt.threadScreens.leave(HostScopedThreadId.format(environmentId, rawThreadId), screen)
         return clearActiveThreadPresence(rt, environmentId, rawThreadId)
     }
 
@@ -441,14 +441,14 @@ internal object LiveGoatCoreClientRuntimeRouting {
         if (rawThreadId == null) {
             val clearedThreadId = rt.activeThreadIdsByEnv.remove(environmentId)
             if (clearedThreadId != null) {
-                rt.threadScreens.remove(HostScopedThreadId.format(environmentId, clearedThreadId))
+                rt.threadScreens.forget(HostScopedThreadId.format(environmentId, clearedThreadId))
                 rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
                 unsubscribeThread(rt, environmentId, clearedThreadId)
                 evictIdleThreadFlowsIfNeeded(rt)
             }
             return true
         }
-        if (!rt.threadScreens[HostScopedThreadId.format(environmentId, rawThreadId)].isNullOrEmpty()) return false
+        if (HostScopedThreadId.format(environmentId, rawThreadId) in rt.threadScreens) return false
         if (rt.activeThreadIdsByEnv.remove(environmentId, rawThreadId)) {
             rt.attachedSockets[environmentId]?.let { reportPresence(rt, it) }
         }

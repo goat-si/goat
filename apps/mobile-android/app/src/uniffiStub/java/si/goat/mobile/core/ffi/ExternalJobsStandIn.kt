@@ -20,12 +20,18 @@ private fun readJob(job: JSONObject): RustExternalJob {
     )
 }
 
+internal fun readJobList(listJson: String): RustJobListPage? = runCatching {
+    val page = JSONObject(listJson)
+    RustJobListPage(page.getJSONArray("jobs").standInObjects().map(::readJob), page.getLong("total"), page.standInText("nextCursor"))
+}.getOrNull()
+
 /** domains/external_jobs/jobs.rs. */
 internal class ExternalJobsStandIn : RustExternalJobs {
     private var supported = false
     private var current = false
     private var active = emptyList<RustExternalJob>()
     private var activeTotal = 0L
+    private var pastTotal = 0L
 
     @Synchronized
     override fun setSupported(supported: Boolean) {
@@ -34,6 +40,7 @@ internal class ExternalJobsStandIn : RustExternalJobs {
         current = false
         active = emptyList()
         activeTotal = 0L
+        pastTotal = 0L
     }
 
     @Synchronized override fun isSupported() = supported
@@ -43,16 +50,19 @@ internal class ExternalJobsStandIn : RustExternalJobs {
         val frame = JSONObject(frameJson)
         val jobs = frame.getJSONArray("active").standInObjects().map(::readJob)
         val total = frame.getLong("activeTotal")
+        val past = frame.getLong("pastTotal")
         val changed = frame.getJSONArray("changedJobIds").let { ids -> List(ids.length(), ids::getString) }
         if (!supported) return null
         current = true
         active = jobs.sortedWith(compareBy<RustExternalJob> { it.counts.needsYou == 0L }.thenByDescending { it.updatedAt })
         activeTotal = total
+        pastTotal = past
         changed
     }.getOrNull()
 
     @Synchronized override fun disconnected() { current = false }
     @Synchronized override fun active() = active
+    @Synchronized override fun pastTotal() = pastTotal
 
     @Synchronized
     override fun place(jobId: String?, quiet: Boolean, pinned: Boolean): RustJobThreadPlace = when {

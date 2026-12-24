@@ -5,8 +5,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustExternalJob
+import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustGroupFilter
 import si.goat.mobile.core.ffi.RustJobArtifact
 import si.goat.mobile.core.ffi.RustJobPullRequest
@@ -25,6 +27,10 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
     val threads: StateFlow<ThreadSheetModel?> = _threads
     private val _job = MutableStateFlow<JobSheetModel?>(null)
     val job: StateFlow<JobSheetModel?> = _job
+    private val _past = MutableStateFlow<PastJobsModel?>(null)
+
+    /** Stays below a job that was opened from it. */
+    val past: StateFlow<PastJobsModel?> = _past
 
     /** Every projection of the list. A sheet from before the computers were reachable goes on with them. */
     @Synchronized
@@ -54,6 +60,7 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
     private fun show(group: LaunchedGroup, filter: RustGroupFilter? = null) {
         val client = client() ?: return
         closeJob()
+        closePast()
         _threads.value?.close()
         _threads.value = ThreadSheetModel(group, listed, client, scope, clockMs, filter)
     }
@@ -74,10 +81,33 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
         _job.value = JobSheetModel(item, client, scope)
     }
 
+    /** Back to the jobs that ended when it was opened there, or to the list. */
     @Synchronized
     fun closeJob() {
-        _job.value?.close()
+        val open = _job.value ?: return
+        _past.value?.show(open.state.value.let { ExternalJobItem(it.ref.environmentId, it.job) })
+        open.close()
         _job.value = null
+    }
+
+    @Synchronized
+    fun openPast(computers: List<PastJobs>) {
+        val client = client() ?: return
+        closeAll()
+        _past.value = PastJobsModel(computers, client, scope)
+    }
+
+    @Synchronized
+    fun openPastJob(item: ExternalJobItem) {
+        val client = client() ?: return
+        _job.value?.close()
+        _job.value = JobSheetModel(item, client, scope)
+    }
+
+    @Synchronized
+    fun closePast() {
+        _past.value?.close()
+        _past.value = null
     }
 
     @Synchronized
@@ -85,6 +115,7 @@ internal class LaunchedSheets(private val client: () -> LaunchedThreadsClient?, 
         below.clear()
         closeThreads()
         closeJob()
+        closePast()
     }
 }
 
@@ -101,6 +132,9 @@ data class JobSheetState(
     val hasMore: Boolean = false,
     val isLoading: Boolean = false,
     val loadFailed: Boolean = false,
+    val hasUnread: Boolean = false,
+    /** Why the last read did not work, in the words of the computer. */
+    val readFailure: String? = null,
 )
 
 /** One external job while its sheet is open. The shared core keeps its threads and pages. This asks the computer and reads the cards. */
@@ -115,12 +149,35 @@ internal class JobSheetModel(
     private val _state = MutableStateFlow(JobSheetState(ref, item.job))
     val state: StateFlow<JobSheetState> = _state
     private var wasMore = false
+
+    /** Threads that were read here, with the sequence that was on screen. Newer news shows them as unread again. */
+    private val readUpTo = HashMap<String, Long>()
+    private var countsWhenRead: RustGroupCounts? = null
+    private var readFailure: String? = null
     private val changes: Job = scope.launch { client.changedJobs.collect { if (it == ref) refresh() } }
 
     init { refresh() }
 
     fun refresh() = load(isMore = false) { sheet.beginRefresh() }
     fun loadMore() = load(isMore = true) { sheet.beginMore() }
+
+    /** One request reads the whole job. It looks read at once, and comes back when that fails. */
+    fun markAllRead() {
+        val before = _state.value
+        if (!before.hasUnread) return
+        countsWhenRead = sheet.view().job?.counts ?: before.job.counts
+        (before.needsYou + before.running + before.completed).filter { it.isUnread }.forEach { readUpTo[it.thread.id] = it.sequence }
+        readFailure = null
+        publish()
+        scope.launch {
+            val result = client.markJobRead(ref)
+            if (result == CoreActionResult.Accepted) return@launch refresh()
+            countsWhenRead = null
+            readUpTo.clear()
+            readFailure = result.reason()
+            publish()
+        }
+    }
 
     /** Asks again for what failed: the next page, or the whole sheet. */
     fun retry() = if (wasMore) loadMore() else refresh()
@@ -142,10 +199,15 @@ internal class JobSheetModel(
 
     private fun publish() {
         val view = sheet.view()
-        fun read(cards: List<String>) = client.launchedThreads(ref.environmentId, cards)
+        fun read(cards: List<String>) = client.launchedThreads(ref.environmentId, cards).map { it.readUpTo(readUpTo[it.thread.id]) }
+        val job = view.job ?: _state.value.job
+        // The counts from before the tap stay read until the computer sends others.
+        if (view.job != null && job.counts != countsWhenRead) countsWhenRead = null
+        val counts = if (countsWhenRead == null) job.counts else job.counts.copy(unread = 0L)
+        val threads = listOf(read(view.needsYou), read(view.running), read(view.completed))
         _state.value = JobSheetState(
-            ref, view.job ?: _state.value.job, read(view.needsYou), read(view.running), view.activeTruncated, read(view.completed),
-            view.pullRequests, view.artifacts, view.hasMore, view.isLoading, view.loadFailed,
+            ref, job.copy(counts = counts), threads[0], threads[1], view.activeTruncated, threads[2], view.pullRequests, view.artifacts, view.hasMore, view.isLoading,
+            view.loadFailed, hasUnread = counts.unread > 0L || threads.any { list -> list.any { it.isUnread } }, readFailure = readFailure,
         )
     }
 

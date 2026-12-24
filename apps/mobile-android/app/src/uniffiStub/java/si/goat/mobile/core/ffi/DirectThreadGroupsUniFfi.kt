@@ -40,6 +40,11 @@ internal object DirectThreadGroupsUniFfi : ThreadGroupsFfi {
     override fun jobDetailParamsJson(jobId: String, completedCursor: String?): String =
         JSONObject().put("jobId", jobId).apply { completedCursor?.let { put("completedCursor", it) } }.toString()
 
+    override fun pastJobsParamsJson(cursor: String?): String =
+        JSONObject().put("state", "past").put("limit", PAGE_SIZE).apply { cursor?.let { put("cursor", it) } }.toString()
+
+    override fun parseJobListJson(listJson: String): RustJobListPage? = readJobList(listJson)
+
     override fun threadGroups(): RustThreadGroups = ThreadGroupsStandIn()
     override fun groupSheet(): RustGroupSheet = GroupSheetStandIn()
     override fun externalJobs(): RustExternalJobs = ExternalJobsStandIn()

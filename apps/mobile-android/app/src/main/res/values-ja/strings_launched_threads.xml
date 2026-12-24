@@ -25,4 +25,12 @@
     <string name="launched_status_done">完了</string>
     <string name="launched_completed">完了済み</string>
     <string name="launched_more_active">ここに表示されていない実行中のスレッドがあります。</string>
+    <plurals name="launched_past_jobs">
+        <item quantity="other">過去のジョブ %1$s件</item>
+    </plurals>
+    <string name="launched_past_title">過去のジョブ</string>
+    <string name="launched_past_empty">過去のジョブはありません。</string>
+    <string name="launched_open_past_jobs">過去のジョブを表示</string>
+    <string name="launched_jobs_loading">ジョブを読み込み中</string>
+    <string name="launched_jobs_load_failed">ジョブを読み込めませんでした。</string>
 </resources>
