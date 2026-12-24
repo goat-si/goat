@@ -7,7 +7,7 @@ import {
   type TextPreviewRequest,
   type TextPreviewResult,
 } from "./largeTextProtocol";
-import type { LargeTextErrorMessage } from "./largeTextErrors.ts";
+import type { LargeTextErrorMessage } from "../../files/largeTextErrors.ts";
 
 const chunks: { start: number; blob: Blob }[] = [];
 const offsets: Uint32Array[] = [new Uint32Array(65536)];

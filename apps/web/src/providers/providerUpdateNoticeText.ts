@@ -1,8 +1,8 @@
 // The model picker's "update the provider to use these models" notice in the interface language. The sentence comes from
 // @goat2/client (shared/providerUpdateRequiredModels.ts), which other clients show in English, so it is read back into its
 // parts here. providerUpdateNoticeText.test.ts compares it with the real sentences.
-import "../../i18n/groups/composerView.ts";
-import { type WebLocale, webT } from "../../i18n/index.ts";
+import "../i18n/groups/composerView.ts";
+import { type WebLocale, webT } from "../i18n/index.ts";
 
 const UPDATE = /^Update (.+) to (v\S+) or newer to use (.+)\.$/;
 const HOMEBREW =

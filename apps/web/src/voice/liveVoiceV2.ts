@@ -19,7 +19,7 @@ import type {
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
 import { isLiveV2Enabled, isLiveV2OptedIn, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
-import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
+import { eventSocketAuthError, openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
 import { causeFromHttpStatus, causeFromV2Status, isTerminalV2Status, LIVE_CAPTURE_LIMIT_SECONDS, LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import type { LiveVoiceUiSnapshot } from "./liveVoiceStore.ts";
@@ -788,7 +788,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     const authQuery = deps.isCurrent() ? await deps.wsAuthQuery() : null;
     if (!deps.isCurrent()) return null;
     if (!allowed()) throw switchedOff();
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
+    if (!authQuery) throw eventSocketAuthError();
     deps.onStarted(started);
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(deps.base, liveV2SocketPath(started.sessionId), authQuery);

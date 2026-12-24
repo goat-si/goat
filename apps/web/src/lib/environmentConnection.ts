@@ -5,7 +5,7 @@
 import type { DesktopSshEnvironmentTarget } from "@goat2/contracts";
 import type * as Option from "effect/Option";
 import type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
-import { webT, type WebTranslationKey } from "../i18n/index.ts";
+import { uiText, type UiTextKey } from "./uiText.ts";
 
 export type { EnvironmentConnectionPhase } from "@goat2/client/connection-phase";
 
@@ -32,7 +32,7 @@ export interface ConnectionCatalogEntry {
   readonly enabled: boolean;
 }
 
-const PHASE_KEYS: Record<EnvironmentConnectionPhase, WebTranslationKey> = {
+const PHASE_KEYS: Record<EnvironmentConnectionPhase, UiTextKey> = {
   available: "appError.phaseAvailable",
   offline: "status.offline.label",
   connecting: "appError.phaseConnecting",
@@ -43,7 +43,7 @@ const PHASE_KEYS: Record<EnvironmentConnectionPhase, WebTranslationKey> = {
 };
 
 export function connectionStatusTitle(connection: EnvironmentConnectionPresentation): string {
-  return connection.phase === "error" && connection.error ? connection.error : webT(PHASE_KEYS[connection.phase]);
+  return connection.phase === "error" && connection.error ? connection.error : uiText(PHASE_KEYS[connection.phase]);
 }
 
 export function connectionStatusText(connection: EnvironmentConnectionPresentation): string {

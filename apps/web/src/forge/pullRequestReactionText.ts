@@ -1,6 +1,6 @@
 import type { PullRequestReaction, PullRequestReactionContent } from "@goat2/contracts";
-import type { useWebT, WebLocale, WebTranslationKey } from "../../i18n/index";
-import "../../i18n/groups/prDetail";
+import type { useWebT, WebLocale, WebTranslationKey } from "../i18n/index";
+import "../i18n/groups/prDetail";
 
 export const REACTION_NAME_KEYS = {
   "thumbs-up": "prDetail.reactionThumbsUp",

@@ -6,7 +6,7 @@ import { ActivityShimmerOverlay } from "./TimelineRowParts";
 import "../../i18n/groups/threadView.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { webRich } from "../../i18n/webRich.tsx";
-import { compactionText } from "./threadStateText.ts";
+import { compactionText } from "../../timeline/threadStateText.ts";
 
 export function ContextCompactionTimelineRow({
   row,

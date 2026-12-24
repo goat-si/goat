@@ -1,5 +1,5 @@
-import "../../i18n/groups/fileView.ts";
-import type { useWebT, WebTranslationKey } from "../../i18n/index.ts";
+import "../i18n/groups/fileView.ts";
+import type { useWebT, WebTranslationKey } from "../i18n/index.ts";
 
 // The worker has no catalog, so it reports English and the viewer looks its sentences up here.
 const LARGE_TEXT_ERROR_KEYS = {

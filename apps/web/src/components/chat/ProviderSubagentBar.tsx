@@ -11,7 +11,7 @@ import { Button } from "../ui/button";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import "../../i18n/groups/threadView.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { subagentStatusText } from "./threadStateText.ts";
+import { subagentStatusText } from "../../timeline/threadStateText.ts";
 
 export function ProviderSubagentBar(props: {
   readonly provider: ProviderInstanceEntry | null;

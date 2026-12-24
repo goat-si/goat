@@ -401,6 +401,9 @@ export async function postLiveVoiceBargeIn(base: string, sessionId: string, expe
   }
 }
 
+/** The host gave no ticket for the call's event socket. */
+export const eventSocketAuthError = () => new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
+
 /**
  * Opens a Live event socket and resolves once it is open. A call is connected only then: a socket that closes,
  * errors or stays connecting past the deadline is a failed attempt, and is closed.

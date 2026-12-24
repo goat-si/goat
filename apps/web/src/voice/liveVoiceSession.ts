@@ -4,8 +4,6 @@
 import { useSyncExternalStore } from "react";
 // The session names liveVoiceOrb keys in the cards and notices it produces, so their strings load with it.
 import "../i18n/groups/liveVoiceOrb.ts";
-import "../i18n/groups/composerView.ts";
-import { webT } from "../i18n/index.ts";
 import type {
   LiveV2Transport,
   LiveVoiceMode,
@@ -53,6 +51,7 @@ import {
   LiveVoiceTurnGuard,
   registerLiveVoiceEndpointResetHook,
   resolvePreferredLiveTransport,
+  eventSocketAuthError,
 } from "./liveVoiceCapabilities.ts";
 import {
   adoptAssistantAudioElement,
@@ -698,7 +697,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
     const authQuery = await fetchLiveVoiceWsAuthQuery(base);
     if (gen !== activeGeneration) return abandonStarted();
     startedSessionId = null;
-    if (!authQuery) throw new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
+    if (!authQuery) throw eventSocketAuthError();
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(base, `/ws/speech/live/${started.sessionId}`, authQuery);
     if (gen !== activeGeneration) return socket.close();

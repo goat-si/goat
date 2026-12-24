@@ -1,7 +1,7 @@
 import type { DraftSshDestination } from "../composerDraftStore";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { SavedSshWorktreeOption } from "./sshWorktree";
-import { webT } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
 
 /** How a project gets onto a machine that does not have it yet, picked from Run on. */
 export type MachineArrival =
@@ -66,19 +66,19 @@ export function resolveMachineArrival(input: {
       ? { kind: "unavailable", reason: input.sshBlockedReason }
       : { kind: "ssh", destination: input.sshDestination };
   }
-  if (!input.connected) return { kind: "unavailable", reason: webT("fleet.graph.connUnreachable") };
+  if (!input.connected) return { kind: "unavailable", reason: uiText("fleet.graph.connUnreachable") };
   return {
     kind: "unavailable",
-    reason: input.remoteUrl ? webT("appError.arrivalNoProjects") : webT("appError.arrivalNoRemote"),
+    reason: input.remoteUrl ? uiText("appError.arrivalNoProjects") : uiText("appError.arrivalNoRemote"),
   };
 }
 
 export function machineArrivalLabel(arrival: MachineArrival): string {
   switch (arrival.kind) {
     case "clone":
-      return webT("appError.arrivalClone", { path: arrival.destinationPath });
+      return uiText("appError.arrivalClone", { path: arrival.destinationPath });
     case "ssh":
-      return webT("appError.arrivalSsh");
+      return uiText("appError.arrivalSsh");
     case "unavailable":
       return arrival.reason;
   }

@@ -5,11 +5,11 @@ import {
   encodeComposerContextClipboardHtml,
 } from "@goat2/shared/composerContextClipboard";
 import { useStableCallback } from "./useStableCallback";
-import { DEFAULT_WEB_LOCALE, getWebLocale, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { uiText, type UiTextKey, uiTextLocale } from "../lib/uiText.ts";
 
 /** Callers name `target` in English, so the other languages say what failed without it. */
-function clipboardErrorText(english: string, key: WebTranslationKey): string {
-  return getWebLocale() === DEFAULT_WEB_LOCALE ? english : webT(key);
+function clipboardErrorText(english: string, key: UiTextKey): string {
+  return uiTextLocale() === "en" ? english : uiText(key);
 }
 
 export class ClipboardApiUnavailableError extends Schema.TaggedError<ClipboardApiUnavailableError>()(

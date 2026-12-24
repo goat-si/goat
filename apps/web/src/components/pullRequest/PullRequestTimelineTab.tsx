@@ -21,7 +21,7 @@ import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { Button } from "../ui/button";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index";
 import "../../i18n/groups/prDetail";
-import { READ_ONLY_REACTION_NAME_KEYS } from "./pullRequestReactionText";
+import { READ_ONLY_REACTION_NAME_KEYS } from "../../forge/pullRequestReactionText";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 type PullRequestCommentWithHunk = PullRequestThreadComment;

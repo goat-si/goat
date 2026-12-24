@@ -11,7 +11,7 @@ import {
 import VirtualTablePreview from "./VirtualTablePreview";
 import { useWebLocale, type WebLocale } from "~/i18n/index.ts";
 import { useWebT, webT } from "~/timeline/webI18n";
-import { localizeLargeTextError } from "./largeTextErrors.ts";
+import { localizeLargeTextError } from "../../files/largeTextErrors.ts";
 
 const FIRST_SCREEN_BYTES = 16 * 1024;
 

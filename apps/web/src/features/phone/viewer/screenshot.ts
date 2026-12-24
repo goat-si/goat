@@ -2,14 +2,13 @@
 import { extractPng } from "@goat2/shared/png";
 import { withDeviceHubQuery } from "@goat2/client/runtime/device/hubAccess";
 import type { DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
-import "../../../i18n/groups/surfaceView.ts";
-import { webT } from "../../../i18n/index.ts";
+import { uiText } from "../../../lib/uiText.ts";
 
 export class DeviceScreenshotError extends Error {
   readonly status: number;
 
   constructor(status: number) {
-    super(webT("surfaceView.screenshotFailedStatus", { status }));
+    super(uiText("surfaceView.screenshotFailedStatus", { status }));
     this.status = status;
   }
 }
@@ -27,6 +26,6 @@ export async function captureDeviceScreenshot(target: DeviceStreamTarget, signal
   });
   if (!response.ok) throw new DeviceScreenshotError(response.status);
   const png = extractPng(new Uint8Array(await response.arrayBuffer()));
-  if (!png) throw new Error(webT("surfaceView.screenshotIncomplete"));
+  if (!png) throw new Error(uiText("surfaceView.screenshotIncomplete"));
   return new Blob([png], { type: "image/png" });
 }

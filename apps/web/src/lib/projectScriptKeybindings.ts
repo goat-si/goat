@@ -5,7 +5,7 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { webT } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
 
 const decodeKeybindingRule = Schema.decodeUnknownOption(KeybindingRuleSchema);
 
@@ -24,7 +24,7 @@ export function decodeProjectScriptKeybindingRule(input: {
   if (!normalizedKey) return null;
 
   if (input.command === null) {
-    throw new Error(webT("appError.keybindingInvalid"));
+    throw new Error(uiText("appError.keybindingInvalid"));
   }
 
   const decoded = decodeKeybindingRule({
@@ -32,7 +32,7 @@ export function decodeProjectScriptKeybindingRule(input: {
     command: input.command,
   });
   if (decoded._tag === "None") {
-    throw new Error(webT("appError.keybindingInvalid"));
+    throw new Error(uiText("appError.keybindingInvalid"));
   }
   return decoded.value;
 }

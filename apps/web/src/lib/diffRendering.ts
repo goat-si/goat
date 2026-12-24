@@ -9,8 +9,7 @@ export {
   resolveFileDiffPreviousPath,
 } from "@goat2/client/work-log";
 import { READABLE_DARK_THEME_NAME, READABLE_LIGHT_THEME_NAME } from "./readableSyntaxTheme";
-import "../i18n/groups/mediaView.ts";
-import { webT } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
 
 export const DIFF_THEME_NAMES = {
   light: READABLE_LIGHT_THEME_NAME,
@@ -187,7 +186,7 @@ export function getRenderablePatch(
       kind: "raw",
       text: patch,
       get reason() {
-        return webT("mediaView.diff.unsupported");
+        return uiText("mediaView.diff.unsupported");
       },
     };
   } catch {
@@ -195,7 +194,7 @@ export function getRenderablePatch(
       kind: "raw",
       text: patch,
       get reason() {
-        return webT("mediaView.diff.parseFailed");
+        return uiText("mediaView.diff.parseFailed");
       },
     };
   }

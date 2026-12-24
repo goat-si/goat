@@ -1,6 +1,5 @@
 import type { EnvironmentId } from "@goat2/contracts";
-import "../i18n/groups/composerView.ts";
-import { webT } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
 
 export type ReadyAttachmentUpload = {
   readonly status: "ready";
@@ -30,7 +29,7 @@ export function attachmentUploadForEnvironment(
   environmentId: EnvironmentId,
 ): AttachmentUploadState | undefined {
   if (upload === undefined || upload.environmentId === environmentId) return upload;
-  return { status: "failed", environmentId, reason: webT("composerView.uploadCancelled") };
+  return { status: "failed", environmentId, reason: uiText("composerView.uploadCancelled") };
 }
 
 export function attachmentUploadBlockReason(input: {

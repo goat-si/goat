@@ -17,8 +17,7 @@ import {
   logoutCloudAccount,
   redeemCloudInviteCode,
   redeemCloudLoginHandoff,
-  refreshCloudAccountMeshJoinQr,
-  startCloudAccountLogin,
+  refreshCloudAccountMeshJoinQr, startCloudAccountLogin,
   type FetchLike,
 } from "./cloudAccountApi.ts";
 import {

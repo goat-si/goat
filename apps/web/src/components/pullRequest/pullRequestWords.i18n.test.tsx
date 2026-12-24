@@ -26,7 +26,7 @@ import { PullRequestStaleInlineDraft } from "./PullRequestStaleInlineDraft";
 import { PullRequestStaleReviewComments } from "./PullRequestStaleReviewComments";
 import { PullRequestTitleEditor } from "./PullRequestTitleEditor";
 import { PULL_REQUEST_STATE_PRESENTATION } from "./pullRequestIcons";
-import { reactionTooltip } from "./pullRequestReactionText";
+import { reactionTooltip } from "../../forge/pullRequestReactionText";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const ko: Record<string, string> = koJson;

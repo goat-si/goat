@@ -13,10 +13,10 @@ import type {
   OrchestrationV2TurnItemStatus,
 } from "@goat2/contracts";
 
-import { localizeDurationText } from "../../durationText.ts";
-import "../../i18n/groups/threadView.ts";
-import { getWebLocale, webT, type WebLocale, type WebTranslationKey } from "../../i18n/index.ts";
-import { localizeWorkLabel } from "../../i18n/workLabels.ts";
+import { localizeDurationText } from "../durationText.ts";
+import "../i18n/groups/threadView.ts";
+import { getWebLocale, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { localizeWorkLabel } from "../i18n/workLabels.ts";
 
 const GOAL_TITLE_KEYS = {
   active: "threadView.goalActive",

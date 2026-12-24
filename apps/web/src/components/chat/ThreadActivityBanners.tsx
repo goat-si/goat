@@ -39,7 +39,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import "../../i18n/groups/threadView.ts";
-import { goalText, pendingWorkText } from "./threadStateText.ts";
+import { goalText, pendingWorkText } from "../../timeline/threadStateText.ts";
 
 export function withPiExtensionStatus(
   items: ComposerBannerStackItem[],

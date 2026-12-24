@@ -8,7 +8,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useWebLocale, useWebT } from "../../i18n/index";
 import "../../i18n/groups/prDetail";
-import { REACTION_NAME_KEYS, reactionTooltip } from "./pullRequestReactionText";
+import { REACTION_NAME_KEYS, reactionTooltip } from "../../forge/pullRequestReactionText";
 
 const PILL_CLASS = "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 export function PullRequestReactionBar({ reactions, canReact, pending, onToggle, className }: { reactions: ReadonlyArray<PullRequestReaction>; canReact: boolean; pending: boolean; onToggle: (content: PullRequestReactionContent, reacted: boolean) => Promise<boolean>; className?: string }) {

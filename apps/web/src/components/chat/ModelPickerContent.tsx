@@ -12,7 +12,7 @@ import {
 import { resolveSelectableModel } from "@goat2/client/runtime/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@goat2/client/runtime/providerUpdateRequiredModels";
-import { providerUpdateNoticeText } from "./providerUpdateNoticeText.ts";
+import { providerUpdateNoticeText } from "../../providers/providerUpdateNoticeText.ts";
 import { providerUpdateChannelLags } from "@goat2/client/provider-update-required-models";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {

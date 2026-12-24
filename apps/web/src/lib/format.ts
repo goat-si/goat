@@ -1,4 +1,4 @@
-import { t } from "../i18n/index.ts";
+import { uiText } from "./uiText.ts";
 import { uiDateTimeFormat } from "../uiDateTime.ts";
 
 // Times as the boards show them: "3:41 PM" today, "Yesterday", else "Nov 26", in the UI language ("오후 3:41", "어제",
@@ -9,7 +9,7 @@ export function shortTime(iso: string | null, now: Date): string {
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86400000);
   if (diff === 0) return clock(iso);
-  if (diff === 1) return t("time.yesterday");
+  if (diff === 1) return uiText("time.yesterday");
   return uiDateTimeFormat({ month: "short", day: "numeric" }).format(d);
 }
 export function clock(iso: string): string {

@@ -22,7 +22,7 @@ import { HandoffCard } from "./HandoffCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { v2EventPresentation, subagentGroupTiming } from "./TimelineV2EventRow.logic";
 import "../../i18n/groups/threadView.ts";
-import { subagentCountsText } from "./threadStateText.ts";
+import { subagentCountsText } from "../../timeline/threadStateText.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
