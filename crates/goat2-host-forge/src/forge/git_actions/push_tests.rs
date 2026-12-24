@@ -674,3 +674,21 @@ async fn round2_create_pr_stops_if_rewound_remote_rejects_push() {
         "PR creation must not run after rejected push"
     );
 }
+
+/// A push whose upstream bookkeeping meets another git's config.lock still records the upstream.
+#[cfg(unix)]
+#[tokio::test]
+async fn recording_the_upstream_waits_out_a_config_lock() {
+    let (_dir, _, work) = repo();
+    let lock = super::git_config::testing::LockedConfig::new(&work, 2);
+    let changed = record_pushed_upstream(&lock.git, &work, "topic", "origin", "topic")
+        .await
+        .unwrap();
+    assert!(changed);
+    assert_eq!(lock.writes(), 4, "two refused writes, then one per key");
+    let git = Git::default();
+    for (key, value) in [("remote", "origin"), ("merge", "refs/heads/topic")] {
+        let read = read_config_value(&git, &work, &format!("branch.topic.{key}")).await;
+        assert_eq!(read.as_deref(), Some(value));
+    }
+}

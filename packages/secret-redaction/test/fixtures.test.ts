@@ -84,6 +84,13 @@ describe("shared redaction fixtures", () => {
     ["https://a:b ", 20_000],
     ["token=a..", 20_000],
     ["a".repeat(64) + "=1 ", 5_000],
+    [["otp", "auth://"].join(""), 20_000],
+    [["otp", "auth://a "].join(""), 20_000],
+    [["otp", "auth:\\/\\/a\\"].join(""), 20_000],
+    [["otp", "auth%3A%2F%2F"].join(""), 20_000],
+    ["%22otpauth", 20_000],
+    [["op", "s_ey", "J"].join(""), 20_000],
+    [["A", "3-ABCDEF-GHJKLM-"].join(""), 20_000],
   ] as const)("stays fast on %j repeated %i times", (unit, times) => {
     const input = unit.repeat(times);
     const started = performance.now();

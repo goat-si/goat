@@ -258,15 +258,19 @@ async fn preserve_base(
             &upstream.branch,
         ),
     ] {
-        git.run(
+        let before = read_config_value(git, cwd, key).await;
+        super::git_config::write(
+            git,
             operation,
             cwd,
             &["config", "--", key, value],
-            GitOptions {
+            || GitOptions {
                 env: non_interactive_env(),
                 timeout: Some(QUICK_TIMEOUT),
                 ..Default::default()
             },
+            // A base another git recorded meanwhile stays.
+            || async { read_config_value(git, cwd, key).await == before },
         )
         .await
         .map_err(map_git_error)?;

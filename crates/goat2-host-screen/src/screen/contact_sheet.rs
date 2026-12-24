@@ -222,7 +222,7 @@ fn sheet_of(args: &Value, held: &mut Vec<AppImage>, image_bytes: usize) -> Resul
                 "contactSheet takes screenshots this cell took and still holds; take them again in this cell, without dedupe.",
             ));
         };
-        let Ok(picture) = image::load_from_memory(&image.bytes) else {
+        let Ok(picture) = super::bounded_image::decode(&image.bytes) else {
             return Err(refused("invalid_image", "A screenshot could not be read."));
         };
         let label = capture.get("label").and_then(Value::as_str).unwrap_or("");

@@ -139,6 +139,14 @@ impl ForgeHost {
         &self,
         input: PullRequestListInput,
     ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
+        self.pull_request_list_read(input, false).await
+    }
+
+    pub(in crate::forge) async fn pull_request_list_read(
+        &self,
+        input: PullRequestListInput,
+        refresh: bool,
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         let PullRequestListInput {
             cwd,
             host,
@@ -233,6 +241,7 @@ impl ForgeHost {
             involvement,
             limit,
             cursor,
+            refresh,
         };
         match service
             .read_list_scoped(

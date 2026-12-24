@@ -74,6 +74,35 @@ async fn run_git(git: &Git, cwd: &Path, args: &[&str]) -> Result<String, ForgeHo
         .map_err(|e| ForgeHostError::Failed(e.to_string()))
 }
 
+/// Adds a key that must not exist yet, waiting out another git's config lock.
+async fn add_config(git: &Git, cwd: &Path, key: &str, value: &str) -> Result<(), ForgeHostError> {
+    crate::forge::git_actions::git_config::write(
+        git,
+        "prCheckout.transaction",
+        cwd,
+        &["config", "--add", key, value],
+        GitOptions::default,
+        || async {
+            matches!(
+                optional_output(git, cwd, &["config", "--get-all", key]).await,
+                Ok(None)
+            )
+        },
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| ForgeHostError::Failed(e.to_string()))
+}
+
+/// How often `key` holds exactly `value`. `None`: the config could not be read.
+async fn owned_values(git: &Git, cwd: &Path, key: &str, value: &str) -> Option<usize> {
+    let values = optional_output(git, cwd, &["config", "--null", "--get-all", key])
+        .await
+        .ok()?
+        .unwrap_or_default();
+    Some(values.split('\0').filter(|entry| *entry == value).count())
+}
+
 pub(super) async fn optional_output(
     git: &Git,
     cwd: &Path,
@@ -115,25 +144,23 @@ pub(super) async fn ref_oid(
 }
 
 async fn unset_owned_value(git: &Git, cwd: &Path, key: &str, value: &str) -> bool {
-    let values = match optional_output(git, cwd, &["config", "--null", "--get-all", key]).await {
-        Ok(Some(values)) => values,
-        Ok(None) => return true,
-        Err(_) => return false,
-    };
-    let count = values.split('\0').filter(|entry| *entry == value).count();
-    if count == 0 {
-        return true;
+    match owned_values(git, cwd, key, value).await {
+        Some(0) => return true,
+        Some(1) => {}
+        _ => return false,
     }
-    if count != 1 {
-        return false;
-    }
-    run_git(
+    crate::forge::git_actions::git_config::write(
         git,
+        "prCheckout.transaction",
         cwd,
         &["config", "--fixed-value", "--unset-all", key, value],
+        GitOptions::default,
+        || async { owned_values(git, cwd, key, value).await == Some(1) },
     )
     .await
     .is_ok()
+        // The process that held the lock may have removed it already.
+        || owned_values(git, cwd, key, value).await == Some(0)
 }
 
 async fn remove_temporary_refs(
@@ -639,7 +666,7 @@ pub(super) async fn mark_branch(
             "The branch already has a PR ownership marker.".into(),
         ));
     }
-    run_git(git, cwd, &["config", "--add", &key, &value]).await?;
+    add_config(git, cwd, &key, &value).await?;
     undo.branch_marker = Some((key, value));
     Ok(())
 }
@@ -705,7 +732,7 @@ pub(super) async fn apply_upstream(
                     "Branch configuration appeared during checkout; try again.".into(),
                 ));
             }
-            run_git(git, cwd, &["config", "--add", key, value]).await?;
+            add_config(git, cwd, key, value).await?;
             undo.branch_config.push((key.clone(), value.to_owned()));
         }
     }
@@ -763,3 +790,7 @@ pub(super) async fn finish<T>(
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "pr_checkout_config_lock_tests.rs"]
+mod config_lock_tests;
