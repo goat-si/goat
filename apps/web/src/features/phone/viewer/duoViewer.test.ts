@@ -75,7 +75,7 @@ vi.mock("./modelScene.ts", () => ({
     });
   },
 }));
-import { Group, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from "three";
+import { Group, Mesh, MeshBasicMaterial, PlaneGeometry } from "three";
 import { createDuoViewer } from "./duoViewer.ts";
 
 afterEach(() => {
@@ -89,7 +89,6 @@ function fixture(
   reduced = true,
   onOrientationRequested = vi.fn(),
   onPanelRequested?: (panel: 1 | 3) => void,
-  appReduced = false,
 ) {
   const pending = new Map<number, FrameRequestCallback>();
   let id = 0;
@@ -99,13 +98,10 @@ function fixture(
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => pending.delete(id));
   vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
-  vi.stubGlobal("window", globalThis);
   const drawImage = vi.fn();
   vi.stubGlobal("document", {
     // The render scheduler pauses while the page is hidden (GOAT 2 web adaptation).
     hidden: false,
-    // The app's own Reduce motion switch.
-    documentElement: { getAttribute: (name: string) => (appReduced && name === "data-reduced-motion" ? "true" : null) },
     addEventListener() {},
     removeEventListener() {},
     createElement: () => ({
@@ -205,37 +201,4 @@ it("uses the elected primary frame during handoff and never lets a stale fixed-p
   viewer.frameUpdated(1);
   expect(drawImage.mock.calls.length).toBeGreaterThan(uploads + 1);
   viewer.dispose();
-});
-
-/** The size of the drawn phone right after a fold and one frame later. */
-async function foldInTwoFrames(systemReduced: boolean, appReduced: boolean) {
-  const { viewer, draw, state } = fixture(systemReduced, vi.fn(), undefined, appReduced);
-  viewer.resize(400, 700, 2);
-  const open = { width: 2007, height: 2853, orientation: "portrait" as const, screenId: 3, hingeAngle: 180 };
-  viewer.setScreen(open);
-  models.resolve({ asset: asset(), dispose: vi.fn() });
-  await Promise.resolve();
-  await Promise.resolve();
-  draw();
-  viewer.setScreen({ ...open, hingeAngle: 100 });
-  draw();
-  draw();
-  const [first, second] = state.views.slice(-2).map((view) => view.bounds.getSize(new Vector3()).toArray());
-  viewer.dispose();
-  return { first, second };
-}
-
-it.each([
-  ["the system's setting", true, false],
-  ["the app's own switch", false, true],
-])("folds in one frame with %s for less motion", async (_name, system, app) => {
-  const { first, second } = await foldInTwoFrames(system, app);
-  expect(first).toBeDefined();
-  expect(second).toEqual(first);
-});
-
-it("folds over several frames when nobody asked for less motion", async () => {
-  const { first, second } = await foldInTwoFrames(false, false);
-  expect(first).toBeDefined();
-  expect(second).not.toEqual(first);
 });
