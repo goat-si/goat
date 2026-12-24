@@ -15,6 +15,8 @@ import {
 } from "../../speech/useCommentSpeech";
 
 import { isCommentSubmitShortcut } from "./commentSubmitShortcut";
+import "../../i18n/groups/fileView.ts";
+import { useWebT } from "../../i18n/index.ts";
 
 interface DiffCommentSecondaryAction {
   readonly label: string;
@@ -50,8 +52,8 @@ export function DiffCommentAnnotation({
   onCancel,
   onComment,
   onDelete,
-  placeholder = "Add a comment…",
-  submitLabel = "Comment",
+  placeholder,
+  submitLabel,
   pending = false,
   submitDisabledReason,
   secondaryAction,
@@ -59,6 +61,7 @@ export function DiffCommentAnnotation({
   completionScope = null,
   environmentId,
 }: DiffCommentAnnotationProps) {
+  const t = useWebT();
   const [localDraftText, setLocalDraftText] = useState("");
   const displayedText = kind === "draft" && !onTextChange ? localDraftText : text;
   const trimmedText = displayedText.trim();
@@ -93,7 +96,7 @@ export function DiffCommentAnnotation({
             <Button
               variant="ghost-muted"
               size="icon-xs"
-              aria-label="Delete comment"
+              aria-label={t("pullRequestPanel.deleteComment")}
               onClick={onDelete}
             >
               <Trash2 className="size-3" />
@@ -119,8 +122,8 @@ export function DiffCommentAnnotation({
         size="sm"
         value={displayedText}
         dir={textDirection(displayedText)}
-        placeholder={placeholder}
-        aria-label={`Comment on lines ${rangeLabel}`}
+        placeholder={placeholder ?? t("fileView.comment.placeholder")}
+        aria-label={t("fileView.comment.onLines", { range: rangeLabel })}
         onValueChange={onTextChange ?? setLocalDraftText}
         onFocus={(event) => {
           const end = event.currentTarget.value.length;
@@ -160,11 +163,11 @@ export function DiffCommentAnnotation({
       ) : null}
       <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
         {submitDisabledReason ? null : (
-          <span className="mr-auto text-xs text-muted-foreground">⌘/Ctrl Enter to send</span>
+          <span className="mr-auto text-xs text-muted-foreground">{t("fileView.comment.sendHint")}</span>
         )}
         {speech ? <CommentSpeechControls speech={speech} /> : null}
         <Button variant="ghost-muted" size="xs" onClick={onCancel}>
-          Cancel
+          {t("thread.cancel")}
         </Button>
         {secondaryAction ? (
           <Button
@@ -185,7 +188,7 @@ export function DiffCommentAnnotation({
           disabled={submitDisabled || !trimmedText || (speech?.voice.blocksSubmission() ?? false)}
           onClick={() => onComment(trimmedText)}
         >
-          {submitLabel}
+          {submitLabel ?? t("fileView.comment.submit")}
         </Button>
       </div>
     </div>

@@ -9,7 +9,9 @@ import {
   type TextPreviewResult,
 } from "./largeTextProtocol";
 import VirtualTablePreview from "./VirtualTablePreview";
+import { useWebLocale, type WebLocale } from "~/i18n/index.ts";
 import { useWebT, webT } from "~/timeline/webI18n";
+import { localizeLargeTextError } from "./largeTextErrors.ts";
 
 const FIRST_SCREEN_BYTES = 16 * 1024;
 
@@ -20,8 +22,8 @@ const COUNT_KEYS = {
   line: ["files.preview.lineOne", "files.preview.lineOther"],
 } as const;
 
-function countLabel(t: ReturnType<typeof useWebT>, count: number, noun: CountNoun) {
-  return t(COUNT_KEYS[noun][count === 1 ? 0 : 1], { count: count.toLocaleString() });
+function countLabel(t: ReturnType<typeof useWebT>, locale: WebLocale, count: number, noun: CountNoun) {
+  return t(COUNT_KEYS[noun][count === 1 ? 0 : 1], { count: count.toLocaleString(locale) });
 }
 
 function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boolean) {
@@ -56,6 +58,7 @@ export default function LargeTextViewer(props: {
   readonly wordWrap?: boolean;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [meta, setMeta] = useState<Extract<TextPreviewResult, { type: "meta" }> | null>(null);
   const [pages, setPages] = useState(new Map<number, string[][]>());
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +115,7 @@ export default function LargeTextViewer(props: {
           copyPending.current?.resolve(result.text);
           copyPending.current = null;
         } else if (result.type === "error") {
-          copyPending.current?.reject(new Error(result.message));
+          copyPending.current?.reject(new Error(localizeLargeTextError(result.message, webT)));
           copyPending.current = null;
           if (result.operation !== "copy") setError(result.message);
         } else if (result.type === "meta") {
@@ -225,7 +228,7 @@ export default function LargeTextViewer(props: {
   );
   if (error)
     return (
-      <FileSurfaceFailure message={error} {...(props.onRetry ? { onRetry: props.onRetry } : {})} />
+      <FileSurfaceFailure message={localizeLargeTextError(error, t)} {...(props.onRetry ? { onRetry: props.onRetry } : {})} />
     );
   if (!meta || (meta.count > 0 && !pages.has(0))) return <FileSurfaceLoading />;
   const header = props.delimiter ? pages.get(0)?.[0] : undefined;
@@ -236,8 +239,8 @@ export default function LargeTextViewer(props: {
         role="status"
       >
         {props.delimiter
-          ? `${countLabel(t, Math.max(0, meta.count - 1), "row")} · ${countLabel(t, meta.count ? meta.columns : 0, "column")}`
-          : countLabel(t, meta.count, "line")}
+          ? `${countLabel(t, locale, Math.max(0, meta.count - 1), "row")} · ${countLabel(t, locale, meta.count ? meta.columns : 0, "column")}`
+          : countLabel(t, locale, meta.count, "line")}
         {meta.complete && meta.sizeBytes !== undefined
           ? ` · ${meta.sizeBytes === 0 ? t("files.preview.zeroBytes") : formatAttachmentSize(meta.sizeBytes)}`
           : ` · ${t("files.preview.indexing")}`}
