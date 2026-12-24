@@ -6,6 +6,7 @@ import { useComposerMenuProps } from "./components/chat/composerEventScope";
 import { FolderPlusIcon } from "./components/solar";
 import { Button } from "./components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./components/ui/popover";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 import { useImeSafeFormProps } from "./ui-state/imeForm";
 import {
   addNewThreadFolders, additionalNewThreadRoots, newThreadPrimaryFolder, readNewThreadDraft,
@@ -48,11 +49,14 @@ export function NewThreadFolderPicker({ supported }: { readonly supported: boole
   };
   const title = t("newThread.folders.title");
   return <Popover>
-    <PopoverTrigger render={<ComposerControl size="xs" />} data-composer-context-control aria-label={title}>
-      <FolderPlusIcon aria-hidden />
-      <span>{title}{roots.length > 0 && ` (${roots.length})`}</span>
-      <ComposerControlChevron size="xs" />
-    </PopoverTrigger>
+    <Tooltip>
+      <TooltipTrigger render={<PopoverTrigger render={<ComposerControl size="xs" />} data-composer-context-control aria-label={title} />}>
+        <FolderPlusIcon aria-hidden />
+        <span className="min-w-0 truncate">{title}{roots.length > 0 && ` (${roots.length})`}</span>
+        <ComposerControlChevron size="xs" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">{title}</TooltipPopup>
+    </Tooltip>
     <PopoverPopup side="top" align="start" width="md" {...menuProps}>
       <div className="flex flex-col gap-3">
         <PopoverTitle>{title}</PopoverTitle>
