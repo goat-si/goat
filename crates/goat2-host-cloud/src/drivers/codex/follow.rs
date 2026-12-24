@@ -359,14 +359,10 @@ impl Program {
         }
         self.waiting = false;
         // A signal to a program that is gone but was not waited for would succeed too.
-        if !matches!(self.child.try_wait(), Ok(None)) {
-            return;
-        }
         #[cfg(unix)]
-        if let Some(pid) = self
-            .child
-            .id()
-            .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        if matches!(self.child.try_wait(), Ok(None))
+            && let Some(pid) = self.child.id()
+            && let Ok(pid) = libc::pid_t::try_from(pid)
         {
             // SAFETY: a signal to our own child. Its id is known only until it was waited for, so it names no other process.
             self.interrupted |= unsafe { libc::kill(pid, libc::SIGINT) } == 0;
