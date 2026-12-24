@@ -245,6 +245,8 @@ pub(crate) struct Cue {
     pub(crate) round: Option<bool>,
     pub(crate) home: bool,
     pub(crate) play: Option<MoveName>,
+    /// Plays instead when the last move was a big one.
+    pub(crate) after_big: Option<MoveName>,
 }
 
 impl Cue {
@@ -258,6 +260,7 @@ impl Cue {
             round: None,
             home: true,
             play: None,
+            after_big: None,
         }
     }
 }

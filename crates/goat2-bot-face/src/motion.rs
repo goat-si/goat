@@ -565,7 +565,8 @@ impl FaceMotion {
                     self.blink();
                 }
                 if let Some(wanted) = cue.play {
-                    self.start(wanted, planned.asked);
+                    let small = cue.after_big.filter(|_| self.big);
+                    self.start(small.unwrap_or(wanted), planned.asked);
                 }
             }
         }

@@ -530,7 +530,7 @@ export class FaceMotion {
       if (cue.tilt !== undefined) this.tilt = cue.tilt * side;
       if (cue.round !== undefined) this.roundEyes = cue.round;
       if (Math.abs(this.lookYaw - before) > this.rig.blink.gazeJump) this.blink();
-      if (cue.play !== undefined) this.start(cue.play, planned.asked);
+      if (cue.play !== undefined) this.start((this.big ? cue.afterBig : undefined) ?? cue.play, planned.asked);
     }
   }
 
