@@ -31,6 +31,7 @@ import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
 import type { ClientSurfaceKind } from "./ClientSurfaceKind.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
+import type { CloudAgentRequest } from "./CloudAgentRequest.ts";
 import type { CodexHooksRequest } from "./CodexHooksRequest.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
@@ -1776,7 +1777,12 @@ beforeSeq: number, limit: number,
 /**
  * Optional raw byte cap for this backfill slice (clamped by host; always admits >= 1 line).
  */
-maxBytes?: number, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+maxBytes?: number, } | { "type": "cloud_agent", reqId: string, clientRequestId: string, request: CloudAgentRequest,
+/**
+ * The machine that holds the account, when it is another one. It answers with its own accounts and
+ * credentials, which never leave it.
+ */
+machine?: MachineRef, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */

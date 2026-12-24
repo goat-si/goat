@@ -104,6 +104,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DecisionItem>(&cfg)?;
         export::<DecisionRequestInput>(&cfg)?;
         export::<DeviceSettings>(&cfg)?;
+        export::<CloudAgentRequest>(&cfg)?;
+        export::<CloudAgentResult>(&cfg)?;
         export::<PhoneRelayFrame>(&cfg)?;
         export::<ProviderProbeResult>(&cfg)?;
         export::<ServerProviderEntry>(&cfg)?;

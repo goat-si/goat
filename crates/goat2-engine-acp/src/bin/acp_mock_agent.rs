@@ -120,6 +120,8 @@
 //!   `initialize` answers the lower of it and the client's offer.
 //! - `GOAT_ACP_FORCE_PROTOCOL_VERSION=<n>` (GOAT 2): answer `initialize` with this exact
 //!   `protocolVersion` (even if higher than the client's offer, simulating a future-only agent).
+//! - `GOAT_ACP_REFUSE_V2=<message>` (GOAT 2): `initialize` offering a version above 1 fails with
+//!   -32602 and this message, as an agent that reads another shape for version 2.
 //! - `GOAT_ACP_LATE_MODELS=1`: answer `session/new` without config options, then send them in a
 //!   `config_option_update`.
 //! - `GOAT_ACP_MODES=<json>` (GOAT 2): the reported `availableModes` (`[{"id","name"}]`), the first
@@ -423,6 +425,13 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             -32603,
             "transient stale process lock during initialize",
         );
+        return;
+    }
+    if let Some(message) = env("GOAT_ACP_REFUSE_V2")
+        && method == "initialize"
+        && params["protocolVersion"].as_u64() > Some(1)
+    {
+        agent.error(&id, -32602, &message);
         return;
     }
     if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {

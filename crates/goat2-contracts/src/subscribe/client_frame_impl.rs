@@ -246,6 +246,9 @@ impl ClientFrame {
             | Self::FleetRouting {
                 client_request_id, ..
             }
+            | Self::CloudAgent {
+                client_request_id, ..
+            }
             | Self::ListBots {
                 client_request_id, ..
             }

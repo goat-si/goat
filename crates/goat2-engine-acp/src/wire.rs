@@ -293,13 +293,23 @@ impl SessionSetup {
 }
 
 /// v1 `findModelConfigOption` (runtimeModel.ts:428-435): the first `category: "model"` select
-/// option with a non-empty id.
+/// option with a non-empty id. Without one, Devin's `devin_version` select, which its cloud sessions
+/// send without a category.
 pub fn find_model_config_option(options: &[Value]) -> Option<&Value> {
-    options.iter().find(|option| {
-        str_field(option, "category") == Some("model")
-            && str_field(option, "type") == Some("select")
-            && config_option_id(option).is_some_and(|id| !id.trim().is_empty())
-    })
+    let is_select = |option: &&Value| str_field(option, "type") == Some("select");
+    options
+        .iter()
+        .filter(is_select)
+        .find(|option| {
+            str_field(option, "category") == Some("model")
+                && config_option_id(option).is_some_and(|id| !id.trim().is_empty())
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .filter(is_select)
+                .find(|option| config_option_id(option) == Some("devin_version"))
+        })
 }
 
 /// A config option's id (`id`; ACP v2 drafts and v1 effect-acp fixtures say `configId`).
@@ -388,6 +398,32 @@ mod tests {
         assert_eq!(
             find_model_config_option(&options).and_then(config_option_id),
             Some("m2")
+        );
+    }
+
+    /// Devin's cloud sessions report their model choice as `devin_version` without a category. A
+    /// `category: "model"` option wins wherever it stands in the list.
+    #[test]
+    fn devin_version_is_the_model_option_only_without_a_model_category() {
+        let devin = json!({"id": "devin_version", "type": "select", "options": []});
+        let model = json!({"id": "m1", "category": "model", "type": "select", "options": []});
+        let found = |options: &[Value]| {
+            find_model_config_option(options)
+                .and_then(config_option_id)
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            found(std::slice::from_ref(&devin)).as_deref(),
+            Some("devin_version")
+        );
+        assert_eq!(
+            found(&[devin.clone(), model.clone()]).as_deref(),
+            Some("m1")
+        );
+        assert_eq!(found(&[model, devin]).as_deref(), Some("m1"));
+        assert_eq!(
+            found(&[json!({"id": "devin_version", "type": "boolean"})]),
+            None
         );
     }
 
