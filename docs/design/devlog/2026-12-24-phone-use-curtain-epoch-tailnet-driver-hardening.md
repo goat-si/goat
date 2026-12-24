@@ -88,15 +88,19 @@ The pairing check also ran on the real pinned library class with a scripted phon
 Round 1, independent (Opus 5.6, high), on `3666c6bf49`: GO-WITH-FIXES, 0 P0, 2 P1, 4 P2, 6 P3.
 
 Fixed:
-- **P1, protected app beside another app.** With two apps on an iPhone screen the bridge reported none, and an app the person added was then shown to agents. The bridge now reports every app it saw. Agents are refused when any of them is protected, and with `foreground_unknown` when none could be named while there are apps to stay out of. The home screen has a name.
+- **P1, protected app beside another app.** With two apps on an iPhone screen the bridge reported none, and an app the person added was then shown to agents. The bridge now reports every app it saw. Agents are refused when any of them is protected, and with `foreground_unknown` when none could be named while there are apps to stay out of.
 - **P1, Android screenshots.** The agent screenshot tool did not check which app an Android phone or emulator on adb showed. It now checks every visible window before and after the picture. The person's own route is not checked.
-- **P2, native helper.** It has no command to forget an address. Turning a tailnet address off there closes the tunnel and answers with an error that says so.
+- **P2, native helper.** It has no command to forget an address and can not ask the tailnet again, so it now refuses tailnet addresses.
 - **P2, picker.** Only picker cells and images are tapped through a picker, and only when the picker says it is not secure.
 - **P2, sideways swipes.** The start moves only in an area that shows it scrolls sideways, and never on a list row.
 - **P3.** Requests that end control do not wait for the tailnet. A tailnet that did not answer is asked again. A tailnet address can be turned off while the phone is paused or a pairing runs. An action that was sent is reported as sent when the screen after it is withheld. A refused configure request saves nothing. A new pairing key is written whole or not at all.
 
 Left open:
 - Renewing trust and allowing a tailnet address are HTTP options without a control in the app. On the Python bridge, an iPhone that dropped its trust in a way that ends TLS early needs `renewTrust: true`. Before this change the app paired again by itself there.
-- The native helper keeps a verified tailnet address, so the check of the tailnet every 30 s covers the Python bridge only.
+- **Tailnet pairing works on the Python bridge only.** The native helper, the default on Unix, refuses it until it has a command to drop an address.
+- **On the Python bridge, any protected app or blocking of sensitive apps now keeps agents off the iPhone entirely.** The pinned library does not name the app in front. Before this change input went through there, and the block did nothing. Naming the app needs another source, which has to be proven on a phone. This is a decision for the owner.
+- The list of visible windows comes from `dumpsys window visible`. If a phone answers it in another form, agents get no screenshot while there are protected apps.
 - Hosts older than this change read `notification_listener_unbound` as a refusal that may have acted.
 - iOS simulators do not name the app in front, so the agent screenshot tool does not check them.
+
+Round 2 on `94438808ec`: GO-WITH-FIXES, 0 P0, 1 P1, 1 P2, 4 P3. Both P1 of round 1 are closed. The new P1: the pinned library never names an app, so agents on the Python bridge were refused on every screen without a reason they could use. The refusal stays, because nothing else is proven to name the app. Its message and hint now say why, a test uses the shape of the library's elements, and the limit is listed above. The P2 and the P3 are fixed: tailnet pairing is refused on the native helper, turning an address off counts per device and also ends a tunnel of an abandoned pairing, the Android check also reads window owners and refuses a list without the app in focus, and an action that was sent is reported as sent whatever the next observation says.

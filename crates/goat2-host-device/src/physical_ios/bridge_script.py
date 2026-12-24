@@ -1745,7 +1745,8 @@ def classify_foreground_snapshot(
 
     return {
         "bundleId": foreground_bundle,
-        # Every app on the screen, the home screen too: only a caller knows the person's own list.
+        # Every app that was named, for a caller that knows the person's own list. The pinned library
+        # names none, so with protected apps the guards below keep agents out of every screen.
         "observedBundleIds": seen_bundles,
         "locked": locked,
         "incomingCallDetected": incoming_call,

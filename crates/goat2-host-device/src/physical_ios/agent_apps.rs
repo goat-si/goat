@@ -50,7 +50,8 @@ impl PhysicalIosService {
     }
 
     /// Refuses a screen with a protected app anywhere on it, and one where no app could be named
-    /// while there are apps to stay out of. The home screen has a name too.
+    /// while there are apps to stay out of. The Python bridge never gets a name from the phone, so
+    /// agents stay out entirely there while a person protects apps.
     pub(super) fn agent_may_meet(&self, front: &ForegroundState) -> Result<(), PhysicalIosError> {
         if !self.has_agent_app_rules() {
             return Ok(());

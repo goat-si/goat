@@ -983,20 +983,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         wifi_host: Option<&str>,
     ) -> Result<PairWifiResult, PhysicalIosError> {
-        let host = wifi_host.map(super::VerifiedWifiHost::lan).transpose()?;
-        self.native_pair_wifi(udid, host.as_ref()).await
-    }
-    async fn pair_verified_wifi(
-        &self,
-        udid: &str,
-        host: Option<&super::VerifiedWifiHost>,
-        _renew_trust: bool,
-    ) -> Result<PairWifiResult, PhysicalIosError> {
-        self.native_pair_wifi(udid, host).await
-    }
-    fn forget_tailnet_host(&self, _udid: &str) -> bool {
-        // The helper keeps the address it verified, and has no command to drop it.
-        false
+        self.native_pair_wifi(udid, wifi_host).await
     }
 
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {

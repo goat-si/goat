@@ -14,7 +14,7 @@ use super::native_backend::{NativeRustIosBackend, native_unavailable};
 use super::native_backend_map::{foreground_from_detail, map_receipt_error};
 use super::{
     ForegroundState, InstalledAppInfo, PairWifiResult, PhysicalIosError, SpringBoardIconState,
-    VerifiedWifiHost, WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
+    WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult, validate_lan_wifi_host,
     validate_udid,
 };
 
@@ -174,22 +174,13 @@ pub(crate) fn parse_springboard(result: &Value) -> Result<SpringBoardIconState, 
 }
 
 /// A pairing counts only when the daemon verified the same device at `host`.
-///
-/// The request names the device too, so an answer that only repeats it is not enough for an address
-/// of the tailnet: anything can answer there.
 pub(crate) fn parse_pair_wifi(
     udid: &str,
-    host: &VerifiedWifiHost,
+    host: &str,
     result: &Value,
 ) -> Result<PairWifiResult, PhysicalIosError> {
-    let named: &[&str] = match host.is_tailnet() {
-        true => &["verifiedUdid"],
-        false => &["verifiedUdid", "udid", "deviceId"],
-    };
-    let verified = str_field(result, named);
-    let elsewhere = str_field(result, &["endpoint", "address"])
-        .is_some_and(|at| host.is_tailnet() && at != host.host());
-    if elsewhere || !verified.is_some_and(|v| v.eq_ignore_ascii_case(udid)) {
+    let verified = str_field(result, &["verifiedUdid", "udid", "deviceId"]);
+    if !verified.is_some_and(|v| v.eq_ignore_ascii_case(udid)) {
         return Err(PhysicalIosError::UpstreamError(
             "agent-iphone pair_wifi did not verify this device at that address".into(),
         ));
@@ -197,7 +188,7 @@ pub(crate) fn parse_pair_wifi(
     Ok(PairWifiResult {
         udid: udid.to_owned(),
         paired: true,
-        address: Some(host.host().to_owned()),
+        address: Some(host.to_owned()),
     })
 }
 
@@ -529,21 +520,22 @@ impl NativeRustIosBackend {
     pub(crate) async fn native_pair_wifi(
         &self,
         udid: &str,
-        host: Option<&VerifiedWifiHost>,
+        wifi_host: Option<&str>,
     ) -> Result<PairWifiResult, PhysicalIosError> {
         let canonical = validate_udid(udid)?;
+        let validated = wifi_host.map(validate_lan_wifi_host).transpose()?;
         if !self.uses_daemon_uds() {
             return Err(native_unavailable("Wi-Fi pairing"));
         }
         // agent-iphone verifies an endpoint the user names; it cannot enable Wi-Fi sync over USB.
-        let host = host.ok_or_else(|| {
+        let host = validated.ok_or_else(|| {
             PhysicalIosError::InvalidInput(
                 "Enter the iPhone's Wi-Fi address to pair it over Wi-Fi".into(),
             )
         })?;
         self.ready().await?;
         let dev_id = self.resolve_device_id(&canonical).await;
-        self.daemon_pair_wifi(&dev_id, &canonical, host).await
+        self.daemon_pair_wifi(&dev_id, &canonical, &host).await
     }
 
     pub(crate) async fn native_list_apps(
@@ -797,12 +789,12 @@ impl NativeRustIosBackend {
         &self,
         dev_id: &str,
         udid: &str,
-        host: &VerifiedWifiHost,
+        host: &str,
     ) -> Result<PairWifiResult, PhysicalIosError> {
         let v = self
             .uds_call(
                 "pair_wifi",
-                json!({ "deviceId": dev_id, "endpoint": host.host() }),
+                json!({ "deviceId": dev_id, "endpoint": host }),
                 Duration::from_secs(30),
             )
             .await?;

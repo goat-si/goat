@@ -9,5 +9,6 @@ import type { PhoneRelayInput } from "./PhoneRelayInput.ts";
 export type DeviceSettingsRequest = { "kind": "state" } | { "kind": "list", inspectOnly?: boolean, retryHostId?: string, updateTool?: DeviceSettingsTool, } | { "kind": "configure", enableDeviceSupport?: boolean, enableAgentDeviceAccess?: boolean, onboardingCompleted?: boolean, blockSensitiveApps?: boolean, phoneSecureScreenCurtain?: boolean, projectAgentAccess?: { [key in string]: boolean | null },
 /**
  * Replaces the person's whole list of protected apps.
+ * A host that can not tell which app a device shows keeps agents off that device while there are any.
  */
 protectedApps?: PhoneProtectedApps, } | { "kind": "physicalIosList" } | { "kind": "physicalIosControlMode", udid: string, allowControl: boolean, } | { "kind": "phoneFrame", hostId?: string, deviceId: string, } | { "kind": "phoneInput", hostId?: string, deviceId: string, input: PhoneRelayInput, };

@@ -413,6 +413,21 @@ class ProtectedApps(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await check(protected=None))
         self.assertIsNone(await check(protected=None, operator_input=True))
 
+    async def test_the_elements_of_the_library_name_no_app(self):
+        # The shape of the pinned library: a caption and an element, no bundle. With protected apps
+        # agents are refused, and the person is not.
+        element = types.SimpleNamespace(
+            caption="Diary", spoken_description="Diary", platform_identifier="AB12", element=object())
+        manager = mod.DeviceBridgeManager(transport_adapter=types.SimpleNamespace(
+            foreground_state=lambda _udid: mod.classify_foreground_snapshot(False, [element])))
+        guard = manager._enforce_sidecar_foreground_guard
+        for rules in ({"block_sensitive_apps": True}, {"protected_apps": {"added": ["com.example.diary"]}}):
+            with self.assertRaises(mod.BridgeError) as caught:
+                await guard(UDID, **rules)
+            self.assertEqual(caught.exception.code, "foreground_unknown")
+        await guard(UDID)
+        await guard(UDID, operator_input=True)
+
 
 if __name__ == "__main__":
     unittest.main()

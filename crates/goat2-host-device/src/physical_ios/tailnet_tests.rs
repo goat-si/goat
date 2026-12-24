@@ -187,10 +187,13 @@ async fn a_verified_tailnet_address_travels_with_its_port_and_ends_with_the_peer
     );
 
     // The person turned it off.
-    assert!(away.forget_tailnet_host(UDID));
-    away.list_apps(UDID).await.unwrap();
-    assert_eq!(requests(dir.path()).pop().unwrap()[1], Value::Null);
+    away.forget_tailnet_host(UDID).await.unwrap();
+    let last = requests(dir.path()).pop().unwrap();
+    assert_eq!(json!([last[0], last[1]]), json!(["release-hid", null]));
     away.stop_sidecar().await.unwrap();
+    let sent = requests(dir.path()).len();
+    away.forget_tailnet_host(UDID).await.unwrap();
+    assert_eq!(requests(dir.path()).len(), sent, "starts no bridge");
 }
 
 #[tokio::test]
@@ -272,20 +275,14 @@ fn turning_the_tailnet_off_keeps_a_local_address() {
     assert_eq!((hosts.get("B"), hosts.len()), (None, 1));
 }
 
+/// The native helper can neither ask the tailnet again nor drop an address, so it gets none.
 #[cfg(feature = "native-rust-ios")]
 #[tokio::test]
-async fn the_native_helper_has_to_name_the_device_it_found_at_a_tailnet_address() {
-    use super::native_backend_uds::parse_pair_wifi;
+async fn the_native_helper_gets_no_tailnet_address() {
     let gate = Tailnet::with_phone().gate();
-    let tailnet = VerifiedWifiHost::tailnet(PHONE, &gate).await.unwrap();
-    let lan = VerifiedWifiHost::lan("192.168.1.5").unwrap();
-    // The request sends "deviceId", so an answer that repeats it proves nothing.
-    for echo in [json!({"udid": UDID}), json!({"deviceId": UDID}), json!({})] {
-        assert!(parse_pair_wifi(UDID, &tailnet, &echo).is_err(), "{echo}");
-    }
-    assert!(parse_pair_wifi(UDID, &lan, &json!({"udid": UDID})).is_ok());
-    let there = parse_pair_wifi(UDID, &tailnet, &json!({"verifiedUdid": UDID})).unwrap();
-    assert_eq!(there.address.as_deref(), Some(PHONE));
-    let elsewhere = json!({"verifiedUdid": UDID, "endpoint": "100.70.1.3"});
-    assert!(parse_pair_wifi(UDID, &tailnet, &elsewhere).is_err());
+    let host = VerifiedWifiHost::tailnet(PHONE, &gate).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = NativeRustIosBackend::with_data_dir(dir.path().to_path_buf());
+    let refused = backend.pair_verified_wifi(UDID, Some(&host), false).await;
+    assert_eq!(refused.err().unwrap().code(), "remote_vpn_blocked");
 }

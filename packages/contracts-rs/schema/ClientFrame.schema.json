@@ -3542,7 +3542,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Replaces the person's whole list of protected apps."
+              "description": "Replaces the person's whole list of protected apps.\nA host that can not tell which app a device shows keeps agents off that device while there are any."
             }
           },
           "required": [

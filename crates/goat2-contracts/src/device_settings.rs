@@ -54,6 +54,7 @@ pub enum DeviceSettingsRequest {
         #[ts(optional)]
         project_agent_access: Option<BTreeMap<String, Option<bool>>>,
         /// Replaces the person's whole list of protected apps.
+        /// A host that can not tell which app a device shows keeps agents off that device while there are any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         protected_apps: Option<crate::PhoneProtectedApps>,

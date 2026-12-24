@@ -1292,9 +1292,18 @@ impl PhysicalIosBackend for SidecarBackend {
         }
         Ok(result)
     }
-    fn forget_tailnet_host(&self, udid: &str) -> bool {
+    async fn forget_tailnet_host(&self, udid: &str) -> SidecarResult<()> {
         self.wifi_hosts().forget_tailnet(udid);
-        true
+        let running = self
+            .gate()
+            .running
+            .as_mut()
+            .is_some_and(|r| Self::is_live(r).unwrap_or(false));
+        if running {
+            // A request without the address makes the bridge drop it and close the tunnel to it.
+            self.post_device(udid, "release-hid", None).await?;
+        }
+        Ok(())
     }
     async fn list_apps(&self, udid: &str) -> SidecarResult<Vec<InstalledAppInfo>> {
         Ok(self.get_device_json::<AppsWire>(udid, "apps").await?.apps)

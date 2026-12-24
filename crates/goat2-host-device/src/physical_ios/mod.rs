@@ -270,7 +270,9 @@ impl PhysicalIosError {
             Self::BlockedBundle => "App is blocked",
             Self::LaunchRejected => "Application could not be launched on this device",
             Self::DeviceLocked => "Device is locked",
-            Self::ForegroundUnknown => "Foreground app is unknown",
+            Self::ForegroundUnknown => {
+                "This host can not tell which app the device shows, and there are protected apps"
+            }
             Self::IncomingCallActive => "Incoming call is active",
             Self::StaleScreen => "Screen observation is stale",
             Self::ControlLockHeld => "Control lock is held",
@@ -545,8 +547,8 @@ pub trait PhysicalIosBackend: Send + Sync {
         udid: &str,
         wifi_host: Option<&str>,
     ) -> Result<PairWifiResult, PhysicalIosError>;
-    /// Pairs at an address that was verified. A backend that knows only the local network refuses
-    /// one of the tailnet.
+    /// Pairs at an address that was verified. A backend refuses one of the tailnet unless it can
+    /// ask for the tailnet's word again before each use, and can drop the address.
     async fn pair_verified_wifi(
         &self,
         udid: &str,
@@ -558,9 +560,9 @@ pub trait PhysicalIosBackend: Send + Sync {
         }
         self.pair_wifi(udid, host.map(VerifiedWifiHost::host)).await
     }
-    /// Stops using the tailnet address of a device. False when the backend can not promise that.
-    fn forget_tailnet_host(&self, _udid: &str) -> bool {
-        true
+    /// Stops using the tailnet address of a device, and closes what is open to it.
+    async fn forget_tailnet_host(&self, _udid: &str) -> Result<(), PhysicalIosError> {
+        Ok(())
     }
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError>;
     async fn springboard_icons(&self, udid: &str)
@@ -744,8 +746,8 @@ pub struct PhysicalIosService {
     usb_control_default: StdMutex<Option<UsbControlDefault>>,
     wifi_hosts: StdMutex<BoundedWifiHosts>,
     tailnet: TailnetGate,
-    /// Grows each time a person turns a tailnet address off.
-    tailnet_turned_off: AtomicU64,
+    /// Per device, how often a person turned its tailnet address off.
+    tailnet_turned_off: StdMutex<HashMap<String, u64>>,
     control_epochs: StdMutex<HashMap<String, u64>>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     screenshot_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -786,7 +788,7 @@ impl PhysicalIosService {
             usb_control_default: StdMutex::new(None),
             wifi_hosts: StdMutex::new(BoundedWifiHosts::default()),
             tailnet: TailnetGate::default(),
-            tailnet_turned_off: AtomicU64::new(0),
+            tailnet_turned_off: StdMutex::default(),
             control_epochs: StdMutex::new(HashMap::new()),
             locks: StdMutex::new(HashMap::new()),
             screenshot_locks: StdMutex::new(HashMap::new()),
@@ -1277,7 +1279,7 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         self.ensure(&id, false)?;
-        let turned_off = self.tailnet_turned_off.load(Ordering::Acquire);
+        let turned_off = self.times_turned_off(&id);
         let verified = request.verify(&self.tailnet).await?;
         let result = self
             .backend
@@ -1294,7 +1296,7 @@ impl PhysicalIosService {
                 .insert(id.clone(), addr.to_owned());
         }
         if verified.is_some_and(|host| host.is_tailnet())
-            && self.tailnet_turned_off.load(Ordering::Acquire) != turned_off
+            && self.times_turned_off(&id) != turned_off
         {
             // The person turned it off while this pairing was running.
             self.forget_tailnet_host(&id).await?;
@@ -1304,25 +1306,23 @@ impl PhysicalIosService {
     }
     /// Stops using the tailnet address of a device. An address on the local network stays.
     pub async fn forget_tailnet_host(&self, id: &str) -> Result<(), PhysicalIosError> {
-        self.tailnet_turned_off.fetch_add(1, Ordering::AcqRel);
-        let used = self
-            .wifi_hosts
+        *self
+            .tailnet_turned_off
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(id.to_ascii_uppercase())
+            .or_default() += 1;
+        self.wifi_hosts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .forget_tailnet(id);
-        let forgotten = self.backend.forget_tailnet_host(id);
-        if !used {
-            return Ok(());
-        }
-        // Also ends a stream or tunnel that is open to that address.
-        self.backend.close_tunnel(id).await?;
-        if forgotten {
-            return Ok(());
-        }
-        Err(PhysicalIosError::UpstreamError(
-            "The iPhone helper can not forget an address. Remove the iPhone from the tailnet to end access."
-                .into(),
-        ))
+        self.backend.forget_tailnet_host(id).await
+    }
+    /// How often a person turned the tailnet address of this device off.
+    fn times_turned_off(&self, id: &str) -> u64 {
+        let all = self.tailnet_turned_off.lock();
+        let all = all.unwrap_or_else(|p| p.into_inner());
+        all.get(&id.to_ascii_uppercase()).copied().unwrap_or(0)
     }
     #[cfg(test)]
     pub(crate) fn with_tailnet(mut self, tailnet: TailnetGate) -> Self {
@@ -1663,13 +1663,8 @@ impl PhysicalIosService {
             }
             let options = request.observe_options.unwrap_or_default();
             match source {
-                InputSource::Agent => match self.observe_for_agent_inner(&id, options).await {
-                    // The action was sent. Only what it brought up is withheld.
-                    Err(PhysicalIosError::BlockedBundle | PhysicalIosError::ForegroundUnknown) => {
-                        None
-                    }
-                    seen => Some(seen?),
-                },
+                // The action was sent, whatever the screen after it says. Only the screen is missing.
+                InputSource::Agent => self.observe_for_agent_inner(&id, options).await.ok(),
                 InputSource::Operator => Some(self.observe_inner(&id, options).await?),
             }
         } else {

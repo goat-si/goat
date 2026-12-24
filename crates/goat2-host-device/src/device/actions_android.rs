@@ -495,22 +495,27 @@ pub(crate) fn parse_foreground_app(raw: &str) -> Option<DeviceForegroundApp> {
         version: None,
     })
 }
-/// Every app with a visible window, and the one in focus: split screen shows two at once.
+/// Every app in a list of windows, by the window's name and by its owner.
 fn parse_visible_apps(windows: &str) -> impl Iterator<Item = &str> {
-    static RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"Window\{[0-9a-f]+ u\d+ ([^/ }]+)/").unwrap());
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"Window\{[0-9a-f]+ u\d+ ([^/ }]+)/|\bpackage=([\w.]+)").unwrap()
+    });
     RE.captures_iter(windows)
-        .filter_map(|found| Some(found.get(1)?.as_str()))
+        .filter_map(|found| Some(found.get(1).or(found.get(2))?.as_str()))
 }
-/// The apps on the screen of a phone. None when the phone does not name the one in focus.
+/// The apps on the screen of a phone: split screen shows two at once. None when the phone does not
+/// name the one in focus, or leaves it out of its visible windows.
 pub(crate) async fn apps_on_screen(serial: &str) -> Option<Vec<String>> {
     let (all, visible) = tokio::join!(
         read_shell(serial, &["dumpsys", "window"]),
         read_shell(serial, &["dumpsys", "window", "visible"])
     );
-    let mut apps = vec![parse_foreground_app(&all?)?.id];
-    apps.extend(parse_visible_apps(&visible?).map(str::to_owned));
-    Some(apps)
+    shown_apps(&all?, &visible?)
+}
+fn shown_apps(all: &str, visible: &str) -> Option<Vec<String>> {
+    let front = parse_foreground_app(all)?.id;
+    let apps: Vec<String> = parse_visible_apps(visible).map(str::to_owned).collect();
+    apps.contains(&front).then_some(apps)
 }
 pub(crate) fn parse_android_detail(
     night: Option<&str>,
@@ -574,9 +579,17 @@ mod tests {
     #[test]
     fn both_apps_of_a_split_screen_are_on_the_screen() {
         let windows = "  Window #1 Window{ab12 u0 com.example.notes/com.example.notes.Main}:\n  \
-            Window #2 Window{cd34 u10 com.example.diary/.Main}:\n  Window #3 Window{ef56 u0 StatusBar}:";
-        let apps: Vec<_> = parse_visible_apps(windows).collect();
-        assert_eq!(apps, ["com.example.notes", "com.example.diary"]);
+            Window #2 Window{cd34 u10 com.example.diary/.Main}:\n  Window #3 Window{ef56 u0 Bubble}:\n    \
+            mOwnerUid=10 showForAllUsers=false package=com.example.chat appop=NONE";
+        let focus = |app: &str| format!("  mCurrentFocus=Window{{ab12 u0 {app}/{app}.Main}}");
+        assert_eq!(
+            shown_apps(&focus("com.example.notes"), windows).unwrap(),
+            ["com.example.notes", "com.example.diary", "com.example.chat"]
+        );
+        // A list without the app in focus is not the list of what is shown.
+        assert!(shown_apps(&focus("com.example.other"), windows).is_none());
+        assert!(shown_apps(&focus("com.example.notes"), "").is_none());
+        assert!(shown_apps("mCurrentFocus=null", windows).is_none());
     }
     #[test]
     fn android_commands_that_exit_zero_after_failing_are_errors() {
