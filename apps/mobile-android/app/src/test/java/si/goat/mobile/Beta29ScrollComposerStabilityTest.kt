@@ -782,6 +782,15 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
             repeat(3) { assertEquals("The taller composer has room for more words", 1, ends { keys.commitText(letters.next().toString(), 1) }.size) }
             val back = ends { keys.deleteSurroundingText(8, 0) }
             assertEquals("Back to one row, in one step: $back", tall.reversed(), back)
+
+            var hangul = ""
+            var grown = listOf<Int>()
+            while (grown.size < 2 && hangul.length < 40) {
+                hangul += "한"
+                grown = ends { keys.setComposingText(hangul, 1) }
+            }
+            assertEquals("Also while a syllable is being composed", tall, grown)
+            assertTrue("The composer kept it", typed().endsWith(hangul))
         }
     }
 

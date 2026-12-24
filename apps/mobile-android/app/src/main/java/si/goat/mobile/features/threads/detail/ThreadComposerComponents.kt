@@ -304,7 +304,7 @@ private fun ThreadComposerBarContent(
     // The capsule and the field read the same text. The draft comes back from the view model later, and by then the field is higher already.
     val fieldRevision = effectiveRevision + pastedChips
     val sync = remember(slice.threadId) { ComposerTextFieldSynchronizer(mentions.body, fieldRevision) }
-    val lineFit = rememberComposerLineFit(slice.threadId)
+    val lineFit = rememberComposerLineFit()
     val shownBy = rememberThreadComposerTokens()
     val typedSeveralLines by remember(sync, lineFit, shownBy) { derivedStateOf { lineFit.needsSeveralLines(sync.value.text, shownBy) } }
     val hasSeveralLines = remember(sync, lineFit, shownBy, typedSeveralLines, mentions.body, fieldRevision) {
@@ -606,7 +606,7 @@ private val ModelPhraseMaxWidth = 232.dp
  *
  * The chip shows the model, its effort, a bolt only for Fast (two for Ultrafast) and an infinity
  * glyph only while Persistent is on (it replaces the effort label). Standard and the model's
- * default mode show nothing extra. A non-default mode such as Plan shows its name once.
+ * default mode show nothing extra. A non-default mode such as Plan is said by TalkBack and not written.
  */
 internal data class ComposerChipIndicators(
     val speedBolts: Int,

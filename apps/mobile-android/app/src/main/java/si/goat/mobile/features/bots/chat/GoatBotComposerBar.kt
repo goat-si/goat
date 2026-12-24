@@ -286,7 +286,7 @@ private fun GoatBotComposerBarContent(
         )
     }
 
-    val lineFit = rememberComposerLineFit(slice.conversationKey)
+    val lineFit = rememberComposerLineFit()
     val mentionLabels = rememberMentionLabels()
     val expanded = slice.attachments.isNotEmpty() || lineFit.needsSeveralLines(slice.composerText, mentionLabels)
     val selectedModel = slice.selectedModel

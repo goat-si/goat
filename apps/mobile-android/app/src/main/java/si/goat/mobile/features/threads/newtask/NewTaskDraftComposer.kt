@@ -102,7 +102,7 @@ internal fun NewTaskDraftComposerBar(
     var caret by remember(requestId) { mutableIntStateOf(text.length) }
     var externalRevision by remember(requestId) { mutableLongStateOf(0L) }
     var dismissedTriggerKey by remember(requestId) { mutableStateOf<String?>(null) }
-    val lineFit = rememberComposerLineFit(requestId)
+    val lineFit = rememberComposerLineFit()
     val mentionLabels = rememberMentionLabels()
 
     // Text that did not come from the field, such as a restored draft, puts the field's caret at its end.

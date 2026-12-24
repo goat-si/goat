@@ -39,6 +39,8 @@ import si.goat.mobile.features.bots.chat.GoatBotFullUiState
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotLoadState
 import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
@@ -178,6 +180,49 @@ class Beta32ComposerModelNameTest {
             } finally {
                 screen.close()
             }
+        }
+    }
+
+    /** As when the list beside a thread hides: the composer gets wider and the screen does not. */
+    @Test
+    fun aComposerThatGetsWiderWhileItIsTallShowsTheMarkAgain() {
+        for ((name, composer) in shared.all) {
+            var width by mutableStateOf(390.dp)
+            val screen = screen { Box { Box(Modifier.width(width)) { composer("A line that only just fits") } } }
+            try {
+                for (next in listOf(390.dp, 250.dp, 390.dp, 260.dp, 250.dp, 380.dp)) {
+                    width = next
+                    screen.settle()
+                    assertEquals("$name at $next", if (next < 300.dp) listOf("Gemini Neon", "High") else emptyList(), screen.written())
+                }
+            } finally {
+                screen.close()
+            }
+        }
+    }
+
+    @Test
+    fun aPhotoOpensTheTallComposerAndAnotherThreadHasItsOwnText() {
+        val photo = ComposerAttachment("a-1", "photo.png", AttachmentKind.IMAGE, "1 MB")
+        var state by mutableStateOf(ThreadUiState(threadId = "t-1", hasSnapshot = true, composerSelection = selection, availableModels = listOf(model)))
+        val screen = screen { ThreadComposerBar(state, onDraftChange = {}, onSend = {}, onStop = {}, onOpenModelPicker = {}, onRemoveAttachment = {}) }
+        try {
+            val steps = listOf(
+                state.copy(draftText = "One line") to false,
+                state.copy(draftText = "One line", attachments = listOf(photo)) to true,
+                state.copy(draftText = "One line") to false,
+                state.copy(threadId = "t-2", draftText = WRAPPED) to true,
+                state.copy(threadId = "t-3", draftText = "One line") to false,
+                state.copy(threadId = "t-2", draftText = WRAPPED, attachments = listOf(photo)) to true,
+                state.copy(threadId = "t-2", draftText = WRAPPED) to true,
+            )
+            for ((next, tall) in steps) {
+                state = next
+                screen.settle()
+                assertEquals("${next.threadId}, ${next.draftText}, ${next.attachments.size}", if (tall) listOf("Gemini Neon", "High") else emptyList(), screen.written())
+            }
+        } finally {
+            screen.close()
         }
     }
 
