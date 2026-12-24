@@ -129,6 +129,10 @@ struct GoatBotWorkResultsView: View {
                     parsedDocument: GoatBotReplyDocument.document(work.report, isStreaming: false), insideBorderedSurface: true,
                     onOpenThreadReference: { viewModel.navigation.openThread($0) }
                 )
+                .environment(\.messageSelectionQuote, !viewModel.chatCanSend ? nil : MessageSelectionQuote(
+                    title: GoatBotBubbleAction.quoteReply.title(locale: copyLocale), message: work.plainText,
+                    perform: viewModel.quoteReply(text:limit:)
+                ))
             }
             if work.source == .routine {
                 link(BotL10n.chatWorkOpenRoutines(copyLocale)) { viewModel.navigation.openScheduledTasks() }

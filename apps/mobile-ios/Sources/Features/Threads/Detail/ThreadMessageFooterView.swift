@@ -88,6 +88,8 @@ struct ThreadMessageFooterView: View {
     /// The reply a Read button opens in the reader; nil hides the button (RN `canReadResponse`).
     var readText: String? = nil
     var steer: ThreadMessageSteer? = nil
+    /// The ellipsis menu of a reply, between Read and the time.
+    var more: AnyView? = nil
     @Environment(\.locale) private var locale
     @State private var didCopy: Bool = false
     @State private var isReading = false
@@ -104,7 +106,7 @@ struct ThreadMessageFooterView: View {
     }
 
     var body: some View {
-        if hasCopyableText || hasTimestamp || steer != nil || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
+        if hasCopyableText || hasTimestamp || steer != nil || more != nil || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
             let iconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
             let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
 
@@ -232,6 +234,8 @@ struct ThreadMessageFooterView: View {
                     .threadResponseReader(isPresented: $isReading, text: readText)
                 }
 
+                if let more { more }
+
                 if alignment == .leading, hasTimestamp {
                     timestamp(metaColor)
                 }
@@ -265,7 +269,7 @@ struct ThreadMessageFooterView: View {
     }
 }
 
-/// Shared pasteboard helper for thread message footers and bubble `.contextMenu` actions.
+/// Shared pasteboard helper for thread message footers and message menus.
 enum ThreadMessageClipboard {
     static func copy(_ value: String) {
         #if canImport(UIKit)

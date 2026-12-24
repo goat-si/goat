@@ -28,9 +28,10 @@ extension ThreadMarkdownProseGroupBuilder {
         workspaceRoot: String? = nil,
         canOpenFeedFile: Bool = true,
         canOpenFeedMedia: Bool = false,
-        live: ThreadMarkdownLiveProse? = nil
+        live: ThreadMarkdownLiveProse? = nil,
+        ink: GoatHexColor? = nil
     ) -> ThreadMarkdownProseRenderResult {
-        let paletteKey = ThreadMarkdownPaletteKey(palette: palette, insideBorderedSurface: insideBorderedSurface)
+        let paletteKey = ThreadMarkdownPaletteKey(palette: palette, insideBorderedSurface: insideBorderedSurface, ink: ink)
         let segmentHash = computeSegmentHash(entries: entries)
         let precomputedDigest = computePrecomputedDigest(entries: entries, rustDoc: rustDoc)
         let widthBucket = (maxWidth.isFinite && maxWidth > 0) ? Int(maxWidth.rounded()) : 0
@@ -61,7 +62,8 @@ extension ThreadMarkdownProseGroupBuilder {
             workspaceRoot: workspaceRoot,
             canOpenFeedFile: canOpenFeedFile,
             canOpenFeedMedia: canOpenFeedMedia,
-            live: live
+            live: live,
+            ink: ink ?? palette.foreground
         )
 
         let shared = live?.sharedBlockCount(with: cacheKey) ?? 0
@@ -117,6 +119,7 @@ extension ThreadMarkdownProseGroupBuilder {
         let canOpenFeedFile: Bool
         let canOpenFeedMedia: Bool
         let live: ThreadMarkdownLiveProse?
+        let ink: GoatHexColor
 
         @MainActor
         func spans(for source: String) -> [MarkdownInlineSpan] {
@@ -124,12 +127,12 @@ extension ThreadMarkdownProseGroupBuilder {
         }
 
         var baseColor: ThreadMarkdownPlatformColor {
-            platformColor(isMutedProse ? palette.foregroundMuted.color : palette.foreground.color)
+            platformColor(isMutedProse ? palette.foregroundMuted.color : ink.color)
         }
 
         var mutedColor: ThreadMarkdownPlatformColor { platformColor(palette.foregroundMuted.color) }
         var focusColor: ThreadMarkdownPlatformColor { platformColor(palette.focus.color) }
-        var foregroundColor: ThreadMarkdownPlatformColor { platformColor(palette.foreground.color) }
+        var foregroundColor: ThreadMarkdownPlatformColor { platformColor(ink.color) }
         var iconMutedColor: ThreadMarkdownPlatformColor { platformColor(palette.iconMuted.color) }
 
         var inlineCodeBackground: ThreadMarkdownPlatformColor {

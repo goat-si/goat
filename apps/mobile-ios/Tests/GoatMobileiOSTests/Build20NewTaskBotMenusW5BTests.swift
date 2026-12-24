@@ -390,12 +390,14 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
         XCTAssertTrue(entries.allSatisfy { ($0.symbol?.isEmpty == false) })
     }
 
-    // MARK: - 4. W5-P1-6: Message Long-Press Context Menu & Bot Visual Reply Actions
+    // MARK: - 4. W5-P1-6: Message Menu & Bot Visual Reply Actions
 
-    func testThreadMessageBubblesAndBotVisualRepliesMountContextMenus() throws {
+    func testThreadMessagesAndBotVisualRepliesHaveTheirMenu() throws {
         let msgSource = try Self.readSource("Features/Threads/Detail/ThreadMessageComponents.swift")
-        XCTAssertTrue(msgSource.contains(".contextMenu"), "ThreadMessageComponents must attach .contextMenu to message bubbles")
-        XCTAssertTrue(msgSource.contains("Select text"), "ThreadMessageComponents contextMenu must include Select text")
+        // A menu on a bubble takes the long press that selects words (Build 32).
+        XCTAssertFalse(msgSource.contains(".contextMenu"), "A message must leave the long press to its text")
+        XCTAssertTrue(msgSource.contains("MessageMoreMenu {"), "The actions are in the ellipsis menu")
+        XCTAssertTrue(msgSource.contains("Select text"), "The menu must include Select text")
 
         let userActions = ThreadMessageContextMenuSpec.actions(
             role: .user,

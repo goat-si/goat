@@ -168,6 +168,9 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
     var appendsInPlace = ThreadMarkdownLiveText.appendsInPlace
     let onOpenURL: (URL) -> Void
     let onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void
+    var quote: MessageSelectionQuote? = nil
+    /// Who wrote the words, which VoiceOver reads before them.
+    var speaker: String? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -196,6 +199,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
+        view.addGestureRecognizer(MessageSelectionTouch())
         return view
     }
 
@@ -238,6 +242,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         coordinator.menuOnlyLinks = []
         coordinator.onOpenURL = { _ in }
         coordinator.onPerformMenuAction = { _ in }
+        coordinator.quote = nil
     }
 
     private func needsApply(_ coordinator: Coordinator) -> Bool {
@@ -252,6 +257,8 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         context.coordinator.menuOnlyLinks = result.menuOnlyLinks
         context.coordinator.onOpenURL = onOpenURL
         context.coordinator.onPerformMenuAction = onPerformMenuAction
+        context.coordinator.quote = quote
+        if view.accessibilityLabel != speaker { view.accessibilityLabel = speaker }
 
         if view.quoteFillColor != quoteFillColor || view.quoteBorderColor != quoteBorderColor {
             view.quoteFillColor = quoteFillColor
@@ -354,6 +361,7 @@ struct SelectableMarkdownTextView: UIViewRepresentable {
         var menuOnlyLinks: Set<String> = []
         var onOpenURL: (URL) -> Void = { _ in }
         var onPerformMenuAction: (ThreadFeedLinkMenu.Action) -> Void = { _ in }
+        var quote: MessageSelectionQuote?
 
         func textView(
             _ textView: UITextView,
@@ -400,6 +408,8 @@ struct ThreadMarkdownProseSegmentView: View {
     @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Environment(\.threadFeedHighlightInlineTokens) private var highlightInlineTokens
     @Environment(\.threadMarkdownIsTransient) private var isTransient
+    @Environment(\.messageSelectionQuote) private var selectionQuote
+    @Environment(\.threadProseInk) private var ink
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var parentOpenURL
     @State private var mediaPreview: ThreadMediaItem?
@@ -445,7 +455,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 workspaceRoot: workspaceRoot,
                 canOpenFeedFile: openFeedFile != nil,
                 canOpenFeedMedia: workspaceMediaLoader != nil,
-                live: isTransient ? live : nil
+                live: isTransient ? live : nil,
+                ink: ink
             )
             let displayResult: ThreadMarkdownProseRenderResult = if highlightInlineTokens {
                 ThreadMarkdownProseRenderResult(
@@ -475,7 +486,8 @@ struct ThreadMarkdownProseSegmentView: View {
                 highlightInlineTokens: highlightInlineTokens,
                 liveSizes: isTransient ? live.sizes(for: built.cacheKey) : nil,
                 onOpenURL: openFromTextView,
-                onPerformMenuAction: performLinkAction
+                onPerformMenuAction: performLinkAction,
+                quote: selectionQuote
             )
         } else {
             staticFallbackBody
@@ -565,7 +577,7 @@ struct ThreadMarkdownProseSegmentView: View {
     /// Clean SwiftUI fallback used by headless `ImageRenderer` snapshots and macOS SPM builds.
     @ViewBuilder
     private var staticFallbackBody: some View {
-        let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
+        let proseColor = isMutedProse ? palette.foregroundMuted.color : (ink ?? palette.foreground).color
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
                 switch entry {

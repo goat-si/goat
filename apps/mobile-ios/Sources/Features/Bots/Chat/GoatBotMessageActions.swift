@@ -154,12 +154,13 @@ public enum GoatBotMessageActionsResolver {
     }
 
     /// Formats a message excerpt as a clean Markdown blockquote prefix for the composer.
-    public static func formatQuotedReply(_ text: String) -> String {
+    /// `limit` cuts a whole message to an excerpt. Words that were selected one by one come without it.
+    public static func formatQuotedReply(_ text: String, limit: Int? = maxQuoteChars) -> String {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return "" }
         let excerpt: String
-        if normalized.count > maxQuoteChars {
-            let prefix = String(normalized.prefix(maxQuoteChars))
+        if let limit, normalized.count > limit {
+            let prefix = String(normalized.prefix(limit))
                 .replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             excerpt = prefix + "…"
         } else {
@@ -175,8 +176,8 @@ public enum GoatBotMessageActionsResolver {
     }
 
     /// Prepends a formatted quote into the composer without clobbering existing typed text.
-    public static func mergeQuotedReplyIntoDraft(existingDraft: String, messageText: String) -> String {
-        let quote = formatQuotedReply(messageText)
+    public static func mergeQuotedReplyIntoDraft(existingDraft: String, messageText: String, limit: Int? = maxQuoteChars) -> String {
+        let quote = formatQuotedReply(messageText, limit: limit)
         guard !quote.isEmpty else { return existingDraft }
         if existingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return quote
@@ -190,11 +191,12 @@ public enum GoatBotMessageActionsResolver {
 
 extension GoatBotFullViewModel {
     /// Inserts a Markdown blockquote excerpt of `text` at the top of the composer and requests focus.
-    public func quoteReply(text: String) {
+    public func quoteReply(text: String, limit: Int? = GoatBotMessageActionsResolver.maxQuoteChars) {
         guard chatCanSend else { return }
         let merged = GoatBotMessageActionsResolver.mergeQuotedReplyIntoDraft(
             existingDraft: composerText,
-            messageText: text
+            messageText: text,
+            limit: limit
         )
         guard merged != composerText else { return }
         composerText = merged
@@ -307,63 +309,97 @@ final class GoatBotSelectTextState {
 }
 
 extension View {
-    /// A bubble's long-press menu and VoiceOver actions (Copy, Select text, Share), with the Select text sheet.
-    func goatBotMessageActions(_ text: String) -> some View {
-        goatBotMessageActions(text, actions: [.copy, .selectText, .share], onAction: nil)
-    }
-
-    /// Context-aware bubble long-press menu & VoiceOver actions supporting Quote reply, Retry, Edit,
-    /// Cancel queued, and Delete in addition to Copy / Select text / Share (`S2-P1-1`).
+    /// The long-press menu and VoiceOver actions of a line without selectable words (`S2-P1-1`).
     func goatBotMessageActions(
         _ text: String,
         actions: [GoatBotBubbleAction],
-        onAction: ((GoatBotBubbleAction) -> Void)?
+        onAction: @escaping (GoatBotBubbleAction) -> Void
     ) -> some View {
-        modifier(GoatBotMessageActionsModifier(text: text, actions: actions, onAction: onAction))
+        modifier(GoatBotMessageActionsModifier(text: text, actions: actions, alignment: nil, quote: nil, onAction: onAction) { EmptyView() })
+    }
+
+    /// The footer of a bubble: the time or how the message was delivered, and an ellipsis menu with the actions. A long press on the
+    /// words is left to the text, whose edit menu quotes what is selected.
+    func goatBotMessageActions<Caption: View>(
+        _ text: String,
+        actions: [GoatBotBubbleAction],
+        alignment: HorizontalAlignment,
+        quote: @escaping @MainActor (_ words: String, _ limit: Int?) -> Void,
+        onAction: @escaping (GoatBotBubbleAction) -> Void = { _ in },
+        @ViewBuilder caption: @escaping () -> Caption
+    ) -> some View {
+        modifier(GoatBotMessageActionsModifier(
+            text: text, actions: actions, alignment: alignment, quote: quote, onAction: onAction, caption: caption
+        ))
     }
 }
 
-private struct GoatBotMessageActionsModifier: ViewModifier {
+private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
     @Environment(\.locale) private var locale
     let text: String
     let actions: [GoatBotBubbleAction]
-    let onAction: ((GoatBotBubbleAction) -> Void)?
+    /// The side of the footer. Without one the actions open on a long press.
+    let alignment: HorizontalAlignment?
+    let quote: (@MainActor (_ words: String, _ limit: Int?) -> Void)?
+    let onAction: (GoatBotBubbleAction) -> Void
+    @ViewBuilder let caption: () -> Caption
     @State private var selection = GoatBotSelectTextState()
+
+    private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
 
     private func run(_ action: GoatBotBubbleAction) {
         switch action {
         case .copy, .selectText, .share:
             selection.performBubbleAction(action, text: text)
-        case .quoteReply, .retry, .edit, .cancelQueued, .delete:
-            onAction?(action)
+        case .quoteReply:
+            if let quote { quote(text, GoatBotMessageActionsResolver.maxQuoteChars) } else { onAction(action) }
+        case .retry, .edit, .cancelQueued, .delete:
+            onAction(action)
+        }
+    }
+
+    private var selectionQuote: MessageSelectionQuote? {
+        guard let quote, actions.contains(.quoteReply) else { return nil }
+        return MessageSelectionQuote(title: GoatBotBubbleAction.quoteReply.title(locale: effectiveLocale), message: text, perform: quote)
+    }
+
+    @ViewBuilder
+    private var items: some View {
+        ForEach(actions, id: \.rawValue) { action in
+            let title = action.title(locale: effectiveLocale)
+            if action == .share {
+                ShareLink(title, item: text)
+            } else {
+                Button(title, systemImage: action.systemImage, role: action.isDestructive ? .destructive : nil) { run(action) }
+            }
+        }
+    }
+
+    private func withAccessibilityActions(_ content: some View) -> some View {
+        content.accessibilityActions {
+            ForEach(actions, id: \.rawValue) { action in
+                Button(action.title(locale: effectiveLocale)) { run(action) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func placed(_ content: Content) -> some View {
+        if let alignment {
+            VStack(alignment: alignment, spacing: 0) {
+                withAccessibilityActions(content).environment(\.messageSelectionQuote, selectionQuote)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    caption()
+                    if !actions.isEmpty { MessageMoreMenu { items } }
+                }
+            }
+        } else {
+            withAccessibilityActions(content.contextMenu { items })
         }
     }
 
     func body(content: Content) -> some View {
-        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        content
-            .contextMenu {
-                ForEach(actions, id: \.rawValue) { action in
-                    if action == .share {
-                        ShareLink(action.title(locale: effectiveLocale), item: text)
-                    } else if action.isDestructive {
-                        Button(action.title(locale: effectiveLocale), systemImage: action.systemImage, role: .destructive) {
-                            run(action)
-                        }
-                    } else {
-                        Button(action.title(locale: effectiveLocale), systemImage: action.systemImage) {
-                            run(action)
-                        }
-                    }
-                }
-            }
-            .accessibilityActions {
-                ForEach(actions, id: \.rawValue) { action in
-                    Button(action.title(locale: effectiveLocale)) {
-                        run(action)
-                    }
-                }
-            }
+        placed(content)
             .sheet(isPresented: Binding(get: { selection.text != nil }, set: { if !$0 { selection.close() } })) {
                 GoatBotSelectTextSheet(text: selection.text ?? "") { selection.close() }
             }
