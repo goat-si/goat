@@ -1,6 +1,7 @@
 // The dialog frame of the account recovery screens: labelled, focus kept inside, Escape closes it unless it is busy or
 // the key belongs to an IME composition.
 import { useId, type KeyboardEvent, type ReactNode } from "react";
+import "./recessedOnboarding.css";
 import { useWebT } from "../i18n/index.ts";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 import { XIcon } from "../solarEntry.ts";

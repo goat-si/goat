@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { lowContrastText } from "./support/contrast.ts";
 
 // Recovering an account on a new computer (issue #7089), against the in-page host with the host's account routes answered
 // here. GOAT2_SHOT_DIR keeps the screenshots.
@@ -12,6 +13,9 @@ type Json = Record<string, unknown>;
 type Routes = Record<string, (body: Json) => readonly [number, unknown]>;
 type Catalog = Readonly<Record<string, string>>;
 
+const PARTS = ["recovery-dialog", "auth-gate-mesh-join", "replace-progress", "account-replace-row", "blocked-joins", "join-undo", "account-join-dock", "fleet-reset-displaced"]
+  .map((name) => "[data-" + name + "]")
+  .join(",");
 const VIEWS = [
   { locale: "en", scheme: "light" },
   { locale: "en", scheme: "dark" },
@@ -84,6 +88,7 @@ for (const view of VIEWS) {
       await expect(box).toBeVisible();
       expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth), name + " overflows sideways").toBeLessThanOrEqual(1);
     }
+    expect(await lowContrastText(page, PARTS, "[data-recovery-dialog] .goat2-modal-body, [data-replace-progress]"), name).toEqual([]);
     if (shotDir) await page.screenshot({ path: path.join(shotDir, name + "-" + suffix + ".png"), animations: "disabled" });
   };
 

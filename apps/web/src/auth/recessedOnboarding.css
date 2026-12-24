@@ -178,3 +178,14 @@ html[lang^="ko"] .goat2-onb-heading {
     transform: none;
   }
 }
+
+/* Error text and destructive buttons sit on a raised surface here, where the plain danger colour stays below 4.5:1 in dark. */
+[data-recovery-dialog],
+[data-replace-progress] {
+  --goat2-danger-text: color-mix(in srgb, var(--signal-danger) 60%, var(--fg-primary));
+}
+
+[data-mesh-join-invite-input]::placeholder {
+  color: var(--fg-muted);
+  opacity: 1;
+}

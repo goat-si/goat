@@ -48,6 +48,11 @@ a test, and the P2 are fixed too.
 Confirmation (independent, on `5bb214a65a`): 0 P0, 0 P1, 5 P2, verdict GO. The P2 were messages and states around the check and
 a blocked reset. They are fixed in the window after that review, with tests.
 
+Last commit of that round (independent, on `a6dfa898ac`): 0 P0, 0 P1, 7 P2, verdict GO. The P2 are listed under Open Gaps.
+
+Measured contrast then found three texts below 4.5:1 in dark: the invite field's placeholder (2.95), the destructive reset
+button under the pointer (3.71) and "Sign out anyway" (4.32). They are fixed, and the browser test now measures every view.
+
 ## Active Branches/SHAs
 
 | Branch | Scope | Tip |
@@ -65,6 +70,13 @@ NOT RUN: against a real host with both sibling changes, the deployed login servi
 
 ## Open Gaps
 
+- Rare orders of events around the check of a replaced computer: a move started from a second window can look like the check, a
+  check whose answer is lost looks like a move, an unknown Hub leaves the check button without a message, and a request that
+  overlaps the check can lose its busy state. None of them moves the Hub or removes a computer.
+- If the Hub leaves this computer while the host checks, the host skips the chat channels and may allow the removal. The
+  host should end such a check with a warning.
+- After a reset with an unknown outcome, the messages for a rate limit and for an unsupported host still say that nothing
+  changed.
 - The replace status does not say whether a request only checks. After a reload the window shows a running check as a move,
   and a check that ran out offers the ordinary retry. A `preferMakeHub` field in the status would close this.
 - The deny card's Undo covers account requests. The six-digit code join has no denial to take back.
