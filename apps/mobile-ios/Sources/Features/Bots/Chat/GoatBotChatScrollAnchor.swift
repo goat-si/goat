@@ -44,9 +44,8 @@ struct GoatBotFeedScrollGeometry: Equatable, Sendable {
     }
 }
 
-/// Bottom-anchoring state machine for `GoatBotChatView` preventing 15-page main-bot `LazyVStack`
-/// height-estimation passes and disclosure expand/collapse shrinks from falsely clearing
-/// `isFollowingBottom` or causing iOS 18/26 `LazyVStack` blank-viewport culling.
+/// Bottom-anchoring state machine for `GoatBotChatView` that keeps growing histories
+/// and disclosure expand/collapse shrinks from falsely clearing `isFollowingBottom`.
 struct GoatBotFeedAnchorState: Equatable, Sendable {
     static let maxConsecutiveUnsettledAnchors = 6
     var isFollowingBottom: Bool = true {
@@ -93,7 +92,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
     }
 
     /// Marks the start of a disclosure expand/collapse inside the feed, suppressing mid-transition
-    /// anchor jumps that trigger iOS 18/26 `LazyVStack` blank-white viewport culling.
+    /// anchor jumps.
     /// With `keepsPlace` the reader opened something to read it from here, so the chat stops following its end.
     @discardableResult
     mutating func beginDisclosureToggle(keepsPlace: Bool = false) -> UInt64 {
@@ -167,10 +166,8 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         isAnimatedScroll = false
     }
 
-    /// Processes a scroll geometry update and returns `true` when the view must re-invoke `proxy.scrollTo`
-    /// to stay anchored at the latest bottom cells (e.g. while `LazyVStack` measures a 15-page history).
-    /// Suppresses sub-2pt layout jitter, disclosure-collapse shrinks, and caps consecutive non-growth
-    /// retries so SwiftUI `LazyVStack` never blanks the viewport.
+    /// Processes a scroll geometry update and returns `true` when the chat has to be put at its end
+    /// again. Suppresses sub-2pt layout jitter, disclosure-collapse shrinks, and caps consecutive non-growth retries.
     mutating func handleGeometryChange(
         old: GoatBotFeedScrollGeometry?,
         new: GoatBotFeedScrollGeometry
@@ -204,7 +201,7 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
         }
         if let old, new.roundedContentHeight < old.roundedContentHeight {
             // Content shrank (e.g. collapsed row): never trigger an aggressive re-anchor storm while
-            // UIScrollView clamps bounds, which triggers LazyVStack viewport culling on iOS 18/26.
+            // UIScrollView clamps bounds.
             consecutiveUnsettledAnchors = 0
             return !new.nearBottom && !new.contentFits
         }
@@ -233,7 +230,6 @@ struct GoatBotFeedAnchorState: Equatable, Sendable {
 @MainActor
 final class GoatBotFeedScrollTracker {
     var anchor = GoatBotFeedAnchorState()
-    var lastScrollWorkItem: Task<Void, Never>?
     var disclosureSettleTask: Task<Void, Never>?
     var viewportHeight: CGFloat = 0
     var contentFits: Bool = true
@@ -242,56 +238,53 @@ final class GoatBotFeedScrollTracker {
     let tail = ChatFeedTail()
     /// Where the rows on screen are.
     let places = ThreadFeedRowPlaces()
-    /// Holds the reader's place while rows above it are laid out again.
-    private(set) lazy var placeKeeper: GoatBotFeedPlaceKeeper = {
-        let keeper = GoatBotFeedPlaceKeeper(places: places)
-        keeper.holds = { [weak self] in self.map { $0.isAtRest && !$0.anchor.isFollowingBottom } ?? false }
-        keeper.follows = { [weak self] in self?.anchor.isFollowingBottom ?? false }
+    /// Moves the chat, and tells which rows are laid out. Nothing else does either.
+    private(set) lazy var placeKeeper: GoatBotFeedOffsetKeeper = {
+        let keeper = GoatBotFeedOffsetKeeper()
+        keeper.follows = { [weak self] in self?.staysAtEnd ?? false }
         return keeper
     }()
-    /// The rows that are not in the lazy stack, and the chat they belong to.
-    private var eagerRows = ThreadFeedEagerRows()
-    private var eagerChatID: String?
+    let rowActions = GoatBotFeedRowActions()
+    let rowContents = GoatBotFeedRowContents()
     var pastEnd = false
     var older = GoatBotOlderHistoryTrigger()
-    var stabilizeTask: Task<Void, Never>?
-    /// The chat whose follow is under way.
-    var stabilizingChatID: String?
-
-    /// False once the screen is covered or closed: nothing lays out rows then.
-    var isOnScreen = true
 
     var tailPlacement: ChatFeedTailPlacement { tail.placement(contentFits: contentFits, pastEnd: pastEnd) }
 
-    /// A finger, a bounce, a fold and a jump to a found message keep their own offset.
-    private var isAtRest: Bool {
-        isOnScreen && !anchor.userScrolling && !anchor.isAnimatedScroll && !anchor.isDisclosureSettling && !anchor.isProgrammaticJumpSettling
+    /// Whether new rows and a new screen size leave the chat at its end. A finger, a bounce, a page of VoiceOver and a jump to a found message
+    /// keep their own offset. The first points up count before SwiftUI says whose scroll it is: rows laid out in that frame took them back.
+    var staysAtEnd: Bool {
+        anchor.isFollowingBottom && !placeKeeper.readerWentUp && !anchor.userScrolling && !anchor.isAnimatedScroll && !anchor.isProgrammaticJumpSettling
     }
 
-    /// The reader sees empty space where the newest row should be.
-    var isStranded: Bool {
-        isAtRest && tailPlacement.isStranded(following: anchor.isFollowingBottom, pastEnd: pastEnd)
+    /// Where the chat is now. Returns whether it has to be put at its end.
+    func noteGeometry(old: GoatBotFeedScrollGeometry, new: GoatBotFeedScrollGeometry) -> Bool {
+        let followed = anchor.isFollowingBottom
+        var next = anchor
+        let moves = next.handleGeometryChange(old: old, new: new)
+        next.isFollowingBottom = follows(after: next, followed: followed, contentFits: new.contentFits, isReader: next.userScrolling || next.isAnimatedScroll)
+        anchor = next
+        return moves && staysAtEnd
     }
 
-    /// The chat follows its newest row, but a scroll to it ended too early.
-    var isShortOfEnd: Bool { isAtRest && anchor.isFollowingBottom && tailPlacement == .belowViewport }
-
-    /// Whether the chat may be moved to its end now.
-    var mayMoveToEnd: Bool { (isAtRest && anchor.isFollowingBottom) || isStranded }
-
-    /// The rows in the lazy stack and the ones below it (`ThreadFeedEagerRows`): the reply being written is never in the stack.
-    func split(_ items: [GoatBotChatListItem], chatID: String) -> (lazy: ArraySlice<GoatBotChatListItem>, eager: ArraySlice<GoatBotChatListItem>) {
-        // The New divider has the same ID in every chat.
-        if eagerChatID != chatID { (eagerChatID, eagerRows) = (chatID, ThreadFeedEagerRows()) }
-        let start = eagerRows.start(in: items, isReply: \.isStreamingReply) { [self] rowID in
-            isAtRest && anchor.isFollowingBottom && places.isFarAbove(rowID)
-        }
-        return (items[..<start], items[start...])
+    /// The finger was lifted, a fling came to rest, or either began. The position can be reported before that, and not again.
+    func noteReader(isReader: Bool) {
+        let follows = follows(after: anchor, followed: anchor.isFollowingBottom, contentFits: contentFits, isReader: isReader)
+        if follows != anchor.isFollowingBottom { anchor.isFollowingBottom = follows }
     }
 
-    func cancelPendingScroll() {
-        lastScrollWorkItem?.cancel()
-        lastScrollWorkItem = nil
+    /// The rule of a thread: the reader leaves the end with the first points up, and only their own return follows it again. A chat that merely
+    /// came to measure as near its end does not, and a reply that grows under the finger is not left.
+    private func follows(after next: GoatBotFeedAnchorState, followed: Bool, contentFits: Bool, isReader: Bool) -> Bool {
+        guard placeKeeper.isAttached, !contentFits, !next.isProgrammaticJumpSettling else { return next.isFollowingBottom }
+        if followed { return !placeKeeper.readerWentUp || placeKeeper.isAtEnd }
+        return placeKeeper.isAtEnd && (isReader || placeKeeper.readerCameBack)
+    }
+
+    /// Another screen covers the chat or takes its place. A scroll under way then ends without a word.
+    func leftScreen() {
+        anchor.userScrolling = false
+        anchor.isAnimatedScroll = false
     }
 
     func cancelDisclosureSettle() {

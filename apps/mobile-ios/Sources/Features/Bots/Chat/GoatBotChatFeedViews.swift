@@ -1,32 +1,31 @@
 import SwiftUI
 
-/// Direct `ForEach` feed rows inside `GoatBotChatView.liveScrollFeed`'s `LazyVStack`.
-/// Every row is emitted directly as an independent sibling inside `LazyVStack` (never grouped into
-/// a monolithic nested `VStack`, which iOS 18/26 `LazyVStack` can cull as one giant blank block when
-/// an inner disclosure collapses and shrinks height sharply).
+/// All rows of a chat, for a picture of it.
 struct GoatBotChatFeedRows: View {
     let viewModel: GoatBotFullViewModel
     let items: ArraySlice<GoatBotChatListItem>
-    /// Nil where nothing scrolls.
-    var places: ThreadFeedRowPlaces? = nil
     let width: CGFloat
-    var scrollViewportSpace: String = "goat-bot-scroll-viewport"
+
+    var body: some View {
+        ForEach(items) { GoatBotChatFeedItem(viewModel: viewModel, item: $0, width: width) }
+    }
+}
+
+/// One row of a chat.
+struct GoatBotChatFeedItem: View {
+    let viewModel: GoatBotFullViewModel
+    let item: GoatBotChatListItem
+    let width: CGFloat
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
     var onDisclosureToggle: (() -> Void)? = nil
     /// Show more (true) or Show less on a long reply.
     var onReplyToggle: ((Bool) -> Void)? = nil
 
     var body: some View {
-        ForEach(items) { item in
-            if let places {
-                feedItemView(item).modifier(ThreadFeedRowMarker(rowID: item.id, places: places))
-            } else {
-                feedItemView(item)
-            }
-        }
-        .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
-        .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
-        .goatBotChatLinks(viewModel)
+        feedItemView(item)
+            .environment(\.threadWorkspaceMediaLoader, viewModel.workspaceMediaLoader)
+            .environment(\.goatOpenFeedFile, viewModel.feedFileOpener)
+            .goatBotChatLinks(viewModel)
     }
 
     @ViewBuilder
@@ -39,7 +38,7 @@ struct GoatBotChatFeedRows: View {
             GoatBotUnreadDividerView(count: count)
                 .id(item.id)
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(scrollViewportSpace))
+                    proxy.frame(in: .named(GoatBotChatView.scrollViewportSpace))
                 } action: { frame in
                     onDividerFrameChange?(frame)
                 }
@@ -184,6 +183,7 @@ struct GoatBotBotReplyView: View {
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         VStack(alignment: .leading, spacing: 5) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
@@ -467,7 +467,7 @@ struct GoatBotUserBubbleView: View {
         GoatBotMessageActionsResolver.actionsForUserMessage(
             row: row,
             canRetry: viewModel.chatCanSend,
-            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(rowID: row.id),
+            canEdit: row.attachments.isEmpty && viewModel.canEditMessageAction(row),
             canQuote: viewModel.chatCanSend,
             canCancelQueued: viewModel.chatCanSend || row.id.hasPrefix("local-"),
             canDelete: true
@@ -475,6 +475,7 @@ struct GoatBotUserBubbleView: View {
     }
 
     var body: some View {
+        let _ = GoatBotFeedRowActions.noteBuild("text", of: row.id)
         let colors = GoatBotPersonMessageColors(palette: palette)
         let userActions = Self.actions(for: row, viewModel: viewModel)
         VStack(alignment: .trailing, spacing: 4) {
@@ -559,7 +560,7 @@ struct GoatBotUserBubbleView: View {
                 if rejection == nil && !waiting {
                     captionButton(BotL10n.retry(effectiveLocale), disabled: !viewModel.chatCanCompose) { viewModel.retryTriggerAware(rowID: row.id) }
                 }
-                if viewModel.canEdit(rowID: row.id) {
+                if viewModel.canEdit(row) {
                     captionButton(BotL10n.edit(effectiveLocale)) { viewModel.editTriggerAware(rowID: row.id) }
                 }
                 captionButton(BotL10n.discard(effectiveLocale)) { viewModel.discardTriggerAware(rowID: row.id) }
