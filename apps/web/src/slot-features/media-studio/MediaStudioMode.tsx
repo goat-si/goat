@@ -30,6 +30,7 @@ import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
+import { MediaButton } from "../../media-gen/MediaButton.tsx";
 import { EmptyState } from "../../components/ui/empty.tsx";
 
 const loadPainter = () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter);
@@ -139,7 +140,8 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const sidebarContent = (
     <P.Sidebar>
       <nav className="ms-side" aria-label={t("mediaGen.nav")} data-media-sidebar="">
-        <div className="ms-side-title">{t("mediaGen.nav")}</div>
+        {/* The top bar shows the page's name; the page keeps a heading for screen readers. */}
+        <h1 className="ms-sr-only">{t("mediaGen.nav")}</h1>
         <div className="ms-side-section">
           {MEDIA_LIBRARY_FILTERS.map((filter) => (
             <button
@@ -171,9 +173,9 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
           ) : studio.caps.status === "ready" ? (
             <div className="ms-side-empty" data-media-no-models="">
               <span className="ms-hint">{t("mediaGen.providers.noneActive")}</span>
-              <button type="button" className="ms-pill" style={{ alignSelf: "flex-start" }} onClick={openProviders} data-media-connect-key-side="">
+              <MediaButton className="self-start" onClick={openProviders} data-media-connect-key-side="">
                 {t("mediaGen.providers.manage")}
-              </button>
+              </MediaButton>
             </div>
           ) : null}
         </div>
@@ -221,7 +223,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
   const renderStateNotice = (icon: ReactNode, title: string, sub: string, actionLabel: string, onAction: () => void, alert = false) => (
     <div className="ms-empty" role={alert ? "alert" : undefined} data-goat-view-enter="">
       <EmptyState icon={icon} title={title} description={sub}>
-        <button type="button" className="ms-pill" onClick={onAction}>{actionLabel}</button>
+        <MediaButton onClick={onAction}>{actionLabel}</MediaButton>
       </EmptyState>
     </div>
   );
@@ -287,15 +289,13 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
               </div>
               <div className="ms-canvas-actions">
                 {picking ? (
-                  <button type="button" className="ms-pill" onClick={() => setPicking(false)}>
+                  <MediaButton onClick={() => setPicking(false)}>
                     <CloseSmallIcon className="size-3" />
                     {t("mediaGen.mask.cancel")}
-                  </button>
+                  </MediaButton>
                 ) : null}
                 {!noHost && studio.providers.length > 0 ? (
-                  <button
-                    type="button"
-                    className="ms-pill"
+                  <MediaButton
                     aria-expanded={providersOpen}
                     onClick={() => setProvidersOpen((cur) => !cur)}
                     data-media-providers-toggle=""
@@ -303,7 +303,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
                     <KeyIcon className="size-3" />
                     {t("mediaGen.providers.title")}
                     <span className="ms-row-meta">{readyProviderCount}</span>
-                  </button>
+                  </MediaButton>
                 ) : null}
               </div>
             </div>

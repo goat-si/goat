@@ -2,6 +2,7 @@
 // library (looked up by the chat attachment), shown first, with the same actions as the Studio and its lightbox.
 import { useEffect, useState } from "react";
 import type { MediaLibraryItem } from "@goat2/client";
+import { MediaButton } from "./MediaButton.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { MediaRevealFrame } from "../motion/index.ts";
 import { deleteMediaLibraryItemViaApi, fetchMediaLibraryItemForAttachment, updateMediaLibraryItemViaApi } from "./api.ts";
@@ -61,16 +62,14 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
           {current.status === "error" ? <AlertSmallIcon className="size-4" /> : null}
           <p className="m-0">{current.status === "error" ? t("mediaGen.library.loadFailed") : t("mediaGen.panel.missing")}</p>
           {current.status === "error" ? (
-            <button
-              type="button"
-              className="ms-pill"
+            <MediaButton
               onClick={() => {
                 setLookup(null);
                 setRetryNonce((n) => n + 1);
               }}
             >
               {t("mediaGen.action.retry")}
-            </button>
+            </MediaButton>
           ) : null}
         </div>
       </div>

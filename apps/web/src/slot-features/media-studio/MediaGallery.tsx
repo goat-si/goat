@@ -29,6 +29,7 @@ import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { downloadMediaItem } from "../../media-gen/api.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
+import { MediaButton } from "../../media-gen/MediaButton.tsx";
 import { EmptyState } from "../../components/ui/empty.tsx";
 
 export interface MediaGalleryActions {
@@ -419,16 +420,16 @@ export function MediaGalleryEmpty({
       >
         {filtered ? (
           onShowAll ? (
-            <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
+            <MediaButton data-media-show-all="" onClick={onShowAll}>
               {t("mediaGen.empty.showAll")}
-            </button>
+            </MediaButton>
           ) : null
         ) : (
           <div className="ms-starters">
             {starters.map((prompt) => (
-              <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>
+              <MediaButton key={prompt} data-media-starter="" onClick={() => onStarter(prompt)}>
                 {prompt}
-              </button>
+              </MediaButton>
             ))}
           </div>
         )}
