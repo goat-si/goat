@@ -9,7 +9,6 @@ struct GoatBotChatFeedRows: View {
     let items: ArraySlice<GoatBotChatListItem>
     /// Nil where nothing scrolls.
     var places: ThreadFeedRowPlaces? = nil
-    var isLazy = false
     let width: CGFloat
     var scrollViewportSpace: String = "goat-bot-scroll-viewport"
     var onDividerFrameChange: ((CGRect?) -> Void)? = nil
@@ -20,7 +19,7 @@ struct GoatBotChatFeedRows: View {
     var body: some View {
         ForEach(items) { item in
             if let places {
-                feedItemView(item).modifier(ThreadFeedRowMarker(rowID: item.id, isLazy: isLazy, places: places))
+                feedItemView(item).modifier(ThreadFeedRowMarker(rowID: item.id, places: places))
             } else {
                 feedItemView(item)
             }

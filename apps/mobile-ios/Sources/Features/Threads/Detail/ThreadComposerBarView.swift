@@ -123,7 +123,9 @@ public struct ThreadComposerBarView: View {
             config: config,
             descriptors: model?.optionDescriptors ?? [],
             supportsEffort: model?.supportsReasoningEffort ?? true,
-            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? threadProviderID
+            providerLabel: model?.providerLabel ?? config.providerInstanceID ?? threadProviderID,
+            model: model,
+            models: viewModel.availableModels
         )
     }
 

@@ -397,13 +397,13 @@ public struct GoatBotChatView: View {
                             if showsEmptyChat, let bot = viewModel.bot {
                                 GoatBotEmptyChatView(viewModel: viewModel, bot: bot)
                             } else {
-                                feedRows(parts.lazy, isLazy: true, width: contentWidth, proxy: proxy)
+                                feedRows(parts.lazy, width: contentWidth, proxy: proxy)
                             }
                         }
                     }
                     .equatable()
                     // Never in the lazy stack: see `ThreadFeedEagerRows`.
-                    feedRows(parts.eager, isLazy: false, width: contentWidth, proxy: proxy)
+                    feedRows(parts.eager, width: contentWidth, proxy: proxy)
                     if !showsEmptyChat, let trailingMark = viewModel.visibleTrailingActivityMark {
                         let key: String = {
                             if case .steps(let line) = trailingMark { return line.key }
