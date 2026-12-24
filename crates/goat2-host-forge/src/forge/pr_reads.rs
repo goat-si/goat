@@ -336,11 +336,12 @@ impl ForgeHost {
             )),
         }
     }
-    /// The existing list read already bypasses the cache and flights; retain that for refresh.
+    /// The list read bypasses the service's cache and flights. A refresh also makes the provider read
+    /// checks and mergeability again.
     pub async fn pull_request_list_refresh(
         &self,
         input: PullRequestListInput,
     ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
-        self.pull_request_list(input).await
+        self.pull_request_list_read(input, true).await
     }
 }

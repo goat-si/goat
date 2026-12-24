@@ -431,13 +431,15 @@ pub(super) fn is_safe_root_theme_property(prop: &str) -> bool {
         )
 }
 
+/// The value without the !important at its end. Anywhere else, as in a string, the word is part of the value.
 pub(super) fn strip_important(val: &str) -> &str {
     let trimmed = val.trim();
-    if let Some(idx) = trimmed.to_ascii_lowercase().rfind("!important") {
-        trimmed[..idx].trim()
-    } else {
-        trimmed
-    }
+    let before = trimmed.len().checked_sub("important".len()).and_then(|at| {
+        let (before, word) = trimmed.split_at_checked(at)?;
+        let before = word.eq_ignore_ascii_case("important").then_some(before)?;
+        before.trim_end().strip_suffix('!')
+    });
+    before.map_or(trimmed, str::trim_end)
 }
 
 /// Extracts element type selector names outside `[...]` attribute blocks, including inside `:is()`/`:where()`/`:not()`/`:has()`.

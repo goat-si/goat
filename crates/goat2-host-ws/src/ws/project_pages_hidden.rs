@@ -10,6 +10,8 @@ pub(in crate::ws) struct Hidden {
     pub(super) remotes: Arc<Mutex<HashMap<String, Hidden>>>,
     pub(super) cross_machine_launch: bool,
     pub(super) cross_launched: Arc<Mutex<HashMap<LauncherKey, Vec<ChildKey>>>>,
+    /// Archived cards left to pages (archived_pages/1), of every machine.
+    pub(in crate::ws) archived: archived::ArchivedFold,
     /// `foldDescendants`: the held descendants. The sets above then hold only project roots.
     fold: Option<Arc<Mutex<fold::Fold>>>,
 }
@@ -62,16 +64,10 @@ impl Hidden {
 
     /// A changed card of this machine. None: it stays held. Some: these held cards go out first.
     pub(in crate::ws) fn local_changed(&self, card: &ThreadCard) -> Option<Vec<ChildKey>> {
-        match self.fold() {
-            Some(mut fold) => {
-                self.reveal(&card.id);
-                fold.card(None, card)
-            }
-            None => {
-                self.reveal(&card.id);
-                Some(Vec::new())
-            }
+        if self.archived.keeps_back(None, card) {
+            return None;
         }
+        self.folded(None, card, || self.reveal(&card.id))
     }
 
     /// A same-sequence refresh of a card of this machine, as [Hidden::local_changed] answers it.
@@ -79,10 +75,7 @@ impl Hidden {
         if !self.refresh(card) {
             return None;
         }
-        match self.fold() {
-            Some(mut fold) => fold.card(None, card),
-            None => Some(Vec::new()),
-        }
+        self.folded(None, card, || ())
     }
 
     /// A changed card of another machine, as [Hidden::local_changed] answers it.
@@ -91,10 +84,13 @@ impl Hidden {
         node: &str,
         card: &ThreadCard,
     ) -> Option<Vec<ChildKey>> {
-        match self.fold() {
-            Some(mut fold) => fold.card(Some(node), card),
-            None => self.remote_refresh(node, card).then(Vec::new),
+        if self.archived.keeps_back(Some(node), card) {
+            return None;
         }
+        if self.folds() {
+            return self.folded(Some(node), card, || ());
+        }
+        self.remote_refresh(node, card).then(Vec::new)
     }
 
     /// A removed card: the held cards that lose their place with it.
@@ -103,9 +99,25 @@ impl Hidden {
             None => self.reveal(id),
             Some(node) => self.remote_reveal(node, id),
         }
-        self.fold()
-            .map(|mut fold| fold.removed(node, id))
-            .unwrap_or_default()
+        let released = self.fold().map(|mut fold| fold.removed(node, id));
+        self.archived.bring(released.unwrap_or_default())
+    }
+
+    /// What the held set says about a changed card, with the archived cards that the ones it releases name.
+    /// `reveal` runs in step with the reads answered beside it.
+    fn folded(
+        &self,
+        node: Option<&str>,
+        card: &ThreadCard,
+        reveal: impl FnOnce(),
+    ) -> Option<Vec<ChildKey>> {
+        let mut fold = self.fold();
+        reveal();
+        let released = match fold.as_mut() {
+            Some(fold) => fold.card(node, card)?,
+            None => Vec::new(),
+        };
+        Some(self.archived.bring(released))
     }
 
     pub(in crate::ws) fn has_page_updates(&self) -> bool {
@@ -153,6 +165,11 @@ impl Hidden {
         self.remotes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn forget(&self, node: &str) {
+        self.remote_map().remove(node);
+        self.archived.forget(node);
     }
 
     pub(super) fn cross_launched_map(
@@ -281,6 +298,9 @@ impl Hidden {
     }
 
     pub(in crate::ws) fn refresh(&self, card: &ThreadCard) -> bool {
+        if self.archived.keeps_back(None, card) {
+            return false;
+        }
         let mut coverage = self.coverage();
         if !coverage.ids.contains(&card.id) {
             return true;

@@ -16,7 +16,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useCardsSelector, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, openCommandPalette, SidebarResizeHandle, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1ThreadRightPanel, V1ThreadTerminal, shortcutActionToast, pushSidebarUndo, notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../surfaces.ts";
 import { NewThreadCanvas, NewThreadDetailsToggle, prepareThreadShells, SidebarOrganizeProvider, sideChat, ThreadHeaderBreadcrumb, ThreadSidebarHeader, V1AgentsDetailsSection, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../surfaces.threads.ts";
@@ -151,7 +151,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Keep the full map while an id is pending so remote handoff and selection can resolve as cards arrive.
   const threadCards = useHostSelector((s) => ui.threadId === null ? EMPTY_CARDS : s.state.cards, threadScopedCardsEqual(selected));
   // The machine of an open remote thread whose card has not arrived (RemoteThreadPending), by value.
-  const pendingMachine = useHostSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
+  const pendingMachine = useCardsSelector((s) => ui.threadId === null ? null : keyMachine(s.state.cards, ui.threadId), (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name);
   const selectedKey = selected ? threadKey(selected.id, selected.machine) : null;
   // This machine's node id: a launcher another machine names never resolves to a same-id thread here (breadcrumb,
   // list lineage, shells).

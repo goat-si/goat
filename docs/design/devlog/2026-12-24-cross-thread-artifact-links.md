@@ -81,5 +81,13 @@ four are fixed. The P2: on hosted web a click outside the panel opened a tab wit
 ## Verification Proofs
 See the pull request for the commands and results on its head.
 
+## Follow-up: two integration tests that acted as unknown threads (2026-12-25)
+On `c97eca55b22`, `ui_artifact_version_pins_publish_and_enforce_cap` and `remote_artifact_commands_and_feed_run_on_owner`
+failed with `capability_denied` from MCP `artifact.update`. Both called it as a thread id that the host had never created.
+Such a caller has no `history` (`walk_capabilities` answers no capabilities for a missing card), so decision 3 refuses it.
+The refusal is right: a real agent call always comes from a live thread, and the UI's `artifact_update`, local or from
+another machine, does not use this check. Both tests now act as a thread the owner started, and
+`a_caller_whose_thread_this_host_does_not_know_reaches_no_other_artifact` pins the refusal. No production code changed.
+
 ## Open Gaps
 - The phone screenshots are headless renders of the feed's Markdown, labelled so. `NOT RUN:` a paired Simulator or emulator.

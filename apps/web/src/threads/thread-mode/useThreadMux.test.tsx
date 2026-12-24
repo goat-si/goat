@@ -10,10 +10,10 @@ import { useThreadMux } from "./useThreadMux.tsx";
 
 const fixture = vi.hoisted(() => {
   const snapshot = { state: { cards: {} }, connection: "open" };
-  const client = { getSnapshot: () => snapshot, watchFleet: () => () => {} };
+  const client = { getSnapshot: () => snapshot, watchFleet: () => () => {}, projectPages: { partial: false }, lookupProjectCards: vi.fn(async () => true) };
   const runtime = { cwd: { liveCwd: null }, manualTitle: null, status: "running", needsYou: null, everLive: true };
   return {
-    threads: vi.fn(), client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
+    threads: vi.fn(), settled: false, client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
     toast: vi.fn(), toggle: (): boolean => false, narrow: false,
   };
 });
@@ -54,7 +54,7 @@ function Screen({ initial }: { initial: string | null }) {
   const mux = useThreadMux({
     ui: { ...DEFAULT_UI, mode: "threads", threadId }, selectedKey: threadId, writableCwd: threadId && "/work",
     setUi: (patch) => { if (patch.threadId !== undefined) select(patch.threadId); },
-    cardsSettled: false, renderChat: (key) => <div data-chat={key} />,
+    cardsSettled: fixture.settled, renderChat: (key) => <div data-chat={key} />,
   });
   return <>
     <button data-thread="" onClick={() => { mux.openThread("a"); select("a"); }} />
@@ -79,6 +79,8 @@ function standalone(id: string) {
 
 beforeEach(() => {
   fixture.narrow = false;
+  fixture.settled = false;
+  fixture.client.projectPages.partial = false;
   fixture.runtime.status = "running";
   fixture.confirm.mockResolvedValue(true);
   fixture.launch.mockResolvedValue({ ok: true, terminalId: "fresh", cwd: "/work" });
@@ -286,4 +288,17 @@ it("releases a replacement PTY if its restart lost the stage while opening", asy
   await act(async () => { pending.resolve({ ok: true, terminalId: "replacement", cwd: "/work" }); });
   expect(fixture.close).toHaveBeenCalledExactlyOnceWith(fixture.client, "a", "replacement");
   expect(get("[data-chat]").dataset.chat).toBe("a");
+});
+
+it.each([[true, 0], [false, 1]])("drops a deleted thread's Space while the host holds other threads back, lookup answered=%s", async (answered, spaces) => {
+  fixture.client.projectPages.partial = true;
+  fixture.client.lookupProjectCards.mockResolvedValue(answered);
+  render();
+  await act(async () => { fixture.toggle(); });
+  expect(spacesStore().getSnapshot().spaces.spaces).toHaveLength(1);
+  // The host has sent every card it sends, and this thread is not one of them: only a lookup can tell why.
+  fixture.settled = true;
+  await act(async () => { root.render(<Screen initial="a" />); });
+  expect(fixture.client.lookupProjectCards).toHaveBeenCalledWith(["a"]);
+  expect(spacesStore().getSnapshot().spaces.spaces).toHaveLength(spaces);
 });

@@ -55,6 +55,7 @@ struct FileSlot<T> {
 pub struct AppearanceStore {
     client: FileSlot<ClientAppearanceSettings>,
     keybindings: FileSlot<Vec<KeybindingEntry>>,
+    pub(super) backgrounds: super::background_image::BackgroundFiles,
     client_exists: std::sync::atomic::AtomicBool,
 }
 
@@ -77,7 +78,10 @@ impl AppearanceStore {
         }
         let (bindings, keybindings_frozen) = load_keybindings_file(&keybindings_path);
 
-        Self {
+        let store = Self {
+            backgrounds: super::background_image::BackgroundFiles::new(
+                &data_dir.join(SETTINGS_DIR),
+            ),
             client_exists: std::sync::atomic::AtomicBool::new(client_exists),
             client: FileSlot {
                 path: client_path,
@@ -91,7 +95,13 @@ impl AppearanceStore {
                 frozen: keybindings_frozen,
                 write_lock: Mutex::new(()),
             },
-        }
+        };
+        store.sweep_backgrounds();
+        store
+    }
+
+    pub(super) fn client_path(&self) -> &Path {
+        &self.client.path
     }
 
     pub fn read_client(&self) -> ClientAppearanceSettings {
@@ -627,6 +637,7 @@ mod tests {
             ]),
             variants: None,
             css: Some(".panel { color: #111111; }".into()),
+            background_image: None,
             marks: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
         };

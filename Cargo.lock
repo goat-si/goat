@@ -2805,6 +2805,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
  "goat2-sandbox",
@@ -3906,6 +3907,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "goat2-state-kernels"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-thread-store"
