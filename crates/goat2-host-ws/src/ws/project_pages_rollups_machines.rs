@@ -319,6 +319,7 @@ impl Machines {
                         &machine,
                         ResetReason::ThreadMissing,
                         generation,
+                        None,
                     );
                     taken.caught_up = true;
                 }
@@ -346,6 +347,7 @@ impl Machines {
             &answer.machine,
             ResetReason::EpochChanged,
             answer.cursor.epoch.clone(),
+            None,
         );
         for change in &answer.changes {
             if let Some(card) = changed(change)

@@ -244,6 +244,7 @@ pub(super) async fn feed(
             local_sent: None,
             known: None,
             whole_next: true,
+            pages_due: None,
         },
         seen: CardsSeen::from_cursor(0),
         rows_at: 0,
