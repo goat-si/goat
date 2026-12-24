@@ -593,7 +593,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                         border: selected
                           ? "1px solid transparent"
                           : "1px solid var(--goat2-border-strong, #DADADA)",
-                        borderRadius: 6,
+                        borderRadius: "var(--radius-mark)",
                         cursor: submitting ? "default" : "pointer",
                         padding: "4px 8px",
                         ...text(
@@ -717,7 +717,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
             style={{
               backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               border: "1px solid var(--goat2-danger-border, #F2C9C9)",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               padding: "8px 10px",
               ...ERROR_TEXT,
             }}

@@ -109,7 +109,7 @@ export function ProjectTaskFolderSecretsCard({
                   justifyContent: "space-between",
                   gap: 8,
                   padding: "6px 10px",
-                  borderRadius: 8,
+                  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                   border: `1px solid ${LINE}`,
                 }}
               >
@@ -145,7 +145,7 @@ export function ProjectTaskFolderSecretsCard({
               style={{
                 flex: "1 1 0%",
                 padding: "7px 10px",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 border: `1px solid ${LINE}`,
                 backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                 color: INK,
@@ -205,7 +205,7 @@ export function ProjectTaskFolderSecretsCard({
                         justifyContent: "space-between",
                         gap: 8,
                         padding: "6px 10px",
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         border: `1px solid ${LINE}`,
                       }}
                     >

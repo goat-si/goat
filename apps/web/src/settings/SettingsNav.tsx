@@ -429,7 +429,7 @@ export function SettingsNav({
               alignItems: "center",
               backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
               border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.75)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.04))",
               color: INK,
               cursor: "pointer",
@@ -458,7 +458,7 @@ export function SettingsNav({
               aria-hidden="true"
               style={{
                 border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-                borderRadius: 4,
+                borderRadius: "max(1px, calc(var(--radius-mark) - 2px))",
                 flexShrink: 0,
                 paddingBlock: 1,
                 paddingInline: 4,
@@ -477,7 +477,7 @@ export function SettingsNav({
               onClick={returnControl.onDismiss}
               style={{
                 alignItems: "center",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 cursor: "pointer",
                 display: "inline-flex",
                 flexShrink: 0,
@@ -498,7 +498,7 @@ export function SettingsNav({
           alignItems: "center",
           backgroundColor: "var(--surface-code-well, var(--goat2-input-bg, #EDEDED))",
           border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-          borderRadius: 8,
+          borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
@@ -537,12 +537,12 @@ export function SettingsNav({
               clearSearch();
               input.current?.focus();
             }}
-            style={{ alignItems: "center", borderRadius: 4, cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
+            style={{ alignItems: "center", borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
           >
             <XIcon size={12} />
           </button>
         ) : (
-          <span aria-hidden="true" style={{ border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
+          <span aria-hidden="true" style={{ border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))", borderRadius: "max(1px, calc(var(--radius-mark) - 2px))", paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
         )}
       </label>
 
@@ -570,7 +570,7 @@ export function SettingsNav({
                       boxSizing: "border-box",
                       backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                       border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
-                      borderRadius: 999,
+                      borderRadius: "var(--radius-menu)",
                       cursor: "pointer",
                       padding: "3px 9px",
                       ...text(12, INK, 500),
@@ -629,7 +629,7 @@ export function SettingsNav({
                       all: "unset",
                       boxSizing: "border-box",
                       alignItems: "flex-start",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       cursor: "pointer",
                       display: "flex",
                       flexShrink: 0,
@@ -693,7 +693,7 @@ export function SettingsNav({
                       boxSizing: "border-box",
                       alignItems: "center",
                       border: "1px solid transparent",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       display: "flex",
                       flexShrink: 0,
                       gap: 9,
@@ -732,7 +732,7 @@ export function SettingsNav({
                           ...text(12, MUTED, 500),
                           backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
                           border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-                          borderRadius: 999,
+                          borderRadius: "var(--radius-control)",
                           flexShrink: 0,
                           padding: "0 7px",
                           lineHeight: "16px",

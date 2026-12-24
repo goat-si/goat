@@ -116,7 +116,7 @@ function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
         style={{
           backgroundColor: "var(--surface-popover)",
           border: "var(--hairline-width) solid var(--border-bevel-inner)",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           boxShadow: "var(--composer-float)",
           display: "flex",
           flexDirection: "column",
@@ -328,7 +328,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
               </Button>
             </div>
           ) : (
-            <div data-bot-api-confirm={confirm} style={{ backgroundColor: SUBTLE, borderRadius: 8, display: "flex", flexDirection: "column", gap: 10, padding: 12 }}>
+            <div data-bot-api-confirm={confirm} style={{ backgroundColor: SUBTLE, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", display: "flex", flexDirection: "column", gap: 10, padding: 12 }}>
               <div style={text(13)}>
                 {tr(confirm === "rotate" ? "settings.bot.api.rotateConfirm" : "settings.bot.api.disableConfirm")}
               </div>
@@ -373,7 +373,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
                 {attempts && attempts.length > 0 ? (
                   <ol style={{ display: "flex", flexDirection: "column", gap: 10, listStyle: "none", margin: 0, padding: 0 }}>
                     {attempts.map((attempt, index) => (
-                      <li key={`${attempt.at}:${attempt.code}:${index}`} data-bot-api-attempt="" style={{ backgroundColor: SUBTLE, borderRadius: 8, display: "flex", flexDirection: "column", gap: 5, padding: 10 }}>
+                      <li key={`${attempt.at}:${attempt.code}:${index}`} data-bot-api-attempt="" style={{ backgroundColor: SUBTLE, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", display: "flex", flexDirection: "column", gap: 5, padding: 10 }}>
                         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                           <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at)}</time>
                           <span style={text(12, INK, 600)}>{attempt.status} · {codeLabel(attempt.code)}</span>
@@ -393,7 +393,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
       ) : null}
 
       {issuedKey && curl ? (
-        <div data-bot-api-key-reveal="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 10, display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
+        <div data-bot-api-key-reveal="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <strong style={text(13, INK, 600)}>{tr("settings.bot.api.keyTitle")}</strong>
             <span style={text(12, MUTED)}>{tr("settings.bot.api.keyOnce")}</span>
@@ -404,7 +404,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
               {copied === "key" ? tr("settings.bot.api.copied") : tr("settings.bot.api.copyKey")}
             </Button>
           </div>
-          <pre data-bot-api-curl="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 8, margin: 0, overflow: "auto", padding: 10, ...text(12, INK), fontFamily: "var(--font-mono)" }}><code>{curl}</code></pre>
+          <pre data-bot-api-curl="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", margin: 0, overflow: "auto", padding: 10, ...text(12, INK), fontFamily: "var(--font-mono)" }}><code>{curl}</code></pre>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
             <Button onClick={() => void copy("curl", curl)}>
               {copied === "curl" ? tr("settings.bot.api.copied") : tr("settings.bot.api.copyCurl")}

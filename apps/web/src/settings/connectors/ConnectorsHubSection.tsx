@@ -276,7 +276,7 @@ function InstalledConnectorCard({
               {connector.accounts.map((acct) => (
                 <div
                   key={acct.id}
-                  className="inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1.5 overflow-hidden rounded-full border border-border bg-muted/50 px-2.5 text-xs text-foreground"
+                  className="inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1.5 overflow-hidden rounded-[max(1px,calc(var(--radius-row)-12px+0.75rem))] border border-border bg-muted/50 px-2.5 text-xs text-foreground"
                 >
                   <span className="min-w-0 truncate">{acct.label}</span>
                   {acct.isDefault ? (

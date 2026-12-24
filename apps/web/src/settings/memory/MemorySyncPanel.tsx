@@ -147,7 +147,7 @@ export function MemorySyncPanel({
             flexWrap: "wrap",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             border: "1px solid var(--goat2-status-warn, #C27A0E)",
-            borderRadius: 8,
+            borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
             padding: "10px 12px",
           }}
         >
@@ -384,7 +384,7 @@ export function MemorySyncPanel({
                 justifyContent: "space-between",
                 gap: 8,
                 backgroundColor: "var(--surface-code-well)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
               }}
             >
@@ -401,7 +401,7 @@ export function MemorySyncPanel({
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 border: "1px solid var(--goat2-danger, #D83A3A)",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 padding: "8px 10px",
                 ...text(12, "var(--goat2-danger, #D83A3A)", 500),
               }}

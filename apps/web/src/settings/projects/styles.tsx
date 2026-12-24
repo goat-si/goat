@@ -37,7 +37,7 @@ export const DANGER_CARD_STYLE: CSSProperties = {
 
 export const SUBTLE_BOX_STYLE: CSSProperties = {
   backgroundColor: "var(--surface-code-well)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   padding: "10px 12px",
   display: "flex",
   flexDirection: "column",
@@ -54,7 +54,7 @@ export const INPUT_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-input-bg, #FFFFFF)",
   color: INK,
   border: "1px solid var(--goat2-input-border, #DADADA)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   padding: "6px 9px",
   ...text(13, INK),
 };
@@ -66,7 +66,7 @@ export const SELECT_STYLE: CSSProperties = {
   backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
   color: INK,
   border: "1px solid var(--goat2-input-border, #D8DADF)",
-  borderRadius: 7,
+  borderRadius: "max(1px, calc(var(--radius-control) - 3px))",
   padding: "5px 28px 5px 10px",
   cursor: "pointer",
   ...text(12, INK, 500),
@@ -75,7 +75,7 @@ export const SELECT_STYLE: CSSProperties = {
 export const SECONDARY_BUTTON: CSSProperties = {
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
   border: "1px solid var(--goat2-border-strong, #DADADA)",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "5px 10px",
   flexShrink: 0,
@@ -85,7 +85,7 @@ export const SECONDARY_BUTTON: CSSProperties = {
 export const PRIMARY_BUTTON: CSSProperties = {
   backgroundColor: INK,
   border: "1px solid transparent",
-  borderRadius: 6,
+  borderRadius: "var(--radius-mark)",
   cursor: "pointer",
   padding: "5px 12px",
   flexShrink: 0,

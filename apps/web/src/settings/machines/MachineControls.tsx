@@ -544,7 +544,7 @@ export function MachineSchedulingSection({
                     all: "unset",
                     ...mText(12, 16, INK, 500),
                     backgroundColor: "var(--goat2-surface)",
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     boxShadow: "var(--goat2-input-border) 0px 0px 0px 1px inset",
                     cursor: pending !== null ? "default" : "pointer",
                     opacity: pending !== null && pending !== action ? 0.6 : 1,
@@ -722,7 +722,7 @@ export function MachineDetailsDisclosure({
               onClick={() => handleCopy("nodeId", nodeId)}
               style={{
                 all: "unset",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: "pointer",
                 flexShrink: 0,
@@ -776,7 +776,7 @@ export function MachineDetailsDisclosure({
                   onClick={() => handleCopy("mcpUrl", mcpUrl)}
                   style={{
                     all: "unset",
-                    borderRadius: 6,
+                    borderRadius: "var(--radius-mark)",
                     boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                     cursor: "pointer",
                     flexShrink: 0,

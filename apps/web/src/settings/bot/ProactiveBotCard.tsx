@@ -47,7 +47,7 @@ const rowDividerStyle = {
 const compactInputStyle = {
   backgroundColor: "var(--surface-well)",
   border: "1px solid var(--border-bevel-inner)",
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   boxSizing: "border-box",
   color: "var(--fg-primary)",
   fontFamily: "var(--font-sans)",
@@ -511,7 +511,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                   border: active
                     ? "1px solid var(--fg-primary)"
                     : "1px solid var(--border-bevel-inner)",
-                  borderRadius: 999,
+                  borderRadius: "var(--radius-menu)",
                   color: active ? "var(--fg-on-primary)" : "var(--fg-muted)",
                   cursor: disabled ? "default" : "pointer",
                   fontFamily: "var(--font-sans)",
@@ -765,7 +765,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                   alignItems: "center",
                   backgroundColor: "var(--surface-code-well)",
                   border: "1px solid var(--border-subtle)",
-                  borderRadius: 999,
+                  borderRadius: "var(--radius-menu)",
                   color: "var(--fg-primary)",
                   display: "inline-flex",
                   fontSize: 12,
@@ -825,7 +825,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             data-proactive-audit-log=""
             style={{
               backgroundColor: "var(--surface-code-well)",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",

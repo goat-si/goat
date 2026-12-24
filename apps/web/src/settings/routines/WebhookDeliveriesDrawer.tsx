@@ -88,7 +88,7 @@ const PANEL_STYLE: CSSProperties = {
   flexDirection: "column",
   minHeight: 0,
   border: "var(--hairline-width, 1px) solid var(--border-subtle)",
-  borderRadius: 12,
+  borderRadius: "var(--radius-row)",
   backgroundColor: "var(--surface-popover)",
   color: INK,
 };
@@ -102,7 +102,7 @@ const ICON_BUTTON_STYLE: CSSProperties = {
   width: 28,
   height: 28,
   flexShrink: 0,
-  borderRadius: 8,
+  borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   color: MUTED,
   cursor: "pointer",
 };
@@ -317,7 +317,7 @@ export function WebhookDeliveriesDrawer({
               <div
                 key={row}
                 aria-hidden="true"
-                style={{ height: 76, borderRadius: 8, backgroundColor: "var(--surface-code-well)" }}
+                style={{ height: 76, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", backgroundColor: "var(--surface-code-well)" }}
               />
             ))}
             <span style={text(12, MUTED)}>{labels.loadingLabel}</span>
@@ -428,7 +428,7 @@ export function WebhookDeliveriesDrawer({
                             alignItems: "center",
                             gap: 5,
                             minHeight: 28,
-                            borderRadius: 6,
+                            borderRadius: "var(--radius-mark)",
                             cursor: "pointer",
                             ...text(12, INK, 500),
                           }}
@@ -463,7 +463,7 @@ export function WebhookDeliveriesDrawer({
                                 overflow: "auto",
                                 whiteSpace: "pre-wrap",
                                 wordBreak: "break-word",
-                                borderRadius: 8,
+                                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                                 backgroundColor: "var(--surface-code-well)",
                                 fontVariantNumeric: "tabular-nums",
                               }}

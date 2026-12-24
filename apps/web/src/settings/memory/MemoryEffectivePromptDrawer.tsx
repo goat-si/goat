@@ -178,7 +178,7 @@ export function MemoryEffectivePromptDrawer({
               justifyContent: "center",
               width: 28,
               height: 28,
-              borderRadius: 8,
+              borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
               cursor: "pointer",
               color: MUTED,
               flexShrink: 0,
@@ -225,7 +225,7 @@ export function MemoryEffectivePromptDrawer({
                 minWidth: 0,
                 height: 32,
                 padding: "0 28px 0 10px",
-                borderRadius: 8,
+                borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                 border: "1px solid var(--goat2-border-strong, #DADADA)",
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                 ...text(12, INK, 500),
@@ -293,7 +293,7 @@ export function MemoryEffectivePromptDrawer({
               <div
                 data-memory-prompt-slots=""
                 style={{
-                  borderRadius: 10,
+                  borderRadius: "var(--radius-control)",
                   border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
                   overflow: "hidden",
@@ -441,7 +441,7 @@ export function MemoryEffectivePromptDrawer({
                       alignItems: "center",
                       gap: 6,
                       padding: "6px 8px",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       cursor: "pointer",
                     }}
                   >
@@ -458,7 +458,7 @@ export function MemoryEffectivePromptDrawer({
                       style={{
                         margin: 0,
                         padding: "10px 12px",
-                        borderRadius: 8,
+                        borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                         border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                         backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))",
                         display: "grid",
@@ -537,7 +537,7 @@ export function MemoryEffectivePromptDrawer({
                     alignItems: "center",
                     gap: 6,
                     padding: "6px 8px",
-                    borderRadius: 8,
+                    borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                     cursor: "pointer",
                   }}
                 >
@@ -552,7 +552,7 @@ export function MemoryEffectivePromptDrawer({
                     style={{
                       margin: 0,
                       padding: "10px 12px",
-                      borderRadius: 8,
+                      borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
                       border: "1px solid var(--goat2-border, #ECECEC)",
                       backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                       fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
