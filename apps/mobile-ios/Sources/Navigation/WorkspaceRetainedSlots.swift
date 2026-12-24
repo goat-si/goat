@@ -84,7 +84,7 @@ struct WorkspaceTabStrip: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        WorkspaceTabRowLayout {
             ForEach(slots, id: \.self) { slot in
                 slotView(slot, isSelected: selected == slot)
             }

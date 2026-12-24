@@ -44,11 +44,25 @@ public struct ComposerProviderAccount: Sendable, Equatable, Hashable, Identifiab
     /// "Codex · work · b•••@gmail.com"
     var fullLabel: String { [driverName, name, signInLabel].compactMap { $0 }.joined(separator: " · ") }
 
-    /// Two accounts of one provider. Registry agents share a driver without being accounts of it.
-    func isSibling(of other: ComposerProviderAccount) -> Bool {
-        guard let driver, driver == other.driver else { return id == other.id }
-        return driver != ProviderAccountIdentity.registryDriver || id == other.id
+    /// "work · b•••@gmail.com"
+    var menuLabel: String { [name, signInLabel].compactMap { $0 }.joined(separator: " · ") }
+
+    /// The same for every account of one provider. Registry agents share a driver without being accounts of it.
+    var groupID: String {
+        guard let driver, driver != ProviderAccountIdentity.registryDriver else { return "account:\(id)" }
+        return "driver:\(driver)"
     }
+
+    /// What the provider's tab says: "Codex" for its account "work" too. An agent, an account without a driver and a driver
+    /// this app has no name for keep their own.
+    var dockName: String {
+        guard driver != ProviderAccountIdentity.registryDriver else { return name }
+        if let brand = ProviderAccountIdentity.driverName(driver), brand != driver { return brand }
+        return driver != nil && isExtra && kind != .generic ? kind.displayName : name
+    }
+
+    /// Two accounts of one provider.
+    func isSibling(of other: ComposerProviderAccount) -> Bool { groupID == other.groupID }
 }
 
 /// Monochrome provider mark of a model or an account, with the account's corner dot (`PHIL-03`, `ICON-PROVIDER-01`).
@@ -80,66 +94,6 @@ struct ComposerProviderMark: View {
 
     var body: some View {
         ProviderAccountMark(kind: resolvedProvider, accentColor: accentColor, size: size, surface: surface)
-    }
-}
-
-/// The account whose models are open, above the search line, with one pill per account of the provider when there are several.
-struct ComposerAccountHeader: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let account: ComposerProviderAccount
-    let siblings: [ComposerProviderAccount]
-    let onSwitch: (ComposerProviderAccount) -> Void
-
-    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ComposerProviderMark(account: account, size: 15, surface: palette.card.color)
-                Text(account.fullLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .accessibilityElement(children: .combine)
-            if siblings.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
-                        ForEach(siblings) { sibling in pill(sibling) }
-                    }
-                    .padding(2)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.groupedCard.color))
-                    .padding(.horizontal, 12)
-                }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            }
-        }
-        .padding(.top, 14)
-        .padding(.bottom, siblings.count > 1 ? 6 : 2)
-    }
-
-    private func pill(_ sibling: ComposerProviderAccount) -> some View {
-        let active = sibling.id == account.id
-        return Button { onSwitch(sibling) } label: {
-            HStack(spacing: 6) {
-                ProviderAccentDot(accentColor: sibling.accentColor)
-                Text(sibling.name)
-                    .font(.system(size: 13, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? palette.card.color : Color.clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(ProviderAccountL10n.text("Use account \(sibling.fullLabel)", "\(sibling.fullLabel) 계정 사용", locale: copyLocale))
-        .accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
     }
 }
 

@@ -84,12 +84,12 @@ final class S8P8PickerTests: XCTestCase {
 
     func testP8B1_06_Stage2CopyUsesModelAndReasoning() {
         XCTAssertEqual(
-            ComposerModelStageView.title,
+            ComposerPickerL10n.title(Locale(identifier: "en")),
             "Model & reasoning",
             "Stage 2 header must read 'Model & reasoning' (RN ThreadSettingsModelStage.tsx:375)"
         )
         XCTAssertEqual(
-            ComposerModelStageView.collapseLabel,
+            ComposerPickerL10n.backToReasoning(Locale(identifier: "en")),
             "Back to reasoning",
             "Stage 2 collapse button must read 'Back to reasoning' (RN ThreadSettingsModelStage.tsx:368)"
         )

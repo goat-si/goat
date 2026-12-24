@@ -71,11 +71,7 @@ public struct ComposerPickerSession: Sendable, Equatable {
             manageHidden: state.manageHidden
         )
         next.searchQuery = state.searchQuery
-        if case .provider(let provider) = state.chosenTab, !next.providers.contains(provider) {
-            next.chosenTab = nil
-        } else {
-            next.chosenTab = state.chosenTab
-        }
+        next.keepAccounts(of: state)
         state = next
     }
 }

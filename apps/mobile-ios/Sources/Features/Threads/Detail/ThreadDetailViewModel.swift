@@ -500,7 +500,7 @@ public final class ThreadDetailViewModel {
     }
 
     private struct OpenRequests: Equatable {
-        var asks = 0, needsInput = false, needsDecision = false
+        var asks = 0, needsInput = false, needsDecision = false, childNeedsAnswer = false
     }
 
     /// True when the thread's card began or stopped waiting for an answer since the last live event.
@@ -508,7 +508,9 @@ public final class ThreadDetailViewModel {
         guard let live = Self.readyLiveClient(client),
               let target = try? live.resolveReadPageTarget(threadID: threadID, machineID: machineID),
               let card = live.frames.threadList.lifecycleRecord(forScopedID: target.cacheScopedID) else { return false }
-        let now = OpenRequests(asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest)
+        let now = OpenRequests(
+            asks: card.openAsks, needsInput: card.needsInput, needsDecision: card.hasOpenApprovalOrOtherRequest, childNeedsAnswer: card.hasChildAttention
+        )
         defer { lastOpenRequests = now }
         return now != lastOpenRequests ?? OpenRequests()
     }

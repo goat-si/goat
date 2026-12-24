@@ -1,0 +1,40 @@
+import Foundation
+
+/// Text of the model list. English is the catalog key; the Korean here is only the fallback for a missing entry.
+enum ComposerPickerL10n {
+    static func title(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Model & reasoning", ko: "모델 및 추론", locale: locale) }
+    static func backToReasoning(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Back to reasoning", ko: "추론으로 돌아가기", locale: locale) }
+    static func close(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Close", ko: "닫기", locale: locale) }
+    static func favorites(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Favorites", ko: "즐겨찾기", locale: locale) }
+
+    static func search(_ provider: String?, _ locale: Locale? = nil) -> String {
+        guard let provider else { return GoatL10n.sourceText("Search all models", ko: "모든 모델 검색", locale: locale) }
+        return GoatL10n.sourceText("Search \(provider) models", ko: "\(provider) 모델 검색", locale: locale)
+    }
+
+    static func clearSearch(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Clear model search", ko: "모델 검색 지우기", locale: locale) }
+    static func noModels(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("No available models", ko: "사용할 수 있는 모델 없음", locale: locale) }
+    static func noFavoriteModels(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("No favorite models", ko: "즐겨찾는 모델 없음", locale: locale) }
+    static func noMatchingModels(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("No matching models", ko: "일치하는 모델 없음", locale: locale) }
+    static func filterModels(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Filter models", ko: "모델 필터", locale: locale) }
+    static func modelFilters(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Model filters", ko: "모델 필터", locale: locale) }
+    static func showLegacy(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Show legacy models", ko: "이전 모델 표시", locale: locale) }
+    static func manageHidden(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Manage hidden models", ko: "숨긴 모델 관리", locale: locale) }
+    static func defaultTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Default", ko: "기본", locale: locale) }
+    static func legacyTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Legacy", ko: "이전 버전", locale: locale) }
+    static func hiddenTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Hidden", ko: "숨겨짐", locale: locale) }
+    static func unavailableTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Unavailable", ko: "사용할 수 없음", locale: locale) }
+    static func account(_ name: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Account \(name)", ko: "계정 \(name)", locale: locale) }
+
+    static func toggleHidden(_ model: String, isHidden: Bool, _ locale: Locale? = nil) -> String {
+        isHidden
+            ? GoatL10n.sourceText("Show model: \(model)", ko: "모델 표시: \(model)", locale: locale)
+            : GoatL10n.sourceText("Hide model: \(model)", ko: "모델 숨기기: \(model)", locale: locale)
+    }
+
+    static func toggleFavorite(_ model: String, isFavorite: Bool, _ locale: Locale? = nil) -> String {
+        isFavorite
+            ? GoatL10n.sourceText("Remove from favorites: \(model)", ko: "즐겨찾기에서 제거: \(model)", locale: locale)
+            : GoatL10n.sourceText("Add to favorites: \(model)", ko: "즐겨찾기에 추가: \(model)", locale: locale)
+    }
+}

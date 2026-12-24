@@ -60,6 +60,7 @@ extension GoatBotChatView {
     func recoverIfStranded(proxy: ScrollViewProxy) {
         guard scrollTracker.isStranded || scrollTracker.isShortOfEnd, !viewModel.feedItems.isEmpty else { return }
         if !scrollTracker.anchor.isFollowingBottom, let match = findRevealRowID {
+            scrollTracker.placeKeeper.forget()
             proxy.scrollTo(viewModel.listItemID(for: match), anchor: .center)
             return
         }
@@ -67,6 +68,7 @@ extension GoatBotChatView {
     }
 
     private func scrollToEnd(proxy: ScrollViewProxy, via rowID: String? = nil) {
+        scrollTracker.placeKeeper.forget()
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -129,6 +131,7 @@ extension GoatBotChatView {
         let anchorID = viewModel.rows.first?.id
         await viewModel.loadOlderHistory()
         if let anchorID, !viewModel.rows.isEmpty {
+            scrollTracker.placeKeeper.forget()
             proxy.scrollTo(anchorID, anchor: .top)
         }
     }
@@ -223,6 +226,7 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
                 }
                 // A bounce past the end returns by itself; only a chat at rest in empty space needs help.
                 guard phase == .idle else { return }
+                tracker.placeKeeper.remember()
                 Task { @MainActor in recoverIfStranded() }
             }
     }

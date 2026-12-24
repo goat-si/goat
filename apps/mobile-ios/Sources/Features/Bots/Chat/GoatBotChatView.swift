@@ -427,6 +427,7 @@ public struct GoatBotChatView: View {
                 .padding(.horizontal, GoatBotFullMetrics.feedGutter)
                 .padding(.top, 8)
                 .padding(.bottom, 12)
+                .modifier(GoatBotFeedPlaceProbe(keeper: scrollTracker.placeKeeper))
             }
             .id(chatID)
             .coordinateSpace(name: Self.scrollViewportSpace)

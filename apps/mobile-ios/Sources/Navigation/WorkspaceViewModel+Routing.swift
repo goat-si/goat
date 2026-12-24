@@ -139,4 +139,13 @@ extension WorkspaceViewModel {
         }
         return candidate
     }
+
+    /// The thread on screen, whether its route names it by the plain id or with its machine.
+    func isOpenThread(_ thread: ThreadSummary) -> Bool {
+        guard let open = selectedThreadRef else { return false }
+        if open.threadId == thread.id, open.environmentId.isEmpty || open.environmentId == thread.machineID { return true }
+        guard HostScopedThreadID.rawThreadID(from: open.threadId) == HostScopedThreadID.rawThreadID(from: thread.id) else { return false }
+        let machine = HostScopedThreadID.parse(open.threadId)?.environmentID ?? open.environmentId
+        return machine.isEmpty || canonicalMachineID(for: machine) == canonicalMachineID(for: thread.machineID)
+    }
 }

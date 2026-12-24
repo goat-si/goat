@@ -48,8 +48,12 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored let face = GoatBotChatFace()
     public internal(set) var stopPending = false
     public var composerText = "" {
-        didSet { syncDismissedTrigger() }
+        didSet {
+            syncDismissedTrigger()
+            if composerText != oldValue { saveDraft() }
+        }
     }
+    @ObservationIgnored let draftState = GoatBotDraftState()
     public internal(set) var presentedArtifact: GoatBotArtifactRef?
     public internal(set) var pendingCloseChatID: String?
     public internal(set) var attachments: [ComposerAttachmentItem] = []
@@ -499,8 +503,8 @@ public final class GoatBotFullViewModel {
         snoozeOpenKey = nil
         briefingShowsAllItems = false
         pendingCloseChatID = nil
-        // RN drops the draft when the chat changes (useGoatBotDraftOwner.ts:40-66); staged copies go with it.
-        composerText = ""
+        // Every chat has its own draft. Staged copies go with the chat (RN useGoatBotDraftOwner.ts:40-66).
+        showStoredDraft()
         takeDictatedDraft()
         discardStagedAttachments()
         attachmentsBeingFitted = 0
