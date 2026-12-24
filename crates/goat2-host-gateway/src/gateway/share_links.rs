@@ -19,6 +19,7 @@ use goat2_contracts::{
     GuestShareCreateInput, GuestShareMessage, GuestShareRecord, GuestShareScope,
     GuestShareSnapshotView, GuestShareStatus, ThreadId,
 };
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_secret_redaction::redact_text;
 use hmac::Mac;
 use rand::RngCore;
@@ -677,7 +678,12 @@ impl GuestShareService {
             .map(|item| GuestShareMessage {
                 id: item.id.clone(),
                 role: item.role.clone(),
-                text: self.redact_guest_text_under_publication(&item.text),
+                text: if item.role == "assistant" {
+                    // Before the redaction, so that no mark hides a part of a secret from it.
+                    self.redact_guest_text_under_publication(&strip_inline_marks(&item.text))
+                } else {
+                    self.redact_guest_text_under_publication(&item.text)
+                },
                 seq: item.seq,
                 created_at_ms: item.created_at_ms,
             })

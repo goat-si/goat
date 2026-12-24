@@ -8,7 +8,7 @@ and nothing is painted.
 
 1. Copy this folder to `~/.goat2/skills/answer-highlights`. For one project, copy it to `.agents/skills/answer-highlights`
    in that project.
-2. Ask an agent to use the Highlighter, Plate or Band look, or import a file from `themes/` in Settings, Appearance.
+2. Ask an agent to use the Highlighter, Plate or Band look. You get 15 seconds to keep it or go back.
 
 To turn it off, turn off the skill in Settings or delete the folder, and choose another theme.
 

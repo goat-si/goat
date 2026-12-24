@@ -683,6 +683,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_question_card_has_no_mark_syntax_and_an_approval_shows_its_command() {
+        let shown = |kind: &str| {
+            let request: goat2_contracts::RequestOpened =
+                serde_json::from_value(serde_json::json!({
+                    "requestId": "req_1", "runId": "run_1", "itemId": null, "kind": kind,
+                    "summary": "echo :mark[now]{rank=1}"
+                }))
+                .unwrap();
+            let text = cards::card_text(&request, "echo :mark[now]{rank=1}");
+            let (blocks, fallback) = cards::card_message(&request, &text, &[]);
+            format!("{text} {blocks} {fallback}")
+        };
+        assert!(!shown("question").contains(":mark"));
+        assert_eq!(shown("approval").matches(":mark[now]{rank=1}").count(), 3);
+    }
+
+    #[test]
     fn a_streamed_answer_never_shows_mark_syntax() {
         let answer = "결론: :mark[캐시 문제]{rank=1 tone=warn}입니다.\n\n`:mark[x]` stays. Result:";
         let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
@@ -707,10 +724,10 @@ mod tests {
     #[test]
     fn a_stream_whose_sent_text_would_change_is_left_to_the_outbox() {
         let mut item = LiveText::new(goat2_contracts::ItemId::new("itm_1"), 1, 0);
-        item.push(0, ":mark[a [b]");
+        item.push(0, ":mark[a]{rank=1 b c");
         item.settle();
         item.sent = item.text.len();
-        item.push(11, "{rank=1}");
+        item.push(19, "=3}");
         item.settle();
         assert!(item.broken);
     }

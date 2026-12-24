@@ -112,7 +112,24 @@ fn message(random: &mut Random) -> (String, String, Vec<(String, u8, &'static st
     ];
     let (mut source, mut plain, mut marks) = (String::new(), String::new(), Vec::new());
     for _ in 0..1 + random.below(8) {
-        match random.below(6) {
+        match random.below(9) {
+            // A backtick nothing closes, brackets inside a label, and braces that hold prose.
+            3 => {
+                source.push_str("\n\n5` :mark[tall]{rank=2} [x] y\n\n");
+                plain.push_str("\n\n5` tall [x] y\n\n");
+                marks.push(("tall".to_owned(), 2, "neutral"));
+            }
+            4 => {
+                source.push_str(":mark[see [1] and [2]]{rank=1} ");
+                plain.push_str("see [1] and [2] ");
+                marks.push(("see [1] and [2]".to_owned(), 1, "neutral"));
+            }
+            5 => {
+                source.push_str(":mark[Voice]{the words stay here} :mark[a] b ");
+                plain.push_str("Voice{the words stay here} a b ");
+                marks.push(("Voice".to_owned(), 2, "neutral"));
+                marks.push(("a".to_owned(), 2, "neutral"));
+            }
             0 => {
                 let code = "\n\n```\n:mark[code]{rank=1}\n```\n\n";
                 source.push_str(code);
@@ -165,9 +182,18 @@ fn no_prefix_of_a_stream_shows_mark_syntax() {
     for _ in 0..400 {
         let (source, _, _) = message(&mut random);
         let visible = source.replace("```\n:mark[code]{rank=1}\n```", "");
+        let mut before = String::new();
         for (end, _) in visible.char_indices() {
             let part = &visible[..end];
             let shown = parse_inline_marks_streaming(part).text;
+            // What a person has read never changes: Slack can only append.
+            assert!(
+                shown.starts_with(&before),
+                "{part:?}: {before:?} -> {shown:?}"
+            );
+            before = shown.to_string();
+            let shown = shown.replace("{the words stay here}", "");
+            let shown = shown.split("{the").next().unwrap_or_default();
             assert!(!shown.contains(":mark"), "{part:?} -> {shown:?}");
             assert!(!shown.contains('{'), "{part:?} -> {shown:?}");
             assert!(!shown.ends_with([':', '}']), "{part:?} -> {shown:?}");
@@ -190,6 +216,8 @@ fn the_safe_prefix_ends_before_an_unfinished_mark() {
         ("a :mark[b :mark[c]{ra", "a "),
         ("a :ma", "a "),
         ("a :mark[b\n\nc", "a :mark[b\n\nc"),
+        ("a :mark[b]", "a "),
+        ("a ` :mark[b]", "a ` "),
     ] {
         assert_eq!(&text[..inline_mark_safe_prefix_len(text)], safe, "{text:?}");
     }
@@ -214,14 +242,27 @@ fn hostile_input_takes_linear_time() {
         ":",
         "> ",
         "- ",
+        "* ",
+        "1. ",
+        "- * ",
+        "> - ",
+        "- - -\n",
+        "{a ",
+        "]{a",
         "| :mark[",
         "\\",
         ticks.as_str(),
     ] {
-        let text = String::from(":mark[") + &piece.repeat(size / piece.len());
+        let body = piece.repeat(size / piece.len());
         let started = Instant::now();
-        parse_inline_marks(&text);
-        parse_inline_marks_streaming(&text);
+        for text in [
+            format!(":mark[{body}"),
+            format!("{body}x\n\n:mark[a]{{rank=1}}"),
+            format!("{body}\n:mark[a]"),
+        ] {
+            parse_inline_marks(&text);
+            parse_inline_marks_streaming(&text);
+        }
         let took = started.elapsed();
         // Quadratic work on this much text takes minutes.
         assert!(took < Duration::from_secs(10), "{piece:.20?} took {took:?}");
@@ -302,4 +343,22 @@ fn marks_this_build_cannot_read_leave_the_theme_readable() {
         let dark = theme.variants.unwrap().dark.unwrap();
         assert_eq!((dark.marks, dark.colors.len()), (None, 1));
     }
+}
+
+#[test]
+fn a_published_theme_with_marks_nobody_can_read_is_refused() {
+    let call = |marks: serde_json::Value, variant: serde_json::Value| {
+        serde_json::from_value::<crate::AppearanceThemeSetInput>(serde_json::json!({
+            "clientRequestId": "k", "marks": marks,
+            "variants": {"dark": {"canvas": "#101010", "marks": variant}}
+        }))
+    };
+    let (good, bad) = (
+        serde_json::json!({"shape": "band"}),
+        serde_json::json!({"shape": "glow"}),
+    );
+    assert!(call(good.clone(), good.clone()).is_ok());
+    assert!(call(bad.clone(), good.clone()).is_err());
+    let refused = call(good, bad).unwrap_err().to_string();
+    assert!(refused.starts_with("dark.marks: "), "{refused}");
 }

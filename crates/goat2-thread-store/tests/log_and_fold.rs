@@ -63,10 +63,17 @@ fn the_answer_on_the_card_has_no_mark_syntax_even_when_it_is_cut() {
         .append(&t, vec![input("i1", "go"), started("r1", &["i1"])])
         .unwrap();
     let text = format!(":mark[{}]{{rank=1 tone=good}}", "긴 결론 ".repeat(400));
-    let out = store.append(&t, vec![answer("r1", "a1", &text)]).unwrap();
-    let excerpt = &out.card.latest_answer_excerpt;
-    assert!(excerpt.starts_with("긴 결론"), "{excerpt}");
-    assert!(!excerpt.contains([':', '[', '{']), "{excerpt}");
+    let notified = serde_json::from_value(
+        serde_json::json!({"type": "user.notified", "runId": "r1", "kind": "result", "text": text}),
+    )
+    .unwrap();
+    // A bot's result line replaces the excerpt of the same answer.
+    for event in [answer("r1", "a1", &text), notified] {
+        let out = store.append(&t, vec![event]).unwrap();
+        let excerpt = &out.card.latest_answer_excerpt;
+        assert!(excerpt.starts_with("긴 결론"), "{excerpt}");
+        assert!(!excerpt.contains([':', '[', '{']), "{excerpt}");
+    }
 }
 
 #[test]

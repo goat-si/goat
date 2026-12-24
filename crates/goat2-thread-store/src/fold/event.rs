@@ -595,7 +595,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .retain(|r| r.child_thread_id != e.child_thread_id);
         }
         LogEvent::UserNotified(e) => {
-            card.latest_answer_excerpt = clamp_chars(&e.text, CARD_EXCERPT_MAX_CHARS);
+            let text = goat2_contracts::inline_marks::strip_inline_marks(&e.text);
+            card.latest_answer_excerpt = clamp_chars(&text, CARD_EXCERPT_MAX_CHARS);
         }
     }
     card.applied_seq = line.seq;

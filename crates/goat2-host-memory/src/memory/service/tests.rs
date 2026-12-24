@@ -3042,3 +3042,66 @@ impl MemoryService {
         self.episodic_llm.read().unwrap().clone().unwrap()
     }
 }
+
+#[tokio::test]
+async fn an_agent_saves_no_mark_syntax_and_a_persons_words_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-test", true, false)
+        .expect("open service");
+    let caller = test_caller("thread-marks", "run-1");
+    let args = serde_json::from_value(serde_json::json!({
+        "scope": "user", "memoryId": "deploy",
+        "text": "Always deploy from the :mark[release branch]{rank=1 tone=good}."
+    }))
+    .unwrap();
+    let saved = mcp::handle_remember(&svc, &caller, args, None).await;
+    assert!(matches!(saved, SurfaceResult::Ok { .. }));
+    let page = |path: &str| {
+        let (svc, path) = (svc.clone(), path.to_owned());
+        async move { svc.read_file(path, false).await.unwrap().content }
+    };
+    assert!(
+        page("MEMORY.md")
+            .await
+            .contains("Always deploy from the release branch.")
+    );
+
+    let edit = |path: &str, content: &str| {
+        serde_json::from_value(serde_json::json!({"path": path, "content": content})).unwrap()
+    };
+    let release = edit(
+        "concepts/release.md",
+        "# Release\n- Ship on :mark[Friday]{rank=1}\n",
+    );
+    let done = mcp::handle_edit(&svc, &caller, release).await;
+    assert!(matches!(done, SurfaceResult::Ok { .. }));
+    assert!(
+        page("concepts/release.md")
+            .await
+            .contains("- Ship on Friday\n")
+    );
+
+    // A person's own rule about marks, then an agent that adds a line to that page.
+    let rule = "# Style\n- Write conclusions as :mark[text]{rank=1}\n";
+    svc.write_file(goat2_memory::EditRequest {
+        path: "concepts/style.md".into(),
+        content: rule.into(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".into(),
+        source: None,
+    })
+    .await
+    .unwrap();
+    let kept = page("concepts/style.md").await;
+    assert!(kept.contains(":mark[text]{rank=1}"), "{kept}");
+    let longer = edit("concepts/style.md", &format!("{kept}- Keep it short\n"));
+    let done = mcp::handle_edit(&svc, &caller, longer).await;
+    assert!(matches!(done, SurfaceResult::Ok { .. }));
+    let kept = page("concepts/style.md").await;
+    assert!(
+        kept.contains(":mark[text]{rank=1}") && kept.contains("Keep it short"),
+        "{kept}"
+    );
+}

@@ -294,7 +294,7 @@ pub(crate) mod tests {
         let main = format!("projects/{id}.md");
         svc.remember(goat2_memory::RememberRequest {
             scope: goat2_contracts::MemoryScope::Project,
-            text: "Check :mark[release notes]{rank=1} before publishing.".into(),
+            text: "Check release notes before publishing.".into(),
             project_key: Some(id.into()),
             actor: "tester".into(),
             memory_id: None,
@@ -306,20 +306,12 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let remembered = svc.read_file(main.clone(), false).await.unwrap();
-        assert!(
-            remembered
-                .content
-                .contains("Check release notes before publishing.")
-        );
         let fields = goat2_memory::io::parse_frontmatter(&remembered.content).fields;
         assert_eq!(fields["projectname"], "goat2");
         assert_eq!(fields["title"], "goat2");
-        svc.write_file(write(
-            main.clone(),
-            "# Release :mark[process]{rank=1}\n".into(),
-        ))
-        .await
-        .unwrap();
+        svc.write_file(write(main.clone(), "# Release process\n".into()))
+            .await
+            .unwrap();
         svc.write_file(write(path.clone(), legacy)).await.unwrap();
         for (file, title) in [(main, "Release process"), (path, "Build cache")] {
             let content = svc.read_file(file, false).await.unwrap().content;

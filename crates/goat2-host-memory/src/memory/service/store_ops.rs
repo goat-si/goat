@@ -2,7 +2,6 @@
 //! remember, forget, search and compaction.
 
 use super::*;
-use goat2_host_kit::inline_marks::strip_inline_marks;
 
 impl MemoryService {
     pub(crate) fn project_page_name(&self, path: &str) -> Option<String> {
@@ -341,7 +340,6 @@ impl MemoryService {
         mut req: EditRequest,
         opts: WriteV2Options,
     ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
-        req.content = strip_inline_marks(&req.content).into_owned();
         let name = self.project_page_name(&req.path);
         goat2_memory::labels::name_project_page(&req.path, &mut req.content, name.as_deref());
         let watcher = self.watcher_handle();
@@ -427,9 +425,8 @@ impl MemoryService {
 
     pub async fn remember(
         &self,
-        mut req: RememberRequest,
+        req: RememberRequest,
     ) -> Result<MemoryRememberResult, MemoryError> {
-        req.text = strip_inline_marks(&req.text).into_owned();
         let project_name = req.project_key.as_deref().and_then(|key| {
             self.project_page_name(&format!(
                 "projects/{}.md",

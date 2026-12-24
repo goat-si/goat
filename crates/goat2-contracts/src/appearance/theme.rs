@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use crate::InlineMarksThemeConfig;
@@ -85,4 +85,25 @@ pub struct EnvironmentThemeRecord {
     #[ts(optional)]
     pub marks: Option<InlineMarksThemeConfig>,
     pub updated_at: String,
+}
+
+/// Reads the variants an agent publishes. Its `marks` have to be right: only a stored theme drops what it cannot read.
+pub(super) fn checked_variants<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EnvironmentThemeVariants>, D::Error> {
+    use serde::de::Error;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    for appearance in ["light", "dark"] {
+        let marks = value
+            .as_ref()
+            .and_then(|value| value.get(appearance)?.get("marks"));
+        if let Some(marks) = marks {
+            Option::<InlineMarksThemeConfig>::deserialize(marks)
+                .map_err(|error| D::Error::custom(format!("{appearance}.marks: {error}")))?;
+        }
+    }
+    value
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(D::Error::custom)
 }

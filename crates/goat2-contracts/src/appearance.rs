@@ -874,7 +874,11 @@ pub struct AppearanceThemeSetInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub colors: Option<AppearanceThemeColors>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "theme::checked_variants"
+    )]
     #[ts(optional)]
     pub variants: Option<EnvironmentThemeVariants>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

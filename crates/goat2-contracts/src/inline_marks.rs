@@ -6,7 +6,7 @@
 //!
 //! [parse_inline_marks] is for surfaces that draw marks. Everything else (messengers, push, memory) calls
 //! [strip_inline_marks]. The grammar is in the module docs of `parse`, and
-//! `tests/fixtures/inline-marks.json` holds the cases every client has to agree on.
+//! `crates/goat2-host-kit/tests/fixtures/inline_marks_vectors.json` holds the cases every client has to agree on.
 
 use std::borrow::Cow;
 

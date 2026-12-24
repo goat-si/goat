@@ -13,8 +13,9 @@
 //!   text: its opener is removed and nothing is painted.
 //! - Marks do not nest. The outer one counts and the inner syntax is removed.
 //! - Unknown names and values are ignored: the rank is 2 and the tone neutral. The last valid value counts.
-//! - A space before the braces is allowed when they set a rank or a tone.
-//! - Braces that never close lose only the rank and tone they start with.
+//! - Braces that hold prose stay: more than one word without a value, or one next to other names. Such braces, and
+//!   braces that never close, lose only a valid rank and tone they start with.
+//! - A space before the braces is allowed when they set a rank or a tone and hold nothing else.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -158,13 +159,14 @@ struct Open {
     brackets: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Attributes {
     end: usize,
     rank: InlineMarkRank,
     tone: InlineMarkTone,
-    /// They name a rank or a tone.
+    /// They set a rank or a tone, or try to.
     recognized: bool,
+    /// The end of a streamed text cuts them off.
     cut_off: bool,
 }
 
@@ -174,7 +176,8 @@ impl Scanner<'_> {
         let mut at = 0;
         let mut block: Option<usize> = None;
         let mut fence: Option<Line> = None;
-        let mut in_list = false;
+        // The column a line of the innermost list item starts at, 0 outside lists.
+        let mut column = 0;
         while at < self.bytes.len() && (block.is_some() || at <= last_opener) {
             let end = self.text[at..]
                 .find('\n')
@@ -190,15 +193,16 @@ impl Scanner<'_> {
                 }
                 fence = None;
             }
-            let indented = line.indent >= 4 && !in_list && !line.item;
-            if indented && line.kind != LineKind::Blank {
-                // Without a paragraph to continue this is indented code.
-                continue;
+            let continues = block.is_some() && line.kind == LineKind::Text;
+            if line.kind != LineKind::Blank && !line.item && !continues {
+                if line.indent >= column + 4 && block.is_none() {
+                    // Without a paragraph to continue this is indented code.
+                    continue;
+                }
+                column = column.min(line.indent);
             }
             if line.item {
-                in_list = true;
-            } else if line.indent == 0 && line.kind != LineKind::Blank && block.is_none() {
-                in_list = false;
+                column = line.indent;
             }
             if line.item || line.kind != LineKind::Text {
                 self.block(block.take(), start, false);
@@ -225,6 +229,8 @@ impl Scanner<'_> {
         }
         let mut open: Vec<Open> = Vec::new();
         let mut last_runs: Option<[usize; MAX_BACKTICKS + 1]> = None;
+        // Backticks came that later text may close, so what follows may turn out to be code.
+        let mut maybe_code = false;
         let mut i = start;
         while i < end {
             match self.bytes[i] {
@@ -235,22 +241,21 @@ impl Scanner<'_> {
                         last_runs.get_or_insert_with(|| last_backtick_runs(self.bytes, i, end));
                     if last.get(ticks).is_some_and(|&run| run > i) {
                         i = after_backtick_run(self.bytes, i + ticks, end, ticks);
-                    } else if at_text_end {
-                        // Its closing backticks may still arrive.
-                        i = end;
                     } else {
+                        maybe_code |= at_text_end;
                         i += ticks;
                     }
                 }
                 b':' if i == 0 || self.bytes[i - 1] != b':' => {
                     let rest = &self.bytes[i..end];
-                    if rest.starts_with(OPENER.as_bytes()) {
+                    let opens = rest.starts_with(OPENER.as_bytes());
+                    if (opens && maybe_code) || (at_text_end && OPENER.as_bytes().starts_with(rest))
+                    {
+                        self.hold(i, end);
+                        i = end;
+                    } else if opens {
                         self.open(&mut open, i);
                         i += OPENER.len();
-                    } else if at_text_end && OPENER.as_bytes().starts_with(rest) {
-                        self.unfinished.get_or_insert(i);
-                        self.cut(i..end);
-                        i = end;
                     } else {
                         i += 1;
                     }
@@ -260,6 +265,10 @@ impl Scanner<'_> {
                         mark.brackets += 1;
                     }
                     i += 1;
+                }
+                b']' if maybe_code && !open.is_empty() => {
+                    self.hold(i, end);
+                    i = end;
                 }
                 b']' if !open.is_empty() => i = self.close_bracket(&mut open, i, end),
                 b'|' if table_row => {
@@ -273,6 +282,12 @@ impl Scanner<'_> {
             // An opener cut off inside this mark starts later.
             self.unfinished = Some(mark.source);
         }
+    }
+
+    /// Holds back the rest of a streamed text: what it means depends on what comes next.
+    fn hold(&mut self, at: usize, end: usize) {
+        self.unfinished.get_or_insert(at);
+        self.cut(at..end);
     }
 
     fn cut(&mut self, range: Range<usize>) {
@@ -297,6 +312,10 @@ impl Scanner<'_> {
         };
         // `]{rank=1}` ends the mark even when the label left a bracket open.
         if mark.brackets > 0 && !attributes.recognized {
+            if attributes.cut_off {
+                self.hold(at, end);
+                return end;
+            }
             mark.brackets -= 1;
             return at + 1;
         }
@@ -327,14 +346,22 @@ impl Scanner<'_> {
     /// The attributes right after a label, up to `end`.
     fn attributes(&self, at: usize, end: usize) -> Attributes {
         let bytes = &self.bytes[..end];
-        let mut found = Attributes {
+        let streaming = self.streaming && end == self.bytes.len();
+        let nothing = Attributes {
             end: at,
+            ..Attributes::default()
+        };
+        let cut_off = Attributes {
+            end,
+            cut_off: true,
             ..Attributes::default()
         };
         let spaced = bytes.get(at) == Some(&b' ');
         let brace = at + usize::from(spaced);
-        if bytes.get(brace) != Some(&b'{') {
-            return found;
+        match bytes.get(brace) {
+            Some(b'{') => {}
+            None if streaming => return cut_off,
+            _ => return nothing,
         }
         let is_separator = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',');
         let ends_word = |b: u8| is_separator(b) || matches!(b, b'{' | b'}' | b'[' | b']');
@@ -344,26 +371,15 @@ impl Scanner<'_> {
                 .position(|&b| stop(b))
                 .map_or(end, |n| from + n)
         };
+        // All of the braces, and the valid rank and tone they start with.
+        let (mut all, mut lead) = (nothing, nothing);
+        let (mut names, mut words) = (0, 0);
         let mut i = brace + 1;
-        loop {
+        let closed = loop {
             i = until(i, &|b| !is_separator(b));
             match bytes.get(i) {
-                Some(b'}') => {
-                    if !spaced || found.recognized {
-                        found.end = i + 1;
-                    }
-                    return found;
-                }
-                None if self.streaming && end == self.bytes.len() => {
-                    let start = self.text[brace + 1..end].trim_start();
-                    let may_name = |name: &str| name.starts_with(start) || start.starts_with(name);
-                    if !spaced || may_name("rank") || may_name("tone") {
-                        found.end = end;
-                        found.cut_off = true;
-                    }
-                    return found;
-                }
-                None | Some(b'{' | b'[' | b']') => return found,
+                Some(b'}') => break true,
+                None | Some(b'{' | b'[' | b']') => break false,
                 Some(b'=' | b':') => {
                     i += 1;
                     continue;
@@ -372,9 +388,16 @@ impl Scanner<'_> {
             }
             let name = i..until(i, &|b| ends_word(b) || matches!(b, b'=' | b':'));
             i = until(name.end, &|b| b != b' ');
+            let name = &self.text[name];
             if !matches!(bytes.get(i), Some(b'=' | b':')) {
+                // `.class` and `#id` are attributes too.
+                words += usize::from(!name.starts_with(['.', '#']));
+                if words > 1 {
+                    break false;
+                }
                 continue;
             }
+            names += 1;
             i = until(i + 1, &|b| b != b' ');
             let mut value = i..until(i, &ends_word);
             i = value.end;
@@ -389,18 +412,45 @@ impl Scanner<'_> {
                 }
             }
             let value = self.text[value.start..value.end.max(value.start)].trim();
-            match &self.text[name] {
-                name if name.eq_ignore_ascii_case("rank") => {
-                    found.rank = InlineMarkRank::from_attribute(value).unwrap_or(found.rank);
-                }
-                name if name.eq_ignore_ascii_case("tone") => {
-                    found.tone = InlineMarkTone::from_attribute(value).unwrap_or(found.tone);
-                }
-                _ => continue,
+            let valid = if name.eq_ignore_ascii_case("rank") {
+                let rank = InlineMarkRank::from_attribute(value);
+                all.rank = rank.unwrap_or(all.rank);
+                rank.is_some()
+            } else if name.eq_ignore_ascii_case("tone") {
+                let tone = InlineMarkTone::from_attribute(value);
+                all.tone = tone.unwrap_or(all.tone);
+                tone.is_some()
+            } else {
+                continue;
+            };
+            all.recognized = true;
+            if valid && words == 0 {
+                lead = Attributes { end: i, ..all };
             }
-            found.recognized = true;
-            found.end = i;
+        };
+        if closed {
+            let only_attributes = words == 0 || names == 0 || lead.recognized;
+            let taken = if spaced {
+                all.recognized && words == 0
+            } else {
+                only_attributes
+            };
+            if taken {
+                return Attributes { end: i + 1, ..all };
+            }
+        } else if streaming && i == end && words <= 1 {
+            let start = self.text[brace + 1..end].trim_start();
+            let may_name = |name: &str| name.starts_with(start) || start.starts_with(name);
+            if !spaced || may_name("rank") || may_name("tone") {
+                return Attributes {
+                    rank: all.rank,
+                    tone: all.tone,
+                    recognized: all.recognized,
+                    ..cut_off
+                };
+            }
         }
+        if spaced { nothing } else { lead }
     }
 }
 
@@ -474,6 +524,7 @@ struct Line {
 impl Line {
     fn read(line: &[u8]) -> Self {
         let mut rest = line.trim_ascii_end();
+        let rule = rule_length(rest);
         let mut found = Self {
             quotes: 0,
             indent: 0,
@@ -493,7 +544,7 @@ impl Line {
                 rest = after.strip_prefix(b" ").unwrap_or(after);
                 continue;
             }
-            if is_rule(rest) {
+            if rest.len() <= rule && has_three_marks(rest) {
                 found.kind = LineKind::Rule;
                 return found;
             }
@@ -551,12 +602,19 @@ fn is_heading(line: &[u8]) -> bool {
     level <= 6 && line.get(level).is_none_or(u8::is_ascii_whitespace)
 }
 
-fn is_rule(line: &[u8]) -> bool {
-    let Some(&mark @ (b'-' | b'=' | b'*' | b'_')) = line.first() else {
-        return false;
+/// How much of the end of the line is one rule character and blanks. Measured once per line: every list marker in front
+/// asks again whether the rest is a rule.
+fn rule_length(line: &[u8]) -> usize {
+    let Some(&mark @ (b'-' | b'=' | b'*' | b'_')) = line.last() else {
+        return 0;
     };
-    let marks = line.iter().filter(|&&b| b == mark).count();
-    marks >= 3 && line.iter().all(|&b| b == mark || b == b' ' || b == b'\t')
+    let is_part = |b: &u8| *b == mark || matches!(b, b' ' | b'\t');
+    line.iter().rev().take_while(|b| is_part(b)).count()
+}
+
+fn has_three_marks(rule: &[u8]) -> bool {
+    let is_mark = |b: &&u8| !matches!(b, b' ' | b'\t');
+    rule.iter().filter(is_mark).nth(2).is_some()
 }
 
 /// The length of the list marker in front, without the space after it.
