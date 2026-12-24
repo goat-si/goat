@@ -65,7 +65,7 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
-import { useRightPanelStore } from "../../rightPanelStore.ts";
+import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
 import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { useTimelineConversationLink, useTimelineThreadId } from "../../timeline/threadContext.ts";
@@ -587,10 +587,10 @@ function SubagentTimelineLink(props: {
     if (conversationLinks?.onOpenAgentsPanel) {
       conversationLinks.onOpenAgentsPanel(agentKey);
     } else {
-      useRightPanelStore
-        .getState()
-        // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
-        .openAgents(rightPanelThreadRef(panelThreadId), agentKey, panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId);
+      const panelRef = rightPanelThreadRef(panelThreadId);
+      // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
+      const sourceThreadId = panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId;
+      openPanelTab(panelRef, (store) => store.openAgents(panelRef, agentKey, sourceThreadId));
     }
   };
   const content = (

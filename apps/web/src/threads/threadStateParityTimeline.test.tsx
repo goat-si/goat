@@ -473,7 +473,7 @@ describe("Fix 5: Sidebar Goal/Woke, SideChat Goal paused, Header launchedBy, Tim
           onDelete: noop,
           onAddProject: noop,
           onError: noop,
-          onMarkRead: () => Promise.resolve(true),
+          onMarkThreadsRead: () => Promise.resolve(new Set<string>()),
         }),
       }),
     );

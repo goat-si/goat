@@ -73,7 +73,7 @@ function Sidebar({ cards }: { readonly cards: Record<string, ThreadCard> }) {
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
   });
 }
 
