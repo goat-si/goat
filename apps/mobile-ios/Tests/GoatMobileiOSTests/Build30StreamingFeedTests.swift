@@ -211,6 +211,35 @@ final class Build30StreamingFeedTests: XCTestCase {
         }
     }
 
+    /// Build 31: the place is known from the moment the finger lifts, not only after the first change that follows.
+    func testAReaderWhoDraggedUpKeepsTheirPlace() async throws {
+        let (model, watch) = try await chat()
+        try await stream(Self.reply(5_000), as: "live", step: 400, into: model)
+        try await settle(0.5)
+        let feed = try XCTUnwrap(feed)
+        feed.delegate?.scrollViewWillBeginDragging?(feed)
+        for _ in 0..<30 {
+            feed.contentOffset.y -= 60
+            try await settle(0.017)
+        }
+        feed.delegate?.scrollViewDidEndDragging?(feed, willDecelerate: false)
+        try await settle(0.3)
+        let before = try topRow()
+        for round in 1...3 {
+            model.replaceRows(model.rows.map { row in
+                guard row.id == "r\(30 - round)" else { return row }
+                var changed = row
+                changed.text += String(repeating: " Edited in round \(round).", count: 12)
+                return changed
+            })
+            try await settle(0.2)
+            let now = try topRow()
+            XCTAssertEqual(now.id, before.id, "round \(round)")
+            XCTAssertEqual(now.top, before.top, accuracy: 2, "round \(round)")
+        }
+        check(watch)
+    }
+
     /// Scrolling up to the first message loads the ones before it, without a tap.
     func testScrollingUpLoadsEarlierBotMessages() async throws {
         let (model, _) = try await chat()

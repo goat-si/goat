@@ -86,7 +86,7 @@ struct ComposerOptionsMenu<Label: View>: View {
                         }
                     }
                 } label: {
-                    Text("Mode")
+                    Text(ComposerPickerL10n.mode())
                     Text(state.config.interactionMode.label)
                 }
             }
@@ -95,12 +95,12 @@ struct ComposerOptionsMenu<Label: View>: View {
                     Menu {
                         ComposerRuntimeMenuRows(state: $state)
                     } label: {
-                        Text("Runtime")
+                        Text(ComposerPickerL10n.runtime())
                         Text(state.runtimeLabel)
                     }
                 } else if state.showsReadOnlyRuntime {
                     Button {} label: {
-                        Text("Runtime")
+                        Text(ComposerPickerL10n.runtime())
                         Text(state.runtimeLabel)
                     }
                     .disabled(true)
@@ -179,7 +179,7 @@ struct ComposerPickerFooter: View {
             if state.showsSpeedControl, let speed = state.speedMenu {
                 let speedLabel = speed.choices.first { $0.id == speed.currentID }?.label ?? ""
                 ComposerSpeedMenu(state: $state) {
-                    trigger(label: speedLabel, accessibility: "Speed, \(speedLabel)") {
+                    trigger(label: speedLabel, accessibility: ComposerPickerL10n.speed(speedLabel)) {
                         ComposerSpeedGlyph(level: speed.level, size: 12)
                     }
                 }

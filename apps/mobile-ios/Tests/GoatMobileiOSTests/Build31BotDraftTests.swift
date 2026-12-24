@@ -56,20 +56,67 @@ final class Build31BotDraftTests: XCTestCase {
     }
 
     /// After a restart the chat can be on screen before the file was read.
-    func testWordsReadLateFillAnEmptyBoxOnly() async throws {
+    func testWordsReadLateFillAnEmptyBox() async throws {
         let model = await open()
         model.composerText = "Half a thought"
         store.flush()
-        for typed in ["", "Something new"] {
-            let late = ComposerDraftStore(fileURL: file, notificationCenter: NotificationCenter())
-            let again = await open(store: late)
-            // The notice of the store comes from its own queue, so the box is looked at until it changes.
-            if !typed.isEmpty { again.composerText = typed }
-            let wanted = typed.isEmpty ? "Half a thought" : typed
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while again.composerText != wanted, ContinuousClock.now < deadline { await Task.yield() }
-            XCTAssertEqual(again.composerText, wanted)
-        }
+        let again = await open(store: ComposerDraftStore(fileURL: file, notificationCenter: NotificationCenter()))
+        // The notice of the store comes from its own queue.
+        await wait { again.composerText == "Half a thought" }
+        XCTAssertEqual(again.composerText, "Half a thought")
+    }
+
+    func testWordsReadLateLeaveTypedWordsAlone() async throws {
+        let model = await open()
+        model.composerText = "Something new"
+        store.postDraftChange(for: try XCTUnwrap(model.draftKey), hydrated: true)
+        model.draftWasRead(key: try XCTUnwrap(model.draftKey))
+        await settleNotices()
+        XCTAssertEqual(model.composerText, "Something new")
+    }
+
+    private func wait(until done: () -> Bool) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !done(), ContinuousClock.now < deadline { await Task.yield() }
+    }
+
+    private func settleNotices() async { for _ in 0..<20 { await Task.yield() } }
+
+    // MARK: One chat open twice
+
+    /// Bot, thread, another bot, thread, the first bot again: the chat is on the way back too, and must not offer sent words.
+    func testWordsSentFromAnotherScreenOfTheChatAreGoneHere() async throws {
+        let below = await open()
+        below.composerText = "hello"
+        let above = await open()
+        XCTAssertEqual(above.composerText, "hello")
+        above.sendWithComposerTriggers()
+        await wait { below.composerText.isEmpty }
+        XCTAssertEqual(below.composerText, "")
+    }
+
+    func testWordsTypedOnAnotherScreenOfTheChatShowHere() async throws {
+        let below = await open()
+        let above = await open()
+        above.composerText = "newer"
+        await wait { below.composerText == "newer" }
+        XCTAssertEqual(below.composerText, "newer")
+        below.composerText = "newer still"
+        await wait { above.composerText == "newer still" }
+        XCTAssertEqual(above.composerText, "newer still")
+        await settleNotices()
+        XCTAssertEqual(below.composerText, "newer still")
+    }
+
+    /// The box here shows a queued message, which the other screen knows nothing about.
+    func testAQueuedEditIsNotReplacedFromAnotherScreen() async throws {
+        let below = await editing()
+        let above = await open()
+        above.composerText = "newer"
+        await settleNotices()
+        XCTAssertEqual(below.composerText, "Queued, changed")
+        below.cancelQueuedEdit()
+        XCTAssertEqual(below.composerText, "newer")
     }
 
     func testEveryChatKeepsItsOwnWords() async {
@@ -203,6 +250,36 @@ final class Build31BotDraftTests: XCTestCase {
         XCTAssertNil(model.queuedEdit)
         XCTAssertEqual(model.composerText, "My draft\n\nQueued, changed")
         XCTAssertEqual(store.draft(for: try XCTUnwrap(model.draftKey))?.text, "My draft\n\nQueued, changed")
+    }
+
+    /// The draft is for Ops, the edited message was for this bot.
+    func testWordsOfAnEditDoNotGoToTheBotTheDraftIsFor() async throws {
+        let model = await open()
+        try pick("Ops", in: model)
+        model.composerText = "My draft"
+        let row = GoatBotChatRow(id: "in-1", kind: .user, text: "Queued", createdAt: Date(timeIntervalSince1970: 0), delivery: .queued)
+        model.beginQueuedEdit(row)
+        model.composerText = "Queued, changed"
+        await model.submitQueuedEdit()
+        XCTAssertTrue(model.composerText.hasPrefix("Queued, changed\n\n"), model.composerText)
+        XCTAssertTrue(model.composerText.hasSuffix("My draft"), model.composerText)
+        let read = readTypedBotAddress(
+            text: model.composerText, bots: model.resolvedTriggerSources.bots, currentBotID: "env::main", machines: model.resolvedTriggerSources.machines
+        )
+        XCTAssertEqual(read, .none)
+    }
+
+    /// Edit on a failed message would mix two messages in one box.
+    func testAFailedMessageIsNotEditedDuringAnotherEdit() async throws {
+        let model = await editing()
+        let failed = GoatBotChatRow(id: "local-1", kind: .user, text: "Failed", createdAt: Date(timeIntervalSince1970: 1), delivery: .failed(rejection: nil, reason: nil))
+        model.replaceRows(model.rows + [failed])
+        XCTAssertFalse(model.canEdit(rowID: "local-1"))
+        model.edit(rowID: "local-1")
+        XCTAssertEqual(model.composerText, "Queued, changed")
+        XCTAssertTrue(model.rows.contains { $0.id == "local-1" })
+        model.cancelQueuedEdit()
+        XCTAssertTrue(model.canEdit(rowID: "local-1"))
     }
 
     // MARK: Dictation

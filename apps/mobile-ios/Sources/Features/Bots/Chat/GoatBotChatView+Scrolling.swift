@@ -86,18 +86,29 @@ extension GoatBotChatView {
     func revealFindTarget(proxy: ScrollViewProxy) {
         guard let targetID = findRevealRowID else { return }
         viewModel.openFoldedRow(rowID: targetID)
+        jump(to: viewModel.listItemID(for: targetID), anchor: .center, proxy: proxy)
+    }
+
+    func jumpToUnread(proxy: ScrollViewProxy) {
+        viewModel.jumpToUnreadDivider()
+        jump(to: GoatBotFeedRules.unreadDividerID, anchor: .top, proxy: proxy)
+    }
+
+    private func jump(to rowID: String, anchor: UnitPoint, proxy: ScrollViewProxy) {
         scrollTracker.cancelPendingScroll()
         scrollTracker.cancelDisclosureSettle()
+        scrollTracker.placeKeeper.forget()
         let jumpGen = scrollTracker.anchor.beginProgrammaticJump()
         if isFollowingBottom { isFollowingBottom = false }
         viewModel.handleFeedScrollPosition(atEnd: false)
         withAnimation(.easeOut(duration: 0.22)) {
-            proxy.scrollTo(viewModel.listItemID(for: targetID), anchor: .center)
+            proxy.scrollTo(rowID, anchor: anchor)
         }
         scrollTracker.disclosureSettleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled else { return }
             scrollTracker.anchor.finishProgrammaticJump(generation: jumpGen)
+            scrollTracker.placeKeeper.remember()
         }
     }
 
@@ -218,7 +229,10 @@ struct GoatBotFeedInteractionModifier: ViewModifier {
                 // After this layout pass: scrolling inside it can blank the lazy rows.
                 Task { @MainActor in recoverIfStranded() }
             }
+            // One handler, in this order: the place is taken once the finger no longer counts.
             .onScrollPhaseChange { old, phase in
+                tracker.anchor.handleScrollPhase(interacting: phase == .interacting, decelerating: phase == .decelerating)
+                if phase == .interacting { tracker.cancelPendingScroll() }
                 if phase == .animating {
                     tracker.anchor.animatedScrollBegan()
                 } else if old == .animating {

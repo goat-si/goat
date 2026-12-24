@@ -6,6 +6,8 @@ final class GoatBotDraftState {
     fileprivate var observation: GoatBotDraftObservation?
     /// The box changes because of what is stored, so there is nothing to save.
     fileprivate var isShowingStored = false
+    /// The box and the stored words when they last agreed. Other stored words come from another screen of the same chat.
+    fileprivate var agreed = (box: "", stored: "")
 }
 
 /// Unsent words of a bot chat. They are kept in the composer's draft file under the bot and the chat, so they are still there
@@ -17,7 +19,9 @@ extension GoatBotFullViewModel {
         set {
             draftState.store = newValue
             draftState.observation = newValue.map { store in
-                GoatBotDraftObservation(store: store) { [weak self] in self?.draftWasRead(key: $0) }
+                GoatBotDraftObservation(store: store) { [weak self] key, isRead in
+                    if isRead { self?.draftWasRead(key: key) } else { self?.draftWasChanged(key: key) }
+                }
             }
             if composerText.isEmpty { showStoredDraft() }
         }
@@ -33,21 +37,26 @@ extension GoatBotFullViewModel {
     /// The queued message being changed is not a draft. The draft from before it stays stored meanwhile.
     func saveDraft() {
         guard !draftState.isShowingStored, queuedEdit == nil, let draftStore, let draftKey else { return }
+        let before = storedWords
         draftStore.setDraft(storableDraft, attachments: [], for: draftKey)
+        draftState.agreed = (composerText, storedWords)
+        if storedWords != before { draftStore.postDraftChange(for: draftKey) }
     }
 
+    private var storedWords: String { draftKey.flatMap { draftStore?.draft(for: $0)?.text } ?? "" }
+
     /// The draft as text alone. Its recipient goes in front, the way a person types it, and Send reads it from there. A form that
-    /// would reach another bot is not kept, and without one the draft is not kept either.
+    /// would reach another bot is not kept. When the bot has left the list, Send refuses the name, and the words stay.
     private var storableDraft: String {
         guard let target = addressedBotTarget, !composerText.isEmpty else { return composerText }
         let id = HostScopedThreadID.rawThreadID(from: target.botID), sources = resolvedTriggerSources
         let forms = [formatGoatBotAtHandle(name: target.name, fallbackID: id), id].map { "@\($0), \(composerText)" }
-        return forms.first { form in
-            guard case .bot(let read, _) = readTypedBotAddress(
-                text: form, bots: sources.bots, currentBotID: bot?.id ?? "", machines: sources.machines
-            ) else { return false }
-            return HostScopedThreadID.rawThreadID(from: read.botID) == id
-        } ?? ""
+        let reads = forms.map { readTypedBotAddress(text: $0, bots: sources.bots, currentBotID: bot?.id ?? "", machines: sources.machines) }
+        let known = reads.firstIndex { read in
+            if case .bot(let target, _) = read { HostScopedThreadID.rawThreadID(from: target.botID) == id } else { false }
+        }
+        let unknown = reads.firstIndex { if case .unknown = $0 { true } else { false } }
+        return (known ?? unknown).map { forms[$0] } ?? ""
     }
 
     /// Puts the stored words into the box, or empties it. The recipient of the draft is part of the words now.
@@ -55,15 +64,21 @@ extension GoatBotFullViewModel {
         draftState.isShowingStored = true
         defer { draftState.isShowingStored = false }
         clearAddressedBotTarget()
-        composerText = draftKey.flatMap { draftStore?.draft(for: $0)?.text } ?? ""
+        composerText = storedWords
+        draftState.agreed = (composerText, composerText)
     }
 
     /// Ends the change of a queued message: the draft from before it comes back, with `words` that are still to be sent below it.
+    /// A draft for another bot goes below the words instead, or its address would take them along to that bot.
     func finishQueuedEdit(keeping words: String = "") {
         queuedEdit = nil
         showStoredDraft()
         guard !words.isEmpty else { return }
-        composerText = [composerText, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let sources = resolvedTriggerSources
+        let isAddressed = readTypedBotAddress(
+            text: composerText, bots: sources.bots, currentBotID: bot?.id ?? "", machines: sources.machines
+        ) != .none
+        composerText = (isAddressed ? [words, composerText] : [composerText, words]).filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     /// The store reads its file in the background. The chat can be open by then.
@@ -71,19 +86,26 @@ extension GoatBotFullViewModel {
         guard key == draftKey, composerText.isEmpty, attachments.isEmpty, queuedEdit == nil else { return }
         showStoredDraft()
     }
+
+    /// The same chat can be open twice, deeper in the navigation or in another window. A box that nobody typed in since then
+    /// follows, so sent words are not offered again.
+    private func draftWasChanged(key: String) {
+        guard key == draftKey, queuedEdit == nil, storedWords != draftState.agreed.stored, composerText == draftState.agreed.box else { return }
+        showStoredDraft()
+    }
 }
 
-/// Tells the chat which drafts the store has read from its file.
+/// Tells the chat which drafts the store has read from its file, and which ones changed.
 final class GoatBotDraftObservation: Sendable {
     private nonisolated(unsafe) let token: any NSObjectProtocol
     private let center: NotificationCenter
 
-    init(store: ComposerDraftStore, onRead: @escaping @MainActor @Sendable (String) -> Void) {
+    init(store: ComposerDraftStore, onChange: @escaping @MainActor @Sendable (_ key: String, _ isRead: Bool) -> Void) {
         center = store.notificationCenter
         token = center.addObserver(forName: ComposerDraftStore.draftDidChangeNotification, object: store, queue: nil) { note in
-            guard note.userInfo?[ComposerDraftStore.draftHydratedUserInfoKey] as? Bool == true,
-                  let key = note.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String else { return }
-            Task { @MainActor in onRead(key) }
+            guard let key = note.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String else { return }
+            let isRead = note.userInfo?[ComposerDraftStore.draftHydratedUserInfoKey] as? Bool == true
+            Task { @MainActor in onChange(key, isRead) }
         }
     }
 

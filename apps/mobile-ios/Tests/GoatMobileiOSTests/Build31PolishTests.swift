@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -105,6 +106,22 @@ final class Build31PolishTests: XCTestCase {
         }
         XCTAssertEqual(Set(WorkspaceTabRowLayout.widths(labels: labels, available: 342)).count, 1, "with room all tabs are the same")
         XCTAssertEqual(WorkspaceTabRowLayout.widths(labels: [20, 33, 33, 55], available: 360), [90, 90, 90, 90], "the iPhone dock stays as it was")
+    }
+
+    /// The strip draws a label at 70% of its size before it cuts it off.
+    func testNoLanguageCutsATabLabelOff() {
+        for language in ["de", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] {
+            let locale = Locale(identifier: language)
+            let titles = WorkspaceTab.allCases.map { $0.localizedTitle(locale: locale) } + [GoatL10n.string(.settingsTitle, locale: locale)]
+            let labels = titles.map { title -> CGFloat in
+                let font = CTFontCreateUIFontForLanguage(.system, 12, nil)!
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [.init(kCTFontAttributeName as String): font]))
+                return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            }
+            for (title, (width, label)) in zip(titles, zip(WorkspaceTabRowLayout.widths(labels: labels, available: 242), labels)) {
+                XCTAssertGreaterThanOrEqual(width / label, 0.72, "\(language) \(title): \(Int(label)) pt in \(Int(width))")
+            }
+        }
     }
 
     /// "Bandeja de entrada" and the others do not fit: the long ones give way, every tab stays a touch target.

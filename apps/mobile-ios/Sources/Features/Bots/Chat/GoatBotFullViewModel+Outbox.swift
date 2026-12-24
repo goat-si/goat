@@ -183,14 +183,14 @@ extension GoatBotFullViewModel {
 
     /// RN Edit (offered with text and no attachments): the words go back to the box and the failed copy leaves the chat.
     public func edit(rowID: String) {
-        guard let row = rows.first(where: { $0.id == rowID }), !row.text.isEmpty,
-              (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
+        guard canEdit(rowID: rowID), let row = rows.first(where: { $0.id == rowID }) else { return }
         composerText = row.draftText
         discard(rowID: rowID)
     }
 
+    /// Not while a queued message is being changed: the box holds one message at a time.
     public func canEdit(rowID: String) -> Bool {
-        guard let row = rows.first(where: { $0.id == rowID }) else { return false }
+        guard queuedEdit == nil, let row = rows.first(where: { $0.id == rowID }) else { return false }
         return !row.text.isEmpty && (sentAttachmentsByKey[rowID] ?? []).isEmpty
     }
 

@@ -128,6 +128,8 @@ struct WorkspaceTabStrip: View {
                 .font(.system(size: 12, weight: isSelected ? .medium : .regular))
                 .foregroundStyle(isSelected ? palette.foreground.color : palette.foregroundMuted.color)
                 .lineLimit(1)
+                // Five German or French tabs in the narrowest list.
+                .minimumScaleFactor(0.7)
         }
     }
 

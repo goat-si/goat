@@ -21,6 +21,13 @@ enum ComposerPickerL10n {
     static func showLegacy(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Show legacy models", ko: "이전 모델 표시", locale: locale) }
     static func manageHidden(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Manage hidden models", ko: "숨긴 모델 관리", locale: locale) }
     static func defaultTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Default", ko: "기본", locale: locale) }
+    static func mode(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Mode", ko: "모드", locale: locale) }
+    static func runtime(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Runtime", ko: "실행 권한", locale: locale) }
+    static func options(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Options", ko: "옵션", locale: locale) }
+    static func speed(_ level: String, _ locale: Locale? = nil) -> String { GoatL10n.sourceText("Speed, \(level)", ko: "속도, \(level)", locale: locale) }
+    static func changeModel(_ current: String, _ locale: Locale? = nil) -> String {
+        GoatL10n.sourceText("Change model, current \(current)", ko: "모델 변경, 현재 \(current)", locale: locale)
+    }
     static func legacyTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Legacy", ko: "이전 버전", locale: locale) }
     static func hiddenTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Hidden", ko: "숨겨짐", locale: locale) }
     static func unavailableTag(_ locale: Locale? = nil) -> String { GoatL10n.sourceText("Unavailable", ko: "사용할 수 없음", locale: locale) }
