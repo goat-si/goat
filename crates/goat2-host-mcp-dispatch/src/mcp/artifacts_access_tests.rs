@@ -249,6 +249,32 @@ async fn an_artifact_whose_thread_is_gone_stays_out_of_reach_without_history() {
     host.shutdown().await;
 }
 
+/// Nothing says whose thread it is, so it is not the owner's.
+#[tokio::test]
+async fn a_caller_whose_thread_this_host_does_not_know_reaches_no_other_artifact() {
+    let (host, _codex, _data) = make_host_with_artifacts().await;
+    let owner = thread(&host, "thr_owner", None);
+    let (id, _) = create(&host, &owner, "Owner plan").await;
+    let unknown = Caller {
+        thread_id: ThreadId::new("thr_unknown"),
+        ..owner
+    };
+    for (path, args) in [
+        ("artifact.read", json!({"artifactId":id})),
+        (
+            "artifact.update",
+            json!({"artifactId":id,"expectedVersion":1,"text":"x","clientRequestId":"u"}),
+        ),
+    ] {
+        assert_eq!(
+            refused(&host, &unknown, path, args).await,
+            denied(),
+            "{path}"
+        );
+    }
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_write_answers_a_link_that_opens_from_any_thread_and_machine() {
     let (host, _codex, _data) = make_host_with_artifacts().await;
