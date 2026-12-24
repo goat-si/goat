@@ -276,7 +276,7 @@ object GoatBotTimeline {
                     last -> GoatBotGroupPosition.LAST
                     else -> GoatBotGroupPosition.MIDDLE
                 },
-                showReceipt = entry is GoatBotEntry.User && entry.id == newestUserId,
+                showReceipt = entry is GoatBotEntry.User && (entry.id == newestUserId || entry.waitsOnThisPhone),
             )
         }
         return rows

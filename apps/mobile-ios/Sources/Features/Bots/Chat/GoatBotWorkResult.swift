@@ -51,16 +51,6 @@ struct GoatBotWorkResultFold {
     /// What was reported, also what a line already repeats: an equal report makes the origin of a line unclear.
     var knownReports: [GoatBotWorkReport] { reports }
 
-    /// The reports among the lines of the saved history that lie before the page: the host writes the line minutes after the
-    /// report, so a page can start between the two.
-    mutating func recordEarlier(_ lines: [[String: Any]], before page: [[String: Any]]) {
-        guard let start = page.lazy.compactMap({ LiveGoatCoreClientProjections.uint64Value($0["seq"]) }).first else { return }
-        for line in lines where line["type"] as? String == "child.reported" {
-            guard let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]), seq < start else { continue }
-            record(line)
-        }
-    }
-
     /// Whether the host wrote the line itself for work that no known report explains.
     static func isHostLine(_ entry: [String: Any]) -> Bool {
         words(entry["kind"])?.lowercased() == "result" && words(entry["source"])?.lowercased() == "fallback" && !(entry["work"] is [String: Any])

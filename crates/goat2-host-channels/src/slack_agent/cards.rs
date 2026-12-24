@@ -15,6 +15,7 @@ use goat2_contracts::{
     ApprovalDecision, ItemId, RequestId, RequestKind, RequestOpened, RequestOutcome, TurnItem,
     TurnItemBody, UserInputQuestion,
 };
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde_json::{Value, json};
 
 use super::{
@@ -40,6 +41,15 @@ pub fn card_retry_delay(attempt: u32, retry_after_ms: Option<u64>) -> Duration {
         .map_or(backoff, |after| after.min(RETRY_AFTER_MAX))
 }
 
+/// The text of a request's card without inline mark syntax. An approval keeps its text: it shows a command, exactly as
+/// it would run.
+pub fn card_text(request: &RequestOpened, text: &str) -> String {
+    match request.kind {
+        RequestKind::Approval => text.to_owned(),
+        _ => strip_inline_marks(text).into_owned(),
+    }
+}
+
 /// A card's Block Kit blocks (its text, and its buttons if any) and the post's plain `text`.
 pub fn card_message(request: &RequestOpened, text: &str, buttons: &[Value]) -> (Value, String) {
     let blocks = if buttons.is_empty() {
@@ -62,7 +72,7 @@ pub fn card_message(request: &RequestOpened, text: &str, buttons: &[Value]) -> (
     let fallback = if request.kind == RequestKind::Secret {
         "Needs you in GOAT: Open GOAT to enter the requested secret securely.".to_owned()
     } else {
-        format!("{lead} {}", request.summary.trim())
+        format!("{lead} {}", card_text(request, request.summary.trim()))
     };
     (blocks, clamp(&fallback, SECTION_TEXT_LIMIT))
 }

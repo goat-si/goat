@@ -255,7 +255,7 @@ internal fun resolvePlainUserRowInput(
                 waitReason = row.waitReason,
                 onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
                 onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
-                onPromoteToSteer = if (isServerQueued && row.canEdit && !row.item.intent.isSteer) {
+                onPromoteToSteer = if (isServerQueued && row.canEdit && row.item.canSteerNow) {
                     actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
                 } else {
                     null

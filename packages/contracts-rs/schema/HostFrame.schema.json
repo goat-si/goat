@@ -11792,6 +11792,17 @@
         "label": {
           "type": "string"
         },
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the theme paints inline marks. Without it a mark is plain text."
+        },
         "updatedAt": {
           "type": "string"
         },
@@ -11814,25 +11825,47 @@
       ],
       "type": "object"
     },
+    "EnvironmentThemeVariant": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The colors of one appearance of a theme, and how it paints inline marks there. Reads as its color map.",
+      "properties": {
+        "marks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarksThemeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Overrides the theme's own `marks`, field by field."
+        }
+      },
+      "type": "object"
+    },
     "EnvironmentThemeVariants": {
       "description": "Optional light/dark color role variants for an environment theme.",
       "properties": {
         "dark": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "light": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": [
-            "object",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnvironmentThemeVariant"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -16626,6 +16659,201 @@
         "incomplete"
       ],
       "type": "string"
+    },
+    "InlineMarkColor": {
+      "description": "A hex color.",
+      "pattern": "^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "type": "string"
+    },
+    "InlineMarkIntensity": {
+      "description": "Which ranks are painted. The look of a rank never depends on it.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No rank.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Rank 1.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Ranks 1 and 2.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "Every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkRankColors": {
+      "description": "The color of a rank whose tone is neutral, by its number.",
+      "properties": {
+        "1": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarkShape": {
+      "description": "How a painted mark is drawn.",
+      "oneOf": [
+        {
+          "const": "highlighter",
+          "description": "A fill behind the words, square at the ends.",
+          "type": "string"
+        },
+        {
+          "const": "plate",
+          "description": "A fill with small rounded corners.",
+          "type": "string"
+        },
+        {
+          "const": "band",
+          "description": "A fill as high as the line. A client whose design allows it adds a bar in the margin.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "A line under the words. The text keeps its color.",
+          "type": "string"
+        },
+        {
+          "const": "pill",
+          "description": "A fill with round ends and an outline.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Plain text, for every rank.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineMarkToneColors": {
+      "description": "The color of each tone. `neutral` is the color of a rank that has none of its own.",
+      "properties": {
+        "danger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "good": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neutral": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkColor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InlineMarksThemeConfig": {
+      "description": "How a theme paints inline marks (`marks` of a theme, or of one of its variants). Every field is optional: what a\ntheme leaves out comes from the built-in look.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent is `low`."
+        },
+        "ranks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkRankColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shape of rank 1. Ranks 2 and 3 are always underlined, so nothing outshines the conclusion. Absent is\n`highlighter`."
+        },
+        "tones": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineMarkToneColors"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
     },
     "InputAccepted": {
       "description": "`input.accepted`: an input entered the thread's mailbox.",
@@ -24478,7 +24706,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "subagents": {
+          "description": "This page counts the finished subagents of `parentThreadId`, not its launched threads\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
+        },
         "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadCount": {
+          "description": "Unread threads among the held ones of this launch page, including those held under another\nheld thread ([DESCENDANT_PAGES_CAPABILITY]). A held thread is never running, waiting on a\nperson or an unread failure, so those counts need only the cards a client has. Omitted when zero.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -44301,11 +44540,15 @@
           "type": "boolean"
         },
         "crossMachineLaunchPages": {
-          "description": "This host rolls up and pages quiet launched threads per launcher across local and linked remote\nmachines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
+          "description": "The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:\n`projectPage.initial.crossMachineLaunchChildren`). Omitted when false.",
           "type": "boolean"
         },
         "decisionFreeText": {
           "description": "This host takes a typed answer to a durable decision: `resolve_request` with outcome\n`answered`, `text` and no `optionId` on a `decision` request, and `decision.answer`\nwith `text`. Clients offer the answer box on a decision only when this is true (a host\nbefore it refuses that outcome). Omitted when false.",
+          "type": "boolean"
+        },
+        "descendantPages": {
+          "description": "[crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.",
           "type": "boolean"
         },
         "desktopApps": {
@@ -44375,7 +44618,7 @@
           "description": "Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's\nswitch, as a host before this field sends; the UI shows the switch only when present."
         },
         "launchPages": {
-          "description": "This host pages quiet launched threads per launcher (capability\n[crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
+          "description": "Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,\n`projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.",
           "type": "boolean"
         },
         "machineCheck": {
@@ -44449,7 +44692,7 @@
           "type": "array"
         },
         "push": {
-          "description": "This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,\n`subscribe_cards.options`). Omitted when false.",
+          "description": "The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.",
           "type": "boolean"
         },
         "remoteArtifacts": {
@@ -45376,6 +45619,10 @@
         "type": {
           "const": "card_page",
           "type": "string"
+        },
+        "update": {
+          "description": "Merge `pages` into the ones held, each by its scope, and keep the others. A page with\nnothing remaining ends its scope. Sent at any time after a `foldDescendants`\nsubscription's first answer ([crate::DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+          "type": "boolean"
         }
       },
       "required": [

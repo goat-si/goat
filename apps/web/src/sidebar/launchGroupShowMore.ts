@@ -93,6 +93,8 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
         next.delete(parentKey);
         setPagesShown(next);
       }
+      // A group whose launched threads are all held back has none to list until the host sends the first page.
+      if (!groups.isExpanded(parentKey) && !fold.childrenByParentKey.get(parentKey)?.length) loadMore?.(parentKey);
       groups.toggle(parentKey);
     },
     showAll: (parentKey) => {

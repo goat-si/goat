@@ -5568,6 +5568,19 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     assert!(body["error"]["nextStep"].as_str().is_some());
 }
 
+/// Some supported browsers (GOAT's pinned headless one among them) refuse document.getElementById in
+/// waitForFunction as a side effect, so the step names a read that they accept.
+#[test]
+fn evaluation_failed_step_names_a_replacement_for_get_element_by_id() {
+    let step = super::refusal_step("evaluation_failed");
+    assert!(
+        step.contains("waitForFunction")
+            && step.contains("document.getElementById")
+            && step.contains("document.querySelector"),
+        "expected the replacement, got: {step}"
+    );
+}
+
 #[test]
 fn emergency_stop_refusal_step_directs_explicit_resume() {
     let step = super::refusal_step("computer_use_emergency_stopped");

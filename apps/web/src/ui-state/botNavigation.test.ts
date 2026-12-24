@@ -2,14 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { BotRowData } from "../host/store.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
 
-const row = (botId: string, role: "main" | "member" = "member", state: BotRowData["state"] = "idle"): BotRowData => ({
-  botId, threadId: `t-${botId}`, name: botId, purpose: "", face: null, role, state, line: "", updatedAt: null, card: null,
+const row = (botId: string, role: "main" | "member" = "member", updatedAt: string | null = null): BotRowData => ({
+  botId, threadId: `t-${botId}`, name: botId, purpose: "", face: null, role, state: "idle", line: "", updatedAt, card: null,
 });
 
 describe("bot navigation (#4246 bot.previous / bot.next / bot.jump.N)", () => {
-  const rows = [row("ci"), row("main", "main"), row("scout", "member", "needs-you"), row("docs")];
+  const rows = [row("ci", "member", "2026-12-23T09:00:00Z"), row("main", "main"), row("scout", "member", "2026-12-24T09:00:00Z"), row("docs", "member", "2026-12-16T09:00:00Z")];
 
-  it("follows the sidebar: pinned bots first, then the roster (main, needs-you, others)", () => {
+  it("follows the sidebar: pinned bots first, then the roster (main, then newest first)", () => {
     expect(botNavigationIds(rows, ["docs"])).toEqual(["docs", "main", "scout", "ci"]);
   });
 

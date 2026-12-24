@@ -167,7 +167,7 @@ extension ThreadInlineMarkdownRenderer {
             case .threadReference(let label, let href):
                 let linkURL = URL(string: href)
                 let icon = NSTextAttachment()
-                icon.image = UIImage(systemName: "text.bubble")?
+                icon.image = UIImage(systemName: GoatArtifactLink.chipSymbol(href: href))?
                     .withConfiguration(UIImage.SymbolConfiguration(pointSize: ThreadRNFeedStyle.scaled(12), weight: .medium))
                     .withTintColor(UIColor(palette.iconMuted.color), renderingMode: .alwaysOriginal)
                 var iconAttributes: [NSAttributedString.Key: Any] = [

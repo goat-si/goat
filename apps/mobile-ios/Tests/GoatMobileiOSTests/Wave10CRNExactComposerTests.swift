@@ -289,7 +289,7 @@ final class Wave10CRNExactComposerTests: XCTestCase {
                 providerLabel: "Anthropic"
             )
         )
-        XCTAssertFalse(phraseView.iconOnly)
+        XCTAssertEqual(phraseView.phrase?.accessibilityLabel.contains("Anthropic"), true)
     }
 
     @MainActor

@@ -53,7 +53,6 @@ import si.goat.mobile.features.threads.maskProviderEmail
 import si.goat.mobile.features.threads.normalizeProviderAccent
 import si.goat.mobile.features.threads.providerInstanceDisplayName
 import si.goat.mobile.features.threads.detail.ComposerCompactModelTrigger
-import si.goat.mobile.features.threads.detail.ComposerModelChip
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
 import si.goat.mobile.features.threads.detail.ModelPickerStage
 import si.goat.mobile.features.threads.detail.ModelPickerState
@@ -308,7 +307,7 @@ class Beta29MultiAccountTest {
                             leading = { Box(Modifier.size(48.dp)) }, field = {}, action = { Box(Modifier.size(48.dp)) }, expanded = expanded,
                             rail = {
                                 val chip = Modifier.weight(1f, fill = false)
-                                if (expanded) ComposerModelChip(select(long).copy(effort = "Extra High"), long, {}, chip) else ComposerCompactModelTrigger(select(long), long, true, {}, chip)
+                                ComposerCompactModelTrigger(select(long), long, true, {}, chip)
                                 Box(Modifier.size(48.dp).onGloballyPositioned { microphone = it.size.width })
                             },
                         )
@@ -377,8 +376,7 @@ class Beta29MultiAccountTest {
         for ((option, expected) in listOf(work to 1, claude to 0)) {
             val name = option.provider
             assertEquals(expected, shown(option) { PickerEffortStage(option, ModelPickerState.open(it), {}, {}, {}, {}, {}) }.count { it == name })
-            assertEquals(expected, shown(option) { ComposerModelChip(it, option, {}) }.count { it == name })
-            assertEquals(expected, shown(option) { ComposerCompactModelTrigger(it, option, true, {}) }.count { it == name })
+            assertEquals("the composer shows its logo, and TalkBack reads the name", 0, shown(option) { ComposerCompactModelTrigger(it, option, true, {}) }.count { it == name })
         }
         val screen = Beta25TestScreen { GoatNativeTheme { ComposerCompactModelTrigger(select(work), work, true, {}) } }
         try { assertTrue(screen.has("Model GPT-6.3-ASTRA, work. Change model and effort")) } finally { screen.close() }

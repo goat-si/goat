@@ -271,6 +271,27 @@ fn security_gate_validates_web_urls_and_restricts_images_to_web() {
             thread_id: "thr_123".to_owned(),
         }
     );
+    let artifact = "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?version=2&host=peer-b";
+    assert_eq!(
+        ffi_classify_markdown_link(artifact.to_owned()),
+        FfiMarkdownLinkTarget::Context {
+            href: artifact.to_owned(),
+        }
+    );
+    for refused in [
+        "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?token=x",
+        "goat-artifact://v1/art_0123456789abcdef0123456789abcdef?host=a%2Fb",
+        "goat-artifact://v1/../art_0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(matches!(
+            ffi_classify_markdown_link(refused.to_owned()),
+            FfiMarkdownLinkTarget::Blocked { .. }
+        ));
+    }
+    assert!(matches!(
+        ffi_classify_markdown_image_src(artifact.to_owned()),
+        FfiMarkdownLinkTarget::Blocked { .. }
+    ));
     assert!(matches!(
         ffi_classify_markdown_link("src/main.rs:42".to_owned()),
         FfiMarkdownLinkTarget::File {

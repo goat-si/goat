@@ -448,7 +448,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if is_active(fold, &e.run_id) {
                 fold.active_run_reached_engine = true;
                 if let TurnItemBody::AssistantMessage { text, .. } = &e.item.body {
-                    card.latest_answer_excerpt = clamp_chars(text, CARD_EXCERPT_MAX_CHARS);
+                    // Cut as plain text: no list could read a mark that was cut in half.
+                    let text = goat2_contracts::inline_marks::strip_inline_marks(text);
+                    card.latest_answer_excerpt = clamp_chars(&text, CARD_EXCERPT_MAX_CHARS);
                 }
             }
         }
@@ -602,7 +604,8 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .retain(|r| r.child_thread_id != e.child_thread_id);
         }
         LogEvent::UserNotified(e) => {
-            card.latest_answer_excerpt = clamp_chars(&e.text, CARD_EXCERPT_MAX_CHARS);
+            let text = goat2_contracts::inline_marks::strip_inline_marks(&e.text);
+            card.latest_answer_excerpt = clamp_chars(&text, CARD_EXCERPT_MAX_CHARS);
         }
     }
     card.applied_seq = line.seq;

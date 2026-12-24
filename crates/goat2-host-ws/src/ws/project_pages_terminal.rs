@@ -70,9 +70,23 @@ pub(in crate::ws) fn terminal(
             parent_thread_id,
             node_id,
             before,
+            subagents,
+            unread_only,
         } => {
             if node_id.is_some() && !include_remote {
                 return Err("remote project reads require includeRemote");
+            }
+            if let Some(live) = fold_feed::folded(subs) {
+                let read = fold_feed::ChildrenRead {
+                    owner: (node_id, parent_thread_id),
+                    subagents,
+                    unread_only,
+                    before: before.as_deref(),
+                };
+                return fold_feed::children(host, tx, sub_id, live, read);
+            }
+            if subagents || unread_only {
+                return Err("descendant pages need a foldDescendants subscription");
             }
             let invalid = "invalid launch cursor";
             let cursor_kind = if let Some(token) = before {
@@ -439,23 +453,26 @@ pub(super) fn send_terminal_cards(
     pages: Vec<ProjectCardPage>,
     deferred: Vec<ThreadId>,
 ) {
-    for card in cards {
-        for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
-            if let Some(machine) = &card.machine {
-                hidden.remote_reveal(&machine.node_id, &card.id);
-            } else {
-                hidden.reveal(&card.id);
+    let cards: Vec<ThreadCard> = cards.into_iter().collect();
+    fold_feed::sent(host, tx, subs, &cards, || {
+        for card in &cards {
+            for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+                if let Some(machine) = &card.machine {
+                    hidden.remote_reveal(&machine.node_id, &card.id);
+                } else {
+                    hidden.reveal(&card.id);
+                }
             }
+            send(
+                tx,
+                HostFrame::CardChanged {
+                    sub_id: sub_id.to_owned(),
+                    card: Box::new(card.clone()),
+                },
+            );
         }
-        send(
-            tx,
-            HostFrame::CardChanged {
-                sub_id: sub_id.to_owned(),
-                card: Box::new(card),
-            },
-        );
-    }
-    ack(tx, sub_id, pages, None);
+        ack(tx, sub_id, pages, None);
+    });
     if !deferred.is_empty() {
         host.refresh_snapshot_cards(deferred);
     }

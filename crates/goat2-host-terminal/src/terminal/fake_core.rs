@@ -66,6 +66,13 @@ struct FakeState {
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     )>,
+    /// The same for the next `terminal.read`.
+    hold_read: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
+    /// What `terminal.read` answers.
+    read_result: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -313,6 +320,24 @@ impl FakeCore {
         (held_rx, release_tx)
     }
 
+    /// Holds the reply to the next `terminal.read`, as [Self::hold_next_get].
+    pub fn hold_next_read(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        self.locked().hold_read = Some((held_tx, release_rx));
+        (held_rx, release_tx)
+    }
+
+    /// What `terminal.read` answers from now on (a screen reading `screen` before).
+    pub fn set_read_result(&self, result: Value) {
+        self.locked().read_result = Some(result);
+    }
+
     /// The core gives up on a terminal (keep turned off while it waited for a new shell).
     pub fn finish(&self, address: &str, reason: &str, exit_code: Option<i32>) {
         let mut st = self.state.lock().unwrap();
@@ -369,7 +394,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
     }
     let hello: Value = serde_json::from_str(&line).unwrap();
     let mut result = json!({"framed": true, "generation": 1,
-        "core": {"id": "x", "name": "fake"}, "methods": ["events.subscribe","terminal.get","terminal.list","terminal.attach","terminal.run","terminal.kill","terminal.rm"], "features": ["framed"]});
+        "core": {"id": "x", "name": "fake"}, "methods": ["events.subscribe","terminal.get","terminal.list","terminal.attach","terminal.run","terminal.kill","terminal.rm","terminal.read"], "features": ["framed"]});
     {
         let mut st = state.lock().unwrap();
         let from_file = st
@@ -543,6 +568,17 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     st.event_streams.push((out.clone(), channel));
                     json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "seq": 1, "terminals": []}})
                 }
+                "terminal.read" => {
+                    st.log.push(format!(
+                        "read {} lines={}",
+                        params["terminal"].as_str().unwrap_or_default(),
+                        params["lines"]
+                    ));
+                    let result = st.read_result.clone().unwrap_or_else(
+                        || json!({"text": "screen", "complete": true, "how": "screen"}),
+                    );
+                    json!({"jsonrpc": "2.0", "id": id, "result": result})
+                }
                 "terminal.get" | "terminal.attach" | "terminal.kill" | "terminal.rm" => {
                     let a = params["terminal"].as_str().unwrap_or_default().to_string();
                     match find(&st, &a) {
@@ -620,6 +656,11 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         let hold = match method {
             "terminal.get" => state.lock().unwrap().hold_get.take(),
             "terminal.kill" => state.lock().unwrap().hold_kill.take(),
+            "terminal.read" => state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .hold_read
+                .take(),
             "server.status" if state.lock().unwrap().hang_status => continue,
             _ => None,
         };

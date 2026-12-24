@@ -539,7 +539,9 @@ fn guest_share_render_redacted_view_scrubs_secrets_filters_roles_and_caps_seq() 
         RawShareMessage {
             id: "m3".to_owned(),
             role: "assistant".to_owned(),
-            text: format!(r#"Config {{"password": "{password_val}"}} aws={aws_key}"#),
+            text: format!(
+                r#":mark[Config]{{rank=1}} {{"password": "{password_val}"}} aws=:mark[{aws_key}]{{rank=2}}"#
+            ),
             seq: 3,
             created_at_ms: 1_764_624_003_000,
         },
@@ -570,6 +572,7 @@ fn guest_share_render_redacted_view_scrubs_secrets_filters_roles_and_caps_seq() 
         assert!(!msg.text.contains(aws_key));
         assert!(!msg.text.contains(password_val));
         assert!(msg.text.contains("[REDACTED]"));
+        assert!(!msg.text.contains(":mark"), "{}", msg.text);
     }
 }
 

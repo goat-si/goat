@@ -464,7 +464,7 @@ public struct ThreadComposerBarView: View {
             ) {
                 attachmentButton
                 plainComposerField
-                modelPickerTrigger(iconOnly: !isExpanded)
+                modelPickerTrigger
                 HStack(spacing: 0) {
                     ComposerDictationControl(
                         voice: voice,
@@ -631,11 +631,11 @@ public struct ThreadComposerBarView: View {
         )
     }
 
-    private func modelPickerTrigger(iconOnly: Bool) -> some View {
+    private var modelPickerTrigger: some View {
         Button {
             ComposerPickerNavigation.open(for: viewModel, navigator: navigator)
         } label: {
-            ComposerRailPhraseView(phrase: railPhrase, iconOnly: iconOnly)
+            ComposerRailPhraseView(phrase: railPhrase)
         }
         .buttonStyle(.plain)
         // The picker edits the loaded thread's settings; before load there is nothing to edit.

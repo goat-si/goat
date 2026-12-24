@@ -263,9 +263,28 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("task.create");
         SurfaceResult::ok(json!({}))
     }
-    async fn thread_status(&self, _: &api::Caller, _: api::ThreadStatusArgs) -> SurfaceResult {
+    async fn thread_status(&self, caller: &api::Caller, a: api::ThreadStatusArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.status");
-        SurfaceResult::ok(json!({}))
+        let id = a.thread_id.as_str().to_owned();
+        if !id.starts_with("batch-") {
+            return SurfaceResult::ok(json!({}));
+        }
+        self.status_reads
+            .lock()
+            .unwrap()
+            .push((caller.thread_id.to_string(), id.clone(), a.host.clone()));
+        if id.contains("private") {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read other conversation history.",
+                false,
+            );
+        }
+        if id.contains("slow") {
+            std::future::pending::<()>().await;
+        }
+        SurfaceResult::ok(json!({"threadId": id, "title": format!("Title of {id}"), "phase": "running"}))
     }
     async fn origin_report(&self, _: &api::Caller, _: api::OriginReportArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("origin.report");

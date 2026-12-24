@@ -30,6 +30,8 @@ describe("rail … search finds member bots", () => {
     const { container } = await mountBotHome({ pinned: ["main"] });
     const search = await openRailSearch(container);
     expect(shownBots()).toEqual(expect.arrayContaining(["main", "reviewer", "standup", "scout"]));
+    const sidebar = [...container.querySelectorAll<HTMLElement>("[data-bot-roster] [data-bot-row]")].map((el) => el.dataset.botRow);
+    expect(shownBots(), "the sidebar's order").toEqual(["main", ...sidebar]);
 
     type(search, "stand");
     expect(shownBots()).toEqual(["standup"]);

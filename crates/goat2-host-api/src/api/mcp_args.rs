@@ -258,7 +258,12 @@ pub enum ReportDeliveryMode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadLaunchArgs {
     /// Optional per-spawn ceiling, intersected with the launcher's ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A key left out is false ([super::mcp_call_args]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::mcp_call_args::read_capability_ceiling"
+    )]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub title: String,
     #[serde(default)]
@@ -335,7 +340,12 @@ pub struct ThreadLaunchArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskCreateArgs {
     /// Optional per-spawn ceiling, intersected with the parent's ceiling.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A key left out is false ([super::mcp_call_args]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::mcp_call_args::read_capability_ceiling"
+    )]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub task: String,
     #[serde(default)]
@@ -1276,6 +1286,9 @@ pub struct HostStatusArgs {
     pub local: Option<bool>,
     #[serde(default)]
     pub placement: Option<HostStatusPlacementArgs>,
+    /// Load, free memory and disk, and thread counts only.
+    #[serde(default)]
+    pub compact: Option<bool>,
 }
 
 /// `thread.send_attachments` (v1 tools.ts:73-93). An absent `threadId` targets the caller's own

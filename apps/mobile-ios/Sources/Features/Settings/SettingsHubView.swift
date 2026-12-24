@@ -34,7 +34,7 @@ public struct SettingsHubView: View {
                 Section {
                     ForEach(section.rows) { row in
                         SettingsHubRowButton(row: row) { model.open(row.request) }
-                            .listRowBackground(palette.card.color)
+                            .listRowBackground(SettingsRowSurface())
                     }
                 } header: {
                     if let title = section.title {
@@ -118,6 +118,14 @@ public struct SettingsHubView: View {
     private var title: some View {
         SettingsHubLeadingTitle()
     }
+}
+
+/// The surface of a Settings row. It reads the palette itself: a colour handed to `listRowBackground` stays the old one in rows
+/// that have nothing else to redraw when Light and Dark change.
+struct SettingsRowSurface: View {
+    @Environment(\.goatPalette) private var palette
+
+    var body: some View { palette.card.color }
 }
 
 struct SettingsHubLeadingTitle: View {

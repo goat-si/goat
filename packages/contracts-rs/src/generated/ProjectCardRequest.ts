@@ -26,7 +26,13 @@ crossMachineLaunchChildren?: boolean,
  * counts: the client lists them under their job. Send it only to a host with `host_status.externalJobs`: an
  * older host refuses the field. Omitted when false.
  */
-foldExternalJobs?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
+foldExternalJobs?: boolean,
+/**
+ * Also hold back finished subagents and quiet launched threads whose descendants are all
+ * quiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and
+ * waiting threads, unread failures and everything above them are always sent. Omitted when false.
+ */
+foldDescendants?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
@@ -48,7 +54,17 @@ scopes?: Array<ProjectCardScope>, } | { "kind": "children", parentThreadId: stri
 /**
  * Opaque page cursor from the launcher's last `card_page`.
  */
-before: string | null, } | { "kind": "list",
+before: string | null,
+/**
+ * Read the finished subagents of `parentThreadId` instead, up to [DESCENDANT_PAGE_STEP]
+ * ([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.
+ */
+subagents?: boolean,
+/**
+ * Read every unread thread held anywhere under this launcher
+ * ([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.
+ */
+unreadOnly?: boolean, } | { "kind": "list",
 /**
  * Restrict to one remote machine (requires `includeRemote: true`). Omit for all machines.
  */

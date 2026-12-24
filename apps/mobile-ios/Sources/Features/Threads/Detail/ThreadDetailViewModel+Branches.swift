@@ -187,6 +187,12 @@ extension LiveGoatCoreClient: GoatThreadBranchClientProtocol {
         return historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)?.lines ?? []
     }
 
+    /// A refresh landed too far ahead, and the lines between are still on their way.
+    func missesThreadLines(threadID: String, machineID: String?) -> Bool {
+        guard let target = try? resolveReadPageTarget(threadID: threadID, machineID: machineID) else { return false }
+        return historyPages.hasGap(scopedThreadID: target.cacheScopedID)
+    }
+
     /// What the thread's host (the hub, for a peer's thread) says it serves, now and each time it changes. Nil while there is
     /// no host to ask. The stream moves to the next socket by itself after a reconnect.
     func branchHostSupport(threadID: String, machineID: String?) -> AsyncStream<ThreadBranchHostSupport>? {
@@ -328,8 +334,14 @@ extension ThreadDetailViewModel {
         guard let live = ThreadDetailLiveAccess.states.state(for: self).client else { return }
         let state = branchState
         let scopedID = inlineDiffScopedThreadID
-        let next = ThreadBranchProjection.project(lines: live.loadedThreadLines(threadID: scopedID, machineID: machineID))
-        if state.projection != next { state.projection = next }
+        let lines = live.loadedThreadLines(threadID: scopedID, machineID: machineID)
+        // While lines are missing above these, the tree of before says more than one made of the newest lines.
+        let waits = state.projection != .empty && live.missesThreadLines(threadID: scopedID, machineID: machineID)
+            && !lines.contains { $0["type"] as? String == "branch.switched" }
+        if !waits {
+            let next = ThreadBranchProjection.project(lines: lines)
+            if state.projection != next { state.projection = next }
+        }
         applyThreadRoute(from: live)
     }
 

@@ -431,23 +431,24 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 decision_free_text: bool,
-                /// This host serves the push budget (capability [crate::PUSH_CAPABILITY]: `set_push`,
-                /// `subscribe_cards.options`). Omitted when false.
+                /// The push budget ([crate::PUSH_CAPABILITY]: `set_push`, `subscribe_cards.options`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
-                /// This host pages quiet launched threads per launcher (capability
-                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+                /// Pages quiet launched threads per launcher ([crate::LAUNCH_PAGES_CAPABILITY]: `launchChildren`,
                 /// `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 launch_pages: bool,
-                /// This host rolls up and pages quiet launched threads per launcher across local and linked remote
-                /// machines (capability [crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
+                /// The same across this and linked machines ([crate::CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]:
                 /// `projectPage.initial.crossMachineLaunchChildren`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 cross_machine_launch_pages: bool,
+                /// [crate::DESCENDANT_PAGES_CAPABILITY]: `projectPage.initial.foldDescendants`. Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                descendant_pages: bool,
                 /// This host serves cursor-paged all-threads / per-machine listing across the fleet
                 /// (capability [crate::FLEET_THREAD_PAGES_CAPABILITY]: `projectPage.list`). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

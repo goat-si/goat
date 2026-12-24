@@ -723,11 +723,19 @@ owned_launcher() (
  parent=$(CDPATH='' cd "$(dirname "$candidate")" 2>/dev/null && pwd -P) || exit 1
  case $parent/$(basename "$candidate") in "$versions"/*) exit 0;; *) exit 1;; esac
 )
+# The Linux desktop app links goat2 to <app>/resources/bin/goat2 (apps/desktop/src/cliShim.ts). It gives that one name up
+# to a server. A link whose app is gone still names it.
+desktop_launcher() (
+ [ "${1##*/}" = goat2 ] && [ -L "$1" ] || exit 1
+ app=$(readlink "$1") || exit 1
+ case $app in */../*) exit 1;; /*/resources/bin/goat2) app=${app%/resources/bin/goat2};; *) exit 1;; esac
+ [ -f "$app/goat2-desktop" ] || [ -f "$app/goat2-desktop-nightly" ] || [ ! -e "$1" ]
+)
 # Validate both slots before changing either, then check again immediately before switching.
 check_launcher() {
  path=$1
  if [ -e "$path" ] || [ -L "$path" ]; then
-  if [ ! -L "$path" ] || ! owned_launcher "$path"; then fail "another launcher is already at $path; it was left unchanged"; fi
+  if [ ! -L "$path" ] || { ! owned_launcher "$path" && ! desktop_launcher "$path"; }; then fail "another launcher is already at $path; it was left unchanged"; fi
  fi
 }
 for name in goat2-host goat2; do check_launcher "$bin/$name"; done

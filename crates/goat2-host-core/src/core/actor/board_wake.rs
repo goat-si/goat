@@ -308,6 +308,9 @@ impl Actor {
         }
         let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
         let steer = (urgent || self.goal_run()) && self.wake_may_steer() && !blocked_by_followup;
+        if !steer && thread_rules::steers_or_drops(&input.client_request_id) {
+            return Err(Refusal::passing(Reason::NotAllowed, "no turn to steer"));
+        }
         input.mode = Some(if steer {
             InputMode::Steer
         } else {

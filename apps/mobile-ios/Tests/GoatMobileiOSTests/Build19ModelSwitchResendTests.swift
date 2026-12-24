@@ -499,6 +499,6 @@ final class Build19ModelSwitchResendTests: XCTestCase {
         XCTAssertEqual(ThreadResendCardCopy.dropLabel(locale: Locale(identifier: "en_US")), "Drop")
         XCTAssertEqual(ThreadResendCardCopy.badge(locale: Locale(identifier: "ko_KR")), "확인되지 않은 메시지")
         XCTAssertEqual(ThreadResendCardCopy.resendLabel(locale: Locale(identifier: "ko_KR")), "다시 보내기")
-        XCTAssertEqual(ThreadResendCardCopy.dropLabel(locale: Locale(identifier: "ko_KR")), "삭제")
+        XCTAssertEqual(ThreadResendCardCopy.dropLabel(locale: Locale(identifier: "ko_KR")), "버리기")
     }
 }

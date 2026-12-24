@@ -517,7 +517,7 @@ public struct ThreadsTabView: View {
             onOpenPullRequest: destinations.openRoute,
             showsMachineLabel: showsMachineLabel,
             canDismissWoke: context.canDismissWoke,
-            isSelected: workspace.navigator.usesColumns && workspace.selectedThreadID == row.thread.id,
+            isSelected: workspace.navigator.usesColumns && workspace.isOpenThread(row.thread),
             showsTrailingDivider: divided && !workspace.navigator.usesColumns,
             onOpen: { open(row.thread) },
             onAction: { action in

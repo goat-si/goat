@@ -71,11 +71,7 @@ public struct ComposerPickerSession: Sendable, Equatable {
             manageHidden: state.manageHidden
         )
         next.searchQuery = state.searchQuery
-        if case .provider(let provider) = state.chosenTab, !next.providers.contains(provider) {
-            next.chosenTab = nil
-        } else {
-            next.chosenTab = state.chosenTab
-        }
+        next.keepAccounts(of: state)
         state = next
     }
 }
@@ -141,8 +137,13 @@ public struct ComposerRailPhrase: Sendable, Equatable {
     }
 
     public var accessibilityLabel: String {
-        var parts = ["Model \(modelLabel)"]
-        if let account, accountName != nil { parts.append(account.fullLabel) }
+        "Model " + spokenWords
+    }
+
+    /// The button shows only the account's mark, so its words name the provider as well.
+    var spokenWords: String {
+        var parts = [modelLabel]
+        if let account { parts.append(accountName == nil ? account.name : account.fullLabel) }
         if isPersistent {
             parts.append("Persistent")
         } else if let effortLabel {

@@ -17,27 +17,30 @@ export interface PriorityReadList {
   readonly markThreadsRead: (storeKeys: readonly string[]) => Promise<ReadonlySet<string>>;
 }
 
-export function runPriorityRead(plan: ThreadPriorityReadPlan<EnvironmentThreadShell>, list: PriorityReadList): void {
+/** `held`: the reads of threads the host held back, answering with the rows that must come back. */
+export function runPriorityRead(plan: ThreadPriorityReadPlan<EnvironmentThreadShell>, list: PriorityReadList, held?: Promise<readonly string[]>): void {
   const { releasingKeys, releasedKeys } = list;
   for (const key of plan.releaseKeys) releasingKeys.set(key, (releasingKeys.get(key) ?? 0) + 1);
-  void markPriorityRead({
+  const restore = (keys: readonly string[]) => {
+    list.takePendingCards();
+    for (const key of keys) releasedKeys.delete(key);
+    list.redraw();
+  };
+  const reads = markPriorityRead({
     plan,
     release: (keys) => {
       list.takePendingCards();
       for (const key of keys) releasedKeys.add(key);
       list.redraw();
     },
-    restore: (keys) => {
-      list.takePendingCards();
-      for (const key of keys) releasedKeys.delete(key);
-      list.redraw();
-    },
+    restore,
     markRead: async (threads) => {
       const byStoreKey = new Map(threads.map((thread) => [list.storeKeyOf(thread), thread]));
       const failed = await list.markThreadsRead([...byStoreKey.keys()]);
       return [...byStoreKey].flatMap(([key, thread]) => (failed.has(key) ? [thread] : []));
     },
-  }).finally(() => {
+  });
+  void Promise.all([reads, held?.then((rows) => { if (rows.length > 0) restore(rows); })]).finally(() => {
     list.takePendingCards();
     for (const key of plan.releaseKeys) {
       const others = (releasingKeys.get(key) ?? 1) - 1;

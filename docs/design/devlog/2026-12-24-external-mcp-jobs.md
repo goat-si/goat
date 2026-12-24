@@ -209,6 +209,12 @@ The full library run then found catalog rules the targeted tests did not: the si
 description, and the required key of a new write. `thread.launch` keeps one shared description for the six arguments, its guide
 is shorter with the same facts, and `job.create` explains the grouping.
 
+## Merge with descendant pages
+
+`goat2` gained `foldDescendants` (#7292) while this was in review. Both folds can be asked for together: `foldExternalJobs`
+also applies to the root pages of a `foldDescendants` subscription, and one test runs both ways. This merge came after the code
+review, so the review did not read it.
+
 ## Known failures that are not from this change (macOS)
 
 - `remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration` compares a `/private/var` path with a

@@ -378,3 +378,27 @@ fn non_files_stay_relative() {
         );
     }
 }
+
+/// The same vectors as the web parser (packages/shared/src/artifactLinks.test.ts).
+#[test]
+fn artifact_links_follow_the_shared_vectors() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../packages/shared/src/artifactLinks.vectors.json"
+    ))
+    .unwrap();
+    for link in vectors["links"].as_array().unwrap() {
+        let href = link["href"].as_str().unwrap();
+        assert_eq!(
+            classify_link(href),
+            LinkTarget::Context { href: href.into() },
+            "{href}"
+        );
+    }
+    for href in vectors["refused"].as_array().unwrap() {
+        let href = href.as_str().unwrap();
+        assert!(
+            matches!(classify_link(href), LinkTarget::Blocked { .. }),
+            "{href}"
+        );
+    }
+}

@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{MemoryAccessCeiling, ModelSelection};
+use goat2_host_kit::inline_marks::strip_inline_marks;
 use goat2_memory::MemoryError;
 use goat2_memory::io::sha256_hex;
 use goat2_memory::paths::sanitize_slug;
@@ -541,7 +542,7 @@ pub fn extract_digest_now(
         && let Some(answer) = digest.final_assistant_answer.as_deref()
     {
         collect_candidates(
-            answer,
+            &strip_inline_marks(answer),
             CandidateMode::AssistantAnswer,
             &shard_path,
             &digest.thread_id,

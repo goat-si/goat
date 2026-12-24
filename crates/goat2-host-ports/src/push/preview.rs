@@ -1,6 +1,8 @@
 //! The one-line preview a phone alert carries on the paired phone's own socket ([super::phone_alerts]). Never sent
 //! to the push relay: its doorbells stay content-free.
 
+use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
+
 /// Longest preview, in characters.
 pub const PREVIEW_MAX_CHARS: usize = 160;
 /// Only the start of a reply is read, so a long answer costs the same as a short one.
@@ -25,10 +27,15 @@ pub fn alert_preview(text: &str) -> Option<String> {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let head = &text[..end];
     let cut = end < text.len();
+    // The cut may fall inside a mark: what is unfinished there is held back.
+    let head = if cut {
+        strip_inline_marks_streaming(&text[..end])
+    } else {
+        strip_inline_marks(text)
+    };
     let mut in_fence = false;
-    let mut rest = head;
+    let mut rest = head.as_ref();
     while !rest.is_empty() {
         let (line, after, last) = match rest.find('\n') {
             Some(i) => (&rest[..i], &rest[i + 1..], false),
@@ -142,6 +149,29 @@ fn plain_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alert_never_shows_mark_syntax() {
+        assert_eq!(
+            alert_preview(
+                "- :mark[**빌드** 실패]{rank=1 tone=danger}, see [log](https://example.test)"
+            )
+            .as_deref(),
+            Some("빌드 실패, see log")
+        );
+        for filler in SCAN_BYTES - 60..SCAN_BYTES - 1 {
+            let text = format!(
+                "{}\nx :mark[done]{{rank=1 tone=good}} {}",
+                "\n".repeat(filler),
+                "y".repeat(SCAN_BYTES)
+            );
+            let preview = alert_preview(&text).unwrap_or_default();
+            assert!(
+                !preview.contains([':', '{', '[', '=']),
+                "{filler}: {preview}"
+            );
+        }
+    }
 
     #[test]
     fn takes_the_first_meaningful_line_without_markdown() {

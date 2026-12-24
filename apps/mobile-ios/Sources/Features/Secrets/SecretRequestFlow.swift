@@ -44,7 +44,8 @@ struct SecretRequestActions {
         = { _, _, _, _ in throw SealedAnswerError.notSealed }
 }
 
-/// The vault save of each request. It outlives the sheet, so closing and opening it again cannot save twice.
+/// The vault save and the answers of each request. It outlives the sheet, so closing and opening it again cannot save twice,
+/// and an answer that is still on its way is not forgotten.
 @MainActor
 @Observable
 final class SecretSaveLedger {
@@ -53,6 +54,10 @@ final class SecretSaveLedger {
     @ObservationIgnored private var values: [String: SecretFingerprint] = [:]
     /// Requests whose one sealed answer left this phone.
     @ObservationIgnored private var sealedSent: Set<String> = []
+    /// How many answers of a request are on their way, and the requests that got one from here.
+    @ObservationIgnored private var answersUnderWay: [String: Int] = [:]
+    @ObservationIgnored private var answered: Set<String> = []
+    @ObservationIgnored private var endReports: [String: () -> Void] = [:]
 
     func wasSealedSent(_ key: String) -> Bool { sealedSent.contains(key) }
     func setSealedSent(_ isSent: Bool, for key: String) { if isSent { sealedSent.insert(key) } else { sealedSent.remove(key) } }
@@ -68,6 +73,23 @@ final class SecretSaveLedger {
     /// Remembers which value went to the vault, so a corrected one is not taken for saved.
     func began(_ key: String, with value: SecretBytes) { values[key] = SecretFingerprint(value) }
     func isSaved(_ value: SecretBytes, for key: String) -> Bool { values[key] == SecretFingerprint(value) }
+
+    func beganAnswer(_ key: String) { answersUnderWay[key, default: 0] += 1 }
+
+    func endedAnswer(_ key: String, wentThrough: Bool) {
+        if wentThrough { answered.insert(key) }
+        let left = (answersUnderWay[key] ?? 1) - 1
+        answersUnderWay[key] = left > 0 ? left : nil
+        guard left <= 0, let report = endReports.removeValue(forKey: key), !answered.contains(key) else { return }
+        report()
+    }
+
+    /// The request is closed. `report` runs unless an answer from here closed it. The thread shows the request closed before
+    /// that answer returns, so while one is on its way its outcome decides.
+    func requestEnded(_ key: String, elsewhere report: @escaping () -> Void) {
+        guard !answered.contains(key) else { return }
+        if answersUnderWay[key] == nil { report() } else { endReports[key] = report }
+    }
 }
 
 /// Sends one answer. The route the person saw is pinned at the tap and checked again right before anything leaves the phone.
@@ -83,7 +105,7 @@ final class SecretRequestFlow {
 
     private(set) var isSending = false
     /// The answer went out from here, so the request's end needs no explanation.
-    private(set) var isAnswered = false
+    @ObservationIgnored private var isAnswered = false
     var notice: SecretFlowNotice?
     @ObservationIgnored private let actions: SecretRequestActions
     @ObservationIgnored private let key: String
@@ -144,9 +166,19 @@ final class SecretRequestFlow {
     /// Declining sends no secret, so a locked route does not stop it.
     func decline() async -> Bool {
         guard !isSending else { return false }
-        isSending = true
-        defer { isSending = false }
+        begin()
+        defer { end() }
         return await deliver { try await self.actions.answer(InboxSecretSubmission(declined: true), nil) }
+    }
+
+    private func begin() {
+        isSending = true
+        ledger.beganAnswer(key)
+    }
+
+    private func end() {
+        isSending = false
+        ledger.endedAnswer(key, wentThrough: isAnswered)
     }
 
     private func run(seen route: SecretRouteState, _ work: (SecretRouteCheck) async -> Bool) async -> Bool {
@@ -160,9 +192,9 @@ final class SecretRequestFlow {
             notice = .routeLocked
             return false
         }
-        isSending = true
+        begin()
         notice = nil
-        defer { isSending = false }
+        defer { end() }
         let current = await actions.checkRoute()
         guard mayContinue() else { return false }
         guard current.state == route else {

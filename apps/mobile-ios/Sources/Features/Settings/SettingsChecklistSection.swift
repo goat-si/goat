@@ -41,7 +41,7 @@ struct SettingsChecklistSection: View {
                         .buttonStyle(.settingsRowAction)
                     }
                     .padding(.vertical, 4)
-                    .listRowBackground(palette.card.color)
+                    .listRowBackground(SettingsRowSurface())
                 }
                 ForEach(checklist.items) { item in
                     Group {
@@ -53,7 +53,7 @@ struct SettingsChecklistSection: View {
                             stepRow(item, opens: false)
                         }
                     }
-                        .listRowBackground(palette.card.color)
+                        .listRowBackground(SettingsRowSurface())
                         .accessibilityLabel("\(item.localizedTitle(locale: effectiveLocale)), \(item.localizedStatusLabel(locale: effectiveLocale))")
                         .accessibilityHint(item.description)
                 }
@@ -94,7 +94,7 @@ struct SettingsChecklistSection: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    .listRowBackground(palette.card.color)
+                    .listRowBackground(SettingsRowSurface())
                 }
             }
         } header: {
