@@ -4,6 +4,14 @@ import Foundation
 /// `DeferredLiveGoatCoreClient`, `CutoverGatedGoatCoreClient`) so `AddEnvironmentView`
 /// receives the 6-digit Pen verification code as soon as `pairOpen` completes.
 public protocol PenPairingLiveClient: Sendable {
+    /// Pairs, and remembers how the link reached the phone. Clients without that knowledge pair as from a plain link.
+    func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary
+
     func pairPenLink(
         _ link: String,
         isCurrent: (@Sendable () -> Bool)?,
@@ -16,6 +24,15 @@ public protocol PenPairingLiveClient: Sendable {
 
 public extension PenPairingLiveClient {
     func waitForPendingPairingCancels() async {}
+
+    func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairPenLink(link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
 
     func pairPenLink(
         _ link: String,
@@ -33,12 +50,21 @@ extension DeferredLiveGoatCoreClient: PenPairingLiveClient {
         isCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
+        try await pairPenLink(link, context: .link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
         guard !Task.isCancelled, isCurrent?() ?? true else {
             throw CancellationError()
         }
         let client = resolveForPenPairing()
         if let live = client as? any PenPairingLiveClient {
-            return try await live.pairPenLink(link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+            return try await live.pairPenLink(link, context: context, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
         }
         return try await client.pairMachine(input: .pairingURI(link))
     }
@@ -67,6 +93,15 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
         isCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
+        try await pairPenLink(link, context: .link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    public func pairPenLink(
+        _ link: String,
+        context: PenPairingContext,
+        isCurrent: (@Sendable () -> Bool)?,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
         guard !Task.isCancelled, isCurrent?() ?? true else {
             throw CancellationError()
         }
@@ -75,7 +110,7 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
                 throw CancellationError()
             }
             if let live = underlying as? any PenPairingLiveClient {
-                return try await live.pairPenLink(link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
+                return try await live.pairPenLink(link, context: context, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
             }
             return try await underlying.pairMachine(input: .pairingURI(link))
         }
@@ -161,6 +196,14 @@ public final class GoatCorePenPairingService: PenPairingService {
         payload: String,
         onView: @escaping @MainActor (PenPairingView) -> Void
     ) async throws -> PenPairingView? {
+        try await pair(payload: payload, context: .link, onView: onView)
+    }
+
+    public func pair(
+        payload: String,
+        context: PenPairingContext,
+        onView: @escaping @MainActor (PenPairingView) -> Void
+    ) async throws -> PenPairingView? {
         let attempt = invalidateCurrentAttemptSynchronously()
         let box = generationBox
         onView(.dialling(replacing: false))
@@ -172,6 +215,7 @@ public final class GoatCorePenPairingService: PenPairingService {
                 let task = Task {
                     try await live.pairPenLink(
                         payload,
+                        context: context,
                         isCurrent: { box.isCurrent(attempt) },
                         onVerificationCode: { code in
                             Task { @MainActor in

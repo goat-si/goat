@@ -74,6 +74,7 @@ const FAKE_TEMP_SESSION_EXPIRES_AT_MS = FAKE_TEMP_SESSION_NOW_MS + 2 * 60 * 60 *
 import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
+import { MachineCheckDialog } from "../secrets/MachineCheckDialog.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
@@ -985,7 +986,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         <KeyboardShortcutsDialog open={shortcutsHelpOpen} onOpenSettings={() => { setSettingsHash(""); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_KEYBINDINGS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
       </div>
       {!scene && !isHostedLive ? <CodeJoinDock /> : null}
-      {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
+      {isHostedLive ? null : <>{!scene || scene === "account-join-dock" ? <AccountJoinDock /> : null}<MachineCheckDialog /></>}
       {!authGateBlocking && hostedOverlayKind !== null ? <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}><HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} /></div> : null}
       {hostedAuthGateSnap ? <DeferredCloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
         : authGateEligible && !authGateDismissed && authGateMounted ? <DeferredCloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}

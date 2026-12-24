@@ -187,9 +187,9 @@ that number and is not noticed. An id in git_status, or an expected head in git_
 What also stays open: between the last look and the commit there are milliseconds in which a folder can still change. Only the host can close that gap.
 
 ## Verification Proofs
-On the final code merged with goat2 at 5500c996f8, 2026-12-24, Linux:
-- Web unit project: 10573 passed, 3 skipped, 0 failed. 87 of them are in src/cloud-agents, some against real Git.
-- Playwright cloud-agents: 13 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
+On the final code merged with goat2 at e63a9752aa, 2026-12-24, Linux:
+- Web unit project: 10588 passed on 2e01793cc3, 3 skipped, 0 failed. 87 of them are in src/cloud-agents, some against real Git.
+- Playwright cloud-agents: 15 passed. Light and dark are both covered, with the contrast check on every screen that is captured.
 - Web typecheck, check:ratchets, check:i18n (9 languages, 0 problems), check:frontend, check-web-flat, check:entry-bundle: pass. No ceiling was raised.
 - NOT RUN: Rust tests (no Rust file changed), the packaged desktop app, a screen reader, live IME input, a real cloud provider.
 

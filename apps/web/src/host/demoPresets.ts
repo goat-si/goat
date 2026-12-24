@@ -4,6 +4,7 @@
 // that talks to a real host.
 import { demoFleetSnapshot } from "./demoFleetMachines.ts";
 import type { FakeHost } from "./fakeHost.ts";
+import { FakeOnePassword } from "./fake-host/onePasswordScene.ts";
 
 /** Each preset, the hook it calls and the one group it belongs to: presets of one group would hide each other. */
 const PRESETS = {
@@ -13,6 +14,28 @@ const PRESETS = {
     apply: (fake: FakeHost) => {
       fake.servePhones();
       fake.scanPhoneInvitesAutomatically({ name: "Demo iPhone", platform: "iOS", code: "482913" });
+    },
+  },
+  "machine-check": {
+    group: "phones",
+    apply: (fake: FakeHost) => {
+      fake.servePhones();
+      fake.showMachineCheck({ runId: "demo-check", phoneName: "Demo iPhone", code: "482913", expiresAt: Date.now() + 120_000 });
+    },
+  },
+  "one-password": {
+    group: "secrets",
+    apply: (fake: FakeHost) => {
+      fake.enableSecretsScene();
+      fake.serveOnePassword(
+        new FakeOnePassword(
+          [
+            { id: "home", label: "Home", account: "my.1password.com" },
+            { id: "work", label: "Work", account: "team.1password.com", vault: "Dev" },
+          ],
+          { work: [{ kind: "project", name: "Website" }, { kind: "mcp_server", name: "search" }] },
+        ),
+      );
     },
   },
   lan: { group: "lan", apply: (fake: FakeHost) => fake.serveLanConnections({ setting: true }) },
@@ -26,7 +49,7 @@ const PRESETS = {
   "identity-alerts": { group: "fleet", apply: (fake: FakeHost) => fake.raiseIdentityAlerts() },
   cloud: { group: "cloud", apply: (fake: FakeHost) => { fake.serveCloudAgents(); } },
   models: { group: "models", apply: (fake: FakeHost) => fake.serveRichModelCatalog() },
-} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "cloud"; readonly apply: (fake: FakeHost) => void }>;
+} as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud"; readonly apply: (fake: FakeHost) => void }>;
 
 export type DemoPreset = keyof typeof PRESETS;
 export const DEMO_PRESET_NAMES = Object.keys(PRESETS) as ReadonlyArray<DemoPreset>;

@@ -9,6 +9,11 @@ extension ThreadSecretRequestCard {
         case .value: .value
         }
     }
+
+    /// What an offer for this request has to name.
+    var facts: SecretRequestFacts {
+        SecretRequestFacts(kind: fieldKind == .value ? "secret" : fieldKind.rawValue, delivery: delivery, origin: siteOrigin)
+    }
 }
 
 /// Secret requests of this thread. The view model stands for one thread on one machine, so an answer cannot reach another.
@@ -32,14 +37,17 @@ extension ThreadDetailViewModel {
         let threadID = actionThreadID
         // The request as it is now. An update may have arrived since the sheet opened.
         let details = ThreadPendingRequests.secretRequests(in: messages).first { $0.decisionID == card.decisionID }?.vault ?? card.vault
-        var pin: SecretRoutePin?
-        let state = await SecretRouteStore.shared.check(secretRouteKey(card.decisionID), details: details) {
-            let check = try await vault?.openSecretIntake(threadID: threadID, requestID: card.decisionID)
-            pin = check?.pin
-            SecretRouteStore.shared.setMachineName(check?.machineName, for: self.secretRouteKey(card.decisionID))
+        let key = secretRouteKey(card.decisionID), store = SecretRouteStore.shared
+        var pin: SecretRoutePin?, ticket: SealedAnswerTicket?
+        let state = await store.check(key, details: details) {
+            let check = try await vault?.openSecretIntake(threadID: threadID, requestID: card.decisionID, request: card.facts)
+            (pin, ticket) = (check?.pin, check?.ticket)
+            store.setMachineName(check?.machineName, for: key)
+            store.setWay(check?.way, for: key)
+            store.setSaved(choices: check?.choices, skip: check?.skip, for: key)
             return check?.reply
         }
-        return SecretRouteCheck(state: state, pin: pin)
+        return SecretRouteCheck(state: state, pin: pin, ticket: ticket)
     }
 
     func secretActions(for card: ThreadSecretRequestCard) -> SecretRequestActions {
@@ -77,7 +85,16 @@ extension ThreadDetailViewModel {
                 await vault?.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value, pin: pin) ?? .refused
             },
             find: { try await vault?.findVaultSecret(threadID: threadID, marker: $0, pin: $1) },
-            isStillOpen: { self.openSecretRequestIDs.contains(requestID) }
+            isStillOpen: { self.openSecretRequestIDs.contains(requestID) },
+            answerSealed: { submission, ticket, pin, willSend in
+                guard let vault else { throw SealedAnswerError.notSealed }
+                try await self.answeringSecret(requestID, label: "Saved") {
+                    try await vault.sendSealedAnswer(threadID: threadID, requestID: requestID, submission: submission,
+                                                     expectedKind: card.requestKind, ticket: ticket, pin: pin, willSend: willSend)
+                }
+                SecretRouteStore.shared.recordAnswer(requestID, choice: nil, fileTtlSeconds: self.fileTtl(card), isProtected: true,
+                                                    machine: self.secretMachineName(requestID))
+            }
         )
     }
 
@@ -105,6 +122,30 @@ extension ThreadDetailViewModel {
         await refreshSilently()
     }
 
+    /// The accounts of the machine that runs this thread.
+    func secretReferenceAccounts() async -> SecretReferenceAccounts {
+        guard let providers = client as? any SecretProvidersClient, providers.canLoadSecretProviders(at: .thread(actionThreadID)) else { return .notReported }
+        do {
+            return .list(try await providers.secretProviders(.list, at: .thread(actionThreadID)).accounts)
+        } catch {
+            return [.notSupported, .notAllowed].contains(SecretProvidersProblem(error)) ? .notReported : .failed
+        }
+    }
+
+    func machineCheck(_ environmentID: String, machine: String) -> MachineCheckModel? {
+        guard let checks = client as? any MachineCheckClient else { return nil }
+        return MachineCheckModel(machine: machine) { try await checks.startMachineCheck(environmentID: environmentID) }
+    }
+
+    func sealingSetup(hubID: String, hub: String?) -> SealingSetupModel? {
+        guard let keys = (client as? any GoatQrApprovalProviding)?.makeQrApprovalClient() else { return nil }
+        return SealingSetupModel(hub: hub ?? SecretVaultL10n.pick("이 허브", "this hub"), hubID: hubID, owner: DeviceOwnerAuthorizer()) { generation in
+            let result = try await keys.requestKeyBinding(hostID: hubID, pairingGen: generation)
+            if result == .alreadyBoundSameKey { SecretRouteStore.shared.noteHubHasKey(hubID) }
+            return result
+        }
+    }
+
     func secretFlow(for card: ThreadSecretRequestCard) -> SecretRequestFlow {
         SecretRequestFlow(actions: secretActions(for: card), key: secretRouteKey(card.decisionID), ledger: .shared)
     }
@@ -114,6 +155,7 @@ extension ThreadDetailViewModel {
     }
 
     func fileTtl(_ card: ThreadSecretRequestCard) -> Int? {
+        if case .sealed(let machine)? = SecretRouteStore.shared.state(secretRouteKey(card.decisionID)), let ttl = machine.fileTtlSeconds { return ttl }
         if case .reported(let intake)? = SecretRouteStore.shared.state(secretRouteKey(card.decisionID)), let ttl = intake.fileTtlSeconds { return ttl }
         return card.vault?.fileTtlSeconds
     }

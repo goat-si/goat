@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b27_pair_keys_changed">这台电脑的密钥已更改。请扫描其屏幕上的代码，再次确认。</string>
+    <string name="b27_pair_new_keys_title">要替换 %1$s 的密钥吗？</string>
+    <string name="b27_pair_new_keys_body">您之前在这部手机上确认过这台电脑，现在它使用了不同的密钥。如果在那台电脑上重新设置过 GOAT，这是正常的。否则，可能有另一台电脑在使用它的名称。</string>
+    <string name="b27_pair_new_keys_keep">保留已保存的密钥</string>
+    <string name="b27_pair_new_keys_replace">替换</string>
+</resources>

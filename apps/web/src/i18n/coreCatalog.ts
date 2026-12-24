@@ -25,6 +25,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/setupChecklist.json",
     "!./translations/en/settings.slack.json",
     "!./translations/en/settings.voice.json",
+    "!./translations/en/settings.onePassword.json",
     "!./translations/en/settings.devices.json",
     "!./translations/en/settings.permissions.json",
     "!./translations/en/routines.json",

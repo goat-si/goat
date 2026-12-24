@@ -140,7 +140,9 @@ pub(super) async fn handle_merge_back_pre_lock<'a>(
     // This path does not know the sender (commands/secret_intake.rs has its own way in).
     if matches!(
         frame,
-        Command::OpenSecretIntake { .. } | Command::AnswerSecretEnvelope { .. }
+        Command::OpenSecretIntake { .. }
+            | Command::AnswerSecretEnvelope { .. }
+            | Command::MachineCheck { .. }
     ) {
         return Ok(Box::new(Err(command_error(
             Reason::NotAvailable,

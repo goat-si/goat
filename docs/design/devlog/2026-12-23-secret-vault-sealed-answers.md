@@ -33,7 +33,8 @@ is the host side. It also brings the Vault fence as a library with its launcher.
 
 - No app sends sealed answers yet, and the host does not announce the feature (`host_status.secretIntake` stays absent).
   The phone apps get it in a later change. Until then a hub can read what a phone sends through it. The web card
-  says so and stays locked until the person trusts the hub.
+  says so and stays locked until the person trusts the hub. Changed on 2026-12-24: the apps seal for checked machines and
+  the host announces it, see [the mobile sealing entry](2026-12-24-secret-vault-mobile-sealing.md).
 - A phone may take the target's id only from its own pairing with that machine or from a person who compares it. An id
   that a hub reports is never trusted.
 - A route to another machine is reported as `pen_relay_sealed` even when the link that is up now is direct, because the
@@ -47,7 +48,7 @@ is the host side. It also brings the Vault fence as a library with its launcher.
   such as opening a terminal there.
 - The host cannot tell a tunnel without proxy headers from the window of its own computer, and reports `local`.
 - Revoked values are blocked, and removed from disk only once `SecretRequests::discard_answer` from the Vault storage change
-  is connected (`SecretIntake::set_remove_answer`). Until then they expire after 24 hours.
+  is connected (`SecretIntake::set_remove_answer`). Until then they expire after 24 hours. Connected on 2026-12-24.
 - A value the agent already read cannot be taken back.
 - A ledger file from before a crash that is put back next to its newer `-wal` file is not noticed, and neither is a deleted
   marker together with a ledger that does not open.
