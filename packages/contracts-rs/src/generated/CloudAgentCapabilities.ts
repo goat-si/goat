@@ -18,4 +18,12 @@ steer: boolean,
 /**
  * The machine can sleep and wake.
  */
-sleep: boolean, keepAwake: boolean, spendingLimit: boolean, resourceSamples: boolean, };
+sleep: boolean, keepAwake: boolean, spendingLimit: boolean, resourceSamples: boolean,
+/**
+ * Whether a session takes messages from here. Absent: yes.
+ */
+send?: boolean,
+/**
+ * Whether a session can be stopped from here. Absent: yes.
+ */
+stop?: boolean, };

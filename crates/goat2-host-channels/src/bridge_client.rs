@@ -928,6 +928,47 @@ pub enum BridgeInboundFrame {
     },
 }
 
+impl BridgeInboundFrame {
+    /// A press of Stop. A message is handled until the Hub confirms it, which can take its whole
+    /// turn, so the press that ends that turn cannot wait behind it.
+    fn is_stop(&self) -> bool {
+        match self {
+            Self::SlackEvent(v) => matches!(
+                v["kind"].as_str(),
+                Some("interaction" | "agent_session_stopped")
+            ),
+            Self::DiscordInteraction(v) | Self::TelegramUpdate(v) => {
+                jstr(v, "text").is_some_and(|text| crate::telegram::is_stop_callback_data(&text))
+            }
+            Self::TelegramDeeplinkBound { .. } => false,
+        }
+    }
+}
+
+type BridgeAck = (Option<String>, Option<String>);
+type BridgeWork = (Option<String>, Option<String>, BridgeInboundFrame);
+
+/// Handles its frames one by one, and acknowledges those that were handled.
+fn spawn_frame_worker(
+    handler: Arc<dyn BridgeInboundHandler>,
+    acks: mpsc::UnboundedSender<BridgeAck>,
+) -> mpsc::Sender<BridgeWork> {
+    let (work_tx, mut work_rx) = mpsc::channel::<BridgeWork>(64);
+    tokio::spawn(async move {
+        while let Some((dk, did, frame)) = work_rx.recv().await {
+            match handler.handle_frame(frame).await {
+                Ok(()) => {
+                    let _ = acks.send((dk, did));
+                }
+                Err(err) => {
+                    tracing::warn!(error = %sanitize(&err, &[]), "bridge inbound handler failed; skipping ack")
+                }
+            }
+        }
+    });
+    work_tx
+}
+
 fn jwt_exp_secs(jwt: &str) -> Option<u64> {
     serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1)?).ok()?)
         .ok()?
@@ -1096,22 +1137,9 @@ impl BridgeWsRunner {
         let mut ping = tokio::time::interval(self.ping_interval);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping.tick().await;
-        let (work_tx, mut work_rx) =
-            mpsc::channel::<(Option<String>, Option<String>, BridgeInboundFrame)>(64);
-        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<(Option<String>, Option<String>)>();
-        let handler = self.handler.clone();
-        tokio::spawn(async move {
-            while let Some((dk, did, frame)) = work_rx.recv().await {
-                match handler.handle_frame(frame).await {
-                    Ok(()) => {
-                        let _ = ack_tx.send((dk, did));
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %sanitize(&err, &[]), "bridge inbound handler failed; skipping ack")
-                    }
-                }
-            }
-        });
+        let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<BridgeAck>();
+        let work_tx = spawn_frame_worker(self.handler.clone(), ack_tx.clone());
+        let stop_tx = spawn_frame_worker(self.handler.clone(), ack_tx);
         let msg_json = |v: Value| Message::Text(v.to_string().into());
         loop {
             let wait = refresh_at.map(|t| Duration::from_secs(t.saturating_sub(now_ms() / 1000)));
@@ -1135,7 +1163,10 @@ impl BridgeWsRunner {
                     Some(Ok(Message::Text(t))) => if let Ok(v) = serde_json::from_str::<Value>(t.as_str()) {
                         match v.get("type").and_then(Value::as_str) {
                             Some("connected" | "auth_ok") => if let Some(e) = v.get("expiresAt").and_then(Value::as_u64) { refresh_at = Some(e.saturating_sub(lead)); },
-                            _ => if let Some(item) = parse_inbound_frame(&v) && work_tx.send(item).await.is_err() { return Err(BridgeWsExit::Shutdown); }
+                            _ => if let Some(item) = parse_inbound_frame(&v) {
+                                let queue = if item.2.is_stop() { &stop_tx } else { &work_tx };
+                                if queue.send(item).await.is_err() { return Err(BridgeWsExit::Shutdown); }
+                            }
                         }
                     },
                     Some(Ok(Message::Ping(p))) => if sink.send(Message::Pong(p)).await.is_err() { return Ok(()); },
@@ -1475,6 +1506,65 @@ mod tests {
             }
             let _ = self.tx.send(frame).await;
             Ok(())
+        }
+    }
+
+    /// Handles a message for as long as its run lasts, until Stop is pressed.
+    struct RunUntilStop(tokio::sync::Notify);
+    #[async_trait]
+    impl BridgeInboundHandler for RunUntilStop {
+        async fn handle_frame(&self, frame: BridgeInboundFrame) -> Result<(), String> {
+            if frame.is_stop() {
+                self.0.notify_one();
+            } else {
+                self.0.notified().await;
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_press_overtakes_the_message_whose_run_it_ends() {
+        for stop in [
+            json!({"platform": "slack", "kind": "interaction"}),
+            json!({"platform": "discord", "text": "goat:stop:abc"}),
+            json!({"platform": "telegram", "text": "goat:stop:abc"}),
+        ] {
+            let (acks, mut acked) = mpsc::unbounded_channel();
+            let app = Router::new().route(
+                "/v1/host/connect",
+                get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(|mut s| async move {
+                        let mut stop = stop;
+                        stop["dedupKey"] = json!("stop");
+                        let message =
+                            json!({"platform": "slack", "kind": "message", "dedupKey": "message"});
+                        for event in [message, stop] {
+                            let frame = json!({"type": "inbound_event", "event": event});
+                            let _ = s.send(AxumMsg::Text(frame.to_string().into())).await;
+                        }
+                        while let Some(Ok(AxumMsg::Text(t))) = s.recv().await {
+                            let v = j(t.as_str());
+                            if v["type"] == "ack" {
+                                let _ = acks.send(v["dedupKey"].as_str().unwrap().to_owned());
+                            }
+                        }
+                    })
+                }),
+            );
+            let jwt = Arc::new(Mutex::new(fake_jwt(now_ms() / 1000 + 3600)));
+            let handler = Arc::new(RunUntilStop(Default::default()));
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let (runner, _state) = BridgeWsRunner::new(spawn(app).await, "n1", jwt, handler);
+            let running = tokio::spawn(async move { runner.run(stop_rx).await });
+            let both = async { [acked.recv().await.unwrap(), acked.recv().await.unwrap()] };
+            let mut both = tokio::time::timeout(Duration::from_secs(10), both)
+                .await
+                .expect("Stop waited behind the message");
+            both.sort();
+            assert_eq!(both, ["message", "stop"]);
+            stop_tx.send(true).unwrap();
+            running.await.unwrap();
         }
     }
 
