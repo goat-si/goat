@@ -31,6 +31,7 @@ import {
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
 import { reopenSignInPageFromTap, startSignInFromTap } from "../auth/signInTab.ts";
+import { useHubOwner } from "../fleet/hubOwner.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
@@ -49,6 +50,7 @@ import { AccountDeletionPendingCard } from "./AccountDeletionPendingCard.tsx";
 import { AccountRecoverySection } from "./AccountRecoverySection.tsx";
 import { LastApproverSignOutDialog } from "./LastApproverSignOutDialog.tsx";
 import { ReplaceComputerWizardModal } from "./ReplaceComputerWizardModal.tsx";
+import { needsSignOutWarning, signOutRisk, type FleetView } from "./replaceGuide.ts";
 import { useReplaceWizard } from "./useReplaceWizard.ts";
 import { ActiveWebSessionsCard } from "./ActiveWebSessionsCard.tsx";
 import {
@@ -269,7 +271,7 @@ export function AccountSettingsMain({
   const signInTabBlocked = signInTab.blocked;
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [signOutGuardOpen, setSignOutGuardOpen] = useState(false);
-  const replaceWizard = useReplaceWizard();
+  const hubOwner = useHubOwner(client);
   const [localDeleteBusy, setLocalDeleteBusy] = useState(false);
   const [localDeleteError, setLocalDeleteError] = useState<string | null>(null);
   const [localUnbindBusy, setLocalUnbindBusy] = useState(false);
@@ -461,10 +463,10 @@ export function AccountSettingsMain({
   const resolvedDevicesCount: number | null =
     linkedDevicesCount !== undefined ? linkedDevicesCount : phonesFeed.phones !== null ? phonesFeed.phones.length : null;
   const localNodeId = localMachine?.status.machine.nodeId;
-  const isCurrentHub = localNodeId !== undefined && fleetFeed.snapshot?.home?.nodeId === localNodeId;
-  const isLastApprover =
-    (resolvedOnlineMachinesCount !== null && resolvedOnlineMachinesCount <= 1) ||
-    (resolvedMachinesCount !== null && resolvedMachinesCount <= 1);
+  const liveFleet = connection === "open" ? fleetFeed.snapshot : null;
+  const fleetView: FleetView = { fleet: liveFleet, localNodeId, owner: hubOwner };
+  const outRisk = signOutRisk(fleetView);
+  const replaceWizard = useReplaceWizard(liveFleet);
   const isLocalOnly =
     effectiveSession.status === "signed_out" || effectiveSession.status === "unavailable" ? effectiveSession.localOnly : false;
 
@@ -523,8 +525,8 @@ export function AccountSettingsMain({
   };
   const handleSignOut = (displayName: string) => {
     if (!effectiveOnSignOut || busyAction !== null) return;
-    // Signed out of a hosted page, no computer leaves the account.
-    if (!useHostedAccount && (isCurrentHub || isLastApprover)) {
+    // Signed out of a hosted page, no computer leaves the account. Without a host there is no fleet to ask about.
+    if (!useHostedAccount && client !== null && needsSignOutWarning(outRisk)) {
       setSignOutGuardOpen(true);
       return;
     }
@@ -835,7 +837,6 @@ export function AccountSettingsMain({
           <AccountRecoverySection
             fleet={fleetFeed.snapshot}
             fleetLive={connection === "open"}
-            localNodeId={localNodeId}
             onReplace={replaceWizard.open}
           />
         ) : null}
@@ -943,8 +944,7 @@ export function AccountSettingsMain({
       />
       {signOutGuardOpen ? (
         <LastApproverSignOutDialog
-          isHub={isCurrentHub}
-          isLastApprover={isLastApprover}
+          risk={outRisk}
           onReplace={() => {
             setSignOutGuardOpen(false);
             replaceWizard.open();
@@ -953,7 +953,18 @@ export function AccountSettingsMain({
           onClose={() => setSignOutGuardOpen(false)}
         />
       ) : null}
-      <ReplaceComputerWizardModal wizard={replaceWizard} />
+      <ReplaceComputerWizardModal
+        wizard={replaceWizard}
+        view={fleetView}
+        onSignOut={
+          effectiveOnSignOut && effectiveSession.status === "signed_in"
+            ? () => {
+                replaceWizard.close();
+                handleSignOut(effectiveSession.profile.displayName);
+              }
+            : undefined
+        }
+      />
       {useLiveCloudAccount ? <FleetResetDialog rank={1} /> : null}
     </div>
   );

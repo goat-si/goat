@@ -276,6 +276,7 @@
 }
 
 .welcome-provider-fallback-hint {
+  margin: 0;
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -287,6 +288,17 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.welcome-provider-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.welcome-provider-help-actions .welcome-provider-inline-link {
+  align-self: center;
 }
 
 .welcome-provider-code {
@@ -368,20 +380,6 @@
   color: var(--goat2-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.welcome-provider-manual {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--goat2-border);
-  border-radius: var(--radius-control);
-  background: var(--goat2-surface-subtle);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.welcome-provider-manual button {
-  margin-inline-start: 8px;
 }
 
 .welcome-provider-signin-dot {
