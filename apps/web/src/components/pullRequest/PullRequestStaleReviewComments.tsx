@@ -1,6 +1,8 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import { Button } from "../ui/button";
 import type { PendingReviewComment } from "./pullRequestReviewStore";
+import { useWebT } from "../../i18n/index";
+import "../../i18n/groups/prDetail";
 
 export function PullRequestStaleReviewComments({
   comments,
@@ -15,19 +17,20 @@ export function PullRequestStaleReviewComments({
   readonly onMove: (comment: PendingReviewComment) => void;
   readonly onCancel: () => void;
 }) {
+  const t = useWebT();
   if (comments.length === 0) return null;
   return (
     <div className="max-h-48 shrink-0 overflow-auto border-b px-4 py-2 text-xs">
       {moving ? (
         <div className="flex items-center justify-between gap-2">
-          <span role="status">Select a current line to move this comment.</span>
+          <span role="status">{t("prDetail.selectLineForComment")}</span>
           <Button size="xs" variant="ghost" onClick={onCancel}>
-            Cancel move
+            {t("prDetail.cancelMove")}
           </Button>
         </div>
       ) : (
         <>
-          <p className="text-muted-foreground">Line comments that need a new anchor</p>
+          <p className="text-muted-foreground">{t("prDetail.staleComments")}</p>
           {comments.map((comment) => (
             <div key={comment.id} className="flex items-center justify-between gap-2">
               <span className="min-w-0 whitespace-pre-wrap break-words">
@@ -39,7 +42,7 @@ export function PullRequestStaleReviewComments({
                 disabled={!canMove}
                 onClick={() => onMove(comment)}
               >
-                Move comment
+                {t("prDetail.moveComment")}
               </Button>
             </div>
           ))}

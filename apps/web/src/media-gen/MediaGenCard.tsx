@@ -23,6 +23,7 @@ import {
   SavePathIcon,
 } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
+import { localizeFixedMessage } from "../settings/fixedMessages.ts";
 
 export interface MediaGenCardProps {
   readonly threadId: string;
@@ -99,7 +100,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
           : null;
-      setSaveError(sanitizeMediaErrorMessage(rawMessage, t("mediaGen.card.failed"), t));
+      setSaveError(localizeFixedMessage(sanitizeMediaErrorMessage(rawMessage, t("mediaGen.card.failed"), t)));
     }
     setSaving(false);
   }
@@ -125,7 +126,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
       data-media-gen-status={data.status}
       className="group/media my-2 w-full max-w-[32rem]"
     >
-      <div className="relative overflow-hidden rounded-[10px] bg-muted/30">
+      <div className="relative overflow-hidden rounded-lg bg-muted/30">
         {data.status === "running" ? (
           <div
             data-media-gen-loading="true"

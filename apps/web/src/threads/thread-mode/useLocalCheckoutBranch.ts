@@ -3,6 +3,8 @@ import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useState } from "react";
 import type { ThreadCard } from "../../host/wire.ts";
 import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import "../../i18n/groups/threadView.ts";
+import { webT } from "../../i18n/index.ts";
 
 /** The current branch of a local thread's checkout, refreshed on workspace changes, and Restore branch (GOAT 1 branchMismatchBannerItem). */
 export function useLocalCheckoutBranch({ client, card, snap, mounted, setError }: {
@@ -53,7 +55,7 @@ export function useLocalCheckoutBranch({ client, card, snap, mounted, setError }
           setCheckoutBranchState({ cwd: localBranchCwd, branch });
           setError(null);
         } else {
-          setError(res.error?.message ?? "Failed to restore branch.");
+          setError(res.error?.message ?? webT("threadView.restoreBranchFailed"));
         }
       })
       .finally(() => {

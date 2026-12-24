@@ -13,6 +13,7 @@ import { useMediaCapabilities } from "./capabilitiesStore.ts";
 import { formatFriendlyMediaModelLabel, formatMediaRatioLabel, formatMediaSizeLabel, mediaFormatLabel, mediaQualityLabel } from "./displayFormat.ts";
 import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIcon, RerollIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 import { formatMediaLengthLabel, formatMediaResolutionText, parseMediaPixelSize } from "./mediaLabels.ts";
 import { downloadMediaItemFile, exceedsHostedMediaLimit } from "./useMediaFileSrcCache.ts";
 
@@ -106,7 +107,7 @@ export function MediaInspector({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const pixels = item.width && item.height && item.width > 0 && item.height > 0 ? formatMediaSizeLabel(item.width, item.height, false, t) : "";
   const duration = formatMediaLengthLabel(item.durationMs, t);
-  const created = new Date(item.createdAtMs).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const created = uiDateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, locale).format(item.createdAtMs);
   const longPrompt = item.prompt.length > 280 || item.prompt.split("\n").length > 6;
   const tooLargeForWeb = isHostedWeb() && exceedsHostedMediaLimit(item);
 

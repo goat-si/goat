@@ -249,6 +249,9 @@ export interface PersistentThreadTerminalPanelProps {
   readonly newShortcutLabel?: string | undefined;
   readonly closeShortcutLabel?: string | undefined;
   readonly onAddTerminalContext?: ((selection: TerminalContextSelection) => void) | undefined;
+  /** A Space pane is no right-panel tab: its split and new terminals go where the pane layout shows them. */
+  readonly onSplitPane?: ((zone: "right" | "bottom") => void) | undefined;
+  readonly onNewTerminal?: (() => void) | undefined;
 }
 
 /** A right-panel terminal tab (v1 PersistentThreadTerminalPanel + usePanelTerminalActions.ts): the lifted drawer in
@@ -256,7 +259,7 @@ export interface PersistentThreadTerminalPanelProps {
 export function PersistentThreadTerminalPanel({
   threadRef, threadId, surface, cwd, visible, keybindings, standalone = false,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
-  onAddTerminalContext,
+  onAddTerminalContext, onSplitPane, onNewTerminal,
 }: PersistentThreadTerminalPanelProps) {
   const client = useClient();
   const { registry, state: terminals } = useThreadTerminals(client, threadId);
@@ -277,6 +280,8 @@ export function PersistentThreadTerminalPanel({
   }, [threadId, owner, shownKey]);
 
   const place = (direction?: "horizontal" | "vertical") => {
+    if (direction && onSplitPane) { onSplitPane(direction === "vertical" ? "bottom" : "right"); return; }
+    if (!direction && onNewTerminal) { onNewTerminal(); return; }
     if (direction && terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
     const active = surface.activeTerminalId;
     const launchCwd = direction && active ? splitCwd(terminalRuntime.get(threadId, active).cwd, cwd) : cwd;

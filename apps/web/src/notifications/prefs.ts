@@ -272,7 +272,7 @@ export class NotificationPrefs {
       return null;
     }
     const result = await host.command({ type: "update_settings", notifications: value });
-    return result.ok ? null : (result.error?.message ?? webT("settings.notifications.saveErrorFallback"));
+    return result.ok ? null : (result.error?.message ?? webT("common.notificationsSaveErrorFallback"));
   }
 
   /** Saves the bot alerts choice: on the host while it keeps it (the feed then sends the new value), else here.
@@ -285,7 +285,7 @@ export class NotificationPrefs {
       return null;
     }
     const result = await host.command({ type: "update_settings", goatBotAlerts: value });
-    return result.ok ? null : (result.error?.message ?? webT("settings.notifications.saveErrorFallback"));
+    return result.ok ? null : (result.error?.message ?? webT("common.notificationsSaveErrorFallback"));
   }
 
   private compute(): NotificationPrefsSnapshot {

@@ -12,6 +12,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { CopyRegion } from "./ToolCallCard";
 import { useInitialOutputReady, type TurnItemSource } from "./timelineRowContext";
 import { OutputLoadError } from "./OutputLoadError";
+import "../../i18n/groups/threadView.ts";
 
 const FOLLOW_SLACK_PX = 8;
 
@@ -56,14 +57,14 @@ export function CommandOutputPanel(props: {
 
   if (text.length === 0) {
     if (error) return <OutputLoadError error={error} />;
-    if (data === null) return <div className="text-muted-foreground italic">Loading output…</div>;
-    return data.running ? null : <div className="text-muted-foreground italic">No output.</div>;
+    if (data === null) return <div className="text-muted-foreground italic">{t("threadView.loadingOutput")}</div>;
+    return data.running ? null : <div className="text-muted-foreground italic">{t("chat.noOutput")}</div>;
   }
   // Parse after all hooks to preserve the text/theme compiler cache.
   const display = capToolOutput(text);
   const spans = terminalOutputSpans(display.text, TERMINAL_PALETTES[resolvedTheme]);
   return (
-    <CopyRegion text={text} label="Copy output">
+    <CopyRegion text={text} label={t("threadView.copyOutput")}>
       {display.truncated ? <div className="pe-7 text-muted-foreground italic">{t("chat.outputDisplayTruncated", { size: display.totalBytes })}</div> : null}
       <div
         ref={scrollRef}
@@ -75,7 +76,7 @@ export function CommandOutputPanel(props: {
         className="scroll-edge-fade max-h-48 overflow-auto pe-7 text-foreground/80"
       >
         {data?.output.truncated ? (
-          <div className="text-muted-foreground italic">Earlier output not shown</div>
+          <div className="text-muted-foreground italic">{t("threadView.earlierOutput")}</div>
         ) : null}
         {spans.map((span, index) =>
           span.style === null ? (

@@ -19,7 +19,7 @@ const ACTION_BUTTON_STYLE: CSSProperties = {
   alignItems: "center",
   backgroundColor: "var(--goat2-surface, #FFFFFF)",
   border: "none",
-  borderRadius: 8,
+  borderRadius: "calc(var(--radius-control) - 2px)",
   boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
   boxSizing: "border-box",
   cursor: "pointer",
@@ -131,7 +131,7 @@ export function FleetRaftRecoveryBanner(props: FleetRaftRecoveryBannerProps) {
       style={{
         alignItems: "flex-start",
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        borderRadius: 12,
+        borderRadius: "var(--radius-row)",
         boxShadow: `${borderToken} 0px 0px 0px 1px inset`,
         boxSizing: "border-box",
         display: "flex",

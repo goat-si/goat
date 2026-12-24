@@ -13,6 +13,7 @@ import {
   PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE,
   usePrimarySettingsAvailable,
 } from "../../hooks/useSettings";
+import { prefersReducedMotion } from "~/lib/reducedMotion.ts";
 import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
 import { Button } from "../ui/button";
@@ -74,7 +75,7 @@ let pendingTargetScroll: AbortController | undefined;
 
 function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): void {
   pendingTargetScroll?.abort();
-  const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reduceMotion = prefersReducedMotion();
   const markedScrollTarget =
     typeof target.querySelector === "function"
       ? target.querySelector<HTMLElement>(":scope > [data-settings-scroll-target]")
@@ -87,7 +88,7 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
 
   const scroll = () =>
     scrollTarget.scrollIntoView({
-      behavior: prefersReducedMotion ? "auto" : "smooth",
+      behavior: reduceMotion ? "auto" : "smooth",
       block: "center",
     });
   scroll();
@@ -141,7 +142,7 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
   }
   target.focus({ preventScroll: true });
   target.classList.remove("settings-search-target-pulse");
-  if (!highlight || prefersReducedMotion) return;
+  if (!highlight || reduceMotion) return;
   void target.offsetWidth;
   target.classList.add("settings-search-target-pulse");
   target.addEventListener("blur", () => target.classList.remove("settings-search-target-pulse"), {

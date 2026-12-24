@@ -132,12 +132,21 @@ const SETTINGS_SECTION_LABELS_EN: Readonly<Record<SettingsPath, string>> = {
   "/settings/security-system": "Security & System",
 };
 
-// Section names as gt-react's m() shows them. GOAT 1's catalog has no "Developer", so that one comes from GOAT 2's
-// catalog, read on each access so a language switch shows it (m() passes a plain string through unchanged).
-export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = Object.defineProperty(
+// Section names as gt-react's m() shows them. GOAT 1's catalog lacks these, so they come from GOAT 2's catalog, read on
+// each access so a language switch shows it (m() passes a plain string through unchanged).
+const CATALOG_SECTION_KEYS: Readonly<Partial<Record<SettingsPath, WebTranslationKey>>> = {
+  "/settings/developer": "settings.section.developer",
+  "/settings/projects-git": "settings.section.projectsGit",
+  "/settings/memory-storage": "settings.section.memoryStorage",
+  "/settings/skills-mcp": "settings.section.skillsMcp",
+  "/settings/bots-channels": "settings.section.botsChannels",
+  "/settings/security-system": "settings.section.securitySystem",
+};
+export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = Object.defineProperties(
   { ...SETTINGS_SECTION_LABELS_EN },
-  "/settings/developer",
-  { enumerable: true, get: () => webT("settings.section.developer") },
+  Object.fromEntries(
+    Object.entries(CATALOG_SECTION_KEYS).map(([path, key]) => [path, { enumerable: true, get: () => webT(key) }]),
+  ),
 );
 
 // Plain registry titles GOAT 1's catalog lacks, by their English text. They show from GOAT 2's catalog, read on each

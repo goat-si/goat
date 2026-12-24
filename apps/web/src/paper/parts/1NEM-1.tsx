@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { El } from "../parts.tsx";
 
 // @paper-parts-body
-// @paper-parts-segment 63
+// @paper-parts-segment 62
 /** 1NEM-1 0.0.3 */
 export function ThreadTrafficLights() {
   return (
@@ -16,7 +16,7 @@ export function ThreadTrafficLights() {
   );
 }
 
-// @paper-parts-segment 64
+// @paper-parts-segment 63
 /** 1NEM-1 0.0.1.0 */
 export function ThreadMain({ timeline, composer }: { timeline: ReactNode; composer: ReactNode }) {
   return (
@@ -29,7 +29,7 @@ export function ThreadMain({ timeline, composer }: { timeline: ReactNode; compos
   );
 }
 
-// @paper-parts-segment 65
+// @paper-parts-segment 64
 /** 1NEM-1 0.0.1.0.0.0 */
 export function Timeline({ children, root }: { children: ReactNode; root: El }) {
   return (
@@ -41,13 +41,13 @@ export function Timeline({ children, root }: { children: ReactNode; root: El }) 
   );
 }
 
-// @paper-parts-segment 66
+// @paper-parts-segment 65
 /** 1NEM-1 0.0.1.0.0.0.1 */
 export function TlUser({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '16px' }}>
       <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <div style={{ backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '16px', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
+        <div style={{ backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: 'calc(var(--radius-bubble) - 2px)', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
           <div style={{ boxSizing: 'border-box' }}>
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
               {text}
@@ -60,14 +60,14 @@ export function TlUser({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 67
+// @paper-parts-segment 66
 /** 1NEM-1 0.0.1.0.0.0.2 */
 export function TlFold({ label, root, open }: { label: ReactNode; root: El; open: boolean }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '6px' }}>
       <div style={{ borderBottomColor: 'var(--goat2-border-soft, #ECECEC99)', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingRight: '2px', paddingTop: '4px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-          <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '4px', paddingInline: '4px' }}>
+          <div {...root} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', gap: '4px', paddingInline: '4px' }}>
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px' }}>
               {label}
             </div>
@@ -81,11 +81,11 @@ export function TlFold({ label, root, open }: { label: ReactNode; root: El; open
   );
 }
 
-// @paper-parts-segment 68
+// @paper-parts-segment 67
 /** 1NEM-1 0.0.1.0.0.0.3 */
 export function TlRowExplored({ text }: { text: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -107,11 +107,11 @@ export function TlRowExplored({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 69
+// @paper-parts-segment 68
 /** 1NEM-1 0.0.1.0.0.0.4 */
 export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNode; del: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -150,11 +150,11 @@ export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNod
   );
 }
 
-// @paper-parts-segment 70
+// @paper-parts-segment 69
 /** 1NEM-1 0.0.1.0.0.0.5 */
 export function TlRowRan({ text }: { text: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -182,12 +182,12 @@ export function TlRowRan({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 71
+// @paper-parts-segment 70
 /** 1NEM-1 0.0.1.0.0.0.6 */
 export function TlRowFailed({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
-      <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+      <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
           <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
             <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -216,7 +216,7 @@ export function TlRowFailed({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 72
+// @paper-parts-segment 71
 /** 1NEM-1 0.0.1.0.0.0.7 */
 export function TlAnswer({ text }: { text: ReactNode }) {
   return (
@@ -232,7 +232,7 @@ export function TlAnswer({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 73
+// @paper-parts-segment 72
 /** 1NEM-1 0.0.1.0.0.0.8 */
 export function TlWorking({ label }: { label: ReactNode }) {
   return (
@@ -248,13 +248,13 @@ export function TlWorking({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 74
+// @paper-parts-segment 73
 /** 1NEM-1 0.0.1.0.0.0.9 */
 export function TlRowRunning({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', minHeight: '24px' }}>
-        <div style={{ borderRadius: '6px', boxSizing: 'border-box', maxWidth: '100%', minHeight: '24px', minWidth: '0px', overflow: 'clip', width: 'fit-content' }}>
+        <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', maxWidth: '100%', minHeight: '24px', minWidth: '0px', overflow: 'clip', width: 'fit-content' }}>
           <div style={{ boxSizing: 'border-box', padding: '2px' }}>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
               <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
@@ -287,11 +287,11 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 75
+// @paper-parts-segment 74
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.1.3 */
 export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; label: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
+    <div {...button} style={{ alignItems: 'center', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
       {icon}
       <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
         {label}
@@ -300,7 +300,7 @@ export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; labe
   );
 }
 
-// @paper-parts-segment 76
+// @paper-parts-segment 75
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.2 */
 export function ComposerStop({ button }: { button: El }) {
   return (
@@ -314,7 +314,7 @@ export function ComposerStop({ button }: { button: El }) {
   );
 }
 
-// @paper-parts-segment 77
+// @paper-parts-segment 76
 /** 1NEM-1 0.0.2.0 */
 export function ThreadHeader({ icon, project, title }: { icon: ReactNode; project: ReactNode; title: ReactNode }) {
   return (
@@ -348,7 +348,7 @@ export function ThreadHeader({ icon, project, title }: { icon: ReactNode; projec
   );
 }
 
-// @paper-parts-segment 78
+// @paper-parts-segment 77
 /** 1NEM-1 0.0.4.1 */
 export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search: ReactNode; list: ReactNode }) {
   return (
@@ -360,7 +360,7 @@ export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search
   );
 }
 
-// @paper-parts-segment 79
+// @paper-parts-segment 78
 /** 1NEM-1 0.0.4.1.2.0 */
 export function ThreadList({ children }: { children: ReactNode }) {
   return (
@@ -370,7 +370,7 @@ export function ThreadList({ children }: { children: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 80
+// @paper-parts-segment 79
 /** 1NEM-1 0.0.4.1.2.0.0 */
 export function TlsSection({ label }: { label: ReactNode }) {
   return (
@@ -382,7 +382,7 @@ export function TlsSection({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 81
+// @paper-parts-segment 80
 /** 1NEM-1 0.0.4.1.2.0.3 */
 export function TlsSectionThreads({ label }: { label: ReactNode }) {
   return (
@@ -394,12 +394,38 @@ export function TlsSectionThreads({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 82
+// @paper-parts-segment 81
 /** 1NEM-1 0.0.4.1.2.0.6 */
 export function TlsRow({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
-      <div {...root} style={{ borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
+      <div {...root} style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', overflow: 'clip' }}>
+        <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
+          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
+            {icon}
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+              {title}
+            </div>
+            {status}
+          </div>
+          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
+            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+              {project}
+            </div>
+            {right}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// @paper-parts-segment 82
+/** 1NEM-1 0.0.4.1.2.0.4 */
+export function TlsRowSelected({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
+  return (
+    <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
+      <div {...root} style={{ backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', overflow: 'clip' }}>
         <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
             {icon}
@@ -421,32 +447,6 @@ export function TlsRow({ icon, title, status, project, right, root }: { icon: Re
 }
 
 // @paper-parts-segment 83
-/** 1NEM-1 0.0.4.1.2.0.4 */
-export function TlsRowSelected({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
-  return (
-    <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
-      <div {...root} style={{ backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
-        <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
-          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
-            {icon}
-            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-              {title}
-            </div>
-            {status}
-          </div>
-          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
-            <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted, #5D5D5D)', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-              {project}
-            </div>
-            {right}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// @paper-parts-segment 84
 /** 1NEM-1 0.0.4.1.2.0.1.0.0.0.2 */
 export function TlsApproval({ label }: { label: ReactNode }) {
   return (
@@ -464,7 +464,7 @@ export function TlsApproval({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 85
+// @paper-parts-segment 84
 /** 1NEM-1 0.0.4.1.2.0.2.0.0.0.2 */
 export function TlsInput({ label }: { label: ReactNode }) {
   return (
@@ -483,7 +483,7 @@ export function TlsInput({ label }: { label: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 86
+// @paper-parts-segment 85
 /** 1NEM-1 0.0.4.1.2.0.4.0.0.0.2 */
 export function TlsDot() {
   return (
@@ -495,7 +495,7 @@ export function TlsDot() {
   );
 }
 
-// @paper-parts-segment 87
+// @paper-parts-segment 86
 /** 1NEM-1 0.0.4.1.2.0.5.0.0.0.2 */
 export function TlsFailed() {
   return (
@@ -511,7 +511,7 @@ export function TlsFailed() {
   );
 }
 
-// @paper-parts-segment 88
+// @paper-parts-segment 87
 /** 1NEM-1 0.0.4.1.2.0.4.0.0.1.1 */
 export function TlsPr({ num }: { num: ReactNode }) {
   return (
@@ -531,7 +531,7 @@ export function TlsPr({ num }: { num: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 89
+// @paper-parts-segment 88
 /** 1NEM-1 0.0.4.1.2.0.1.0.0.1.1 */
 export function TlsMachine({ name }: { name: ReactNode }) {
   return (
@@ -543,7 +543,7 @@ export function TlsMachine({ name }: { name: ReactNode }) {
   );
 }
 
-// @paper-parts-segment 90
+// @paper-parts-segment 89
 /** 1NEM-1 0.0.4.1.2.0.8 */
 export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }) {
   return (
@@ -561,12 +561,12 @@ export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }
   );
 }
 
-// @paper-parts-segment 91
+// @paper-parts-segment 90
 /** 1NEM-1 0.0.4.1.2.0.9 */
 export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode; title: ReactNode; time: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial' }}>
-      <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '36px', opacity: '0.7', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '36px', opacity: '0.7', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', display: 'flex', filter: 'grayscale(100%)', opacity: '0.4' }}>
           {avatar}
         </div>
@@ -581,7 +581,7 @@ export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode
   );
 }
 
-// @paper-parts-segment 92
+// @paper-parts-segment 91
 /** 1NEM-1 0.0.4.1.2.0.7 */
 export function TlsSpacer() {
   return (

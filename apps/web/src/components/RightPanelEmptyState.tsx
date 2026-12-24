@@ -84,7 +84,7 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddFiles,
     },
     {
-      label: t("settings.general.jump.diff"),
+      label: t("common.generalJumpDiff"),
       kind: "diff",
       icon: FileDiff,
       shortcut: "D",
@@ -111,7 +111,7 @@ export function RightPanelEmptyState(props: {
       onClick: props.onAddPullRequests,
     },
     {
-      label: t("settings.memory.sync.columnDevice"),
+      label: t("common.memorySyncColumnDevice"),
       kind: "device",
       description: t("rightPanel.watchDevice"),
       icon: Smartphone,

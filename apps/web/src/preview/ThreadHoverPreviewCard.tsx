@@ -198,7 +198,7 @@ function PreviewThumbnailFrame({
         {thumbnailAgeLabel !== null ? (
           <span
             data-hover-preview-age=""
-            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-sm bg-background/85 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
           >
             {thumbnailAgeLabel}
           </span>
@@ -373,7 +373,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
       {closeIdleCount > 0 || closeResult ? (
         <div className="flex flex-col gap-2 border-t border-border/60 px-1 pt-2 text-xs">
           {closeIdleCount > 0 ? <>
-            <button type="button" data-close-idle-tabs="" onClick={onCloseIdle} className="self-start rounded px-2 py-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
+            <button type="button" data-close-idle-tabs="" onClick={onCloseIdle} className="self-start rounded-sm px-2 py-1 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
               {t("browser.spaces.closeIdle", { count: closeIdleCount })}
             </button>
             <p className="text-muted-foreground">{t("browser.spaces.closeIdleWarning")}</p>

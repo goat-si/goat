@@ -303,7 +303,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       </span>
                       {option.description && option.description !== option.label ? (
                         <span
-                          className="text-secondary-label text-2xs"
+                          className={cn("text-2xs", isSelected ? "text-muted-foreground" : "text-secondary-label")}
                           dir={textDirection(option.description)}
                         >
                           {option.description}

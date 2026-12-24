@@ -632,50 +632,10 @@ html.dark {
   max-width: 560px;
 }
 
-.ms-pill {
-  align-items: center;
-  background: transparent;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  color: var(--fg-secondary);
-  cursor: pointer;
-  display: inline-flex;
-  font-size: 12px;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
-  white-space: nowrap;
-}
-
-.ms-pill:hover {
-  background: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-pill:active:not(:disabled) {
-  transform: scale(0.975);
-  transition-duration: 30ms;
-}
-
-.ms-pill[aria-pressed="true"],
-.ms-pill[aria-checked="true"] {
-  background: var(--surface-row-selected);
-  border-color: var(--border-strong);
-  color: var(--fg-primary);
-}
-
-.ms-pill:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.ms-pill:focus-visible,
 .ms-icon-btn:focus-visible,
 .ms-generate:focus-visible,
 .ms-row:focus-visible,
-.ms-ratio:focus-visible {
+.ms-chip:focus-visible {
   outline: 2px solid var(--goat2-focus-ring);
   outline-offset: 1px;
 }
@@ -922,8 +882,10 @@ html.dark .ms-capsule {
   padding: 10px 10px 0 12px;
 }
 
-.ms-sheet-head .ms-side-title {
-  padding: 0;
+.ms-side-title {
+  color: var(--fg-primary);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .ms-sheet-close {
@@ -972,10 +934,6 @@ html.dark .ms-capsule {
   scroll-snap-align: start;
 }
 
-.ms-sheet .ms-side > .ms-side-title {
-  display: none;
-}
-
 .ms-chip {
   align-items: center;
   flex-shrink: 0;
@@ -1020,22 +978,40 @@ html.dark .ms-capsule {
 
 /* An option the model offers no choices for keeps its chip, dimmed and inert (still focusable for its hint). */
 /* Fainter ink, still readable (at least 3:1 on the bar and the sidebar, N10): it says what the model does. */
-.ms-chip[aria-disabled="true"],
-.ms-pill[aria-disabled="true"] {
+.ms-chip[aria-disabled="true"] {
   color: var(--fg-faint);
   cursor: default;
   opacity: 0.75;
 }
 
-.ms-chip[aria-disabled="true"]:hover,
-.ms-pill[aria-disabled="true"]:hover {
+.ms-chip[aria-disabled="true"]:hover {
   background: transparent;
   color: var(--fg-faint);
 }
 
-.ms-chip[aria-disabled="true"]:active,
-.ms-pill[aria-disabled="true"]:active {
+.ms-chip[aria-disabled="true"]:active {
   transform: none;
+}
+
+/* What the model decides for itself, as text in the place its choices would take. It takes the focus for its hint. */
+.ms-option-fact {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-faint);
+  cursor: default;
+  display: inline-flex;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  min-height: 28px;
+  padding: 0 8px;
+}
+
+.ms-option-fact:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
 }
 
 .ms-generate {
@@ -1197,11 +1173,6 @@ html.dark .ms-capsule {
   width: min(304px, 100%);
 }
 
-.ms-menu[data-media-menu="size"] .ms-ratios {
-  grid-auto-rows: 44px;
-  min-height: 92px;
-}
-
 .ms-menu[data-media-menu="size"] .ms-size-result {
   min-height: 36px;
 }
@@ -1221,6 +1192,7 @@ html.dark .ms-capsule {
 .ms-size-label {
   color: var(--fg-faint);
   font-size: 12px;
+  line-height: 16px;
   padding: 0 2px;
 }
 
@@ -1298,11 +1270,14 @@ html.dark .ms-capsule {
   padding: 10px 10px 16px;
 }
 
-.ms-side-title {
-  color: var(--fg-primary);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 4px 8px 0;
+.ms-sr-only {
+  clip-path: inset(50%);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
 }
 
 .ms-side-section {
@@ -1371,6 +1346,8 @@ html.dark .ms-capsule {
   font-variant-numeric: tabular-nums;
 }
 
+/* Shape, resolution, quality, count, length and format: the shared segmented control (app.css .goat2-segmented). Shapes
+   sit in a grid inside the track, because a model can offer ten of them, and the longer sets wrap. */
 /* The mode picker's segments keep their labels whole: the shared segment may shrink under its label (min-width: 0), and
    then the group never overflows and fitModeSegments (MediaStudioOptions.tsx) cannot see that a label does not fit. */
 .goat2-segmented[data-media-mode-picker] > .goat2-segment {
@@ -1382,57 +1359,26 @@ html.dark .ms-capsule {
   display: none;
 }
 
-/* Two rows of shape slots are always reserved, so the sections under Size stay put when the model changes (N5). */
-.ms-side .ms-ratios {
-  grid-auto-rows: 44px;
-  min-height: 92px;
+/* Room for two rows of shapes is always kept, so what stands under them stays put when the model changes (N5). The group
+   keeps it and not the track, which would show an empty second row. */
+[data-media-size-part="shape"] {
+  min-height: 116px;
 }
 
-.ms-ratios {
+.goat2-segmented.ms-ratios {
+  grid-auto-rows: 44px;
   display: grid;
-  gap: 4px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.ms-ratio {
-  align-items: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  color: var(--fg-muted);
-  cursor: pointer;
-  display: flex;
+.goat2-segment.ms-ratio {
   flex-direction: column;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
   gap: 3px;
-  justify-content: center;
   padding: 6px 2px 5px;
-  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
-.ms-ratio:hover {
-  background: var(--surface-row-hover);
-  color: var(--fg-primary);
-  transition-duration: 0ms;
-}
-
-.ms-ratio:active {
-  transform: scale(0.96);
-  transition-duration: 30ms;
-}
-
-.ms-ratio[aria-checked="true"] {
-  background: var(--surface-row-selected);
-  border-color: var(--border-strong);
-  color: var(--fg-primary);
-}
-
-.ms-chips {
-  display: flex;
+.goat2-segmented.ms-choice {
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 2px;
 }
 
 .ms-side-refs {
@@ -2325,7 +2271,6 @@ html.wco .ms-lb-side {
   .ms-reveal-fill > [data-goat-media-layer],
   .ms-reveal-inline > [data-goat-media-layer],
   .ms-chip-btn,
-  .ms-pill,
   .ms-capsule,
   .ms-chip,
   .ms-chip-chevron,
@@ -2336,7 +2281,6 @@ html.wco .ms-lb-side {
   .ms-menu,
   .ms-sheet,
   .ms-row,
-  .ms-ratio,
   .ms-lightbox,
   .ms-lb-stage,
   .ms-lb-frame,
@@ -2371,7 +2315,6 @@ html[data-reduced-motion="true"] .ms-tile-veil,
 html[data-reduced-motion="true"] .ms-reveal-fill > [data-goat-media-layer],
 html[data-reduced-motion="true"] .ms-reveal-inline > [data-goat-media-layer],
 html[data-reduced-motion="true"] .ms-chip-btn,
-html[data-reduced-motion="true"] .ms-pill,
 html[data-reduced-motion="true"] .ms-capsule,
 html[data-reduced-motion="true"] .ms-chip,
 html[data-reduced-motion="true"] .ms-chip-chevron,
@@ -2382,7 +2325,6 @@ html[data-reduced-motion="true"] .ms-ref-add,
 html[data-reduced-motion="true"] .ms-menu,
 html[data-reduced-motion="true"] .ms-sheet,
 html[data-reduced-motion="true"] .ms-row,
-html[data-reduced-motion="true"] .ms-ratio,
 html[data-reduced-motion="true"] .ms-lightbox,
 html[data-reduced-motion="true"] .ms-lb-stage,
 html[data-reduced-motion="true"] .ms-lb-frame,

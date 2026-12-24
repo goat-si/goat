@@ -36,7 +36,9 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 import { BotChat } from "../app/BotChat.tsx";
+import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { closeThreadFindForSurface, openThreadFindQueryForId } from "../surfaces.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
@@ -373,6 +375,19 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     expect(row?.querySelector("[data-bot-fold-toggle]")).toBeNull();
     // Live footer shows bare Wrapping up row while streaming
     expect(host.querySelector('[data-bot-live-status="wrapping"]')?.textContent).toContain("Wrapping up");
+  });
+
+  it("writes the read receipt's time in the 24-hour clock when the person chose it", async () => {
+    using _settings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "24-hour" });
+    act(() => setWebLocaleForTest("ko"));
+    const { transport, host, subId } = await openChat();
+    act(() => {
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 1, at: new Date(2026, 11, 5, 15, 5).toISOString(), type: "input.accepted", inputId: "in-1", clientRequestId: "cr-1", from: { kind: "user" }, mode: "followup", text: "첫 질문" } });
+      transport.emit({ type: "thread_event", subId, threadId: THREAD, line: { v: 1, seq: 2, at: "2026-12-05T23:00:00Z", type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null } });
+      transport.emit({ type: "thread_caught_up", subId, threadId: THREAD, cursor: { epoch: "e1", seq: 2 } });
+    });
+    await flush();
+    expect(host.querySelector('[data-bot-slot="read-receipt"]')?.textContent).toBe("읽음 · 15:05");
   });
 
   it("renders Read / 읽음 receipt under the latest read user bubble and keeps it absent before read", async () => {

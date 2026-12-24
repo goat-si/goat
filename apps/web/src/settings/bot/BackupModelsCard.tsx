@@ -93,7 +93,7 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
       footer={<>
         {problem ? <InlineError>{t(problem === "too_many" ? limitKey(APPROVED_FALLBACKS_LIMIT) : PROBLEM_KEYS[problem], { count: APPROVED_FALLBACKS_LIMIT })}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
         <Button onClick={() => { setDraft(null); setAsking(null); cmd.setError(null); }} disabled={!dirty || cmd.busy}>{t("settings.bot.discard")}</Button>
-        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? t("settings.memory.editor.saving") : t("settings.memory.editor.save")}</Button>
+        <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? t("settings.memory.editor.saving") : t("common.memoryEditorSave")}</Button>
       </>}>
       {list.length === 0 ? <Posture name={bot.name} /> : (
         <ol aria-label={t("settings.bot.backups.listAria")} data-backup-list="" style={{ display: "flex", flexDirection: "column", gap: 6, listStyle: "none", margin: 0, padding: 0 }}>
@@ -101,7 +101,7 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
             const other = e.selection.instanceId !== selection.instanceId;
             return (
               <li key={keyOf(e.selection)} data-backup-model={keyOf(e.selection)}
-                style={{ alignItems: "center", backgroundColor: "var(--surface-code-well)", borderRadius: 10, display: "flex", gap: 10, justifyContent: "space-between", padding: "8px 12px" }}>
+                style={{ alignItems: "center", backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", display: "flex", gap: 10, justifyContent: "space-between", padding: "8px 12px" }}>
                 <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                   <span style={text(13, INK, 500)}>{i + 1}. {modelLabel(entries, e.selection)}</span>
                   <span style={text(12, MUTED)}>
@@ -120,7 +120,7 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
       )}
       {asking ? (
         <div role="group" aria-labelledby={ids + "consent"} data-backup-consent=""
-          style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 10, display: "flex", flexDirection: "column", gap: 8, padding: "12px 14px" }}>
+          style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", display: "flex", flexDirection: "column", gap: 8, padding: "12px 14px" }}>
           <div id={ids + "consent"} style={text(13, INK, 600)}>
             {t("settings.bot.backups.ask", { name: bot.name, model: modelLabel(entries, asking), provider: providerLabel(entries, asking.instanceId) })}
           </div>

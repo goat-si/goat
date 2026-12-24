@@ -27,6 +27,7 @@ import {
 } from "./hostedAuth.ts";
 import { asRecord, asNonEmptyString } from "~/lib/records.ts";
 import { defaultBrowserRandom } from "./hostedAuth.ts";
+import { webT } from "../i18n/index.ts";
 
 export type HostedQrLoginPhase =
   | "idle"
@@ -430,7 +431,7 @@ export async function startHostedQrLogin(opts?: StartHostedQrLoginOptions): Prom
       return qrState;
     }
     if (!res.ok) {
-      let detail = `QR sign-in could not start (${res.status})`;
+      let detail = webT("appError.qrStartFailedStatus", { status: res.status });
       try {
         const body = asRecord(await res.json());
         const msg = asNonEmptyString(body?.message) ?? asNonEmptyString(body?.error);
@@ -461,7 +462,7 @@ export async function startHostedQrLogin(opts?: StartHostedQrLoginOptions): Prom
       respOrigin !== originCheck.origin ||
       respPubHash !== expectedPubHash
     ) {
-      wipeEphemeralKeys("error", "Malformed QR sign-in challenge from server.");
+      wipeEphemeralKeys("error", webT("appError.qrMalformed"));
       return qrState;
     }
 
@@ -565,7 +566,7 @@ export async function startHostedQrLogin(opts?: StartHostedQrLoginOptions): Prom
             grant.webNoisePub !== webNoisePub ||
             Date.now() >= grant.expiresAtMs
           ) {
-            wipeEphemeralKeys("error", "Received an invalid or mismatched temporary session grant.");
+            wipeEphemeralKeys("error", webT("appError.qrGrantInvalid"));
             return;
           }
           const entitlement = asNonEmptyString(pollBody.entitlement) ?? "temporary-web-grant";
@@ -592,7 +593,7 @@ export async function startHostedQrLogin(opts?: StartHostedQrLoginOptions): Prom
             account: {
               accountId: asNonEmptyString(acctRec?.accountId) ?? grant.accountId,
               email: asNonEmptyString(acctRec?.email) ?? "",
-              name: asNonEmptyString(acctRec?.name) ?? "Temporary session",
+              name: asNonEmptyString(acctRec?.name) ?? webT("appError.temporarySession"),
             },
             hostedOrigin: !allowLoopback,
           });
@@ -621,7 +622,7 @@ export async function startHostedQrLogin(opts?: StartHostedQrLoginOptions): Prom
     if (gen !== qrGeneration || controller.signal.aborted) {
       return qrState;
     }
-    const detail = err instanceof Error ? err.message : "Could not start QR sign-in.";
+    const detail = err instanceof Error ? err.message : webT("appError.qrStartFailed");
     wipeEphemeralKeys("error", detail);
     return qrState;
   }

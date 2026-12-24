@@ -57,7 +57,7 @@ export function PullRequestThreadDialog({
           <DialogDescription>{t("pullRequest.checkoutDescription")}</DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <div className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] p-3">
+          <div className="rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] p-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate font-medium text-sm">{summary.title}</p>

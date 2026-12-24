@@ -37,6 +37,7 @@ import {
   type PaletteThreadSearchProgress,
   type PaletteUnavailableSearchHost,
 } from "../palette/search";
+import { useWebT, webT } from "../i18n/index.ts";
 
 // Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
 // (vcs.ts listGoat2Refs): pages by cursor of VCS_REF_LIST_LIMIT, merged by name as v1 does, the first page refetched
@@ -69,7 +70,7 @@ export function usePaginatedBranches(target: { readonly environmentId: Environme
       environmentId,
     )
       .then((page) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, pages: cursor === undefined ? [page] : [...s.pages, page], error: null, pending: false, nextPending: false })))
-      .catch((e: unknown) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, error: e instanceof Error && e.message.trim() ? e.message : "Failed to load refs.", pending: false, nextPending: false })));
+      .catch((e: unknown) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, error: e instanceof Error && e.message.trim() ? e.message : webT("appError.refsLoadFailed"), pending: false, nextPending: false })));
   };
   useEffect(() => {
     if (key === null) { setState((s) => ({ ...s, key: null, base: null, pages: [], error: null, pending: false })); return; }
@@ -156,6 +157,7 @@ export function useProjectPathSearch(
   limit: number,
   options?: { readonly allowEmptyQuery?: boolean },
 ) {
+  const t = useWebT();
   const allowEmptyQuery = options?.allowEmptyQuery === true;
   const normalizedQuery = target.query == null ? null : target.query.trim();
   const normalizedTarget: ProjectPathSearchTarget = {
@@ -268,7 +270,7 @@ export function useProjectPathSearch(
             error:
               err instanceof Error && err.message.trim().length > 0
                 ? err.message
-                : "Workspace entries could not be searched.",
+                : webT("files.searchFailed"),
             truncated: false,
           });
         },
@@ -306,7 +308,7 @@ export function useProjectPathSearch(
           ? settled
             ? state.error
             : null
-          : (fileAccess.error ?? "This connection cannot search host files."),
+          : (fileAccess.error ?? t("appError.fileSearchNotAllowed")),
     isPending: hasTarget && (fileAccess.isPending || (canReadFiles && !settled)),
     searchedTarget,
     searchedQuery: searchedTarget.query ?? "",

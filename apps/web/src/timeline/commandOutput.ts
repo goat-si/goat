@@ -15,7 +15,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { fetchTurnItemDetail, findHistoryAddress, historyAddressRevisionAtom, TurnItemDetailError, timelineHostAtom } from "./hostItems.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { parseItemKey } from "./itemKeys.ts";
-import { thisMachineEn } from "../i18n/machine.ts";
+import { webT } from "../i18n/index.ts";
 
 /** One command row's output as a client holds it. */
 export interface CommandOutputView {
@@ -103,7 +103,7 @@ export const commandOutputFamily = Atom.family((key: string) => {
   return Atom.make((get): OutputResult => {
     get(historyAddressRevisionAtom);
     const client: HostClient | null = appAtomRegistry.get(timelineHostAtom);
-    if (client === null) return fail(`Not connected to ${thisMachineEn()}'s GOAT.`);
+    if (client === null) return fail(webT("chat.machineOffline"));
     let shown: ShownOutput | null = null;
     let fetching = false;
     let cancelled = false;
@@ -137,12 +137,12 @@ export const commandOutputFamily = Atom.family((key: string) => {
         };
         fetchTurnItemDetail(client, threadId, itemId).then(
           ({ item }) => settle(() => {
-            if (item === null) return fail("Output is no longer available.");
+            if (item === null) return fail(webT("chat.outputGone"));
             const output = item.type === "command_execution" && typeof item.output === "string" ? item.output : "";
             shown = { text: output, view: advanceOutput(null, output, false) };
             return AsyncResult.success(shown.view);
           }),
-          (error: unknown) => settle(() => fail(error instanceof TurnItemDetailError ? error.message : "Couldn't load this item.")),
+          (error: unknown) => settle(() => fail(error instanceof TurnItemDetailError ? error.message : webT("chat.itemLoadFailed"))),
         );
       }
       return lastResult;

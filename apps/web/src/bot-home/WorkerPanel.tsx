@@ -16,7 +16,8 @@ import { duration } from "../lib/format.ts";
 import { secondTick } from "../lib/clock.ts";
 import { generalWorkCopy, V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useWebLocale, webT } from "../i18n/index.ts";
+import { localizeDurationText } from "../durationText.ts";
+import { useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { taskListState } from "./taskListState.ts";
@@ -75,11 +76,12 @@ function latestStepText(
   entries: ReadonlyArray<TranscriptEntry>,
   rawByKey: ReadonlyMap<string, TurnItem>,
   runningTools: ReadonlyArray<TurnItem>,
+  locale: WebLocale,
 ): string | null {
   for (let i = runningTools.length - 1; i >= 0; i--) {
     const item = runningTools[i];
     if (!item) continue;
-    const presented = presentTurnItemStep(item, { active: true });
+    const presented = presentTurnItemStep(item, { active: true, locale });
     if (presented?.label) return presented.label;
   }
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -87,7 +89,7 @@ function latestStepText(
     if (e?.kind !== "work") continue;
     const last = e.steps.at(-1);
     if (last) {
-      const presented = presentWorkStep(last, rawByKey.get(last.key), { active: false });
+      const presented = presentWorkStep(last, rawByKey.get(last.key), { active: false, locale });
       if (presented.label) return presented.label;
     }
   }
@@ -145,11 +147,12 @@ function WorkerActivityFold({
 }) {
   // Default-collapsed so opening Activity shows a clean, scannable summary instead of dozens of raw tool rows.
   const [open, setOpen] = useState(false);
+  const locale = useWebLocale();
   const completedSteps = entry.steps.map((step) =>
-    presentWorkStep(step, rawByKey.get(step.key), { active: false }),
+    presentWorkStep(step, rawByKey.get(step.key), { active: false, locale }),
   );
   const isRunningBatch = entry.finishedAt === null;
-  const elapsed = duration(entry.startedAt, entry.finishedAt ?? nowIso);
+  const elapsed = localizeDurationText(duration(entry.startedAt, entry.finishedAt ?? nowIso), locale);
   const heading = isRunningBatch
     ? fillCopy(copy.workerWorkingFor, { elapsed })
     : entry.outcome === "interrupted"
@@ -248,21 +251,22 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
       : card?.status === "needs_you"
         ? copy.peekOutcomeNeedsYou
         : copy.peekOutcomeDone;
-  const took = activeStartedAt ? duration(activeStartedAt, nowIso) : run ? duration(run.startedAt, run.finishedAt ?? nowIso) : null;
+  const elapsed = activeStartedAt ? duration(activeStartedAt, nowIso) : run ? duration(run.startedAt, run.finishedAt ?? nowIso) : null;
+  const took = elapsed === null ? null : localizeDurationText(elapsed, locale);
   const meta = [state, took, card?.engine.modelSelection.model].filter(Boolean).join(" · ");
 
   // Index raw TurnItems (completed + currently running) so step humanization sees full tool input & live state.
   const { byKey: rawByKey, runningTools } = indexRawTurnItems(view?.lines, view?.running);
   const liveRunningSteps: PresentedWorkerStep[] = [];
   for (const item of runningTools) {
-    const presented = presentTurnItemStep(item, { active: true });
+    const presented = presentTurnItemStep(item, { active: true, locale });
     if (presented) liveRunningSteps.push(presented);
   }
 
   // The goal: the first brief the thread got, when its log starts at the beginning (a trimmed log may not hold it).
   const brief = t.hasOlder ? undefined : t.entries.find((e): e is Extract<TranscriptEntry, { kind: "user" }> => e.kind === "user" && e.source !== "system");
   const activity = brief ? t.entries.filter((e) => e.key !== brief.key) : t.entries;
-  const latestStep = isRunning ? (latestStepText(t.entries, rawByKey, runningTools) ?? copy.peekStarting) : null;
+  const latestStep = isRunning ? (latestStepText(t.entries, rawByKey, runningTools, locale) ?? copy.peekStarting) : null;
   // A request the log holds open shows even before the card says so. Once the log resolved the last one, a card still
   // behind that line is old news: neither its question nor the way to the thread comes back for that moment (#7221).
   const resolvedSeq = view?.lines.findLast((line) => line.type === "request.resolved")?.seq ?? 0;

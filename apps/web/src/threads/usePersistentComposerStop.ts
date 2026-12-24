@@ -1,5 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { V1ComposerRunStopBannerInput as ComposerRunStopBannerInput } from "../surfaces.ts";
+import "../i18n/groups/threadView.ts";
+import { webT } from "../i18n/index.ts";
 
 // GOAT 1 refs:
 // - apps/web/src/components/chat/useComposerStopState.ts:3-31 (10s timeout -> timedOut/unresponsive)
@@ -201,7 +203,7 @@ export function composerStopButtonProps(
   return {
     role: "button" as const,
     tabIndex: disabled ? -1 : 0,
-    "aria-label": disabled ? "Stopping…" : "Stop",
+    "aria-label": disabled ? webT("threadView.stopping") : webT("threadView.stop"),
     "aria-disabled": disabled ? true : undefined,
     "data-disabled": disabled ? "true" : undefined,
     className: disabled ? "opacity-50 cursor-not-allowed pointer-events-none" : "cursor-pointer",

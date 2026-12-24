@@ -78,6 +78,7 @@ import {
   type Goat2ProviderMethod,
   type Goat2ProviderStream,
 } from "../providerPort";
+import { webT } from "../i18n/index.ts";
 
 export const EMPTY_SERVER_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 
@@ -212,10 +213,10 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
         if (!next.providerInstances[id]) {
           if (id !== removingId) unsaved.push(`providerInstances.${id}`);
         } else if (extraInstanceFields(current.providerInstances[id]) !== extraInstanceFields(next.providerInstances[id])) {
-          unsaved.push(`providerInstances.${id} (only on/off, name and registry agent are saved)`);
+          unsaved.push(webT("appError.settingPartlySaved", { setting: `providerInstances.${id}` }));
         }
       }
-      if (unsaved.length) throw new Error(`GOAT does not save this setting yet: ${unsaved.join(", ")}.`);
+      if (unsaved.length) throw new Error(webT("appError.settingNotSaved", { settings: unsaved.join(", ") }));
       const touched: ProviderInstanceId[] = [];
       const removed: ProviderInstanceId[] = [];
       // Every instance a provider frame changes while this write is out, even one later changed back.

@@ -16,6 +16,7 @@ import {
 import type { BotFace, MediaCapabilitiesResponse, MediaModelCapability, MediaProviderChoice } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import "../motion/microMotion.css";
 import {
   fetchMediaCapabilities,
@@ -247,7 +248,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.upload.failed");
       setError(message);
     }
@@ -298,7 +299,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.ai.failed");
       setError(message);
     }
@@ -325,7 +326,7 @@ export function BotFacePicker({
     } catch (err) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       const message = typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
-        ? (err as { message: string }).message
+        ? localizeHostError((err as { message: string }).message)
         : tr("botFace.upload.failed");
       setError(message);
     }
@@ -409,21 +410,20 @@ export function BotFacePicker({
                 color={face.color}
                 main={isMain}
                 size={compact ? 56 : 64}
-                place="header"
+                place="guide"
                 state={previewState}
                 seed={`${botName}:${face.shape}`}
-                alwaysAnimate
               />
             </div>
             <div className="bh-face-preview-meta">
-              <div className="bh-face-state-strip" role="group" aria-label={tr("botFace.statePreviewLabel")}>
+              <div className="goat2-segmented bh-face-choice" role="group" aria-label={tr("botFace.statePreviewLabel")}>
                 {PREVIEW_STATES.map((s) => (
                   <button
                     key={s}
                     type="button"
                     data-face-preview-state={s}
                     aria-pressed={previewState === s}
-                    className="bh-face-state-chip"
+                    className="goat2-segment"
                     onClick={() => setPreviewState(s)}
                   >
                     {stateLabel(s)}
@@ -526,7 +526,7 @@ export function BotFacePicker({
               <div className="bh-face-ai-model-row">
                 <span className="bh-face-section-label">{tr("botFace.ai.modelLabel")}</span>
                 {availableImageModels.length > 1 ? (
-                  <div className="bh-face-style-row" role="group" aria-label={tr("botFace.ai.modelLabel")}>
+                  <div className="goat2-segmented bh-face-choice" role="group" aria-label={tr("botFace.ai.modelLabel")}>
                     {availableImageModels.map((m) => {
                       const key = `${m.provider}::${m.modelId}`;
                       const on = activeModel && `${activeModel.provider}::${activeModel.modelId}` === key;
@@ -537,7 +537,7 @@ export function BotFacePicker({
                           data-face-ai-model={key}
                           aria-pressed={Boolean(on)}
                           disabled={busy}
-                          className="bh-face-state-chip"
+                          className="goat2-segment"
                           onClick={() => setSelectedModelKey(key)}
                         >
                           {formatProviderBadge(m)}
@@ -546,14 +546,14 @@ export function BotFacePicker({
                     })}
                   </div>
                 ) : activeModel ? (
-                  <span className="bh-chip" data-tone="compact" data-face-ai-active-model="">
+                  <span className="bh-face-ai-active-model" data-face-ai-active-model="">
                     {formatProviderBadge(activeModel)}
                   </span>
                 ) : null}
               </div>
 
               <div className="bh-face-section-label">{tr("botFace.ai.styleLabel")}</div>
-              <div className="bh-face-style-row" role="group" aria-label={tr("botFace.ai.styleLabel")}>
+              <div className="goat2-segmented bh-face-choice" role="group" aria-label={tr("botFace.ai.styleLabel")}>
                 {AVATAR_STYLE_CHIPS.map((chip) => (
                   <button
                     key={chip.id}
@@ -561,7 +561,7 @@ export function BotFacePicker({
                     data-face-ai-style={chip.id}
                     aria-pressed={styleChip === chip.id}
                     disabled={busy}
-                    className="bh-face-state-chip"
+                    className="goat2-segment"
                     onClick={() => setStyleChip(chip.id)}
                   >
                     {tr(chip.key)}
@@ -682,7 +682,7 @@ export function BotFacePicker({
               />
               <div className="bh-face-upload-controls">
                 <div className="bh-face-section-label">{tr("botFace.crop.label")}</div>
-                <div className="bh-face-style-row" role="group" aria-label={tr("botFace.crop.label")}>
+                <div className="goat2-segmented bh-face-choice" role="group" aria-label={tr("botFace.crop.label")}>
                   {BOT_AVATAR_CROPS.map((c) => (
                     <button
                       key={c}
@@ -690,7 +690,7 @@ export function BotFacePicker({
                       data-face-crop={c}
                       aria-pressed={crop === c}
                       disabled={busy}
-                      className="bh-face-state-chip"
+                      className="goat2-segment"
                       onClick={() => setCrop(c)}
                     >
                       {cropLabel(c)}

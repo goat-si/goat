@@ -112,6 +112,8 @@ it("keeps the composer in place, focused and holding the draft while the bot's h
   expect(typed()).toContain("draft typed while loading");
   expect(focused()).toBe(true);
 
+  // Until the first line arrives the column says the conversation is loading, it is not blank.
+  expect(mounted.host.querySelector("[data-bot-transcript-pending]"), "the held history shows a blank column").not.toBeNull();
   const subId = threadSubId(transport);
   const lines = history();
   const steps: Array<[string, () => void]> = [

@@ -6,6 +6,8 @@ import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { LiveVoiceStartError } from "./liveVoiceRecovery.ts";
+import "../i18n/groups/composerView.ts";
+import { webT } from "../i18n/index.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
 import { isLiveV2TransportAllowed, parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
@@ -399,6 +401,9 @@ export async function postLiveVoiceBargeIn(base: string, sessionId: string, expe
   }
 }
 
+/** The host gave no ticket for the call's event socket. */
+export const eventSocketAuthError = () => new LiveVoiceStartError("not_allowed", webT("composerView.liveSocketAuth"));
+
 /**
  * Opens a Live event socket and resolves once it is open. A call is connected only then: a socket that closes,
  * errors or stays connecting past the deadline is a failed attempt, and is closed.
@@ -420,7 +425,7 @@ export function openLiveVoiceSocket(base: string, path: string, authQuery: strin
       } catch {
         // Closing anyway.
       }
-      reject(new LiveVoiceStartError("disconnected", "The live event socket did not open."));
+      reject(new LiveVoiceStartError("disconnected", webT("composerView.liveSocketClosed")));
     };
     const timer = setTimeout(fail, timeoutMs);
     socket.onclose = fail;

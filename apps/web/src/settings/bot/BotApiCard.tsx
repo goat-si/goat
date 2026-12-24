@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { BotApiAttemptView, BotApiOp, BotApiResult } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale } from "../../i18n/index.ts";
 import { useEscapeLayer } from "../../cua/useEscapeLayer.ts";
 import { Button, Chevron, FAINT, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
@@ -16,6 +16,8 @@ import {
   type BotApiHostPort,
 } from "../botApiHostAdapter.ts";
 import { BORDER, BotCard, InlineError, Note, SUBTLE } from "./ui.tsx";
+import { getClientSettings } from "../../hooks/useSettings";
+import { formatFullTimestamp } from "../../timestampFormat.ts";
 
 type WriteOp = "enable" | "rotate_key" | "disable" | "set_acts_as_owner";
 type WriteRequest = Extract<BotApiOp, { readonly op: WriteOp }>;
@@ -65,9 +67,9 @@ function keepDialogTab(event: KeyboardEvent<HTMLDivElement>) {
   }
 }
 
-function formatTime(value: string): string {
+function formatTime(value: string, locale: WebLocale): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatFullTimestamp(value, getClientSettings().timestampFormat, locale);
 }
 
 function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
@@ -116,7 +118,7 @@ function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
         style={{
           backgroundColor: "var(--surface-popover)",
           border: "var(--hairline-width) solid var(--border-bevel-inner)",
-          borderRadius: 14,
+          borderRadius: "var(--radius-menu)",
           boxShadow: "var(--composer-float)",
           display: "flex",
           flexDirection: "column",
@@ -150,6 +152,7 @@ function OwnerAccessDialog({ allowed, busy, error, onCancel, onConfirm }: {
 
 export function BotApiCard({ botId, editable, host: override }: BotApiCardProps): ReactNode {
   const tr = useWebT();
+  const locale = useWebLocale();
   const client = useClient();
   const online = useHostSelector((state) => state.connection === "open", Object.is);
   const port = override ?? botApiHostPort(client);
@@ -290,7 +293,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
             </div>
             {status.issuedAt ? (
               <time dateTime={status.issuedAt} style={text(12, FAINT)}>
-                {tr("settings.bot.api.issued", { time: formatTime(status.issuedAt) })}
+                {tr("settings.bot.api.issued", { time: formatTime(status.issuedAt, locale) })}
               </time>
             ) : null}
           </div>
@@ -328,7 +331,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
               </Button>
             </div>
           ) : (
-            <div data-bot-api-confirm={confirm} style={{ backgroundColor: SUBTLE, borderRadius: 8, display: "flex", flexDirection: "column", gap: 10, padding: 12 }}>
+            <div data-bot-api-confirm={confirm} style={{ backgroundColor: SUBTLE, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", display: "flex", flexDirection: "column", gap: 10, padding: 12 }}>
               <div style={text(13)}>
                 {tr(confirm === "rotate" ? "settings.bot.api.rotateConfirm" : "settings.bot.api.disableConfirm")}
               </div>
@@ -373,9 +376,9 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
                 {attempts && attempts.length > 0 ? (
                   <ol style={{ display: "flex", flexDirection: "column", gap: 10, listStyle: "none", margin: 0, padding: 0 }}>
                     {attempts.map((attempt, index) => (
-                      <li key={`${attempt.at}:${attempt.code}:${index}`} data-bot-api-attempt="" style={{ backgroundColor: SUBTLE, borderRadius: 8, display: "flex", flexDirection: "column", gap: 5, padding: 10 }}>
+                      <li key={`${attempt.at}:${attempt.code}:${index}`} data-bot-api-attempt="" style={{ backgroundColor: SUBTLE, borderRadius: "max(1px, calc(var(--radius-control) - 2px))", display: "flex", flexDirection: "column", gap: 5, padding: 10 }}>
                         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                          <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at)}</time>
+                          <time dateTime={attempt.at} style={{ ...text(12, MUTED), marginRight: "auto" }}>{formatTime(attempt.at, locale)}</time>
                           <span style={text(12, INK, 600)}>{attempt.status} · {codeLabel(attempt.code)}</span>
                           {attempt.asOwner ? <span data-bot-api-attempt-owner="" style={factStyle}>{tr("settings.bot.api.asOwner")}</span> : null}
                           {attempt.count > 1 ? <span style={factStyle}>{tr("settings.bot.api.merged", { count: attempt.count })}</span> : null}
@@ -393,7 +396,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
       ) : null}
 
       {issuedKey && curl ? (
-        <div data-bot-api-key-reveal="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 10, display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
+        <div data-bot-api-key-reveal="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "var(--radius-control)", display: "flex", flexDirection: "column", gap: 12, padding: 12 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <strong style={text(13, INK, 600)}>{tr("settings.bot.api.keyTitle")}</strong>
             <span style={text(12, MUTED)}>{tr("settings.bot.api.keyOnce")}</span>
@@ -404,7 +407,7 @@ export function BotApiCard({ botId, editable, host: override }: BotApiCardProps)
               {copied === "key" ? tr("settings.bot.api.copied") : tr("settings.bot.api.copyKey")}
             </Button>
           </div>
-          <pre data-bot-api-curl="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: 8, margin: 0, overflow: "auto", padding: 10, ...text(12, INK), fontFamily: "var(--font-mono)" }}><code>{curl}</code></pre>
+          <pre data-bot-api-curl="" style={{ backgroundColor: "var(--surface-code-well)", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", margin: 0, overflow: "auto", padding: 10, ...text(12, INK), fontFamily: "var(--font-mono)" }}><code>{curl}</code></pre>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>
             <Button onClick={() => void copy("curl", curl)}>
               {copied === "curl" ? tr("settings.bot.api.copied") : tr("settings.bot.api.copyCurl")}
