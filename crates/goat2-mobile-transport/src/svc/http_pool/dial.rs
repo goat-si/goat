@@ -80,7 +80,7 @@ impl DialFence {
     }
 }
 
-/// Opens one Pen service stream for the pool. See the module docs for the fence contract.
+/// Opens one Pen service stream for the pool. See the docs of the parent module for the fence contract.
 pub trait PoolDialer: Send + Sync + 'static {
     fn dial(
         &self,
