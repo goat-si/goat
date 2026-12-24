@@ -9,7 +9,6 @@ use std::borrow::Cow;
 use goat2_secret_redaction::{is_secret_name, redact_text, replacement};
 
 use super::Redacted;
-use super::plain::GAP;
 
 /// Stands for something hidden whose end is certain, so nothing after it is taken for the rest of it. A Unicode
 /// noncharacter: no text holds one, and [super::plain] drops it if some does.
@@ -33,12 +32,13 @@ pub(super) fn is_frame(c: char) -> bool {
     c.is_whitespace() || c == '|' || ('\u{2500}'..='\u{259F}').contains(&c)
 }
 
-/// One row, or several that were joined: the text without frame and padding, and the column where it ends.
+/// One row, or several that were joined: the text without frame and padding, and the column where it ends, at least and at
+/// most: programs do not agree on the width of every character.
 struct Row<'a> {
     before: &'a str,
     core: Cow<'a, str>,
     after: &'a str,
-    end: usize,
+    end: (usize, usize),
     redacted: Redacted,
     /// Something hidden at the end of this row may go on in the next. False when it came from the rows above and stopped
     /// before their edge.
@@ -54,7 +54,10 @@ impl<'a> Row<'a> {
             before: &row[..start],
             core: Cow::Borrowed(core),
             after: &row[end..],
-            end: row[..end].chars().map(cells).sum(),
+            end: row[..end]
+                .chars()
+                .map(cells)
+                .fold((0, 0), |sum, width| (sum.0 + width.0, sum.1 + width.1)),
             redacted: Redacted::of(core),
             open_end: true,
         }
@@ -63,7 +66,7 @@ impl<'a> Row<'a> {
     /// Rows `first` to `last` as one, showing `text`.
     fn merged(rows: &[Self], first: usize, last: usize, text: String) -> Self {
         let (from, to) = (&rows[first], &rows[last]);
-        let edge = rows[last.saturating_sub(1)].end;
+        let edge = rows[last.saturating_sub(1)].end.0;
         Self {
             before: from.before,
             core: Cow::Owned(text.clone()),
@@ -84,7 +87,7 @@ impl<'a> Row<'a> {
     /// Whether a word that fills this row may go on below, when the row it came from ended in column `edge`: a word that is
     /// broken by width ends every row but its last there, and a hyphen or a slash can end one earlier.
     fn may_go_on(&self, edge: usize) -> bool {
-        self.end + 1 >= edge || self.core.ends_with(|c: char| c.is_ascii_punctuation())
+        self.end.1 + 1 >= edge || self.core.ends_with(|c: char| c.is_ascii_punctuation())
     }
 }
 
@@ -120,14 +123,18 @@ fn names_a_value(word: &str) -> bool {
         || is_secret_name(word)
 }
 
-/// Cells a character takes: two for the East Asian wide ranges.
-fn cells(c: char) -> usize {
+/// Cells a character takes, at least and at most. Only ASCII, frames, CJK and Korean syllables are certain: a mark can join
+/// the character before it, and so can a picture.
+fn cells(c: char) -> (usize, usize) {
+    if c.is_ascii() || is_frame(c) {
+        return (1, 1);
+    }
     let wide = matches!(
         u32::from(c),
-        0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE6F
-            | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD
+        0x2E80..=0x3029 | 0x3030..=0x3098 | 0x309B..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF01..=0xFF60
+            | 0x20000..=0x3FFFD
     );
-    if wide { 2 } else { 1 }
+    if wide { (2, 2) } else { (0, 2) }
 }
 
 /// Applies the shared rules to `plain`, across its rows.
@@ -197,24 +204,47 @@ fn redact_pass(text: &str) -> String {
     out.join("\n")
 }
 
+pub(super) const BEGIN: &str = "-----BEGIN";
+pub(super) const END: &str = "-----END";
+/// Characters that are looked through for the end of such a marker.
+const MAX_MARKER_CHARS: usize = 80;
+
+/// Where the marker at the start of `text` ends, when it is complete, and whether it belongs to a private key. It can be on
+/// more than one row.
+pub(super) fn key_marker(text: &str, marker: &str) -> (Option<usize>, bool) {
+    let name = &text[marker.len()..];
+    let limit = name
+        .char_indices()
+        .nth(MAX_MARKER_CHARS)
+        .map_or(name.len(), |(at, _)| at);
+    let end = name[..limit].find("-----");
+    let label: String = name[..end.unwrap_or(limit)]
+        .chars()
+        .filter(|c| !is_frame(*c))
+        .collect();
+    (
+        end.map(|end| marker.len() + end + 5),
+        label.contains("PRIVATEKEY"),
+    )
+}
+
+/// Where the last block of rows in `text` starts: after its last empty row.
+pub(super) fn block_start(text: &str) -> usize {
+    let mut start = 0;
+    let mut at = 0;
+    for row in text.split_inclusive('\n') {
+        at += row.len();
+        if row.trim_matches(is_frame).is_empty() && at < text.len() {
+            start = at;
+        }
+    }
+    start
+}
+
 /// Hides private key blocks, also inside a frame, where the shared rule does not see one. A block without its end goes on
 /// to the next empty row; one whose first rows have scrolled away starts after the last empty row before its end.
 fn hide_key_blocks(plain: &str) -> String {
-    const BEGIN: &str = "-----BEGIN ";
-    const END: &str = "-----END ";
-    let is_private = |marker: &str| {
-        marker
-            .lines()
-            .next()
-            .is_some_and(|row| row.contains("PRIVATE KEY"))
-    };
     let is_empty = |row: &str| row.trim_matches(is_frame).is_empty();
-    let after_marker = |text: &str, at: usize, marker: &str| {
-        let name = at + marker.len();
-        text[name..]
-            .find("-----")
-            .map_or(text.len(), |dashes| name + dashes + 5)
-    };
     let mut out = String::with_capacity(plain.len());
     let mut rest = plain;
     loop {
@@ -222,45 +252,36 @@ fn hide_key_blocks(plain: &str) -> String {
         let end = rest.find(END);
         match (begin, end) {
             (begin, Some(end)) if begin.is_none_or(|begin| end < begin) => {
-                if is_private(&rest[end..]) {
-                    let mut start = 0;
-                    let mut row_at = 0;
-                    for row in rest[..end].split_inclusive('\n') {
-                        row_at += row.len();
-                        if is_empty(row) && row_at < end {
-                            start = row_at;
-                        }
-                    }
-                    out.push_str(&rest[..start]);
+                let (marker, private) = key_marker(&rest[end..], END);
+                let after = end + marker.unwrap_or(END.len());
+                if private {
+                    out.push_str(&rest[..block_start(&rest[..end])]);
                     out.push(HIDDEN);
                 } else {
-                    out.push_str(&rest[..after_marker(rest, end, END)]);
+                    out.push_str(&rest[..after]);
                 }
-                rest = &rest[after_marker(rest, end, END)..];
+                rest = &rest[after..];
             }
             (Some(begin), _) => {
                 out.push_str(&rest[..begin]);
                 let block = &rest[begin..];
-                let private = is_private(block);
+                let (marker, private) = key_marker(block, BEGIN);
+                if !private {
+                    // Only the marker: the end of the block can be cut off, and the next END can belong to a key.
+                    let after = marker.unwrap_or(BEGIN.len());
+                    out.push_str(&block[..after]);
+                    rest = &block[after..];
+                    continue;
+                }
                 let stop = match block.find(END) {
-                    Some(end) => after_marker(block, end, END),
-                    None if private => block
+                    Some(end) => end + key_marker(&block[end..], END).0.unwrap_or(END.len()),
+                    None => block
                         .match_indices('\n')
                         .map(|(at, _)| at)
                         .find(|at| is_empty(block[at + 1..].split('\n').next().unwrap_or_default()))
                         .unwrap_or(block.len()),
-                    None => block.len(),
                 };
-                // Something else that is cut short ends where the next block starts.
-                let stop = match block[BEGIN.len()..].find(BEGIN) {
-                    Some(next) if !private => stop.min(BEGIN.len() + next),
-                    _ => stop,
-                };
-                if private {
-                    out.push(HIDDEN);
-                } else {
-                    out.push_str(&block[..stop]);
-                }
+                out.push(HIDDEN);
                 rest = &block[stop..];
             }
             _ => {
@@ -271,36 +292,14 @@ fn hide_key_blocks(plain: &str) -> String {
     }
 }
 
-/// The text of a row without its frame, and without the number a file view puts before it.
-fn numbered_text(row: &str) -> &str {
+/// The text of a row without its frame, and without the number and the marks a file view or a diff puts before it.
+pub(super) fn numbered_text(row: &str) -> &str {
     let core = row.trim_matches(is_frame);
     let after = core.trim_start_matches(|c: char| c.is_ascii_digit());
-    let text = after.trim_start_matches(|c: char| is_frame(c) || matches!(c, ':' | '→'));
-    if after.len() < core.len() && text.len() < after.len() {
-        text
-    } else {
-        core
-    }
-}
-
-/// Decides for each move of the cursor to the right whether it is a space, or lies inside a secret and is nothing.
-pub(super) fn resolve_gaps(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut parts = text.split(GAP);
-    out.push_str(parts.next().unwrap_or_default());
-    for part in parts {
-        let last = out.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let next = part.split(char::is_whitespace).next().unwrap_or_default();
-        let hidden = |text: &str| visible(text) - visible(&shared_rules(text));
-        let crosses = !last.is_empty()
-            && !next.is_empty()
-            && hidden(&[last, next].concat()) > hidden(last) + hidden(next);
-        if !crosses {
-            out.push(' ');
-        }
-        out.push_str(part);
-    }
-    out
+    let text = after.trim_start_matches(|c: char| {
+        is_frame(c) || matches!(c, ':' | '→' | '+' | '-' | '>' | '*')
+    });
+    if text.len() < after.len() { text } else { core }
 }
 
 /// The middle of a key that is longer than the screen has neither of its markers.
@@ -313,12 +312,19 @@ fn hide_base64_walls(text: &str) -> String {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
     };
     let is_wall = |rows: &[&str]| {
-        let chars = || rows.iter().flat_map(|row| numbered_text(row).bytes());
+        let count = |is: fn(&u8) -> bool| {
+            rows.iter()
+                .flat_map(|row| numbered_text(row).as_bytes())
+                .filter(|b| is(b))
+                .count()
+        };
+        let all = count(|_| true);
+        // Base64 has about 40% of each case and 16% digits. A list of names has fewer capitals and digits.
         rows.len() >= MIN_WALL_ROWS
-            && chars().count() >= MIN_WALL_CHARS.max(rows.len() * 20)
-            && chars().any(|b| b.is_ascii_uppercase())
-            && chars().any(|b| b.is_ascii_lowercase())
-            && chars().any(|b| b.is_ascii_digit())
+            && all >= MIN_WALL_CHARS.max(rows.len() * 20)
+            && count(u8::is_ascii_uppercase) * 5 >= all
+            && count(u8::is_ascii_lowercase) * 5 >= all
+            && count(u8::is_ascii_digit) * 20 >= all
     };
     let rows: Vec<&str> = text.split('\n').collect();
     rows.chunk_by(|a, b| is_wall_row(a) == is_wall_row(b))
@@ -437,7 +443,7 @@ fn goes_on(rows: &[Row<'_>], first: usize, last: usize, gap: &str) -> bool {
         return false;
     };
     let anchor = if gap.is_empty() { first } else { first + 1 };
-    let edge = rows.get(anchor).map_or(0, |row| row.end);
+    let edge = rows.get(anchor).map_or(0, |row| row.end.0);
     !from.core.is_empty()
         && !to.core.is_empty()
         && (last == first || ((from.is_one_word() || last == first + 1) && from.may_go_on(edge)))

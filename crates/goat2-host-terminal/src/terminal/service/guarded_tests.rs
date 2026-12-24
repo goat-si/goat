@@ -358,7 +358,12 @@ async fn an_interrupt_during_the_delay_goes_first_and_voids_the_enter() {
 
 #[tokio::test]
 async fn an_interrupt_the_lease_refuses_still_voids_the_enter() {
-    for key in [&b"\x03"[..], b"\x1b[99;5u", b"\x1b[67;46;3;1;8;1_"] {
+    for key in [
+        &b"\x03"[..],
+        b"\x1b[99;5u",
+        b"\x1b[27;5;99~",
+        b"\x1b[67;46;3;1;8;1_",
+    ] {
         let pane = Pane::open().await;
         let pending = pane.paste().await;
         let now = pane.screen().await.revision;

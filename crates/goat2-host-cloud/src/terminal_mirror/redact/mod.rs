@@ -66,7 +66,8 @@ impl MirrorRedactor {
         }
     }
 
-    /// Redacts a screen or a complete block of rows.
+    /// Redacts a screen or a complete block of rows, as they are drawn. Output that still moves the cursor between its
+    /// characters is hidden whole: without the screen, nobody can tell which of them stand side by side.
     pub fn screen(&self, raw: &str) -> Redacted {
         self.rows(raw, |_| None)
     }
@@ -102,11 +103,11 @@ impl MirrorRedactor {
     /// Redacts the address of a link. A secret that shows only once the address is decoded takes the query and the
     /// fragment with it, or the whole address when it is in the rest.
     pub fn link(&self, raw: &str) -> Redacted {
-        let plain = plain::parse(raw).text;
-        let address: String = plain
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != plain::GAP)
-            .collect();
+        let plain = plain::parse(raw);
+        if plain.moved {
+            return self.screen(raw);
+        }
+        let address: String = plain.text.split_whitespace().collect();
         let shown = self.rows(&address, |_| None);
         if !self.hides_more_decoded(&shown.text) {
             return shown;
@@ -140,9 +141,15 @@ impl MirrorRedactor {
     }
 
     fn rows(&self, raw: &str, settled: impl Fn(&str) -> Option<usize>) -> Redacted {
-        let plain = rows::resolve_gaps(&plain::parse(raw).text);
-        let end = settled(&plain).unwrap_or(plain.len());
-        let text = &plain[..end];
+        let plain = plain::parse(raw);
+        if plain.moved {
+            return Redacted {
+                text: replacement().to_owned(),
+                touched: true,
+            };
+        }
+        let end = settled(&plain.text).unwrap_or(plain.text.len());
+        let text = &plain.text[..end];
         let known = self.known.hide(text);
         let shown = rows::redact(&known);
         Redacted {
@@ -154,13 +161,24 @@ impl MirrorRedactor {
     /// How much of a growing text can be shown: complete rows, without a last word that may be the start of a secret or
     /// the name before one, without an open private key block or quoted credential, and without the start of a known value.
     fn settled_len(&self, plain: &str) -> usize {
+        let end = self.settled_words(plain);
+        // The end marker of a private key hides the rows above it, so they wait until all of it is there.
+        match plain[..end].rfind(rows::END) {
+            Some(at) if rows::key_marker(&plain[at..end], rows::END).0.is_none() => {
+                rows::block_start(&plain[..at])
+            }
+            _ => end,
+        }
+    }
+
+    fn settled_words(&self, plain: &str) -> usize {
         let row_start = |at: usize| plain[..at].rfind('\n').map_or(0, |newline| newline + 1);
         let mut end = row_start(plain.len());
         if let Some(start) = self.known.open_start(plain) {
             end = end.min(start);
         }
-        if let Some(begin) = plain.rfind("-----BEGIN ")
-            && !plain[begin..].contains("-----END ")
+        if let Some(begin) = plain.rfind(rows::BEGIN)
+            && !plain[begin..].contains(rows::END)
         {
             end = end.min(begin);
         }
@@ -191,13 +209,15 @@ impl MirrorRedactor {
                 break;
             };
             above = start;
+            // A number before it belongs to the file view, and the word can go on from the row above.
+            let is_one_word = !rows::numbered_text(row).contains(char::is_whitespace);
             if may_be_secret(word) {
                 end = start;
-                if core != word {
+                if !is_one_word {
                     return start + row.rfind(word).unwrap_or(0);
                 }
                 skipped_plain_word = false;
-            } else if core == word && !skipped_plain_word {
+            } else if is_one_word && !skipped_plain_word {
                 // One row of a secret can look like a word. What is above it decides.
                 skipped_plain_word = true;
             } else {

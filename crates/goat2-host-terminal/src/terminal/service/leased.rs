@@ -50,10 +50,10 @@ impl PaneControl {
     }
 }
 
-/// Ctrl+C as a control byte, as a kitty keyboard key, or as a Windows console key.
+/// Ctrl+C as a control byte, as a kitty keyboard key, as an xterm `modifyOtherKeys` key, or as a Windows console key.
 fn is_interrupt(bytes: &[u8]) -> bool {
     let has = |key: &[u8]| bytes.windows(key.len()).any(|at| at == key);
-    bytes.contains(&0x03) || has(b"\x1b[99;5") || has(b"\x1b[67;46;3;1;")
+    bytes.contains(&0x03) || has(b"\x1b[99;5") || has(b"\x1b[27;5;99~") || has(b"\x1b[67;46;3;1;")
 }
 
 impl TerminalService {

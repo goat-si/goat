@@ -77,7 +77,7 @@ async fn real_hc_mirror_reads_types_and_agrees_on_status() {
         history_bytes: 64 * 1024,
     });
     // Reports a state for every line it gets.
-    let script = r#"printf 'ready> '; while read -r line; do printf '\033]7501;%s\007got %s\nready> ' "$line" "$line"; done"#;
+    let script = r#"printf 'wo\033[2Crds \033[31mred\033[0m\033[1;4Hr\nready> '; while read -r line; do printf '\033]7501;%s\007got %s\nready> ' "$line" "$line"; done"#;
     let info = service
         .open(
             "thr_1",
@@ -119,7 +119,12 @@ async fn real_hc_mirror_reads_types_and_agrees_on_status() {
     let screen_with = async |text: &str| {
         until(text, async || {
             match service.read_screen(address).await.unwrap() {
-                ScreenRead::Stable(screen) if screen.text.contains(text) => Some(screen),
+                ScreenRead::Stable(screen) if screen.text.contains(text) => {
+                    // Drawn text: the redaction depends on it.
+                    assert!(screen.text.contains("wo rrds red"), "{:?}", screen.text);
+                    assert!(!screen.text.contains('\x1b'));
+                    Some(screen)
+                }
                 _ => None,
             }
         })

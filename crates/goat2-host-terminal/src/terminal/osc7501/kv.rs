@@ -27,20 +27,25 @@ pub(super) fn parse(text: &str) -> Osc7501Event {
 }
 
 /// Whether `:` delimits this frame. A frame that starts with its state (or `clear`) shows its delimiter right after it.
-/// In any other frame a `;` decides, because only a `;` frame may hold the other character in a value.
+/// In any other frame it is the one that leaves the state in a field of its own, and `;` when both do.
 fn is_colon_frame(text: &str) -> bool {
-    let Some(at) = text.find([';', ':']) else {
-        return false;
+    let is_state = |field: &str| {
+        let field = field.trim();
+        field == "clear"
+            || field
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "state")
     };
-    if text[at..].starts_with(';') {
-        return false;
+    if let Some(at) = text.find([';', ':'])
+        && is_state(&text[..at])
+    {
+        return text[at..].starts_with(':');
     }
-    let first = text[..at].trim();
-    first == "clear"
-        || first
-            .split_once('=')
-            .is_some_and(|(key, _)| key.trim() == "state")
-        || !text.contains(';')
+    match (text.split(':').any(is_state), text.split(';').any(is_state)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => text.contains(':') && !text.contains(';'),
+    }
 }
 
 fn parse_semicolon(text: &str) -> Osc7501Event {

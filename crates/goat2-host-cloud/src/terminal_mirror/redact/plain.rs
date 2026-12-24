@@ -1,14 +1,13 @@
 //! Terminal output without its escape sequences.
 
-/// Stands for a move of the cursor to the right: a space, or nothing where it steps over a character that is already there.
-/// A Unicode noncharacter, so no text holds one.
-pub(super) const GAP: char = '\u{FDD3}';
-
 /// The text, and the addresses of its OSC 8 links.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Plain {
     pub(super) text: String,
     pub(super) links: Vec<String>,
+    /// The cursor was moved between two characters, or cells were shifted: nobody can tell from the text alone what stands
+    /// beside what on the screen.
+    pub(super) moved: bool,
 }
 
 /// Characters that show nothing: Unicode's `Default_Ignorable_Code_Point`, the empty braille cell, the line and paragraph
@@ -55,13 +54,13 @@ enum State {
     },
 }
 
-/// Drops escape sequences, control characters and invisible characters. A cursor move to another place becomes a line
-/// break, a move to the right [GAP]. An escape inside a sequence starts a new one, as in a terminal. A sequence that is cut
-/// off at the end is dropped with everything after its start.
+/// Drops escape sequences, control characters and invisible characters. An escape inside a sequence starts a new one, as in a
+/// terminal. A sequence that is cut off at the end is dropped with everything after its start.
 pub(super) fn parse(raw: &str) -> Plain {
     let mut out = Plain::default();
     let mut state = State::Text;
     let mut body = String::new();
+    let mut moves = false;
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         let starts = match c {
@@ -104,8 +103,12 @@ pub(super) fn parse(raw: &str) -> Plain {
                     '\r' if chars.peek() == Some(&'\n') => {}
                     '\r' | '\n' | '\u{2028}' | '\u{2029}' => out.text.push('\n'),
                     '\t' => out.text.push(c),
+                    '\x08' => moves = !out.text.is_empty(),
                     c if c.is_control() || is_invisible(out.text.chars().next_back(), c) => {}
-                    c => out.text.push(c),
+                    c => {
+                        out.moved |= moves;
+                        out.text.push(c);
+                    }
                 }
                 State::Text
             }
@@ -114,22 +117,25 @@ pub(super) fn parse(raw: &str) -> Plain {
                 ']' => State::Str { osc: true },
                 'P' | 'X' | '^' | '_' => State::Str { osc: false },
                 ' '..='/' => State::Intermediate,
-                _ => State::Text,
+                _ => {
+                    moves |= matches!(c, 'D' | 'E' | 'M' | '8' | 'c') && !out.text.is_empty();
+                    State::Text
+                }
             },
             State::Intermediate => match c {
                 ' '..='/' => State::Intermediate,
                 _ => State::Text,
             },
             State::Csi => match c {
-                'C' => {
-                    out.text.push(GAP);
+                '\x40'..='\x7e' => {
+                    // Colors, erasing, modes and reports leave the text in its order.
+                    let keeps_order = matches!(
+                        c,
+                        'm' | 'K' | 'J' | 'h' | 'l' | 'n' | 'c' | 'p' | 'q' | 's' | 't'
+                    );
+                    moves |= !keeps_order && !out.text.is_empty();
                     State::Text
                 }
-                'A' | 'B' | 'E' | 'F' | 'G' | 'H' | 'd' | 'f' | '`' => {
-                    out.text.push('\n');
-                    State::Text
-                }
-                '\x40'..='\x7e' => State::Text,
                 _ => State::Csi,
             },
             State::Str { osc } => {

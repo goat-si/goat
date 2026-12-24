@@ -22,7 +22,8 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 ## Decisions
 
 - **`:` frames follow hc exactly**, `title` included, so the raw parser and hc's `status` events never disagree on one frame.
-  A frame that starts with its state shows its delimiter; in any other frame a `;` decides.
+  A frame that starts with its state shows its delimiter. In any other frame it is the character that leaves the state in a
+  field of its own, and `;` when both do.
 - **A mirror shows only its program.** `TerminalLaunch::display_args` is ignored for `role=mirror`. `TerminalInfo::foreground`
   has pid, name and folder, and leaves out the argv hc reports: after the relay it is the CLI's real argument list.
 - **`TerminalService::write_guarded` keeps its meaning.** goat2-host-ws calls it with a guard of its own, so the checked writes
@@ -41,6 +42,10 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   decides whether one is found. The shared rules see rows joined again, whatever their width.
 - **Where a wrapped secret ends is not always certain.** The redaction then hides more: a key that ends its row can take the
   first word of the next row with it.
+- **The redaction takes drawn text only.** hc's screen reply has no escape sequences, which the real-core test checks. Output that
+  still moves the cursor between its characters is hidden whole: two attempts to guess what such moves mean both leaked.
+- **The width of a row is a range.** Marks and joined pictures take a different number of cells from program to program, so an
+  uncertain width never ends a wrapped secret.
 - **A token that starts with `eyJ` is looked through for 16 KiB.** If it goes on after that, all of it is hidden, so the limit
   cannot show anything.
 - **A mirror's window title is not in `TerminalInfo`**, because a CLI can put its task there.
@@ -69,16 +74,20 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   character of more than one byte stood before a held-back value, the end of a known value was shown below a fixed row, and a
   certificate cut short covered the private key after it. P2: one reading of cursor moves for the whole text, numbered key rows,
   and quadratic time on long unbroken rows. All six are fixed. Five have a test that failed first; the time was measured.
-- Layout fuzz (a throwaway program, not in the tree), after those fixes. A leak is 10 characters in a row of a secret that is
-  hidden when unbroken, on the full screen or while it grows.
-  - 1,000,000 screens with 10 kinds of secret in random words, broken by width or by words at 12 to 111 columns, with and
-    without frames: 0 leaks. 1,000,000 ordinary texts: 0 changed.
-  - 60,000 screens and 240,000 growing texts with a known value or a key below fixed rows, after wide characters, in two
-    columns: 0 leaks, 0 panics.
-  - On the way it found two leaks no review had: a dot before a long token was counted as one of its dots, and a row of a growing
-    secret that looks like a word released the rows above it. Both have a test that failed first.
-- Time of `screen` in a release build for 800 unbroken rows of 92 characters that start with `eyJ`: 8 to 130 ms by content, and it
-  grows with the length. The slowest case took 1.9 s before.
+- Independent review, round 3 (same model, on `ecb0311bc0`): 0 P0, 4 P1, 4 P2. The P1 were all in `redact`: cursor moves inside a
+  key, the end of a key after a shortened certificate, numbered key rows in `growing`, and a wrapped secret after combining marks
+  or joined emoji. P2: names in a numbered list taken for a key, quadratic time on cursor moves, the xterm `modifyOtherKeys` form
+  of Ctrl+C, and a stray `;` in a `:` frame. All are fixed. Each has a test that failed first, except the time, which was measured.
+- Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 characters in a row of a secret that is hidden
+  when unbroken, on the full screen or at one of three random points while it grows. 0 leaks and 0 panics in:
+  - 300,000 screens with 8 kinds of secret or a known value, wrapped by cell width at 14 to 113 columns, with and without frames,
+    after Korean, Japanese, combining marks and joined emoji;
+  - 300,000 texts with cursor moves inside a secret;
+  - 287,375 views of private key rows, whole or cut, with and without markers, numbers, diff marks and a certificate above.
+- On the way the fuzz found leaks no review had: a dot before a long token was counted as one of its dots, a row of a growing
+  secret that looks like a word released the rows above it, and an end marker that was still growing or wrapped was not
+  recognized. All have a test that failed first or were reproduced by the fuzz first.
+- Time of `screen` in a release build for 800 rows of 90 characters: 0.4 to 122 ms by content. The slowest case took 1.9 s before.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

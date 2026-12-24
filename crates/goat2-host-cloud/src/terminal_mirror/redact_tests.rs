@@ -51,9 +51,9 @@ fn offered(view: &PromptView) -> Vec<bool> {
 
 #[test]
 fn escape_sequences_go_and_links_are_kept_apart() {
-    let raw = "\x1b[1;31mred\x1b[0m \x1b]8;id=1;https://x.example/a\x1b\\link\x1b]8;;\x1b\\\x1b]0;title\x07!\x1b(B\x1b[3Cgap\x1b[5;1Hmoved\r\nnext\rover\u{200b}\x08 \x1b[38;5";
+    let raw = "\x1b[1;31mred\x1b[0m \x1b]8;id=1;https://x.example/a\x1b\\link\x1b]8;;\x1b\\\x1b]0;title\x07!\x1b(B gap\x1b[K\r\nnext\rover\u{200b} \x1b[38;5";
     let shown = screen(raw);
-    assert_eq!(shown.text, "red link! gap\nmoved\nnext\nover ");
+    assert_eq!(shown.text, "red link! gap\nnext\nover ");
     assert_eq!(
         MirrorRedactor::default().links(raw),
         [Redacted {
@@ -79,8 +79,6 @@ fn a_key_with_something_unseen_inside_is_hidden() {
         "\x1b\x1b[31m",
         "\x1b]0;t\x1b[31m",
         "\x1b[3\x1b[1m",
-        "\x1b[C",
-        "\x1b[15G",
         "\u{200b}",
         "\u{ad}",
         "\u{34f}",
@@ -447,7 +445,8 @@ fn an_option_with_a_hidden_part_is_not_offered() {
 
 #[test]
 fn a_growing_block_takes_any_text_before_a_secret() {
-    let key = key();
+    // Not the key of the other tests: known values are registered for the whole process.
+    let key = ["sk", "-ant-", "api03-", &"Zq7Rk2Wm9T".repeat(9)].concat();
     let redactor = MirrorRedactor::new([key.as_str()]);
     let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
     for before in [
@@ -515,25 +514,6 @@ fn a_block_without_its_end_does_not_cover_the_next_one() {
 }
 
 #[test]
-fn words_drawn_with_cursor_moves_keep_their_edges() {
-    let key = key();
-    let raw = format!(
-        "DB_PASSWORD=plumorchard {}\n\nand {key} is the other one",
-        "some words of prose ".repeat(12)
-    )
-    .replace(' ', "\x1b[1C");
-    let shown = screen(&raw);
-    assert!(!shown.text.contains("plumorchard"));
-    assert!(
-        shown
-            .text
-            .ends_with(&format!("\n\nand {HIDDEN} is the other one")),
-        "{}",
-        shown.text
-    );
-}
-
-#[test]
 fn the_middle_of_a_numbered_private_key_is_hidden() {
     let row = "TUlJRXZnSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2d3Z2dTa0FnRUFBb0lC";
     for gap in [" ", " │ ", ": ", "→"] {
@@ -590,4 +570,183 @@ fn a_plain_looking_row_of_a_secret_does_not_release_the_rows_above() {
     assert_eq!(shown.text, "check it\n");
     let words = "one\ntwo\nthree\n";
     assert_eq!(MirrorRedactor::default().growing(words).text, words);
+}
+
+/// Rows of base64 as in the middle of a private key, all different.
+fn key_rows(count: usize) -> Vec<String> {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut seed = 7_u32;
+    let mut row = || {
+        (0..64)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from(CHARS[(seed >> 16) as usize % CHARS.len()])
+            })
+            .collect::<String>()
+    };
+    (0..count).map(|_| row()).collect()
+}
+
+#[test]
+fn text_that_is_not_drawn_is_hidden_whole() {
+    let redactor = MirrorRedactor::default();
+    let secret = ["ghp", "_7rT2mXv9LpK4sWz8NqB6yHd1JfG3aEu5RtY0"].concat();
+    let (head, tail) = secret.split_at(12);
+    for change in [
+        "\x1b[C",
+        "\x1b[2D",
+        "\x1b[15G",
+        "\x1b[5;1H",
+        "\x1b[A",
+        "\x1b[4P",
+        "\x1b[@",
+        "\x1b[3b",
+        "\x1b[u",
+        "\x1bM",
+        "\x1b8",
+        "\u{9b}C",
+        "\x08",
+    ] {
+        for raw in [
+            format!("tok {head}{change}{tail} end"),
+            format!("some{change}words"),
+        ] {
+            for shown in [
+                redactor.screen(&raw),
+                redactor.growing(&format!("{raw}\n")),
+                redactor.link(&raw),
+            ] {
+                assert_eq!((shown.text.as_str(), shown.touched), (HIDDEN, true));
+            }
+        }
+    }
+    // Nothing stands beside these.
+    assert_eq!(
+        screen("\x1b[2J\x1b[Hall of it\n\x1b[5;1H").text,
+        "all of it\n"
+    );
+    // The command is not read either.
+    let view = view(&approval(Some("echo safe\x1b[4Drm")));
+    assert_eq!(view.approve_hidden, Some(ApproveHidden::Disguised));
+}
+
+#[test]
+fn a_marker_that_is_still_growing_or_wrapped_does_not_show_the_key() {
+    let certificate = ["-----BEGIN ", "CERTIFICATE-----"].concat();
+    let end = ["-----END ", "RSA PRIVATE KEY-----"].concat();
+    let rows = key_rows(3);
+    for gap in ["", " │ ", ": ", " + "] {
+        for above in ["", "Read key.pem\n\n", &format!("{certificate}\n")] {
+            for width in [14, 20, 24, 31, 90] {
+                let mut text = above.to_owned();
+                for (n, line) in rows.iter().chain([&end, &"done".to_owned()]).enumerate() {
+                    for (at, part) in line.as_bytes().chunks(width).enumerate() {
+                        let part = std::str::from_utf8(part).unwrap();
+                        text += &match (gap, at) {
+                            ("", _) => format!("{part}\n"),
+                            (_, 0) => format!("{:4}{gap}{part}\n", n + 95),
+                            _ => format!("    {:len$}{part}\n", "", len = gap.chars().count()),
+                        };
+                    }
+                }
+                for to in (0..=text.len()).filter(|to| text.is_char_boundary(*to)) {
+                    let shown = MirrorRedactor::default().growing(&text[..to]).text;
+                    for row in &rows {
+                        assert_hidden(&shown.replace([' ', '\n', '│'], ""), row, 13);
+                    }
+                }
+                let shown = screen(&text).text;
+                assert_hidden(&shown.replace([' ', '\n', '│'], ""), &rows[1], 13);
+                assert!(shown.trim_end().ends_with("done"), "{shown}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shortened_certificate_does_not_show_the_end_of_a_key() {
+    let certificate = ["-----BEGIN ", "CERTIFICATE-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let rows = key_rows(4);
+    for count in 1..=3 {
+        let text = format!(
+            "{certificate}\n{}\n… +60 lines\n{}\n{end}\nmore",
+            rows[3],
+            rows[..count].join("\n")
+        );
+        let shown = screen(&text);
+        assert!(shown.touched);
+        for row in &rows[..count] {
+            assert_hidden(&shown.text, row, 8);
+        }
+        assert!(shown.text.ends_with("\nmore"));
+    }
+    let whole = format!(
+        "{certificate}\n{}\n{}",
+        rows[0],
+        certificate.replace("BEGIN", "END")
+    );
+    assert_eq!(screen(&whole).text, whole);
+}
+
+#[test]
+fn growing_numbered_key_rows_are_held_back() {
+    let rows = key_rows(6);
+    for gap in [" ", " │ ", ": ", "→", " +", " - "] {
+        let mut text = String::from("Read key.pem\n");
+        for (n, row) in rows.iter().enumerate() {
+            text += &format!("  {}{gap}{row}\n", n + 11);
+            let shown = MirrorRedactor::default().growing(&text);
+            for row in &rows {
+                assert_hidden(&shown.text, row, 8);
+            }
+        }
+        assert_hidden(&screen(&text).text, &rows[2], 8);
+    }
+}
+
+#[test]
+fn characters_of_uncertain_width_do_not_end_a_wrapped_secret() {
+    let token = [
+        "eyJ",
+        "hbGciOiJIUzI1NiJ9",
+        ".eyJzdWIiOiJRN3JUMm1YdjlMcEs0c1d6OE5jQjZ5SGQxSmZHM2FFdTVSdFkifQ",
+        ".Zk3nP8vQ1xW6mB4tR9yL2cH7dS5gJ0aF",
+    ]
+    .concat();
+    let decomposed = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+    // With the cells a terminal gives them.
+    for (word, cells) in [
+        (decomposed, 4),
+        ("e\u{301}te\u{301}", 3),
+        ("👩\u{200d}💻", 2),
+        ("👍🏽", 2),
+        ("한글", 4),
+        ("✅", 2),
+    ] {
+        for secret in [&token, &key()] {
+            for width in [24, 30, 41] {
+                let first = width - cells - 5;
+                let mut rows = vec![format!("{word} key {}", &secret[..first])];
+                let rest = format!("{} and go on", &secret[first..]);
+                rows.extend(
+                    rest.as_bytes()
+                        .chunks(width)
+                        .map(|row| String::from_utf8_lossy(row).into_owned()),
+                );
+                let text = rows.join("\n");
+                assert_hidden(&screen(&text).text, secret, 10);
+                assert_hidden(&MirrorRedactor::default().growing(&text).text, secret, 10);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_numbered_list_of_names_is_not_a_key() {
+    let rows: Vec<String> = (1..=10)
+        .map(|n| format!("{n}: AbstractSingletonProxyFactoryBean{n}"))
+        .collect();
+    let text = rows.join("\n");
+    assert_eq!(screen(&text).text, text);
 }

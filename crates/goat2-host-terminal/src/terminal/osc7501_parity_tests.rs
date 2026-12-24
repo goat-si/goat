@@ -196,3 +196,17 @@ fn colon_frames_name_child_records_and_clear() {
         vec![Osc7501Event::Rejected(OscParseRejectReason::InvalidId)]
     );
 }
+
+#[test]
+fn the_field_that_holds_the_state_shows_the_delimiter() {
+    // hc drops a field with a character it does not allow and keeps the record.
+    for frame in [
+        "app=example-cli:state=idle:note=a;b",
+        "note=a;b:state=idle:app=example-cli",
+    ] {
+        assert_eq!(only_update(frame).state, ProgramStateKind::Idle, "{frame}");
+    }
+    let record = only_update("id=task:7;state=working;msg=see: state=idle");
+    assert_eq!(record.state, ProgramStateKind::Working);
+    assert_eq!(record.message.as_deref(), Some("see: state=idle"));
+}
