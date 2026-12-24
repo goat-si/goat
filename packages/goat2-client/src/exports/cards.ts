@@ -15,6 +15,7 @@ export {
   ARTIFACT_LIBRARY_VIEWS,
   browseArtifacts,
   libraryFilterKey,
+  libraryOrder,
   librarySource,
   libraryTime,
   type ArtifactLibraryFilter,

@@ -5,6 +5,7 @@
 export {
   ArtifactsFeedController,
   ARTIFACT_LIBRARY_PROJECT_FACETS,
+  ARTIFACT_LIBRARY_VIEWS,
   EMPTY_ARTIFACT_RECORD,
   EMPTY_ARTIFACT_WINDOW,
   EMPTY_ARTIFACTS_FEED,
@@ -12,6 +13,7 @@ export {
   browseArtifacts,
   isArtifactLibraryOutdated,
   libraryFilterKey,
+  libraryOrder,
   librarySource,
   libraryTime,
   servesArtifactLibrary,
