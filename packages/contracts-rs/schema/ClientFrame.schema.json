@@ -6930,6 +6930,10 @@
               "description": "Also fold and page quiet launched threads across local and linked remote machines\n([CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY]). Omitted when false.",
               "type": "boolean"
             },
+            "foldDescendants": {
+              "description": "Also hold back finished subagents and quiet launched threads whose descendants are all\nquiet ([DESCENDANT_PAGES_CAPABILITY]). Implies `crossMachineLaunchChildren`. Running and\nwaiting threads, unread failures and everything above them are always sent. Omitted when false.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "initial",
               "type": "string"
@@ -7087,6 +7091,14 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "subagents": {
+              "description": "Read the finished subagents of `parentThreadId` instead, up to [DESCENDANT_PAGE_STEP]\n([DESCENDANT_PAGES_CAPABILITY]). Omitted when false.",
+              "type": "boolean"
+            },
+            "unreadOnly": {
+              "description": "Read every unread thread held anywhere under this launcher\n([DESCENDANT_PAGES_CAPABILITY]). `before` is ignored. Omitted when false.",
+              "type": "boolean"
             }
           },
           "required": [

@@ -13,6 +13,7 @@ import {
   type ArtifactsFeed,
   type HostStatusFeedEvent,
 } from "./artifactsFeed.ts";
+import type { ArtifactGetRequest } from "./artifactRecordHolds.ts";
 
 const REMOTE = { nodeId: "studio-node", name: "Mac Studio" };
 
@@ -26,24 +27,39 @@ function record(id: string, createdAtMs: number, updatedAtMs = createdAtMs, late
 function harness(pages: Array<{ artifacts: ArtifactRecord[]; nextCursor?: string }>) {
   const sent: ClientFrame[] = [];
   const lists: ArtifactListRequest[] = [];
+  const gets: ArtifactGetRequest[] = [];
   const pending: Array<(r: CommandResult) => void> = [];
+  const pendingGets: Array<(r: CommandResult) => void> = [];
   let statusCb: ((s: HostStatusFrame | null, e: HostStatusFeedEvent) => void) | null = null;
   let n = 0;
   const controller = new ArtifactsFeedController(
     (f) => sent.push(f),
     (p) => p + "-" + ++n,
     { watch: (cb) => { statusCb = cb; return () => { statusCb = null; }; } },
-    (frame) => { lists.push(frame); return new Promise((resolve) => pending.push(resolve)); },
+    (frame) => {
+      if (frame.type === "artifact_get") { gets.push(frame); return new Promise((resolve) => pendingGets.push(resolve)); }
+      lists.push(frame);
+      return new Promise((resolve) => pending.push(resolve));
+    },
   );
   let feed: ArtifactsFeed | null = null;
-  const stop = controller.watch((f) => { feed = f; });
+  let publishes = 0;
+  const stop = controller.watch((f) => { feed = f; publishes += 1; });
   const status = (fields: Record<string, unknown>) => statusCb?.({ type: "host_status", subId: "s", ...fields } as unknown as HostStatusFrame, "status");
   const answerList = async () => {
     const page = pages.shift() ?? { artifacts: [] };
     pending.shift()?.({ type: "command_result", reqId: "r", ok: true, value: { artifactList: page } } as unknown as CommandResult);
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
   };
-  return { controller, sent, lists, status, answerList, stop, watching: () => statusCb !== null, feed: () => feed as unknown as ArtifactsFeed };
+  /** Answers the nth artifact_get sent (0 first): the record, or a refusal with this reason. */
+  const answerGet = async (nth: number, answer: ArtifactRecord | { readonly reason: string; readonly message: string }) => {
+    const result = "artifactId" in answer
+      ? { ok: true, value: { artifactDetail: { artifact: answer, versions: [] } } }
+      : { ok: false, error: { code: "unavailable", retryable: false, ...answer } };
+    pendingGets[nth]?.({ type: "command_result", reqId: "g", ...result } as unknown as CommandResult);
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  };
+  return { controller, sent, lists, gets, status, answerList, answerGet, stop, publishes: () => publishes, watching: () => statusCb !== null, feed: () => feed as unknown as ArtifactsFeed };
 }
 
 const updated = (subId: string, artifact: ArtifactRecord, deleted = false) => ({ type: "artifact_updated", subId, artifact, ...(deleted ? { deleted: true } : {}) }) as unknown as HostFrame;
@@ -164,5 +180,222 @@ describe("ArtifactsFeedController", () => {
     h.stop();
     expect(h.watching()).toBe(false);
     expect(h.controller.current).toBe(EMPTY_ARTIFACTS_FEED);
+  });
+});
+
+/** A harness whose host serves artifacts (this machine's and others'). */
+function served(pages: Parameters<typeof harness>[0] = []) {
+  const h = harness(pages);
+  h.controller.onOpen();
+  h.status({ artifacts: true, remoteArtifacts: true });
+  return h;
+}
+const count = (sent: ClientFrame[], type: ClientFrame["type"]) => sent.filter((f) => f.type === type).length;
+const resync = (sent: ClientFrame[]) => ({ type: "error", subId: subIdOf(sent)!, code: "artifacts_resync", message: "" }) as unknown as HostFrame;
+
+describe("ArtifactsFeedController record holds", () => {
+  it("reads one artifact with one shared artifact_get and never lists the machine", async () => {
+    const h = served();
+    const seen = [0, 0];
+    h.controller.useRecord(null, "a", () => { seen[0]! += 1; });
+    h.controller.useRecord(null, "a", () => { seen[1]! += 1; });
+    expect(h.controller.record(null, "a")).toEqual({ status: "loading", record: null, deleted: false, message: null });
+    await h.answerGet(0, record("a", 1));
+    h.controller.useRecord(null, "a", () => {});
+    expect(h.controller.record(null, "a")).toMatchObject({ status: "ready", record: { title: "a" }, deleted: false });
+    expect(seen).toEqual([1, 1]);
+    expect(h.gets).toEqual([{ type: "artifact_get", artifactId: "a" }]);
+    expect(count(h.sent, "subscribe_artifacts")).toBe(1);
+    expect(h.lists).toEqual([]);
+    // A record is no list: a view of the machine's artifacts must not take it for one.
+    expect(h.feed().scopes).toEqual({});
+  });
+
+  it("names the machine on the read and shares its subscription between artifacts", () => {
+    const h = served();
+    h.controller.useRecord(REMOTE, "a", () => {});
+    h.controller.useRecord({ ...REMOTE, name: "Renamed" }, "b", () => {});
+    expect(h.sent).toEqual([{ type: "subscribe_artifacts", subId: "artifacts-1", machine: REMOTE }]);
+    expect(h.gets).toEqual([
+      { type: "artifact_get", artifactId: "a", machine: REMOTE },
+      { type: "artifact_get", artifactId: "b", machine: REMOTE },
+    ]);
+  });
+
+  it("follows artifact_updated for the held id and publishes nothing for the others", async () => {
+    const h = served();
+    let changes = 0;
+    h.controller.useRecord(null, "a", () => { changes += 1; });
+    await h.answerGet(0, record("a", 1));
+    const published = h.publishes();
+    const before = h.controller.record(null, "a");
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("other", 5)));
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("other", 5), true));
+    expect(changes).toBe(1);
+    expect(h.controller.record(null, "a")).toBe(before);
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1, 9, 2)));
+    expect(changes).toBe(2);
+    expect(h.controller.record(null, "a").record?.latestVersion).toBe(2);
+    // Stars and pins change without a new updatedAtMs; an older record never replaces a newer one.
+    h.controller.onFrame(updated(subIdOf(h.sent)!, { ...record("a", 1, 9, 2), starred: true }));
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1, 3, 1)));
+    expect(h.controller.record(null, "a").record).toMatchObject({ latestVersion: 2, starred: true });
+    expect(h.publishes()).toBe(published);
+  });
+
+  it("keeps a live update over an older artifact_get answer, and takes a newer answer", async () => {
+    const h = served();
+    h.controller.useRecord(null, "a", () => {});
+    h.controller.useRecord(null, "b", () => {});
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1, 5, 2)));
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("b", 1, 5, 2)));
+    await h.answerGet(0, record("a", 1, 1, 1));
+    await h.answerGet(1, record("b", 1, 7, 3));
+    expect(h.controller.record(null, "a").record?.latestVersion).toBe(2);
+    expect(h.controller.record(null, "b").record?.latestVersion).toBe(3);
+  });
+
+  it("marks a record deleted by a frame, by not_found, and not again by a late answer", async () => {
+    const h = served();
+    for (const id of ["a", "b", "c"]) h.controller.useRecord(null, id, () => {});
+    await h.answerGet(0, record("a", 1));
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1), true));
+    await h.answerGet(1, { reason: "not_found", message: "No such artifact" });
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("c", 1), true));
+    await h.answerGet(2, record("c", 1));
+    for (const id of ["a", "b", "c"]) expect(h.controller.record(null, id)).toEqual({ status: "ready", record: null, deleted: true, message: null });
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1, 2)));
+    expect(h.controller.record(null, "a")).toMatchObject({ deleted: false, record: { artifactId: "a" } });
+  });
+
+  it("reads held records again on artifacts_resync, shows the last one meanwhile, and drops the older answer", async () => {
+    const h = served();
+    h.controller.useRecord(null, "a", () => {});
+    h.controller.useRecord(null, "b", () => {});
+    await h.answerGet(0, record("a", 1));
+    const before = h.controller.record(null, "a");
+    h.controller.onFrame(resync(h.sent));
+    expect(count(h.sent, "subscribe_artifacts")).toBe(2);
+    expect(h.gets.map((g) => g.artifactId)).toEqual(["a", "b", "a", "b"]);
+    expect(h.controller.record(null, "a")).toBe(before);
+    await h.answerGet(1, record("b", 1, 1, 1));
+    expect(h.controller.record(null, "b").record).toBeNull();
+    await h.answerGet(3, record("b", 1, 4, 2));
+    await h.answerGet(2, record("a", 1));
+    expect(h.controller.record(null, "b").record?.latestVersion).toBe(2);
+    expect(h.controller.record(null, "a")).toBe(before);
+    expect(h.lists).toEqual([]);
+  });
+
+  it("reads held records again after a reconnect and finds one deleted meanwhile", async () => {
+    const h = served();
+    h.controller.useRecord(null, "a", () => {});
+    await h.answerGet(0, record("a", 1));
+    h.controller.onClosed();
+    expect(h.controller.record(null, "a").record?.artifactId).toBe("a");
+    h.controller.onOpen();
+    expect(h.gets).toHaveLength(2);
+    expect(h.controller.record(null, "a")).toMatchObject({ status: "ready", record: { artifactId: "a" } });
+    await h.answerGet(1, { reason: "not_found", message: "No such artifact" });
+    expect(h.controller.record(null, "a")).toMatchObject({ record: null, deleted: true });
+  });
+
+  it("lists the machine when a list hold joins and drops that list when it leaves", async () => {
+    const h = served([{ artifacts: [record("a", 1), record("b", 2)] }, { artifacts: [record("b", 2)] }]);
+    const releaseRecord = h.controller.useRecord(null, "a", () => {});
+    await h.answerGet(0, record("a", 1));
+    const releaseList = h.controller.use(null);
+    expect(h.feed().scopes.local?.status).toBe("loading");
+    await h.answerList();
+    expect(h.feed().scopes.local?.artifacts.map((a) => a.artifactId)).toEqual(["b", "a"]);
+    // The list already has b, live: no read of its own.
+    h.controller.useRecord(null, "b", () => {})();
+    expect(h.gets).toHaveLength(1);
+    releaseList();
+    expect(h.feed().scopes).toEqual({});
+    expect([count(h.sent, "subscribe_artifacts"), count(h.sent, "unsubscribe")]).toEqual([1, 0]);
+    h.controller.onFrame(updated(subIdOf(h.sent)!, record("a", 1, 6, 2)));
+    expect(h.controller.record(null, "a").record?.latestVersion).toBe(2);
+
+    // The next list starts empty and reads again; one dropped while it is read never publishes.
+    const releaseSecond = h.controller.use(null);
+    expect(h.feed().scopes.local).toMatchObject({ status: "loading", artifacts: [] });
+    expect(h.lists).toHaveLength(2);
+    releaseSecond();
+    await h.answerList();
+    expect(h.feed().scopes).toEqual({});
+    releaseRecord();
+    expect(count(h.sent, "unsubscribe")).toBe(1);
+  });
+
+  it("keeps a list live when the record hold leaves", async () => {
+    const h = served([{ artifacts: [record("a", 1)] }]);
+    h.controller.use(null);
+    await h.answerList();
+    const list = h.feed().scopes.local;
+    h.controller.useRecord(null, "a", () => {})();
+    expect(h.feed().scopes.local).toBe(list);
+    expect(count(h.sent, "unsubscribe")).toBe(0);
+  });
+
+  it("says why a scope is unavailable and reads once it is served", async () => {
+    const h = harness([]);
+    h.controller.onOpen();
+    h.status({ artifacts: true });
+    h.controller.useRecord(REMOTE, "a", () => {});
+    expect(h.controller.record(REMOTE, "a")).toEqual({ status: "unavailable", record: null, deleted: false, message: null });
+    expect([h.sent, h.gets]).toEqual([[], []]);
+    h.status({ artifacts: true, remoteArtifacts: true });
+    expect(h.controller.record(REMOTE, "a").status).toBe("loading");
+    await h.answerGet(0, record("a", 1));
+    h.controller.onFrame({ type: "error", subId: subIdOf(h.sent)!, code: "unavailable", message: "Mac Studio is offline" } as unknown as HostFrame);
+    expect(h.controller.record(REMOTE, "a")).toMatchObject({ status: "unavailable", record: { artifactId: "a" }, message: "Mac Studio is offline" });
+    // Another view of the same machine hears the same reason and does not ask a machine that refused.
+    h.controller.useRecord(REMOTE, "b", () => {});
+    expect(h.controller.record(REMOTE, "b")).toMatchObject({ status: "unavailable", message: "Mac Studio is offline" });
+    expect(h.gets).toHaveLength(1);
+  });
+
+  it("subscribes and reads once when the status is replayed to the hold itself", () => {
+    const sent: ClientFrame[] = [];
+    const reads: string[] = [];
+    const status = { type: "host_status", subId: "s", artifacts: true } as unknown as HostStatusFrame;
+    const controller = new ArtifactsFeedController((f) => sent.push(f), (p) => p, { watch: (cb) => { cb(status, "status"); return () => {}; } },
+      (frame) => { reads.push(frame.type); return new Promise(() => {}); });
+    controller.onOpen();
+    controller.useRecord(null, "a", () => {});
+    expect([sent.map((f) => f.type), reads]).toEqual([["subscribe_artifacts"], ["artifact_get"]]);
+    controller.use(null);
+    expect([sent.map((f) => f.type), reads]).toEqual([["subscribe_artifacts"], ["artifact_get", "artifact_list"]]);
+  });
+
+  it("keeps a failed read's reason and reads again for the next hold", async () => {
+    const h = served();
+    h.controller.useRecord(null, "a", () => {});
+    await h.answerGet(0, { reason: "timeout", message: "No answer" });
+    expect(h.controller.record(null, "a")).toEqual({ status: "unavailable", record: null, deleted: false, message: "No answer" });
+    h.controller.useRecord(null, "a", () => {});
+    await h.answerGet(1, record("a", 1));
+    expect(h.controller.record(null, "a")).toMatchObject({ status: "ready", record: { artifactId: "a" }, message: null });
+  });
+
+  it("forgets a released record, its late answer, and the status watch", async () => {
+    const h = served();
+    const release = h.controller.useRecord(null, "a", () => {});
+    const releaseB = h.controller.useRecord(null, "b", () => {});
+    await h.answerGet(0, record("a", 1));
+    release();
+    release();
+    expect(h.controller.record(null, "a").record).toBeNull();
+    const again = h.controller.useRecord(null, "a", () => {});
+    expect(h.gets.map((g) => g.artifactId)).toEqual(["a", "b", "a"]);
+    again();
+    await h.answerGet(2, record("a", 1));
+    expect(h.controller.record(null, "a").record).toBeNull();
+    expect(count(h.sent, "unsubscribe")).toBe(0);
+    releaseB();
+    expect(count(h.sent, "unsubscribe")).toBe(1);
+    h.stop();
+    expect(h.watching()).toBe(false);
   });
 });

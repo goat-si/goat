@@ -34,6 +34,7 @@ import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
 import {
   buildWindowsNsisScript, buildWindowsUninstallCloseScript, collectWindowsUninstallInventory, windowsInstalledPrograms, WINDOWS_UNINSTALL_CLOSE_SCRIPT,
 } from "./windows-nsis-script.ts";
+import { WINDOWS_CLI_DIR, windowsCliLaunchers } from "./windows-cli-launcher.ts";
 
 export interface PackagePlatformReleaseOptions {
   readonly platform: CrossPlatform;
@@ -799,6 +800,8 @@ export async function packagePlatformRelease(
       const identityIssues = await windowsExeIdentityIssues(join(appDir, winExe), exeIdentity);
       if (identityIssues.length > 0) throw new Error(`${desktopFileName}: ${identityIssues.join("; ")}`);
       await prepareCompileCache(winExe);
+      await mkdir(join(appDir, ...WINDOWS_CLI_DIR.split("\\")), { recursive: true });
+      for (const launcher of windowsCliLaunchers()) await writeFile(join(appDir, ...launcher.rel.split("\\")), launcher.text, "utf8");
       await writeFile(
         join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),
         buildWindowsUninstallCloseScript(winExe, windowsInstalledPrograms(await collectWindowsUninstallInventory(appDir))),

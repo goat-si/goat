@@ -31,7 +31,7 @@ pub struct NewInput {
 
 impl NewInput {
     /// A host-generated message with the thread's normal follow-up mode and no caller attribution.
-    pub(crate) fn system(text: String, client_request_id: String) -> Self {
+    pub fn system(text: String, client_request_id: String) -> Self {
         Self {
             from: InputSource::System,
             text,
