@@ -261,7 +261,7 @@ fn this_machines_own_addresses_are_refused() {
 }
 
 #[test]
-fn waiting_clients_are_limited_and_let_go() {
+fn one_client_too_many_waits_for_its_turn() {
     let proxy = start(
         rules(&["ok.test"], &[443]),
         Dialer::for_tests(|_, _| Ok(Vec::new()), |_| true),
@@ -276,13 +276,15 @@ fn waiting_clients_are_limited_and_let_go() {
     }
     let auth = credential(&proxy);
     let ask = format!("CONNECT ok.test:443 HTTP/1.1\r\n{auth}\r\n");
-    assert_eq!(status(&proxy, &ask), "none", "one more is turned away");
-    drop(idle);
-    while proxy.server.active() > 0 && Instant::now() < until {
-        // discipline-allow: test-fixed-sleep one step of a bounded poll
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(status(&proxy, &ask), "502");
+    std::thread::scope(|scope| {
+        let late = scope.spawn(|| status(&proxy, &ask));
+        // discipline-allow: test-fixed-sleep a window in which the late client must not be served
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!late.is_finished());
+        assert_eq!(proxy.server.active(), MAX_WAITING);
+        drop(idle);
+        assert_eq!(late.join().unwrap(), "502");
+    });
 }
 
 #[test]

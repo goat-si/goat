@@ -2,7 +2,7 @@
 //! and Linux, and named loopback ports from a private network namespace on Linux.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -190,6 +190,32 @@ fn named_local_ports_reach_this_machine_and_no_other_port_does() {
         }
     }
     assert_eq!(other_seen.load(Ordering::SeqCst), 0);
+}
+
+/// Most local servers listen on 127.0.0.1 only, and "localhost" is ::1 first.
+#[test]
+fn localhost_finds_a_server_on_either_loopback_address() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            // Read the request first: closing with unread bytes would reset the connection.
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 6\r\n\r\nhello\n");
+        }
+    });
+    let policy = base_policy(json!({"mode": "loopback_only", "allow_local_ports": [port]}));
+    // curl tries the next address only when a connection is refused, like most clients.
+    let script =
+        format!("for host in localhost 127.0.0.1; do curl -s -m 10 http://$host:{port}/; done");
+    for path in launch_paths() {
+        let mut args = path.to_vec();
+        args.extend(["--", "/bin/sh", "-c", &script]);
+        let out = run(&policy, &args);
+        if started(&out) {
+            assert_eq!(text(&out.stdout), "hello\nhello", "{path:?} {out:?}");
+        }
+    }
 }
 
 /// The native path, and Bubblewrap where it is installed.

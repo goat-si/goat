@@ -335,6 +335,18 @@ impl Default for SandboxPolicy {
 }
 
 impl SandboxPolicy {
+    /// Refuse shell rules where nothing applies them. The launcher judges the command, takes the rules out and then
+    /// puts the sandbox up, so rules that are still here were never looked at.
+    pub(crate) fn refuse_unread_shell_rules(&self) -> Result<(), SandboxError> {
+        if self.shell.is_none() {
+            return Ok(());
+        }
+        Err(SandboxError::EnforcementFailed {
+            stage: "shell_policy",
+            detail: "only goat2-sandbox-exec applies shell rules".to_owned(),
+        })
+    }
+
     /// The policy the operating system enforces once an egress proxy for this allowlist listens on "port":
     /// that port and nothing else.
     pub fn with_egress_proxy(&self, port: u16) -> Result<Self, SandboxError> {

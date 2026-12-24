@@ -48,6 +48,7 @@ pub fn exec_bwrap_sandbox(
         "Bubblewrap seccomp filter is only supported on x86_64 and aarch64 Linux",
     ));
 
+    policy.refuse_unread_shell_rules()?;
     let bwrap_bin = resolve_trusted_bwrap_binary(TRUSTED_BWRAP_PATHS)?;
     let bind_mode = if probe_bwrap_bind_fd_support(&bwrap_bin) {
         BwrapBindMode::FdPinned

@@ -20,7 +20,30 @@ const WRAPPERS: &str = " env command exec builtin nohup nice ionice chrt taskset
     sudo doas su runuser pkexec xargs gxargs parallel find gfind fd fdfind chroot unshare nsenter setpriv capsh flock \
     script watch strace ltrace gdb lldb valgrind perf busybox toybox caffeinate systemd-run daemonize screen tmux ssh \
     docker podman kubectl entr direnv arch sandbox-exec bwrap firejail prlimit numactl choom setarch linux32 linux64 \
-    ld.so entr rlwrap socat uv npx bunx pnpx mise asdf nix-shell ";
+    ld.so rlwrap socat uv npx bunx pnpx mise asdf nix-shell ssh-agent xcrun lockf leaks taskpolicy runcon cgexec \
+    systemd-inhibit start-stop-daemon faketime fakeroot proot hyperfine tini dumb-init gosu su-exec chpst softlimit setlock \
+    envdir proxychains4 torsocks sem genv gnice gnohup genv gstdbuf expect at batch open osascript launchctl zargs ";
+/// Wrappers that take a command as the value of a short option, and the letters of those options.
+const COMMAND_OPTIONS: &[(&str, &str)] = &[
+    ("env", "S"),
+    ("genv", "S"),
+    ("su", "c"),
+    ("runuser", "c"),
+    ("script", "c"),
+    ("flock", "c"),
+    ("fd", "xX"),
+    ("fdfind", "xX"),
+    ("nix-shell", "p"),
+];
+/// Long options of wrappers that take one.
+const LONG_COMMAND_OPTIONS: &[&str] = &[
+    "--split-string",
+    "--command",
+    "--session-command",
+    "--exec",
+    "--exec-batch",
+    "--run",
+];
 /// Wrappers that add arguments nobody can know in advance.
 const ADDS_ARGUMENTS: &str = " xargs gxargs parallel find gfind fd fdfind entr ";
 /// Shells whose scripts [parse] reads.
@@ -33,11 +56,17 @@ const EVALUATING: &str = " eval . source trap alias unalias let declare typeset 
     disable hash rehash unhash bind bindkey complete compgen compopt compctl mapfile readarray read unset getopts \
     shopt setopt unsetopt emulate zmodload autoload functions zle zstyle zcompile zparseopts zformat zpty zsocket ztcp \
     zsystem zselect vared sched print fc history pushln which-command limit unlimit noglob nocorrect - coproc \
-    caller logout suspend sysopen syswrite ";
+    caller logout suspend sysopen syswrite jobs getln r setvar unfunction compadd comparguments compcall compdescribe \
+    compfiles compgroups compquote compset comptags comptry compvalues zregexparse ttyctl bye ";
+/// Commands after which a relative path is no longer below the folder the script began in.
+const MOVES: &str = " cd pushd popd chdir ";
 /// Variables that change what later commands are, or that a shell evaluates.
 const EVALUATED_VARIABLES: &str = " PATH path FPATH fpath MODULE_PATH module_path CDPATH cdpath PS0 PS1 PS2 PS3 PS4 PROMPT PROMPT2 PROMPT3 \
     PROMPT4 RPROMPT RPS1 prompt psvar NULLCMD READNULLCMD READER POSTEDIT aliases functions commands EXECIGNORE \
-    GLOBIGNORE FIGNORE HISTCMD RANDOM SECONDS SHLVL BASH_CMDS BASH_ALIASES BASH_LOADABLES_PATH STTY ";
+    GLOBIGNORE FIGNORE HISTCMD RANDOM SECONDS SHLVL BASH_CMDS BASH_ALIASES BASH_LOADABLES_PATH STTY HOME ZDOTDIR IFS \
+    ARGC BAUD COLUMNS DIRSTACKSIZE EGID ERRNO EUID FUNCNEST GID HISTSIZE KEYTIMEOUT LINENO LINES LISTMAX LOGCHECK \
+    MAILCHECK OPTIND PPID REPORTMEMORY REPORTTIME SAVEHIST TMOUT TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT TTYIDLE UID USERNAME \
+    PERIOD status histchars HISTCHARS precmd_functions preexec_functions chpwd_functions zshexit_functions ";
 
 fn lists(table: &str, word: &str) -> bool {
     !word.is_empty() && table.split_ascii_whitespace().any(|listed| listed == word)
@@ -61,6 +90,15 @@ fn fold(path: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+/// Whether setting this variable changes what later commands are or do.
+fn steers(name: &str) -> bool {
+    lists(EVALUATED_VARIABLES, name) || crate::policy::is_dangerous_env_key(name)
+}
+
+fn is_wrapper(base: &str) -> bool {
+    lists(WRAPPERS, base) || base.starts_with("ld-linux") || base.starts_with("ld-musl")
 }
 
 /// How sure a rule is.
@@ -135,12 +173,7 @@ impl<'a> Judge<'a> {
                 return self.unresolved(format!("the script cannot be read safely: {reason}"));
             }
         };
-        self.moved |= commands.iter().any(|command| {
-            command
-                .words
-                .first()
-                .is_some_and(|word| matches!(word.text.as_str(), "cd" | "pushd" | "popd" | "chdir"))
-        });
+        self.moved |= commands.iter().any(|command| may_move(&command.words));
         for command in &commands {
             self.command(command, &[]);
         }
@@ -154,10 +187,7 @@ impl<'a> Judge<'a> {
             let Some(text) = part.to_str() else {
                 return self.unresolved("an argument is not valid UTF-8");
             };
-            words.push(Word {
-                text: text.to_owned(),
-                fixed: true,
-            });
+            words.push(Word::literal(text));
         }
         let names = [
             invocation.resolved.map(Path::as_os_str),
@@ -176,13 +206,15 @@ impl<'a> Judge<'a> {
             // The launcher gives the program no input it could take for a script.
             ..Command::default()
         };
+        self.moved |=
+            may_move(&command.words) || others.iter().any(|name| is_wrapper(base_name(name)));
         self.command(&command, &others);
     }
 
     /// "other_names": what else the program goes by.
     fn command(&mut self, command: &Command, other_names: &[String]) {
         for name in &command.assignments {
-            if lists(EVALUATED_VARIABLES, name) || crate::policy::is_dangerous_env_key(name) {
+            if steers(name) {
                 self.unresolved(format!("{name} changes what later commands do"));
             }
         }
@@ -204,9 +236,7 @@ impl<'a> Judge<'a> {
         let mut adds = false;
         for name in &names {
             let base = base_name(name);
-            wraps |= lists(WRAPPERS, base)
-                || base.starts_with("ld-linux")
-                || base.starts_with("ld-musl");
+            wraps |= is_wrapper(base);
             adds |= lists(ADDS_ARGUMENTS, base);
             self.program(name, &words[1..], false);
         }
@@ -217,22 +247,35 @@ impl<'a> Judge<'a> {
         adds |= words
             .iter()
             .any(|word| lists(ADDS_ARGUMENTS, base_name(&word.text)));
-        for (at, word) in words.iter().enumerate().skip(1) {
-            if !word.fixed {
-                return self.unresolved(format!(
-                    "{} may start a program only known when it runs",
-                    program.text
-                ));
+        let mut letters = String::new();
+        for (at, word) in words.iter().enumerate() {
+            let text = word.text.as_str();
+            if at > 0 {
+                if !word.fixed {
+                    self.unresolved(format!(
+                        "{} may start a program only known when it runs",
+                        program.text
+                    ));
+                    continue;
+                }
+                self.program(text, &words[at + 1..], adds);
+                // "env -S" and its kind split one argument into a command, some with escapes of their own.
+                if text.contains([' ', '\t', '\n', '\\']) || holds_command(text, &letters) {
+                    self.unresolved(format!(
+                        "{} gets an argument that may be a command itself",
+                        program.text
+                    ));
+                }
+                if let Some((name, _)) = text.split_once('=')
+                    && steers(name)
+                {
+                    self.unresolved(format!("{name} changes what later commands do"));
+                }
             }
-            self.program(&word.text, &words[at + 1..], adds);
-        }
-        // "env -S" and its kind split one argument into a command.
-        for word in &words[1..] {
-            if word.text.contains([' ', '\t', '\n']) {
-                self.unresolved(format!(
-                    "{} gets an argument that may be a command itself",
-                    program.text
-                ));
+            for (wrapper, options) in COMMAND_OPTIONS {
+                if *wrapper == base_name(text) && !letters.contains(options) {
+                    letters.push_str(options);
+                }
             }
         }
     }
@@ -242,15 +285,13 @@ impl<'a> Judge<'a> {
         let policy = self.policy;
         let base = base_name(name);
         for rule in &policy.rules {
-            let named = if rule.program.contains('/') {
-                rule.program == name || (name.contains('/') && rule.program == fold(name))
-            } else {
-                // File systems of Macs take RM for rm.
-                rule.program.eq_ignore_ascii_case(base)
-            };
-            if !named {
+            // File systems of Macs take RM for rm.
+            if !base_name(&rule.program).eq_ignore_ascii_case(base) {
                 continue;
             }
+            // Which file a plain name, a relative path or a link leads to is only known when it runs.
+            let this_file = !rule.program.contains('/')
+                || (name.starts_with('/') && fold(&rule.program).eq_ignore_ascii_case(&fold(name)));
             let reason = if rule.reason.is_empty() {
                 format!("a rule for {}", rule.program)
             } else {
@@ -258,6 +299,7 @@ impl<'a> Judge<'a> {
             };
             match has_args(&rule.args, args, more) {
                 Match::No => {}
+                _ if !this_file => self.unresolved(format!("{reason} ({name} may be that file)")),
                 Match::Possible => self.unresolved(format!(
                     "{reason} (some arguments are only known when it runs)"
                 )),
@@ -291,8 +333,9 @@ impl<'a> Judge<'a> {
                 .strip_prefix(['-', '+'])
                 .filter(|flags| !flags.is_empty())
             {
-                // Not among them: s (reads its input), i (reads settings), o and O (take a name), D and others.
-                if !flags.bytes().all(|b| b"abefhklmnptuvxBCEHPTc".contains(&b)) {
+                // Only those that mean the same to every shell. Not among them: s (reads its input), i (reads
+                // settings), o (takes a name) and b (ends the options in zsh).
+                if text.starts_with('+') || !flags.bytes().all(|b| b"efnuvxlc".contains(&b)) {
                     return self.unresolved(format!("the shell option {text}"));
                 }
                 command |= flags.contains('c');
@@ -339,9 +382,13 @@ impl<'a> Judge<'a> {
                         self.unresolved(format!("{reason} (its target is only known when it runs)"))
                     }
                     Some(target) => {
-                        let path = fold(&rule.path.to_string_lossy());
+                        // File systems of Macs ignore case, and take two spellings of an accent for one.
+                        let path = fold(&rule.path.to_string_lossy()).to_lowercase();
+                        let target = target.to_lowercase();
                         if is_same_or_ancestor_bytes(path.as_bytes(), target.as_bytes()) {
                             self.raise(rule.decision.into(), reason);
+                        } else if !path.is_ascii() && !target.is_ascii() {
+                            self.unresolved(format!("{reason} (the names are hard to compare)"));
                         }
                     }
                 }
@@ -350,26 +397,53 @@ impl<'a> Judge<'a> {
     }
 }
 
-/// Whether this builtin does more than its name says. Only a few are known to be harmless with any argument, and
-/// some only with plain ones.
-fn evaluates(name: &str, args: &[Word]) -> bool {
-    let plain = |arg: &Word| arg.fixed && !arg.text.contains('[');
-    match name {
-        // Assigns to its operand, subscripts included.
-        "printf" => args
-            .first()
-            .is_some_and(|arg| !arg.fixed || arg.text.starts_with("-v")),
-        "test" | "[" => args
+/// Whether a command may leave the folder it runs in, or start another one elsewhere.
+fn may_move(words: &[Word]) -> bool {
+    words.first().is_some_and(|first| {
+        !first.fixed || is_wrapper(base_name(&first.text)) || lists(MOVES, base_name(&first.text))
+    })
+}
+
+/// Whether an option holds a command in the same word. "letters" are the short options that take one.
+fn holds_command(text: &str, letters: &str) -> bool {
+    if let Some((name, _)) = text.split_once('=')
+        && name.len() > 2
+        && LONG_COMMAND_OPTIONS
             .iter()
-            .any(|arg| arg.fixed && matches!(arg.text.as_str(), "-v" | "-R")),
+            .any(|long| long.starts_with(name))
+    {
+        return true;
+    }
+    text.strip_prefix('-')
+        .filter(|options| !options.starts_with('-'))
+        .and_then(|options| options.split_once(|letter| letters.contains(letter)))
+        .is_some_and(|(_, value)| !value.is_empty())
+}
+
+fn is_number(word: &Word) -> bool {
+    let digits = word.text.strip_prefix(['-', '+']).unwrap_or(&word.text);
+    word.number || (word.fixed && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether this builtin does more than its name says. zsh computes the numbers that builtins take, and a
+/// subscript in such a number can hold a command. So these take plain numbers only.
+fn evaluates(name: &str, args: &[Word]) -> bool {
+    match name {
+        "exit" | "return" | "shift" | "break" | "continue" | "wait" => !args.iter().all(is_number),
+        "printf" => !plain_printf(args),
+        "test" => !plain_test(args),
+        "[" => match args.split_last() {
+            Some((last, args)) if last.fixed && last.text == "]" => !plain_test(args),
+            _ => true,
+        },
+        "ulimit" | "umask" | "kill" => args.iter().any(|arg| !arg.fixed || arg.text.contains('[')),
         "export" => !args.iter().all(|arg| {
+            // dash splits the value into more assignments when it is not quoted.
             let name = arg.text.split('=').next().unwrap_or_default();
-            plain(&Word {
-                text: name.to_owned(),
-                fixed: arg.fixed || arg.text.contains('='),
-            }) && !name.starts_with('-')
-                && !lists(EVALUATED_VARIABLES, name)
-                && !crate::policy::is_dangerous_env_key(name)
+            let named = !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            named && !arg.splits && (arg.fixed || name.len() < arg.known) && !steers(name)
         }),
         "set" => !args.iter().all(|arg| {
             arg.fixed
@@ -381,6 +455,70 @@ fn evaluates(name: &str, args: &[Word]) -> bool {
                 }))
         }),
         _ => lists(EVALUATING, name),
+    }
+}
+
+/// printf with a known format whose numbers, if it takes any, are plain.
+fn plain_printf(args: &[Word]) -> bool {
+    let Some((format, values)) = args.split_first() else {
+        return true;
+    };
+    if !format.fixed || format.text.starts_with('-') {
+        return false;
+    }
+    let mut rest = format.text.as_str();
+    let mut texts_only = true;
+    while let Some(at) = rest.find('%') {
+        let width = |c: char| c.is_ascii_digit() || matches!(c, '-' | '.');
+        let after = rest[at + 1..].trim_start_matches(width);
+        texts_only &= after.starts_with(['s', 'b', 'c', '%']);
+        rest = after.get(1..).unwrap_or_default();
+    }
+    texts_only || values.iter().all(is_number)
+}
+
+/// The forms of test that only look at a file or compare texts, and plain numbers.
+fn plain_test(args: &[Word]) -> bool {
+    let args = match args {
+        [not, rest @ ..] if not.fixed && not.text == "!" => rest,
+        all => all,
+    };
+    if args.iter().any(|arg| arg.splits) {
+        return false;
+    }
+    match args {
+        [] | [_] => true,
+        [operator, _] => {
+            operator.fixed
+                && matches!(
+                    operator.text.as_str(),
+                    "-n" | "-z"
+                        | "-b"
+                        | "-c"
+                        | "-d"
+                        | "-e"
+                        | "-f"
+                        | "-g"
+                        | "-h"
+                        | "-k"
+                        | "-L"
+                        | "-p"
+                        | "-r"
+                        | "-s"
+                        | "-S"
+                        | "-u"
+                        | "-w"
+                        | "-x"
+                        | "-O"
+                        | "-G"
+                )
+        }
+        [left, operator, right] if operator.fixed => match operator.text.as_str() {
+            "=" | "==" | "!=" => [left, right].iter().all(|side| !side.text.contains('[')),
+            "-eq" | "-ne" | "-lt" | "-le" | "-gt" | "-ge" => is_number(left) && is_number(right),
+            _ => false,
+        },
+        _ => false,
     }
 }
 

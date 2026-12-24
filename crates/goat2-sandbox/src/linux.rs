@@ -657,6 +657,7 @@ fn expand_devices(rules: &[LandlockPathRule]) -> Vec<(LandlockPathRule, bool)> {
 
 #[cfg(target_os = "linux")]
 fn enforce(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    policy.refuse_unread_shell_rules()?;
     use std::ffi::CString;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

@@ -300,7 +300,6 @@ fn run(args: CliArgs) -> Result<(), String> {
     }
 
     // 1. Read & validate policy from --policy-fd (closes the fd immediately).
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut policy =
         read_policy_from_fd(args.policy_fd).map_err(|e| format!("policy load failed: {e}"))?;
 
@@ -402,6 +401,7 @@ fn run(args: CliArgs) -> Result<(), String> {
             })
             .map_err(|e| format!("shell policy refused: {e}"))?;
     }
+    policy.shell = None;
     // SAFETY: `goat2-sandbox-exec` is strictly single-threaded from process entry through `exec`.
     let _ = unsafe { mask_process_environ_secrets_in_place() };
     clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;

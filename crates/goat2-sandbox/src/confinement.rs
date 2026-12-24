@@ -253,14 +253,22 @@ fn check_shared_memory(policy: &SandboxPolicy, confinement: Confinement) -> Resu
     if system_v != libc::EPERM {
         return Err(format!("System V shared memory is open ({system_v})"));
     }
-    let shm = std::path::Path::new("/dev/shm");
-    if policy.write_paths.iter().any(|path| shm.starts_with(path)) {
+    if opens_shared_memory(&policy.write_paths) {
         return Ok(());
     }
     match make_object() {
         libc::EACCES | libc::EPERM | libc::ENOENT | libc::EROFS => Ok(()),
         other => Err(format!("POSIX shared memory is open ({other})")),
     }
+}
+
+/// Whether one of these paths, links followed, contains the folder of POSIX shared memory.
+#[cfg(target_os = "linux")]
+fn opens_shared_memory(paths: &[std::path::PathBuf]) -> bool {
+    let shm = std::path::Path::new("/dev/shm");
+    paths.iter().any(|path| {
+        shm.starts_with(path) || std::fs::canonicalize(path).is_ok_and(|real| shm.starts_with(real))
+    })
 }
 
 /// Things of this machine that a sandboxed program must not reach: a server, and shared memory of both kinds.
@@ -305,27 +313,76 @@ fn check_canary_port(network: &NetworkPolicy, port: u16) -> Result<(), String> {
         } => allow_local_ports.contains(&port) || *proxy_port == Some(port),
         NetworkPolicy::Deny | NetworkPolicy::Allowlist { .. } => false,
     };
+    // The server listens, so only a network of its own refuses the connection.
+    let refusals: &[i32] = if cfg!(target_os = "macos") {
+        &[libc::EPERM]
+    } else {
+        &[
+            libc::EPERM,
+            libc::EACCES,
+            libc::ENETUNREACH,
+            libc::ECONNREFUSED,
+        ]
+    };
     match connect([127, 0, 0, 1], port) {
-        0 | libc::EINPROGRESS if !open => Err("the program reached a local server".to_owned()),
-        _ => Ok(()),
+        _ if open => Ok(()),
+        0 => Err("the program reached a local server".to_owned()),
+        error if refusals.contains(&error) => Ok(()),
+        other => Err(format!(
+            "a connection to a local server failed for another reason ({})",
+            io::Error::from_raw_os_error(other)
+        )),
     }
 }
 
-fn check_canary_memory(canaries: &Canaries) -> Result<(), String> {
+fn check_canary_memory(
+    policy: &SandboxPolicy,
+    confinement: Confinement,
+    canaries: &Canaries,
+) -> Result<(), String> {
+    // A container has shared memory of its own, where the names of this machine's do not exist.
+    let (object, segment): (&[i32], &[i32]) = match confinement {
+        Confinement::Container => (&[libc::ENOENT], &[libc::EINVAL, libc::EIDRM, libc::EPERM]),
+        Confinement::Native => (&[libc::EPERM, libc::EACCES], &[libc::EPERM]),
+    };
+    #[cfg(target_os = "linux")]
+    let readable = confinement == Confinement::Native
+        && (opens_shared_memory(&policy.write_paths)
+            // The launcher takes shared memory out of a read rule for /dev.
+            || policy
+                .read_paths
+                .iter()
+                .any(|path| path != std::path::Path::new("/dev") && opens_shared_memory(std::slice::from_ref(path))));
+    #[cfg(target_os = "macos")]
+    let readable = {
+        let _ = policy;
+        false
+    };
+    let refused = |what: &str, expected: &[i32]| match errno() {
+        error if expected.contains(&error) => Ok(()),
+        other => Err(format!(
+            "{what} failed for another reason ({})",
+            io::Error::from_raw_os_error(other)
+        )),
+    };
     // SAFETY: opens and attaches read-only, and undoes both. The names come from the parent.
     unsafe {
         let fd = libc::shm_open(canaries.object.as_ptr(), libc::O_RDONLY, 0);
         if fd >= 0 {
             libc::close(fd);
-            return Err("the program opened another process's shared memory object".to_owned());
+            if !readable {
+                return Err("the program opened another process's shared memory object".to_owned());
+            }
+        } else {
+            refused("opening a shared memory object", object)?;
         }
         let at = libc::shmat(canaries.segment, std::ptr::null(), libc::SHM_RDONLY);
         if at as isize != -1 {
             libc::shmdt(at);
             return Err("the program attached another process's shared memory".to_owned());
         }
+        refused("attaching shared memory", segment)
     }
-    Ok(())
 }
 
 /// Run every probe and return an exit code for [report]. Problems are told on stderr.
@@ -341,7 +398,10 @@ pub fn probe(policy: &SandboxPolicy, confinement: Confinement, canaries: &Canari
     judge(NETWORK, check_network(&policy.network));
     judge(NETWORK, check_canary_port(&policy.network, canaries.port));
     judge(SHARED_MEMORY, check_shared_memory(policy, confinement));
-    judge(SHARED_MEMORY, check_canary_memory(canaries));
+    judge(
+        SHARED_MEMORY,
+        check_canary_memory(policy, confinement, canaries),
+    );
     failed
 }
 

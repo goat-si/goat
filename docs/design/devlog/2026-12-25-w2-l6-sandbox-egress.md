@@ -2,7 +2,7 @@
 
 ## Goal
 
-1. A sandboxed program on Linux can reach the local ports its policy names, and no other port, as on macOS.
+1. A sandboxed program on Linux can connect to the local ports its policy names, and to no other port.
 2. A policy can limit a program to a list of hosts. The launcher enforces it with its own proxy.
 3. A policy can carry rules for shell commands. They only ever make a decision stricter.
 4. The launcher and the screen cell prove their own confinement before they run anything.
@@ -31,15 +31,19 @@ into the build.
 
 1. The launcher forks a small helper before it puts the sandbox up. The helper serves the proxy or forwards the named ports. It
    closes every descriptor but its own, stays in the program's process group and leaves when the program exits. The program
-   never sees it as a child. If it dies, the program has no network.
+   never sees it as a child. If it dies, the program has no network on Linux. On macOS the sandbox still opens the port the
+   proxy had, so another local program that takes this port could then be reached.
 2. Linux, native path: the launcher enters a network namespace of its own, listens there on 127.0.0.1 and ::1 for exactly the
    named ports, and passes the listeners to the helper over a Unix socket. The helper accepts only loopback listeners on
    expected ports. Then all capabilities are dropped, and Landlock and seccomp allow only outgoing TCP to those ports.
 3. Linux, Bubblewrap path: Bubblewrap makes the namespace and waits. The helper checks that it is a different one, opens the
    listeners inside and only then releases the program. Bubblewrap takes a closed pipe for a release, so on an error the helper
    kills it first.
-4. Where user namespaces are blocked, the launch is refused with the stage `linux_network_namespace`.
-5. An empty `loopback_only` list (every port) stays refused on Linux.
+4. The forwarder accepts first and then connects to the same loopback address, or to the other one if nothing listens there.
+   So "localhost" works for a server that listens only on 127.0.0.1. A named port without a server looks open and closes at
+   once.
+5. Where user namespaces are blocked, the launch is refused with the stage `linux_network_namespace`.
+6. An empty `loopback_only` list (every port) stays refused on Linux.
 
 ### Host lists
 
@@ -48,22 +52,29 @@ into the build.
    address. The name is never looked up twice, which closes DNS rebinding.
 2. `*.example.com` stands for names below it. An address counts only if it is listed itself, and a private one cannot be listed.
 3. Unusual requests are refused: transfer encodings, two lengths, folded lines, bare CR or LF, a space before a colon.
-4. A list without a running proxy opens nothing (macOS) or is refused (Linux and Windows planners).
+4. 128 connections can be open at once and 16 more can be waiting. Further ones queue, and a request that finds no place in
+   30 seconds gets status 503.
+5. A list without a running proxy opens nothing (macOS) or is refused (Linux and Windows planners).
 
 ### Shell rules
 
-1. The parser is written by hand for a strict subset of the shell language and adds no dependency. What it does not understand
-   is `unresolved`, which asks by default. It never guesses.
+1. The parser is written by hand for a strict subset of the shell language and adds no dependency. What it does not
+   understand, or what bash, dash and zsh read differently, is "unresolved", which asks by default.
 2. It sees lists, pipes, subshells, groups, conditions, loops, substitutions, redirections, here-documents and scripts given to
-   `sh -c`. Every argument of a wrapper such as `env`, `xargs` or `find` is judged as a program.
+   `sh -c`. Behind a wrapper it knows, such as `env`, `xargs` or `find`, every argument is judged as a program, and an
+   option that holds a command in the same word is unresolved.
 3. A rule can say `ask` or `deny`. `allow` does not load. The result is the stricter of the caller's decision and the rules.
 4. An approval holds for one exact command (hash of program, name and arguments) and never overrides `deny`.
-5. The operating system's sandbox stays the boundary: the rules cannot see into other interpreters (`python -c`).
+5. A rule with an absolute path also asks when a script uses the file's plain name, because only the running shell knows which
+   file that is.
+6. The operating system's sandbox stays the boundary. The rules cannot see what a program starts by itself: `python -c`, `make`,
+   a git alias, an editor, a script file, or a wrapper that is not in the list.
+7. Only the launcher applies the rules. The functions that put a sandbox up refuse a policy that still has them.
 
 ### Self-checks
 
 1. Every native launch tries a forbidden connection and new shared memory, and checks that no descriptor would reach the program.
-   Only the exact refusal of the sandbox counts. A gap refuses the launch.
+   Only the refusals the sandbox gives count. A gap refuses the launch.
 2. `goat2-sandbox-exec --self-check` does more on request: it also tries a server and shared memory of both kinds that the
    checking process made. It works with `--use-bwrap` too.
 3. The cell probes in `isolation::apply`, so no start can skip it. On macOS the limit on open files now comes after the probes,
@@ -102,8 +113,25 @@ Measured on an Apple silicon Mac, development build:
 - Linux 6.12 x86-64 (reported by a verification thread, `9e41ea90de`): `goat2-sandbox` 243 passed, 0 failed. Clippy clean.
   `goat2-host-projects` sandbox tests 16 passed. With Bubblewrap 0.9.0: `egress_broker` 5, `self_check` 4 and `shell_policy` 2
   passed, also with the switches that forbid skipping. `--self-check --use-bwrap` passed 20 of 20.
+- Linux, `e7056d1092` (reported by a verification thread): both crates 474 passed, 0 failed. On the base sources 7 of the new
+  tests fail there. The live internet test failed once with a timeout of the plain HTTP request and passed in 4 of 4 reruns.
+  Requests from that machine without the sandbox also stalled once in 40, so the network is the likely cause. This is not proven.
 - The first Linux run found a false alarm: a non-blocking connection to a closed local port first answers `in progress`. The
   probe now waits for the real answer. No escape was seen, and the checking server counted no connection.
+
+## Code review
+
+An independent review of `e7056d1092` found 7 P0, 2 P1, 5 P2 and 4 P3. All P0 were in the shell rules: scripts that a shell
+read in another way than the parser, so that a denied command ran without a finding. No host setting uses the rules yet. The
+network, proxy and descriptor parts had no P0. All 18 findings were fixed:
+
+- The parser now refuses joined lines except between blanks, unusual end marks, words after `&>`, braces as arguments,
+  subscripts after any parameter, and comments or quoted text in here-documents within substitutions.
+- Builtins that compute numbers take plain numbers only, because zsh runs a command inside a subscript there.
+- `localhost` reaches servers on 127.0.0.1 on Linux, and the proxy lets connections wait where it dropped them.
+- `tests/shell_differential.rs` runs scripts in the shells of the machine and compares: about 100 written ones, an assignment
+  to every variable a shell knows, and random changes to harmless scripts. A long run on macOS changed 15,000 scripts. 3,105
+  passed the rules, and none of them ran the denied command in sh, bash 3.2, dash or zsh 5.9.
 
 ## Repository gates
 
@@ -130,5 +158,4 @@ The caps in `scripts/ratchets.json` are unchanged and `crates/goat2-host-core` i
 NOT RUN: any Windows build, test or live check of this change on a Windows machine.
 NOT RUN: Linux on aarch64.
 NOT RUN: macOS versions other than the one of the development machine.
-NOT RUN: the live internet test on Linux.
 

@@ -3,11 +3,12 @@
 //! A policy has rules that ask or deny. It has no way to say "allow": a rule file with that word does not load.
 //! [ShellPolicy::judge] parses the command ([parse]) and returns the strictest of the caller's own decision and
 //! every rule that matches any command in it, also in substitutions, pipes, groups, "sh -c" scripts and behind
-//! wrappers such as env or xargs. What the parser or the rules cannot be sure about gets [ShellPolicy::unresolved],
-//! never less.
+//! wrappers such as env or xargs. A script the parser does not read, and a command whose program, arguments or effect
+//! on the shell it cannot know, gets at least [ShellPolicy::unresolved].
 //!
-//! This is no sandbox. It judges the commands a shell starts by name, and cannot see what python, make or a
-//! script file then does. The operating system's sandbox stays the boundary.
+//! This is no sandbox. It judges the commands a shell starts by name. What a program then does or starts by
+//! itself stays out of sight, unless the program is a wrapper this module knows: python, make, git with an alias,
+//! an editor, a script file, or a link with another name. The operating system's sandbox stays the boundary.
 
 mod eval;
 mod parse;
@@ -59,7 +60,8 @@ impl From<Tightening> for ShellDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShellRule {
-    /// A program name, which matches in every folder, or an absolute path.
+    /// A program name, which matches in every folder, or an absolute path. Where a script uses the file's name in
+    /// another way than with that path, the policy counts it as unresolved.
     pub program: String,
     /// All of these must be among the arguments, in any order. "-rf" also matches "-r -f" and "-fr", "--force" also
     /// matches "--force=yes" and the short forms programs accept, such as "--for".

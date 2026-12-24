@@ -479,7 +479,20 @@ fn enter_network_of(network: &std::fs::File, own_user: u64) -> Result<(), Sandbo
     Ok(())
 }
 
-/// Forwards each connection to the same loopback address and port of this machine.
+/// The server at "address", or at the other loopback address with the same port. The program's connection is accepted
+/// either way, so a client that tries ::1 first would never get to a server that only listens on 127.0.0.1.
+fn connect_loopback(address: SocketAddr) -> Option<TcpStream> {
+    let other: IpAddr = if address.is_ipv4() {
+        Ipv6Addr::LOCALHOST.into()
+    } else {
+        Ipv4Addr::LOCALHOST.into()
+    };
+    [address, SocketAddr::new(other, address.port())]
+        .iter()
+        .find_map(|address| TcpStream::connect_timeout(address, Duration::from_secs(5)).ok())
+}
+
+/// Forwards each connection to the same port on this machine's loopback.
 pub(crate) struct Forwarder {
     open: Arc<AtomicUsize>,
 }
@@ -506,9 +519,7 @@ impl Forwarder {
                     };
                     let _ = std::thread::Builder::new().spawn(move || {
                         let _slot = slot;
-                        if let Ok(server) =
-                            TcpStream::connect_timeout(&address, Duration::from_secs(5))
-                        {
+                        if let Some(server) = connect_loopback(address) {
                             let _ = relay(&client, &server, Upload::Tunnel);
                         }
                     });

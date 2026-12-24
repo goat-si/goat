@@ -455,6 +455,7 @@ pub fn apply_seatbelt_for_homes(
     policy: &SandboxPolicy,
     homes: &[String],
 ) -> Result<(), SandboxError> {
+    policy.refuse_unread_shell_rules()?;
     load_seatbelt_profile(compile_seatbelt_profile_for_homes(policy, homes)?)
 }
 

@@ -266,6 +266,7 @@ pub fn build_windows_wfp_egress_plan(
     enforcement_mode: WfpEnforcementMode,
 ) -> Result<WindowsWfpEgressPlan, SandboxError> {
     policy.validate()?;
+    policy.refuse_unread_shell_rules()?;
     ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
     validate_app_container_sid(app_container_sid)?;
 

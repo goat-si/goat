@@ -27,10 +27,12 @@ use http::{MAX_HEAD_BYTES, Request, head_end, parse_head};
 pub(crate) use relay::{Slot, Upload, relay};
 pub use rules::{EgressRules, Target, TargetHost, is_public_address, parse_authority, parse_host};
 
-/// Open connections to the outside.
-const MAX_TUNNELS: usize = 48;
-/// Connections that have not shown the credential yet.
+/// Open connections to the outside. One more waits for a place.
+const MAX_TUNNELS: usize = 128;
+/// Connections that have not got a place there. More wait in the system's queue.
 const MAX_WAITING: usize = 16;
+/// How long a request waits for a place among the open connections.
+const PLACE_DEADLINE: Duration = Duration::from_secs(30);
 const HEAD_DEADLINE: Duration = Duration::from_secs(5);
 /// The user name in the proxy URL. Only the password matters.
 const USER: &str = "goat";
@@ -166,8 +168,15 @@ impl ProxyServer {
     /// Accept until stopped, one thread for each connection.
     pub(crate) fn serve(self: &Arc<Self>, listener: &TcpListener) {
         accept_loop(listener, &self.stopped, |client| {
-            let Some(slot) = Slot::take(&self.waiting, MAX_WAITING) else {
-                return;
+            // Each one that waits ends within its deadlines, so this does too.
+            let slot = loop {
+                if let Some(slot) = Slot::take(&self.waiting, MAX_WAITING) {
+                    break slot;
+                }
+                if self.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
             };
             let server = Arc::clone(self);
             let _ = std::thread::Builder::new()
@@ -212,8 +221,15 @@ impl ProxyServer {
         if !self.rules.allows(target) {
             return refuse("403 Forbidden", "");
         }
-        let Some(_tunnel) = Slot::take(&self.tunnels, MAX_TUNNELS) else {
-            return refuse("503 Service Unavailable", "");
+        let until = Instant::now() + PLACE_DEADLINE;
+        let _tunnel = loop {
+            if let Some(tunnel) = Slot::take(&self.tunnels, MAX_TUNNELS) {
+                break tunnel;
+            }
+            if Instant::now() > until {
+                return refuse("503 Service Unavailable", "");
+            }
+            std::thread::sleep(Duration::from_millis(10));
         };
         drop(waiting);
         let upstream = match self.dialer.open(target) {

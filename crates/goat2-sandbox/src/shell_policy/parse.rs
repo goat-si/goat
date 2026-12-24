@@ -24,6 +24,23 @@ type Read<T> = Result<T, Unreadable>;
 pub struct Word {
     pub text: String,
     pub fixed: bool,
+    /// How many bytes of "text" stand before the first unknown part.
+    pub known: usize,
+    /// The shell may make several words of it, or none.
+    pub splits: bool,
+    /// A parameter that is always a number, such as "$?".
+    pub number: bool,
+}
+
+impl Word {
+    pub fn literal(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            fixed: true,
+            known: text.len(),
+            ..Self::default()
+        }
+    }
 }
 
 /// What a redirection does to its target.
@@ -66,6 +83,7 @@ pub fn parse(script: &str) -> Read<Vec<Command>> {
         at: 0,
         depth: 0,
         words: 0,
+        substitutions: 0,
         commands: Vec::new(),
         documents: Vec::new(),
     };
@@ -109,9 +127,14 @@ struct Parser<'a> {
     at: usize,
     depth: usize,
     words: usize,
+    /// How many substitutions are open. Old versions of bash look for the end of one without reading what is in
+    /// it, so quotes in comments and here-documents mislead them.
+    substitutions: usize,
     commands: Vec<Command>,
     documents: Vec<Document>,
 }
+
+const JOINED: Unreadable = Unreadable("a joined line that is not between blanks");
 
 impl Parser<'_> {
     fn peek(&self) -> Option<u8> {
@@ -140,18 +163,32 @@ impl Parser<'_> {
         result
     }
 
-    /// Blanks, joined lines and a comment.
-    fn blanks(&mut self) {
+    /// Blanks, lines joined between blanks, and a comment. Any other joined line is refused: the shell removes it
+    /// before it reads words, so it can put an operator, a reserved word or an assignment together.
+    fn blanks(&mut self) -> Read<()> {
         loop {
             match self.peek() {
                 Some(b' ' | b'\t') => self.at += 1,
-                Some(b'\\') if self.next_is("\\\n") => self.at += 2,
+                Some(b'\\') if self.next_is("\\\n") => {
+                    let blank = |at: usize| matches!(self.bytes.get(at), Some(b' ' | b'\t'));
+                    if self.at == 0
+                        || !blank(self.at - 1)
+                        || !blank(self.at + 2)
+                        || !self.documents.is_empty()
+                    {
+                        return Err(JOINED);
+                    }
+                    self.at += 2;
+                }
                 Some(b'#') => {
+                    if self.substitutions > 0 {
+                        return Err(Unreadable("a comment in a substitution"));
+                    }
                     while self.peek().is_some_and(|b| b != b'\n') {
                         self.at += 1;
                     }
                 }
-                _ => return,
+                _ => return Ok(()),
             }
         }
     }
@@ -169,7 +206,7 @@ impl Parser<'_> {
 
     fn separators(&mut self) -> Read<()> {
         loop {
-            self.blanks();
+            self.blanks()?;
             if !self.newline()? {
                 return Ok(());
             }
@@ -221,7 +258,7 @@ impl Parser<'_> {
             }
             self.chain()?;
             any = true;
-            self.blanks();
+            self.blanks()?;
             if self.next_is(";;") || self.next_is(";&") {
                 return Err(Unreadable("a case pattern"));
             }
@@ -240,7 +277,7 @@ impl Parser<'_> {
     fn chain(&mut self) -> Read<()> {
         loop {
             self.pipeline()?;
-            self.blanks();
+            self.blanks()?;
             if !self.eat("&&") && !self.eat("||") {
                 return Ok(());
             }
@@ -249,10 +286,10 @@ impl Parser<'_> {
     }
 
     fn pipeline(&mut self) -> Read<()> {
-        self.blanks();
+        self.blanks()?;
         while let Some(word @ ("!" | "time")) = self.reserved() {
             self.at += word.len();
-            self.blanks();
+            self.blanks()?;
             // Its options and an empty pipeline differ between shells.
             if word == "time"
                 && matches!(
@@ -266,7 +303,7 @@ impl Parser<'_> {
         let mut fed = false;
         loop {
             self.command(fed)?;
-            self.blanks();
+            self.blanks()?;
             if self.next_is("||") || !self.eat("|") {
                 return Ok(());
             }
@@ -278,7 +315,7 @@ impl Parser<'_> {
     }
 
     fn command(&mut self, fed: bool) -> Read<()> {
-        self.blanks();
+        self.blanks()?;
         if self.next_is("((") {
             return Err(Unreadable("arithmetic"));
         }
@@ -315,7 +352,7 @@ impl Parser<'_> {
         // Redirections of a group belong to every command in it.
         let mut own = Command::default();
         loop {
-            self.blanks();
+            self.blanks()?;
             if !self.redirect(&mut own)? {
                 break;
             }
@@ -359,7 +396,7 @@ impl Parser<'_> {
     }
 
     fn rest_of_for(&mut self) -> Read<()> {
-        self.blanks();
+        self.blanks()?;
         let from = self.at;
         while self
             .peek()
@@ -380,7 +417,7 @@ impl Parser<'_> {
         if self.reserved() == Some("in") {
             self.at += 2;
             loop {
-                self.blanks();
+                self.blanks()?;
                 if matches!(
                     self.peek(),
                     None | Some(b'\n' | b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>')
@@ -402,9 +439,13 @@ impl Parser<'_> {
             fed,
             ..Command::default()
         };
+        // Whether "&>" stood in it. dash ends the command there and starts another one.
+        let mut split = false;
         loop {
-            self.blanks();
+            self.blanks()?;
+            let both = self.next_is("&>");
             if self.redirect(&mut command)? {
+                split |= both;
                 continue;
             }
             match self.peek() {
@@ -414,12 +455,38 @@ impl Parser<'_> {
                 _ => {}
             }
             if command.words.is_empty()
+                && !split
                 && let Some(name) = self.assignment()?
             {
                 command.assignments.push(name);
                 continue;
             }
-            let word = self.word()?;
+            if split {
+                return Err(Unreadable(
+                    "a word after \"&>\", which is a new command in dash",
+                ));
+            }
+            // zsh knows these also behind a redirection, and braces everywhere.
+            if matches!(self.reserved(), Some("{" | "}"))
+                || (self.reserved().is_some()
+                    && command.words.is_empty()
+                    && !(command.redirects.is_empty() && command.assignments.is_empty()))
+            {
+                return Err(Unreadable("a reserved word where only some shells see one"));
+            }
+            let from = self.at;
+            let mut word = self.word()?;
+            if command.words.is_empty() && matches!(self.bytes[from], b'{' | b'}') {
+                word.fixed = false;
+            }
+            // "{name}>file" sets a variable in bash.
+            if matches!(self.peek(), Some(b'<' | b'>'))
+                && self.bytes[from] == b'{'
+                && self.bytes[self.at - 1] == b'}'
+                && self.at - from > 2
+            {
+                return Err(Unreadable("a redirection that sets a variable"));
+            }
             command.words.push(word);
         }
         if command
@@ -489,29 +556,29 @@ impl Parser<'_> {
             self.at += 1;
         }
         if self.eat("<<<") {
-            self.blanks();
+            self.blanks()?;
             self.word()?;
             command.fed = true;
             return Ok(true);
         }
         if self.eat("<<") {
             let strip_tabs = self.eat("-");
-            self.blanks();
-            let start = self.at;
-            let word = self.word()?;
-            let quoted = self.bytes[start..self.at]
-                .iter()
-                .any(|b| b"\\'\"".contains(b));
-            if !word.fixed || word.text.is_empty() || word.text.contains('\n') {
-                return Err(Unreadable("the end mark of a here-document"));
-            }
-            self.documents.push(Document {
-                delimiter: word.text,
-                strip_tabs,
-                expands: !quoted,
-            });
+            self.blanks()?;
+            let document = self.end_mark(strip_tabs)?;
+            self.documents.push(document);
             command.fed = true;
             return Ok(true);
+        }
+        // A range of numbers in zsh, which matches file names.
+        if self.next_is("<") {
+            let rest = &self.bytes[self.at + 1..];
+            let end = rest
+                .iter()
+                .position(|b| !(b.is_ascii_digit() || *b == b'-'))
+                .unwrap_or(rest.len());
+            if rest[..end].contains(&b'-') && rest.get(end) == Some(&b'>') {
+                return Err(Unreadable("a pattern only zsh knows"));
+            }
         }
         let direction = if ["<>", ">>", ">|", ">"].iter().any(|mark| self.eat(mark)) {
             Direction::Write
@@ -520,7 +587,14 @@ impl Parser<'_> {
             Direction::Read
         };
         let copies = self.eat("&");
-        self.blanks();
+        // In zsh a mark that belongs to the operator, elsewhere the first letter of the file.
+        if self.peek() == Some(b'!') {
+            return Err(Unreadable("an exclamation mark after a redirection"));
+        }
+        if both && copies {
+            return Err(Unreadable("an unknown redirection"));
+        }
+        self.blanks()?;
         if self.word_ends() {
             return Err(Unreadable("a redirection without a target"));
         }
@@ -535,6 +609,34 @@ impl Parser<'_> {
         Ok(true)
     }
 
+    /// The end mark of a here-document. Shells differ in how they read unusual ones, so it is a plain name, quoted as a
+    /// whole or not at all.
+    fn end_mark(&mut self, strip_tabs: bool) -> Read<Document> {
+        let odd = Unreadable("the end mark of a here-document");
+        let quote = self.peek().filter(|b| matches!(b, b'\'' | b'"'));
+        self.at += usize::from(quote.is_some());
+        let from = self.at;
+        while self
+            .peek()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            self.at += 1;
+        }
+        let delimiter = String::from_utf8_lossy(&self.bytes[from..self.at]).into_owned();
+        if delimiter.is_empty() || (quote.is_some() && self.peek() != quote) {
+            return Err(odd);
+        }
+        self.at += usize::from(quote.is_some());
+        if !self.word_ends() {
+            return Err(odd);
+        }
+        Ok(Document {
+            delimiter,
+            strip_tabs,
+            expands: quote.is_none(),
+        })
+    }
+
     fn word(&mut self) -> Read<Word> {
         self.words += 1;
         if self.words > MAX_WORDS {
@@ -542,24 +644,34 @@ impl Parser<'_> {
         }
         let mut text = Vec::new();
         let mut fixed = true;
+        let mut splits = false;
+        let mut known = None;
         let start = self.at;
         if self.next_is("=(") {
             return Err(Unreadable("a substitution only zsh knows"));
         }
         while let Some(byte) = self.peek() {
+            let before = (self.at, text.len());
+            let was_fixed = std::mem::replace(&mut fixed, true);
             match byte {
-                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b')' => break,
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b')' => {
+                    fixed = was_fixed;
+                    break;
+                }
                 b'<' | b'>' if self.next_is("<(") || self.next_is(">(") => {
                     self.at += 2;
                     self.substitution()?;
                     fixed = false;
                 }
-                b'<' | b'>' => break,
+                b'<' | b'>' => {
+                    fixed = was_fixed;
+                    break;
+                }
                 b'(' => return Err(Unreadable("a parenthesis inside a word")),
                 b'\\' => {
                     self.at += 1;
                     match self.peek() {
-                        Some(b'\n') => {}
+                        Some(b'\n') => return Err(JOINED),
                         Some(escaped) => text.push(escaped),
                         None => return Err(Unreadable("a backslash at the end")),
                     }
@@ -576,9 +688,9 @@ impl Parser<'_> {
                 }
                 b'"' => {
                     self.at += 1;
-                    fixed &= self.quoted(&mut text, Some(b'"'))?;
+                    fixed = self.quoted(&mut text, Some(b'"'))?;
                 }
-                b'$' => fixed &= self.dollar(&mut text, false)?,
+                b'$' => fixed = self.dollar(&mut text, false)?,
                 b'`' => {
                     self.backquoted()?;
                     fixed = false;
@@ -604,17 +716,38 @@ impl Parser<'_> {
                     self.at += 1;
                 }
             }
+            if !fixed {
+                known.get_or_insert(before.1);
+                // In double quotes only "$@" and its forms become several words.
+                splits |= byte != b'"' || self.bytes[before.0..self.at].contains(&b'@');
+            }
+            fixed &= was_fixed;
         }
-        // A brace or bracket on its own is the word itself.
-        if matches!(&self.bytes[start..self.at], b"{}" | b"{" | b"}" | b"[") {
-            fixed = true;
-        }
-        if self.at == start {
+        let raw = &self.bytes[start..self.at];
+        if raw.is_empty() {
             return Err(Unreadable("a word is missing"));
         }
+        // Shells read the here-document of this line at different line ends then.
+        if !self.documents.is_empty() && raw.contains(&b'\n') {
+            return Err(Unreadable(
+                "a line end inside a word before a here-document",
+            ));
+        }
+        // A pair of braces, a bracket or an equals sign on its own is the word itself.
+        if matches!(raw, b"{}" | b"[" | b"=") {
+            (fixed, splits, known) = (true, false, None);
+        }
+        let bare = raw
+            .strip_prefix(b"\"")
+            .and_then(|raw| raw.strip_suffix(b"\""))
+            .unwrap_or(raw);
+        let number = matches!(bare, b"$?" | b"$#" | b"$$" | b"$!");
         Ok(Word {
+            known: known.unwrap_or(text.len()),
             text: String::from_utf8_lossy(&text).into_owned(),
             fixed,
+            splits,
+            number,
         })
     }
 
@@ -632,7 +765,7 @@ impl Parser<'_> {
                 Some(b'\\') => {
                     self.at += 1;
                     match self.peek() {
-                        Some(b'\n') => {}
+                        Some(b'\n') => return Err(JOINED),
                         Some(escaped @ (b'$' | b'`' | b'"' | b'\\')) => text.push(escaped),
                         Some(other) => text.extend_from_slice(&[b'\\', other]),
                         None if close.is_none() => return Ok(fixed),
@@ -655,6 +788,15 @@ impl Parser<'_> {
 
     /// Everything that starts with a dollar sign. Returns whether it is fixed text.
     fn dollar(&mut self, text: &mut Vec<u8>, in_quotes: bool) -> Read<bool> {
+        let fixed = self.expansion(text, in_quotes)?;
+        // zsh reads a subscript after every form of parameter, also in quotes, and evaluates it.
+        if !fixed && self.peek() == Some(b'[') {
+            return Err(Unreadable("an array"));
+        }
+        Ok(fixed)
+    }
+
+    fn expansion(&mut self, text: &mut Vec<u8>, in_quotes: bool) -> Read<bool> {
         self.at += 1;
         match self.peek() {
             Some(b'(') => {
@@ -679,20 +821,29 @@ impl Parser<'_> {
                 {
                     self.at += 1;
                 }
-                // zsh reads a subscript here, and evaluates it.
-                if self.peek() == Some(b'[') {
-                    return Err(Unreadable("an array"));
-                }
                 Ok(false)
             }
             Some(b'0'..=b'9' | b'@' | b'*' | b'#' | b'?' | b'$' | b'!' | b'-') => {
                 self.at += 1;
+                // "$#name" is a length in zsh, and "$$(" is read in two ways.
+                if self
+                    .peek()
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || b"_({@*#?$!-".contains(&b))
+                {
+                    return Err(Unreadable("a parameter only some shells know"));
+                }
                 Ok(false)
             }
-            _ => {
+            // A dollar sign that cannot begin anything.
+            None | Some(b' ' | b'\t' | b'\n') => {
                 text.push(b'$');
                 Ok(true)
             }
+            Some(b'"') if in_quotes => {
+                text.push(b'$');
+                Ok(true)
+            }
+            _ => Err(Unreadable("a parameter only some shells know")),
         }
     }
 
@@ -700,7 +851,9 @@ impl Parser<'_> {
     fn substitution(&mut self) -> Read<()> {
         // Here-documents of the line outside wait until that line ends.
         let outside = std::mem::take(&mut self.documents);
+        self.substitutions += 1;
         self.deeper(|p| p.list(Some(&[")"])))?;
+        self.substitutions -= 1;
         if !self.documents.is_empty() {
             return Err(Unreadable("a here-document has no body"));
         }
@@ -741,6 +894,7 @@ impl Parser<'_> {
             at: 0,
             depth: depth + 1,
             words,
+            substitutions: self.substitutions + 1,
             commands: std::mem::take(&mut self.commands),
             documents: Vec::new(),
         };
@@ -756,7 +910,7 @@ impl Parser<'_> {
     /// The inside of a braced parameter: a name, and at most an operator that every shell knows with a word that
     /// may hold substitutions. Subscripts, lengths of slices and "@" operators evaluate their operands.
     fn parameter(&mut self) -> Read<()> {
-        self.eat("#");
+        let length = self.eat("#");
         let from = self.at;
         while self
             .peek()
@@ -767,8 +921,19 @@ impl Parser<'_> {
         if self.at == from && !(self.eat("@") || self.eat("*") || self.eat("?")) {
             return Err(Unreadable("a parameter only some shells know"));
         }
+        let name = String::from_utf8_lossy(&self.bytes[from..self.at]).into_owned();
         if self.eat("}") {
             return Ok(());
+        }
+        if length {
+            return Err(Unreadable("a parameter only some shells know"));
+        }
+        // "${name:=word}" is an assignment.
+        if self.next_is("=") || self.next_is(":=") {
+            self.commands.push(Command {
+                assignments: vec![name],
+                ..Command::default()
+            });
         }
         let known = [
             ":-", ":=", ":?", ":+", "-", "=", "?", "+", "##", "#", "%%", "%",
@@ -792,6 +957,7 @@ impl Parser<'_> {
                 Some(b'\'' | b'<' | b'>' | b'{') => {
                     return Err(Unreadable("a quote inside a parameter"));
                 }
+                Some(b'\\') if self.next_is("\\\n") => return Err(JOINED),
                 Some(b'\\') => self.at += 2,
                 Some(b'$') => {
                     self.dollar(&mut ignored, true)?;
@@ -821,6 +987,12 @@ impl Parser<'_> {
             if line == document.delimiter.as_bytes() {
                 break;
             }
+            if self.substitutions > 0
+                && (line.starts_with(document.delimiter.as_bytes())
+                    || line.iter().any(|b| b"'\"\\`()#$".contains(b)))
+            {
+                return Err(Unreadable("a here-document in a substitution"));
+            }
             body.extend_from_slice(line);
             body.push(b'\n');
         }
@@ -836,6 +1008,7 @@ impl Parser<'_> {
             at: 0,
             depth: self.depth,
             words: self.words,
+            substitutions: self.substitutions,
             commands: std::mem::take(&mut self.commands),
             documents: Vec::new(),
         };
