@@ -284,6 +284,38 @@ fn a_python_environment_that_cannot_be_protected_is_refused() {
 
 /// Homebrew's Python links to the folder for packages that people install, and an environment does not look there.
 #[test]
+fn the_library_of_a_python_is_the_one_of_its_own_version() {
+    let begin = |change: &dyn Fn(&Aws)| {
+        let host = Host::new();
+        settings(&host);
+        let aws = python_aws(&host);
+        std::fs::rename(
+            aws.base.join("lib/python3.13"),
+            aws.base.join("lib/python3.12"),
+        )
+        .unwrap();
+        change(&aws);
+        let fence = on(&host);
+        let plan = policy_of(&fence, &session("t1")).plan().unwrap();
+        (host, ask(&fence, "aws"), plan)
+    };
+    // Python passes over the library of another version and looks further up.
+    let above = |aws: &Aws| aws.base.parent().unwrap().join("lib/python3.13/os.py");
+    let (host, started, plan) = begin(&|aws| file(&above(aws), ""));
+    started.unwrap();
+    assert!(plan.protects(&host.home.join("pythons/lib/python3.13/os.py")));
+
+    // Without one of its own it takes the place it was built for, and nobody knows that here.
+    let (_host, refused, _) = begin(&|_| {});
+    let refused = refused.unwrap_err();
+    assert!(
+        reason(&refused).contains("based on was not found"),
+        "{refused}"
+    );
+}
+
+/// Homebrew's Python links to the folder for packages that people install, and an environment does not look there.
+#[test]
 fn a_python_of_homebrew_is_protected_with_its_whole_version() {
     let host = Host::new();
     settings(&host);

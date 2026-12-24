@@ -87,6 +87,17 @@ struct Settings {
     absent: Vec<PathBuf>,
 }
 
+/// The Python that an environment was made from.
+struct Base {
+    /// The program behind the environment's own.
+    interpreter: PathBuf,
+    /// The folder with its program, as the environment names it.
+    home: PathBuf,
+    /// The names of its library, such as `python3.13`. An environment has its packages below the same name. It has several
+    /// after it was moved to another version, and then each has to be found.
+    libraries: Vec<OsString>,
+}
+
 impl Programs {
     /// What `tool` at `program` starts with, and what has to stay unchanged for it.
     pub(super) fn inspect_tool(
@@ -226,19 +237,25 @@ impl Programs {
         if first_line(&python, &interpreter)?.is_some() {
             return Err(cannot_protect(program, NOT_ITS_PYTHON));
         }
-        let home = home_of_base(program, &settings)?;
+        let packages = packages_in(environment);
+        let library = |packages: &PathBuf| Some(packages.parent()?.file_name()?.to_os_string());
+        let base = Base {
+            interpreter,
+            home: home_of_base(program, &settings)?,
+            libraries: packages.iter().filter_map(library).collect(),
+        };
 
-        keeper.keep_homebrew(&interpreter)?;
+        keeper.keep_homebrew(&base.interpreter)?;
         keeper.keep_folder(environment)?;
         // The administrator can have made the folder and this user what is in it.
-        for packages in packages_in(environment) {
+        for packages in packages {
             keeper.keep_folder(&packages)?;
         }
         keeper.keep_folder(folder)?;
         // As they are given, for the links on the way.
         keeper.keep_closely(&python);
-        keeper.keep_folder(&home)?;
-        self.keep_base(program, &interpreter, &home, keeper)?;
+        keeper.keep_folder(&base.home)?;
+        self.keep_base(program, &base, keeper)?;
         keeper.keep_libraries(&python)?;
         let mut args = vec![OsString::from("-I")];
         if !option.is_empty() {
@@ -256,30 +273,37 @@ impl Programs {
     fn keep_base(
         &self,
         program: &Path,
-        interpreter: &Path,
-        home: &Path,
+        base: &Base,
         keeper: &mut Keeper<'_>,
     ) -> Result<(), ProgramRefusal> {
+        let Base {
+            interpreter, home, ..
+        } = base;
         let home = look_up(home).map_err(|error| unusable(home, &error))?.real;
-        let mut has_library = false;
-        for start in [interpreter.parent().unwrap_or(interpreter), &home] {
-            let Some((prefix, libraries)) = library_above(start) else {
-                continue;
-            };
-            has_library = true;
-            let all = || libraries.iter().map(PathBuf::as_path).chain([start]);
-            if all().any(|part| keeper.closed.lets_change(part)) {
-                keeper.keep_folder(package_of(&prefix))?;
-            }
-            // Of an installation such as /usr/local this user can own a part.
-            for part in all() {
-                if keeper.is_open(part) {
-                    keeper.keep_folder(part)?;
+        if base.libraries.is_empty() {
+            return Err(cannot_protect(program, NO_BASE));
+        }
+        for name in &base.libraries {
+            let mut has_library = false;
+            for start in [interpreter.parent().unwrap_or(interpreter), &home] {
+                let Some((prefix, libraries)) = library_above(start, name) else {
+                    continue;
+                };
+                has_library = true;
+                let all = || libraries.iter().map(PathBuf::as_path).chain([start]);
+                if all().any(|part| keeper.closed.lets_change(part)) {
+                    keeper.keep_folder(package_of(&prefix))?;
+                }
+                // Of an installation such as /usr/local this user can own a part.
+                for part in all() {
+                    if keeper.is_open(part) {
+                        keeper.keep_folder(part)?;
+                    }
                 }
             }
-        }
-        if !has_library {
-            return Err(cannot_protect(program, NO_BASE));
+            if !has_library {
+                return Err(cannot_protect(program, NO_BASE));
+            }
         }
         // The folder of the program holds links in some installations, and those have to stay too.
         for part in [interpreter, &*home] {
@@ -415,17 +439,18 @@ fn home_of_base(program: &Path, settings: &Path) -> Result<PathBuf, ProgramRefus
     }
 }
 
-/// The installation of Python above `folder` and the folders with its library, found as Python does it.
-fn library_above(folder: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
-    folder.ancestors().find_map(|prefix| {
+/// The installation of Python above `folder` and the folders with its library `name`, found as Python does it: it passes
+/// over the library of another version, and does not look in the top folder, where Linux has `/lib`.
+fn library_above(folder: &Path, name: &OsStr) -> Option<(PathBuf, Vec<PathBuf>)> {
+    if !name.to_string_lossy().starts_with("python3") {
+        return None;
+    }
+    let mut prefixes = (folder.ancestors()).filter(|prefix| prefix.parent().is_some());
+    prefixes.find_map(|prefix| {
         let libraries: Vec<PathBuf> = ["lib", "lib64"]
             .iter()
-            .filter_map(|name| std::fs::read_dir(prefix.join(name)).ok())
-            .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
-            .filter(|path| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                name.starts_with("python3") && path.join("os.py").is_file()
-            })
+            .map(|folder| prefix.join(folder).join(name))
+            .filter(|path| path.join("os.py").is_file())
             .collect();
         (!libraries.is_empty()).then(|| (prefix.to_path_buf(), libraries))
     })
