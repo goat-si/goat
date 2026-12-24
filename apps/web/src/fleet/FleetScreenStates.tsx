@@ -3,6 +3,7 @@ import type { CSSProperties } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import "../motion/microMotion.css";
+import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -13,9 +14,7 @@ const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
 const DANGER = "var(--goat2-danger-strong, #DC2626)";
 
 const CARD_STYLE: CSSProperties = {
-  backgroundColor: SURFACE,
-  borderRadius: 12,
-  boxShadow: `${BORDER} 0px 0px 0px 1px inset`,
+  ...CARD_SURFACE,
   boxSizing: "border-box",
   padding: 16,
   width: "100%",
@@ -39,9 +38,7 @@ export function FleetLoadingSkeleton() {
       >
         <div
           style={{
-            backgroundColor: SURFACE_SUBTLE,
-            borderRadius: 10,
-            boxShadow: `${BORDER} 0px 0px 0px 1px inset`,
+            ...STRIP_SURFACE,
             display: "flex",
             gap: 16,
             padding: "10px 14px",

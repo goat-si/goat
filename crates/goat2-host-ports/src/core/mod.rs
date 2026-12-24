@@ -37,6 +37,8 @@ pub mod goat1_import;
 pub mod google_ai_transfer;
 /// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
 pub mod handoff;
+/// Which appended lines and card updates can change the inbox (moved from goat2-host-core, host free).
+pub mod inbox_changes;
 pub mod inbox_feed;
 /// Session instruction rules and context types (moved from goat2-host-core, host free).
 pub mod instructions;
@@ -45,8 +47,6 @@ pub mod instructions_framing;
 /// Stdio MCP servers that start on first use (moved from goat2-host-core, host free).
 pub mod mcp_lazy;
 pub mod mcp_ops;
-/// Signed handles and answers of the MCP terminal tools (moved from goat2-host-core, host free).
-pub mod mcp_terminal;
 pub mod persistence;
 pub mod phone_wait_request;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
@@ -76,6 +76,8 @@ pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
 pub mod side_chat;
 pub mod slack_origin;
+/// Signed handles, error mapping and output capping of MCP `terminal.*` (moved from goat2-host-core, host free).
+pub mod terminal_handles;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod thread_links;
 /// Pure thread-list and thread-read pagination/filtering helpers (moved from goat2-host-core, host free).

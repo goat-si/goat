@@ -19,7 +19,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         if self
-            .sidecar_stopped_devices
+            .pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
@@ -28,7 +29,8 @@ impl Goat2PhoneAdapter {
             return true;
         }
         let key = device_id.trim().to_ascii_lowercase();
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(&key)
@@ -141,7 +143,7 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    pub(super) fn is_adapter_tainted(&self, device_id: &str) -> bool {
+    pub(crate) fn is_adapter_tainted(&self, device_id: &str) -> bool {
         self.adapter_tainted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -461,6 +463,7 @@ impl Goat2PhoneAdapter {
     /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
     pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
         let was_stopped = self.is_device_stopped(device_id);
+        self.count_device_stop(device_id);
         self.privacy_curtain.set_device_curtain(device_id, true);
         if !self.use_sidecar_for(device_id).await {
             let report = self.engine.emergency_stop_device_report(device_id).await;
@@ -477,11 +480,13 @@ impl Goat2PhoneAdapter {
             return report;
         }
         self.note_sidecar_device(device_id);
-        self.sidecar_stopped_devices
+        self.pauses()
+            .stopped
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(device_id.to_owned());
-        self.sidecar_paused_devices
+        self.pauses()
+            .paused
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(
@@ -511,47 +516,6 @@ impl Goat2PhoneAdapter {
             }
         }
         self.engine.emergency_stop_device_report(device_id).await
-    }
-
-    /// Atomically emergency-stops every registered device: bumps epochs, activates the
-    /// global Privacy Curtain, releases HID, and stops active streams concurrently.
-    pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
-        let was_global = self.privacy_curtain.is_global_curtain();
-        {
-            let known: Vec<String> = self
-                .known_sidecar_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .cloned()
-                .collect();
-            let mut stopped = self
-                .sidecar_stopped_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut paused = self
-                .sidecar_paused_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for id in known {
-                self.privacy_curtain.set_device_curtain(&id, true);
-                paused.insert(id.trim().to_ascii_lowercase(), PauseSource::EmergencyStop);
-                stopped.insert(id);
-            }
-        }
-        self.privacy_curtain.set_global_curtain(true);
-        if !was_global {
-            self.notify_pause_state_changed();
-        }
-        let mut report = self.engine.emergency_stop_all_report().await;
-        if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
-            && let Ok(sidecar_report) = self.sidecar.emergency_stop_all().await
-        {
-            report.stopped_devices += sidecar_report.stopped_devices;
-            report.privacy_curtain_active |= sidecar_report.privacy_curtain_active;
-            report.errors.extend(sidecar_report.errors);
-        }
-        report
     }
 
     /// Stops active media streams on a single device (or all devices when `None`).

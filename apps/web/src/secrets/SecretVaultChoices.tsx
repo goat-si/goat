@@ -2,6 +2,8 @@
 import type { SecretVaultChoice } from "@goat2/client/secret-request-extras";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
+import { QUIET_CARD_BUTTON } from "../dock/requestCardStyles.ts";
+import { cn } from "../lib/utils";
 
 export function SecretVaultChoices({
   choices,
@@ -26,8 +28,8 @@ export function SecretVaultChoices({
             key={choice.id}
             type="button"
             size="xs"
-            variant="outline"
-            className="h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-1.5 py-1 text-start"
+            variant="secondary"
+            className={cn(QUIET_CARD_BUTTON, "h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-1.5 py-1 text-start")}
             data-secret-vault-choice={choice.id}
             data-suggested={choice.id === suggestedId ? "true" : undefined}
             disabled={disabled}

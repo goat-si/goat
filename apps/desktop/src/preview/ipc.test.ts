@@ -16,6 +16,7 @@ import { calls, makeTestManager, makeTestPreviewWebContents } from "../test-fixt
 const setup = (ports?: {
   readonly sessions?: PreviewSessionsIpcPort;
   readonly downloads?: PreviewDownloadsIpcPort;
+  readonly onPersonNavigate?: () => void;
 }) => {
   const { manager, setFromId } = makeTestManager();
   const mainFrame = { parent: null, url: "goat2-dev://app/" };
@@ -37,6 +38,7 @@ const setup = (ports?: {
     isTrustedAppFrame: (event) => event.senderFrame?.url.startsWith("goat2-dev://app") === true,
     sessions: ports?.sessions,
     downloads: ports?.downloads,
+    onPersonNavigate: ports?.onPersonNavigate,
   });
   const invoke = (channel: string, payload: unknown, event: PreviewIpcEvent = { sender: appContents, senderFrame: mainFrame } as never) =>
     Promise.resolve().then(() => handlers.get(channel)!(event, payload));
@@ -44,6 +46,17 @@ const setup = (ports?: {
 };
 
 describe("preview ipc", () => {
+  it("reports an address the person opened before the tab goes there, and nothing for a bad request", async () => {
+    let opened = 0;
+    const { manager, invoke } = setup({ onPersonNavigate: () => { opened += 1; } });
+    await manager.createTab("tab");
+    await invoke("desktop:preview-navigate", { tabId: "tab", url: "https://example.com/" });
+    assert.equal(opened, 1);
+    await assert.rejects(invoke("desktop:preview-navigate", { tabId: "tab", url: 7 }));
+    await assert.rejects(invoke("desktop:preview-navigate", { url: "https://example.com/" }));
+    assert.equal(opened, 1);
+  });
+
   it("withholds guest config until the default session finishes installing its handlers", async () => {
     const started = Promise.withResolvers<void>();
     const ready = Promise.withResolvers<object>();

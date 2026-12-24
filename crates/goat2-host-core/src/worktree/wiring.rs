@@ -5,19 +5,18 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{EngineConfig, ThreadCard, ThreadId, ThreadWorkspace, WorkspaceStrategy};
 
-use super::prepare::{
-    CreatedCheckout, PreparationFailure, PrepareExtras, PrepareRequest, strategy_of,
-};
+use super::prepare::{PreparationFailure, PrepareExtras, PrepareRequest};
 use crate::core::HostOptions;
 
 // Moved to goat2-host-worktree (PART_HOT Wave 2 W2-ports): ws, mcp and core read it without the host.
-pub use goat2_host_worktree::saved_launch::{
-    ForkAdmission, StoredLaunch, forget_launch, load_launch, prepared_events, record_progress,
-    register_snapshot_repository, save_launch, with_created, workspace_changed,
-};
 pub use goat2_host_worktree::thread_cwd::{
     WorktreeCwdError, resolve_existing_thread_cwd, resolve_thread_cwd, thread_cwd_candidate,
     thread_cwd_on_card,
+};
+// Moved to goat2-host-worktree (host-core lines ratchet): saved launches and preparation events, host free.
+pub use goat2_host_worktree::stored_launch::{
+    ForkAdmission, StoredLaunch, forget_launch, load_launch, prepared_events, record_progress,
+    register_snapshot_repository, save_launch, with_created, workspace_changed,
 };
 
 /// Reserve a target on its owning host until handoff (including setup and continuation)
@@ -170,74 +169,15 @@ pub async fn cleanup_orphan_forks(host: &crate::core::Host) {
     }
 }
 
-/// The preparation request for a thread's stored workspace. The strategy kept at
-/// `start_thread` (in memory, else its saved launch) is used; a thread without a saved launch
-/// (started before launches were saved) is prepared from the card's fields.
+/// [goat2_host_worktree::stored_launch::request] with this host's data folder.
 pub fn request(
     opts: &HostOptions,
     workspace: &ThreadWorkspace,
     strategy: Option<WorkspaceStrategy>,
-    mut extras: PrepareExtras,
+    extras: PrepareExtras,
     saved: Option<&StoredLaunch>,
 ) -> Result<PrepareRequest, PreparationFailure> {
-    if let Some(saved) = saved {
-        let skip_setup = extras.skip_setup;
-        extras = saved.extras.clone();
-        extras.skip_setup = skip_setup;
-    }
-    if extras.carry_snapshot.is_some() && extras.carry_snapshot_oid.is_none() {
-        extras.carry_snapshot_oid = saved
-            .and_then(|s| s.fork_admission.as_ref())
-            .and_then(|a| a.snapshot_oid.clone());
-    }
-    let strategy = strategy.or_else(|| strategy_of(workspace)).ok_or_else(|| PreparationFailure {
-        error: "This thread's workspace cannot be prepared again: its worktree settings are not known."
-            .into(),
-        can_retry: false,
-        reason: goat2_contracts::PreparationFailureReason::InvalidInput,
-        log: None,
-        created: None,
-        setup_script_approval: None,
-    })?;
-    // A worktree an earlier attempt made (on the card, or in the saved launch when the card
-    // update did not land): a Retry continues there.
-    let from_card = match workspace {
-        ThreadWorkspace {
-            worktree_path: Some(path),
-            branch: Some(branch),
-            base_ref: Some(_),
-            ..
-        } => Some(CreatedCheckout {
-            path: path.clone(),
-            branch: branch.clone(),
-        }),
-        _ => None,
-    };
-    let resume = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => {
-            from_card.or_else(|| saved.and_then(|s| s.created.clone()))
-        }
-        _ => None,
-    };
-    let planned_branch = match &strategy {
-        WorkspaceStrategy::Worktree { .. } => saved.and_then(|s| s.planned_branch.clone()),
-        _ => None,
-    };
-    let root = PathBuf::from(&workspace.root);
-    let project_title = super::prepare::project_title_for_root(&root, &workspace.root);
-    Ok(PrepareRequest {
-        project_title,
-        project_root: root,
-        strategy,
-        default_dir: opts.data_dir.join("worktrees"),
-        // Host settings (`worktreesDirectory`) arrive with lane E's settings slice.
-        worktrees_directory: String::new(),
-        home: goat2_engine_api::home::home_dir(),
-        shell: super::setup_script::default_shell(),
-        extras,
-        resume,
-        planned_branch,
-    })
+    goat2_host_worktree::stored_launch::request(&opts.data_dir, workspace, strategy, extras, saved)
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -1,16 +1,16 @@
-//! Signed handles, ownership checks and answers of the MCP `terminal.*` tools (moved from
-//! goat2-host-core, host free).
+//! Signed handles, ownership checks, error mapping and output capping of the MCP `terminal.*` calls
+//! (moved from goat2-host-core `core/mcp_terminal.rs`, host free). The handlers stay in core.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use goat2_host_terminal::{HcError, TerminalError, TerminalInfo};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
+use crate::terminal::{HcError, TerminalError, TerminalInfo};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -58,7 +58,7 @@ pub fn issue_token(secret: &[u8; 32], token: &TerminalToken) -> String {
     format!("{body}.{sig}")
 }
 
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type (moved unchanged)
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP answer type, built once per request
 pub fn read_token(secret: &[u8; 32], raw: &str) -> Result<TerminalToken, SurfaceResult> {
     let bad = || {
         invalid(
@@ -83,7 +83,7 @@ pub fn read_token(secret: &[u8; 32], raw: &str) -> Result<TerminalToken, Surface
     serde_json::from_slice(&json_bytes).map_err(|_| bad())
 }
 
-pub fn paths_match(a: &str, b: &str) -> bool {
+fn paths_match(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
@@ -96,7 +96,7 @@ pub fn paths_match(a: &str, b: &str) -> bool {
     }
 }
 
-#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type (moved unchanged)
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP answer type, built once per request
 pub fn check_token_binding(
     caller: &Caller,
     permit: &TerminalPermit,
@@ -131,15 +131,11 @@ pub fn terminal_status(info: &TerminalInfo) -> &'static str {
     }
 }
 
-/// `brain_deadline` answers for a write the Pool brain no longer permitted.
-pub fn map_terminal_error(
-    error: TerminalError,
-    brain_deadline: fn() -> SurfaceResult,
-) -> SurfaceResult {
+pub fn map_terminal_error(error: TerminalError) -> SurfaceResult {
     use TerminalError as E;
     match error {
-        E::BrainDeadline => brain_deadline(),
-        E::Core(HcError::BrainDeadline) => brain_deadline(),
+        E::BrainDeadline => crate::bot::brain_fence::deadline_refusal(),
+        E::Core(HcError::BrainDeadline) => crate::bot::brain_fence::deadline_refusal(),
         E::Core(HcError::LateWrite) => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",

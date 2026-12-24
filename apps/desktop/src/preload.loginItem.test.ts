@@ -78,8 +78,15 @@ describe("preload login-item bridge", () => {
     assert.equal(trusted.invoked.length, 2);
   });
 
+  it("asks main for the Chromium sandbox status on trusted pages", async () => {
+    const trusted = runPreload(true);
+    await (trusted.desktop as { getChromiumSandboxStatus(): Promise<unknown> }).getChromiumSandboxStatus();
+    assert.deepEqual(trusted.invoked, [{ channel: "goat2:chromium-sandbox-get-status", arg: undefined }]);
+  });
+
   it("omits login-item bridge methods on untrusted pages", () => {
     const untrusted = runPreload(false);
+    assert.equal("getChromiumSandboxStatus" in untrusted.desktop, false);
     assert.equal(untrusted.desktop.getLoginItemState, undefined);
     assert.equal(untrusted.desktop.setLoginItemEnabled, undefined);
   });

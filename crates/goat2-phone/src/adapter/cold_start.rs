@@ -54,15 +54,25 @@ impl Goat2PhoneAdapter {
         device_id: &str,
         receipt: &CommandReceipt,
     ) -> bool {
-        let detail = &receipt.detail;
         let attested = self
             .attested_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             == Some(&self.sidecar.daemon_generation());
-        if attested
-            || receipt.verdict != CommandVerdict::Confirmed
+        !attested && self.is_plain_unattested_frame(device_id, receipt).await
+    }
+
+    /// Whether the only thing wrong with `receipt` is that the sidecar could not attest the surface
+    /// in this one frame: every security flag is explicitly clear and an allowed app is in front.
+    /// Such a frame is never accepted, but another read may be attested.
+    pub(super) async fn is_plain_unattested_frame(
+        &self,
+        device_id: &str,
+        receipt: &CommandReceipt,
+    ) -> bool {
+        let detail = &receipt.detail;
+        if receipt.verdict != CommandVerdict::Confirmed
             || crate::guards::detect_sensitive_surface_leak(&self.sensitive_denylist, detail)
                 .is_none_or(|leak| leak.code != "surface_metadata_invalid")
             || crate::guards::detect_sensitive_surface_leak_excluding_unattested(

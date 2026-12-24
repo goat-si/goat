@@ -716,7 +716,8 @@ pub(super) async fn deliver_local_wake(
         .await;
     // Only the decision and the send to the launcher's mailbox hold the admission lock: the
     // actor's answer is awaited after it, so an unwatch never waits on a busy launcher actor.
-    let sent = crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx));
+    let sent =
+        crate::core::commands::ask_send(host, launcher_thread_id, |tx| Msg::Wake(wake, tx), |_| {});
     drop(admitted);
     let answer = match sent {
         Ok(reply) => reply.await,

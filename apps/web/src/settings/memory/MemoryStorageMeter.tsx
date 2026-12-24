@@ -2,6 +2,7 @@ import type { MemoryStatusSnapshot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { deriveStorageMeters, type MemoryStorageBarItem } from "./memoryViewModel.ts";
+import { CARD_SURFACE } from "../../cardSurface.ts";
 
 export interface MemoryStorageMeterProps {
   readonly status: MemoryStatusSnapshot;
@@ -39,9 +40,7 @@ export function MemoryStorageMeter({
       aria-label={titleText}
       data-memory-storage-card=""
       style={{
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
-        border: "1px solid var(--goat2-border, #ECECEC)",
-        borderRadius: 12,
+        ...CARD_SURFACE,
         padding: "16px 18px",
         display: "flex",
         flexDirection: "column",

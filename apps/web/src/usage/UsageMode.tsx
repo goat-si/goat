@@ -288,6 +288,7 @@ export function UsageMode(props: {
   return (
     <UsageScopeContext.Provider value={scopeValue}>
       <P.Frame
+        floor="page"
         top={top}
         rail={rail}
         sidebar={sidebar}

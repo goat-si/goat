@@ -81,7 +81,7 @@ If an element-resolution failure happens after the input already started, the br
   - `control_locked`: phone is read-only; call `await phone.claimControl()` (0 args) before mutating.
   - `control_lock_denied`: another thread or person holds the control lease, or the device is not open here; call `device.open`, wait for the holder, then claim again.
   - `stale_control_epoch`: the control lease expired or was preempted; re-claim via `await phone.claimControl()`.
-  - `control_paused`, `device_paused`: paused by the person, a takeover or an emergency stop; wait for resume, observe and claim again.
+  - `control_paused`, `device_paused`: paused. The message names the reason. After a person's pause, a takeover, an emergency stop or an unknown reason, wait until a person resumes it. For `sidecar_transition` (the emulator, simulator or connection failed) call `device.open` again. Then observe and claim again.
   - `emergency_stopped`, `phone_emergency_stopped`, `computer_use_emergency_stopped`: an emergency stop is active (the second one here, for a phone of another machine); the person resumes it.
   - `control_disabled`, `operator_only`: the person keeps this phone read-only, or only the human operator may control it; ask them.
   - `human_input_active`: a person is using the phone; wait `retryAfterMs`, then observe.

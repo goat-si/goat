@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { APPLE_EVENTS_ENTITLEMENT_KEY, CAMERA_ENTITLEMENT_KEY, misplacedMainOnlyKeys } from "../lib/mac-main-only-entitlements.ts";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, MacVerifyInput, MacVerifyReport, PlatformVerifyReport, ReleaseChannel } from "./release-types.ts";
 import {
@@ -487,7 +488,6 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 const AUDIO_INPUT_ENT = "com.apple.security.device.audio-input";
-const CAMERA_ENT = "com.apple.security.device.camera";
 const DISABLE_LIB_VAL_ENT = "com.apple.security.cs.disable-library-validation";
 
 export function checkInfoPlistProblems(
@@ -514,6 +514,10 @@ export function checkInfoPlistProblems(
   if (typeof camera !== "string" || !/iPhone or iPad/u.test(camera)) {
     problems.push("NSCameraUsageDescription must say the camera is for the screen of an iPhone or iPad");
   }
+  const appleEvents = info["NSAppleEventsUsageDescription"];
+  if (typeof appleEvents !== "string" || !/control other apps/u.test(appleEvents)) {
+    problems.push("NSAppleEventsUsageDescription must say commands may control other apps");
+  }
   return problems;
 }
 
@@ -521,14 +525,18 @@ export function checkInfoPlistProblems(
 export function checkEntitlementsProblems(entitlements: Record<string, unknown>): string[] {
   const problems: string[] = [];
   if (entitlements[AUDIO_INPUT_ENT] !== true) problems.push(`missing or false ${AUDIO_INPUT_ENT}`);
-  if (entitlements[CAMERA_ENT] !== true) problems.push(`missing or false ${CAMERA_ENT}`);
+  for (const key of [CAMERA_ENTITLEMENT_KEY, APPLE_EVENTS_ENTITLEMENT_KEY]) {
+    if (entitlements[key] !== true) problems.push(`missing or false ${key}`);
+  }
   if (DISABLE_LIB_VAL_ENT in entitlements) problems.push(`claims forbidden ${DISABLE_LIB_VAL_ENT}`);
   return problems;
 }
 
-/** Any signed file inside the app other than its main executable: the camera is not its to claim. */
-export function checkNestedEntitlementsProblems(entitlements: Record<string, unknown>): string[] {
-  return [CAMERA_ENT, DISABLE_LIB_VAL_ENT].filter((key) => key in entitlements).map((key) => `claims forbidden ${key}`);
+/** Any signed file inside the app other than its main executable (file: its path in the .app): see misplacedMainOnlyKeys. */
+export function checkNestedEntitlementsProblems(entitlements: Record<string, unknown>, file = ""): string[] {
+  const forbidden = [...misplacedMainOnlyKeys(Object.keys(entitlements), file)];
+  if (DISABLE_LIB_VAL_ENT in entitlements) forbidden.push(DISABLE_LIB_VAL_ENT);
+  return forbidden.map((key) => `claims forbidden ${key}`);
 }
 
 export function validateMacZipListingEntries(

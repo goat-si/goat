@@ -108,7 +108,7 @@ function mountSidebar(
     onRegenerateTitle: noop,
     onDelete: noop,
     onError: noop,
-    onMarkRead: async () => true,
+    onMarkThreadsRead: async () => new Set<string>(),
     providers: null,
     ...initialProps as Omit<typeof initialProps, "cards">,
   };

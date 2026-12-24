@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.runtime.DisposableEffect
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -541,7 +542,7 @@ private fun ThreadFeedRowView(
                     onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
                     onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
                     onCancelQueued = if (row.canCancel) ({ actions.onCancelPending(row.item.id) }) else null,
-                    onPromoteToSteer = if (isServerQueued && row.canEdit && !row.item.intent.isSteer) {
+                    onPromoteToSteer = if (isServerQueued && row.canEdit && row.item.canSteerNow) {
                         actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
                     } else {
                         null
@@ -590,7 +591,7 @@ private fun ThreadFeedRowView(
         is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)
         is ThreadFeedRow.WorkGroup -> ThreadWorkGroupHeader(
             glyph = row.glyph,
-            summary = if (row.live) remember(row.summary) { GoatToolNames.displayName(row.summary) ?: row.summary } else row.summary,
+            summary = if (row.live) remember(row.summary) { GoatToolNames.displayName(row.summary) ?: row.summary }.let(threadCopy()::phrase) else threadWorkSummary(row.summary, row.parts),
             lineCounts = row.lineCounts,
             expanded = row.expanded,
             live = row.live,

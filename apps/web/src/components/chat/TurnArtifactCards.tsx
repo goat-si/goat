@@ -24,7 +24,8 @@ import { Button } from "../ui/button";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { useTurnItemDetail } from "../../state/queries.ts";
-import { openArtifactInThreadPanel } from "../../rightPanel/artifactPanel.ts";
+import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
+import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
 import { artifactOfResult, type TurnArtifactTarget } from "./turnArtifactTargets.ts";
 
@@ -242,8 +243,12 @@ export function openArtifactWhereThePersonIs(
   tab: { readonly artifactId: string; readonly machine: MachineRef | null; readonly title: string; readonly version: number | null },
   panelThreadId: string | null,
 ) {
-  if (panelThreadId !== null) openArtifactInThreadPanel(panelThreadId, tab);
-  else openInArtifacts(tab);
+  if (panelThreadId === null) {
+    openInArtifacts(tab);
+    return;
+  }
+  const ref = rightPanelThreadRef(panelThreadId);
+  openPanelTab(ref, (store) => store.openArtifact(ref, tab));
 }
 
 /** The chip under a live visual or page the person saved as an artifact (artifacts/savedArtifacts.ts). */

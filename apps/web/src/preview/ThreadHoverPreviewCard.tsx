@@ -1,7 +1,7 @@
 // Interactive Hover Preview card built atop ThreadHoverCard styling.
 // Displays a redacted preview thumbnail (with muted age badge when > 60s old) or a plain
 // favicon + title + domain + last-activity metadata fallback (zero fake browser chrome),
-// live localized status pill (with #0169CC waiting dot when waiting for user), and click-to-jump
+// live localized status pill (with a --signal-needs waiting dot when waiting for user), and click-to-jump
 // directly into the thread and its browser tab.
 import { useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -158,7 +158,7 @@ function SpaceStatusPill({
           data-waiting-dot=""
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+          style={{ backgroundColor: "var(--signal-needs)" }}
         />
       ) : null}
       <span>{label}</span>
@@ -360,7 +360,7 @@ export function ThreadHoverPreviewCard(props: ThreadHoverPreviewCardProps) {
                       data-waiting-dot=""
                       aria-hidden="true"
                       className="size-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: "var(--goat2-accent-blue, #0169CC)" }}
+                      style={{ backgroundColor: "var(--signal-needs)" }}
                     />
                   ) : null}
                   <span className="shrink-0 text-xs text-muted-foreground">{rowStatusLabel}</span>

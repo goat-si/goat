@@ -43,7 +43,6 @@ export function MemoryStorageSettingsMain({
       data-settings-page="memory-storage"
       data-memory-storage-tab={activeTab}
       style={{
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",

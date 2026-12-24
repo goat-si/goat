@@ -1,5 +1,5 @@
-//! The launch a worktree thread was started with, kept on disk until its workspace is ready, and the log
-//! events of a finished preparation. Host free, moved out of goat2-host-core unchanged.
+//! The saved launch of a worktree preparation and the log events its outcome writes (moved from
+//! goat2-host-core `worktree/wiring.rs`, host free; that path re-exports every item).
 
 use std::path::{Path, PathBuf};
 
@@ -9,8 +9,17 @@ use goat2_contracts::{
 };
 
 use super::prepare::{
-    CreatedCheckout, PreparationFailure, PrepareExtras, PrepareProgress, Prepared,
+    CreatedCheckout, PreparationFailure, PrepareExtras, PrepareProgress, PrepareRequest, Prepared,
+    strategy_of,
 };
+
+/// `thread.changed {workspace}`: the workspace is replaced whole.
+pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
+    LogEvent::ThreadChanged(Box::new(ThreadChanged {
+        workspace: Some(Some(workspace)),
+        ..Default::default()
+    }))
+}
 
 /// The launch a thread's preparation was started with, kept on disk until its workspace is
 /// ready, so a Retry after a restart prepares what was asked (start from origin, submodules, a
@@ -188,6 +197,76 @@ pub fn forget_launch(data_dir: &Path, id: &ThreadId) {
     let _ = std::fs::remove_file(launch_file(data_dir, id));
 }
 
+/// The preparation request for a thread's stored workspace. The strategy kept at
+/// `start_thread` (in memory, else its saved launch) is used; a thread without a saved launch
+/// (started before launches were saved) is prepared from the card's fields.
+pub fn request(
+    data_dir: &Path,
+    workspace: &ThreadWorkspace,
+    strategy: Option<WorkspaceStrategy>,
+    mut extras: PrepareExtras,
+    saved: Option<&StoredLaunch>,
+) -> Result<PrepareRequest, PreparationFailure> {
+    if let Some(saved) = saved {
+        let skip_setup = extras.skip_setup;
+        extras = saved.extras.clone();
+        extras.skip_setup = skip_setup;
+    }
+    if extras.carry_snapshot.is_some() && extras.carry_snapshot_oid.is_none() {
+        extras.carry_snapshot_oid = saved
+            .and_then(|s| s.fork_admission.as_ref())
+            .and_then(|a| a.snapshot_oid.clone());
+    }
+    let strategy = strategy.or_else(|| strategy_of(workspace)).ok_or_else(|| PreparationFailure {
+        error: "This thread's workspace cannot be prepared again: its worktree settings are not known."
+            .into(),
+        can_retry: false,
+        reason: goat2_contracts::PreparationFailureReason::InvalidInput,
+        log: None,
+        created: None,
+        setup_script_approval: None,
+    })?;
+    // A worktree an earlier attempt made (on the card, or in the saved launch when the card
+    // update did not land): a Retry continues there.
+    let from_card = match workspace {
+        ThreadWorkspace {
+            worktree_path: Some(path),
+            branch: Some(branch),
+            base_ref: Some(_),
+            ..
+        } => Some(CreatedCheckout {
+            path: path.clone(),
+            branch: branch.clone(),
+        }),
+        _ => None,
+    };
+    let resume = match &strategy {
+        WorkspaceStrategy::Worktree { .. } => {
+            from_card.or_else(|| saved.and_then(|s| s.created.clone()))
+        }
+        _ => None,
+    };
+    let planned_branch = match &strategy {
+        WorkspaceStrategy::Worktree { .. } => saved.and_then(|s| s.planned_branch.clone()),
+        _ => None,
+    };
+    let root = PathBuf::from(&workspace.root);
+    let project_title = super::prepare::project_title_for_root(&root, &workspace.root);
+    Ok(PrepareRequest {
+        project_title,
+        project_root: root,
+        strategy,
+        default_dir: data_dir.join("worktrees"),
+        // Host settings (`worktreesDirectory`) arrive with lane E's settings slice.
+        worktrees_directory: String::new(),
+        home: goat2_engine_api::home::home_dir(),
+        shell: super::setup_script::default_shell(),
+        extras,
+        resume,
+        planned_branch,
+    })
+}
+
 /// The workspace with the worktree a running preparation just made, still `preparing`.
 pub fn with_created(mut workspace: ThreadWorkspace, created: &CreatedCheckout) -> ThreadWorkspace {
     workspace.worktree_path = Some(created.path.clone());
@@ -247,12 +326,4 @@ pub fn prepared_events(
             events
         }
     }
-}
-
-/// `thread.changed {workspace}`: the workspace is replaced whole.
-pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
-    LogEvent::ThreadChanged(Box::new(ThreadChanged {
-        workspace: Some(Some(workspace)),
-        ..Default::default()
-    }))
 }

@@ -77,6 +77,7 @@ export function RoutinesMode({
 
   return (
     <P.Frame
+      floor="page"
       top={top}
       rail={rail}
       sidebar={sidebar}

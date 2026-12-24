@@ -269,10 +269,10 @@ Merged with `goat2` at `6e566d5b856a2eff1b0b6cdc97b5883adae3a36e`. New here:
 - `cloud.start` refused for a chat with Google data. The tool landed on `goat2` after the last review.
 - Tests for the marks a deleted chat and its artifacts leave, and for calls during an unfinished
   disconnect.
-- `saved_launch` moved from `goat2-host-core` to `goat2-host-worktree` unchanged, for the line budget.
-- Merged again with `goat2` at `6cf5b5f705`. For the same budget these moved out of `goat2-host-core` unchanged:
+- Merged again with `goat2` at `6cf5b5f705` and `7d4c0c8129`. For the line budget these moved out of `goat2-host-core` unchanged:
   `stop_on_signals` to `goat2-host-service`, `cua_event_lines` to `goat2-host-screen`, `portable_fork_input` and
   `unoffered_model` to `goat2-host-ports`.
+- Memory keeps the person's own words from a chat with Google data, and still none of the answers.
 
 ## Audit log
 

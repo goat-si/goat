@@ -194,8 +194,13 @@ impl CloudAgentDriver for Scripted {
             secret_setting: None,
         }
     }
-    fn credential_variable(&self) -> Option<&'static str> {
-        self.variable
+    fn asks_account(&self) -> bool {
+        self.variable.is_some()
+    }
+    fn missing(&self, target: &ProviderTarget) -> Option<&'static str> {
+        let name = self.variable?;
+        let has = drivers::variable(target, name).is_some();
+        (!has).then_some("has no CLOUD_KEY variable.")
     }
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
         Some(CloudAgentCapabilities {
@@ -208,6 +213,8 @@ impl CloudAgentDriver for Scripted {
             keep_awake: self.full,
             spending_limit: self.full,
             resource_samples: false,
+            send: None,
+            stop: None,
         })
     }
     async fn probe_repos(

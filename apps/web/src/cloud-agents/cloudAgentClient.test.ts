@@ -167,7 +167,7 @@ it("reads the list and asks a provider only about sessions that work", async () 
   const scene = fake.serveCloudAgents();
   await tick();
   await refreshCloudSessions(client);
-  expect(readCloudSessions(client)).toHaveLength(6);
+  expect(readCloudSessions(client)).toHaveLength(7);
   const requests = scene.seen.flatMap((frame) => (frame.type === "cloud_agent" ? [frame.request] : []));
   expect(requests).toEqual([{ kind: "sessions", limit: 50 }, { kind: "session", id: "s-run", refresh: true }]);
 });

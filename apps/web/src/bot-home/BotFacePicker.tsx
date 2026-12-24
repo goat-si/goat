@@ -361,7 +361,8 @@ export function BotFacePicker({
 
   return (
     <div className="bh-face-picker" data-bot-face-picker="" data-compact={compact ? "true" : undefined}>
-      <div className="bh-face-picker-tabs" role="tablist" aria-label={tr("botFace.tabsLabel")}>
+      <div className="bh-face-picker-tabs">
+        <div className="goat2-segmented" role="tablist" aria-label={tr("botFace.tabsLabel")}>
         {(
           [
             ["face", tr("botFace.tab.face")],
@@ -376,7 +377,7 @@ export function BotFacePicker({
             id={`${ids}-tab-${id}`}
             aria-selected={tab === id}
             data-face-tab={id}
-            className="bh-face-picker-tab"
+            className="goat2-segment"
             onClick={() => {
               setTab(id);
               setError(null);
@@ -385,6 +386,7 @@ export function BotFacePicker({
             {label}
           </button>
         ))}
+        </div>
         {(hasImage || (isMain && (face.shape !== "goat" || selectedColor !== "zinc"))) ? (
           <button
             type="button"

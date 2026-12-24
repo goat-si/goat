@@ -193,7 +193,7 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
 
     const menu = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
     const menuStyle = getComputedStyle(menu);
-    expect(menuStyle.borderRadius).toBe("12px");
+    expect(menuStyle.borderRadius).toBe("14px");
     expect(menuStyle.backdropFilter).toBe("none");
     expect(menuStyle.backgroundColor).toBe("rgb(255, 255, 255)");
 
@@ -201,16 +201,16 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
     expect(getComputedStyle(menuInner).padding).toBe("4px");
 
     const menuItem = document.querySelector<HTMLElement>('[data-slot="menu-item"]')!;
-    expect(getComputedStyle(menuItem).borderRadius).toBe("8px");
+    expect(getComputedStyle(menuItem).borderRadius).toBe("10px");
     expect(getComputedStyle(menuItem).fontSize).toBe("13px");
     expect(getComputedStyle(menuItem).minHeight).toBe("28px");
 
     const selectItem = document.querySelector<HTMLElement>('[data-slot="select-item"]')!;
-    expect(getComputedStyle(selectItem).borderRadius).toBe("8px");
+    expect(getComputedStyle(selectItem).borderRadius).toBe("10px");
     expect(getComputedStyle(selectItem).fontSize).toBe("13px");
 
     const commandItem = document.querySelector<HTMLElement>('[data-slot="command-item"]')!;
-    expect(getComputedStyle(commandItem).borderRadius).toBe("8px");
+    expect(getComputedStyle(commandItem).borderRadius).toBe("10px");
 
     const separator = document.querySelector<HTMLElement>('[data-slot="menu-separator"]')!;
     expect(getComputedStyle(separator).height).toBe("1px");
@@ -227,23 +227,23 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
 
     const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
     const dialogStyle = getComputedStyle(dialog);
-    expect(dialogStyle.borderRadius).toBe("14px");
+    expect(dialogStyle.borderRadius).toBe("16px");
     expect(dialogStyle.backdropFilter).toBe("none");
     expect(dialogStyle.backgroundColor).toBe("rgb(255, 255, 255)");
 
     const palette = document.querySelector<HTMLElement>('[data-slot="command-dialog-popup"]')!;
-    expect(getComputedStyle(palette).borderRadius).toBe("14px");
+    expect(getComputedStyle(palette).borderRadius).toBe("16px");
     expect(getComputedStyle(palette).backgroundColor).toBe("rgb(255, 255, 255)");
 
     const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]')!;
     const tooltipStyle = getComputedStyle(tooltip);
-    expect(tooltipStyle.borderRadius).toBe("8px");
+    expect(tooltipStyle.borderRadius).toBe("6px");
     expect(tooltipStyle.backgroundColor).toBe("rgb(255, 255, 255)");
     expect(tooltipStyle.backdropFilter).toBe("none");
 
     const toast = document.querySelector<HTMLElement>("[data-test-toast]")!;
     const toastStyle = getComputedStyle(toast);
-    expect(toastStyle.borderRadius).toBe("12px");
+    expect(toastStyle.borderRadius).toBe("14px");
     expect(toastStyle.backdropFilter).toBe("none");
     expect(toastStyle.backgroundColor).toBe("rgb(255, 255, 255)");
 
@@ -338,7 +338,7 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
 
     const railMore = document.querySelector<HTMLElement>("[data-rail-more-popover]")!;
     expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(54, 57, 64)");
-    expect(getComputedStyle(railMore).borderRadius).toBe("12px");
+    expect(getComputedStyle(railMore).borderRadius).toBe("14px");
 
     // FE-COLOR-RESTRAINT-01: RailMorePopover switch uses monochrome ink (#F1F2F5), never chromatic blue.
     const railSwitch = railMore.querySelector<HTMLElement>('[data-rail-toggle="fleet"]')!;
@@ -433,7 +433,7 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
     const menuStyle = getComputedStyle(menu);
     expect(menuStyle.backgroundColor).toBe("rgb(255, 255, 255)");
     expect(menuStyle.backdropFilter).toBe("none");
-    expect(menuStyle.borderRadius).toBe("12px");
+    expect(menuStyle.borderRadius).toBe("14px");
 
     const inner = menu.querySelector<HTMLElement>('[data-slot="menu-content"]')!;
     expect(getComputedStyle(inner).padding).toBe("4px");
@@ -442,7 +442,7 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
     expect(pinBtn.style.background).toBe("");
     expect(pinBtn.style.fontSize).toBe("");
     const pinStyle = getComputedStyle(pinBtn);
-    expect(pinStyle.borderRadius).toBe("8px");
+    expect(pinStyle.borderRadius).toBe("10px");
     expect(pinStyle.fontSize).toBe("13px");
     expect(pinBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(28);
     expect(pinBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
@@ -480,7 +480,7 @@ describe("GOAT 2 Recessed Precision overlays, Liquid Glass isolation & unified m
     expect(getComputedStyle(standaloneBackdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.24)");
     expect(getComputedStyle(standaloneBackdrop).backdropFilter).toBe("none");
     expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(255, 255, 255)");
-    expect(getComputedStyle(standaloneDialog).borderRadius).toBe("14px");
+    expect(getComputedStyle(standaloneDialog).borderRadius).toBe("16px");
     expect(getComputedStyle(title).fontSize).toBe("16px");
     expect(getComputedStyle(title).fontWeight).toBe("600");
 

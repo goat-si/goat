@@ -39,11 +39,7 @@
   font-weight: 500;
   line-height: 17px;
   font-variant-numeric: tabular-nums;
-  color: var(--goat2-ink, #0d0d0d);
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--goat2-border, #ececec);
-  background-color: var(--goat2-surface-muted, #f3f3f3);
+  color: var(--fg-muted);
   white-space: nowrap;
 }
 

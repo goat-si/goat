@@ -29,6 +29,7 @@ import {
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
 import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
+import { openEnvironmentUrlExternally } from "../../browser/openEnvironmentUrl.ts";
 import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
 import { usePreviewAvailable } from "../../browser/previewRuntime.ts";
 import {
@@ -48,6 +49,7 @@ import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { cn } from "../../lib/utils";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { LockIcon } from "../solar";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
@@ -271,7 +273,7 @@ function SecretRequestCardContent({
         data-secret-request-card=""
         data-secret-request-status="pending-elsewhere"
         data-v2-item-type="secret_request"
-        className="flex min-w-0 items-center gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
+        className="flex min-w-0 items-center gap-2 rounded-(--radius-control) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
       >
         <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <bdi className="min-w-0 truncate font-medium text-foreground/90">{label}</bdi>
@@ -375,7 +377,15 @@ function SecretRequestCardContent({
 
   const takeOver = async () => {
     if (origin === null) return;
-    await openUrlInPreview({ threadRef: panelRef, url: origin });
+    const opened = await openUrlInPreview({ threadRef: panelRef, url: origin });
+    if (opened._tag === "Failure") {
+      try {
+        await openEnvironmentUrlExternally(environmentId, origin);
+      } catch {
+        toastManager.add({ type: "error", title: t("pullRequestPanel.openLinkFailedTitle") });
+        return;
+      }
+    }
     setTakenOver(true);
   };
 
@@ -418,7 +428,7 @@ function SecretRequestCardContent({
         "min-w-0 space-y-3 text-foreground",
         layout === "dock"
           ? "w-full px-3 py-2.5"
-          : "rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
+          : "rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
       )}
     >
       <SecretSystemHeader
@@ -589,7 +599,8 @@ function SecretRequestCardContent({
           <Button
             type="button"
             size="xs"
-            variant="ghost-muted"
+            variant="secondary"
+            className={QUIET_CARD_BUTTON}
             disabled={!canInteract}
             onClick={() => void send({ type: "decline" })}
           >
@@ -599,7 +610,8 @@ function SecretRequestCardContent({
             <Button
               type="button"
               size="xs"
-              variant="ghost"
+              variant="secondary"
+              className={QUIET_CARD_BUTTON}
               data-secret-take-over={takenOver ? "active" : "idle"}
               disabled={!canInteract}
               onClick={() => (takenOver ? setTakenOver(false) : void takeOver())}

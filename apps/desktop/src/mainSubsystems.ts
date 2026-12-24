@@ -27,6 +27,8 @@ export {
 export { packagedGuideAvailable } from "./permissions/guideController.ts";
 export { closePermissionGuideIpc, openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
 export { handleDesktopLoginItemGet, handleDesktopLoginItemSet } from "./settings/loginItemIpc.ts";
+export { handleChromiumSandboxStatus } from "./app/chromiumSandbox.ts";
+export { chromiumSandbox, createChromiumSandboxPageGate } from "./app/chromiumSandboxRuntime.ts";
 export { requestComputerUsePermissionPrompt } from "./permissions/requestPermissionPrompt.ts";
 export { installAppWindowContextMenu, installGuestContextMenu } from "./window/guestContextMenu.ts";
 export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./preview/BrowserPermissions.ts";
@@ -62,7 +64,7 @@ export { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.t
 // P15: thread popout windows open only on a renderer's request.
 export { attachMainWindowNavigation, isAllowedDesktopSubframeUrl } from "./window/subframeNavigationPolicy.ts";
 export { installThreadPopouts } from "./window/threadPopouts.ts";
-export { parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
+export { parsePopoutDock, parseThreadPopoutRef, parseThreadPopoutRequest, threadOpenKey } from "./window/threadPopoutWindow.ts";
 export { createStageModeTilingController, parseStageModeTilingRequest } from "./window/stageModeTiling.ts";
 export { createAgentTabHost } from "./window/agentTabHost.ts";
 export { isRetryableDevelopmentRendererLoadFailure } from "./window/rendererLoadPolicy.ts";

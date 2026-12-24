@@ -17,9 +17,9 @@
 
 use std::time::Duration;
 
-use goat2_host_ports::core::mcp_terminal::{
-    self as tokens, TerminalPermit, TerminalToken, bounded_lossy_utf8, check_token_binding, denied,
-    err, invalid, is_agent_owned, issue_token, read_token, terminal_status,
+use goat2_host_ports::core::terminal_handles::{
+    TerminalPermit, TerminalToken, bounded_lossy_utf8, check_token_binding, denied, err, invalid,
+    is_agent_owned, issue_token, map_terminal_error, read_token, terminal_status,
 };
 use serde_json::{Value, json};
 
@@ -29,7 +29,7 @@ use crate::api::{
 };
 use crate::core::Host;
 use crate::grants::Grant;
-use crate::terminal::{TerminalError, TerminalInfo, service::TerminalCursor, ws::workspace_env};
+use crate::terminal::{TerminalInfo, service::TerminalCursor, ws::workspace_env};
 
 pub(crate) const DEFAULT_READ_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_READ_BYTES: usize = 32 * 1024;
@@ -97,10 +97,6 @@ fn result_json(
         "pid": Value::Null,
         "exitCode": info.exit_code,
     })
-}
-
-fn map_terminal_error(error: TerminalError) -> SurfaceResult {
-    tokens::map_terminal_error(error, crate::bot::pool_brain::deadline_refusal)
 }
 
 async fn require_grant(
