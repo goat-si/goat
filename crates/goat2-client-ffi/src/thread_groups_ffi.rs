@@ -259,7 +259,7 @@ pub struct FfiGroupSheetView {
     pub load_failed: bool,
 }
 
-/// One open sheet of a group. Close it when it is dismissed.
+/// One open sheet of a group. Dismiss it with the sheet on screen: Kotlin objects already have a close() of their own.
 #[derive(uniffi::Object)]
 pub struct GroupSheetHandle {
     inner: Mutex<core::GroupSheet>,
@@ -331,7 +331,7 @@ impl GroupSheetHandle {
         });
     }
 
-    pub fn close(&self) {
+    pub fn dismiss(&self) {
         lock(&self.inner).close();
     }
 }

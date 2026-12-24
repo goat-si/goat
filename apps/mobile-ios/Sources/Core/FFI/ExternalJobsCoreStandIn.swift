@@ -214,7 +214,7 @@ final class JobSheetHandle: CoreStandInState<JobSheetStandInState>, @unchecked S
         }
     }
 
-    func close() {
+    func dismiss() {
         with { state in
             let token = state.nextToken
             state = JobSheetStandInState()

@@ -63,7 +63,7 @@ final class JobSheetModel: Identifiable {
     func retry() async { if failedPage { await loadMore() } else { await refresh() } }
 
     func close() {
-        handle.close()
+        handle.dismiss()
         publish()
     }
 

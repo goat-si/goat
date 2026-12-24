@@ -246,7 +246,7 @@ final class GroupSheetHandle: CoreStandInState<GroupSheetStandInState>, @uncheck
         }
     }
 
-    func close() {
+    func dismiss() {
         with { state in
             let token = state.nextToken
             state = GroupSheetStandInState()

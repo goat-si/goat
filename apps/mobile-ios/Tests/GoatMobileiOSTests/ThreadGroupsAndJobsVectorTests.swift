@@ -120,7 +120,7 @@ final class ThreadGroupsAndJobsVectorTests: XCTestCase {
                 } else if step["fail"] != nil {
                     XCTAssertTrue(sheet.failLoad(token: token), at)
                 } else if step["close"] != nil {
-                    sheet.close()
+                    sheet.dismiss()
                 } else {
                     let filter: FfiGroupFilter = switch text(step["view"]) {
                     case "running": .running

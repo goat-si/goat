@@ -192,7 +192,7 @@ pub struct FfiJobSheetView {
     pub wants_refresh: bool,
 }
 
-/// One open job sheet. Close it when it is dismissed.
+/// One open job sheet. Dismiss it with the sheet on screen: Kotlin objects already have a close() of their own.
 #[derive(uniffi::Object)]
 pub struct JobSheetHandle {
     inner: Mutex<core::JobSheet>,
@@ -267,7 +267,7 @@ impl JobSheetHandle {
         lock(&self.inner).fail_load(token)
     }
 
-    pub fn close(&self) {
+    pub fn dismiss(&self) {
         lock(&self.inner).close();
     }
 }

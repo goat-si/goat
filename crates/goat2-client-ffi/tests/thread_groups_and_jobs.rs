@@ -139,7 +139,7 @@ fn group_sheets() {
             } else if step.get("fail").is_some() {
                 assert!(sheet.fail_load(token), "{at}");
             } else if step.get("close").is_some() {
-                sheet.close();
+                sheet.dismiss();
             } else {
                 let view = sheet.view(match step["view"].as_str() {
                     Some("running") => FfiGroupFilter::Running,

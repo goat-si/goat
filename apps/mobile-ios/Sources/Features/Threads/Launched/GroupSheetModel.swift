@@ -152,7 +152,7 @@ final class GroupSheetModel: Identifiable {
     // MARK: - State
 
     func close() {
-        handle.close()
+        handle.dismiss()
         held = [:]
         liveKeys = []
         publish()
