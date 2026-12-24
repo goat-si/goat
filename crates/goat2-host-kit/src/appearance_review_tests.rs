@@ -21,6 +21,7 @@ fn theme(id: &str, at: i64) -> EnvironmentThemeRecord {
         .collect(),
         variants: None,
         css: None,
+        background_image: None,
         marks: None,
         updated_at: stamp(t(at)),
     }
@@ -381,4 +382,113 @@ async fn the_timer_keeps_retrying_a_failing_revert_until_it_lands() {
     .await
     .expect("the timer finished once the revert landed");
     assert_eq!(calls.load(Ordering::SeqCst), 21);
+}
+
+fn row_slots(layout: &Option<AppearanceLayoutSlots>) -> Option<&goat2_contracts::SidebarRowSlots> {
+    layout.as_ref()?.sidebar_row_slots.as_ref()
+}
+
+fn title_on_top() -> goat2_contracts::ClientAppearancePatch {
+    goat2_contracts::ClientAppearancePatch {
+        layout: serde_json::from_value(serde_json::json!({"sidebarRowSlots": {"top": ["title"]}}))
+            .unwrap(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_persons_layout_survives_keep_revert_and_the_deadline() {
+    for end in ["keep", "revert", "deadline"] {
+        let mut s = person_on_grove();
+        let mut id = ids();
+        let agent = write(Some(theme("warm", 0)), Some(docked()));
+        let review = apply_agent_write(&mut s, agent, t(0), &mut id);
+        apply_person_patch(&mut s, title_on_top(), t(1), &mut id).unwrap();
+        assert!(s.theme_review.is_some(), "{end}: the review goes on");
+        assert_eq!(
+            s.layout.as_ref().unwrap().composer_style,
+            Some(ComposerStyle::Docked)
+        );
+        let generation = review.generation;
+        match end {
+            "keep" => {
+                let keep = AppearanceThemeAction::Keep {
+                    generation,
+                    save_as: None,
+                };
+                assert!(apply_person_action(&mut s, keep, t(2), &mut id).unwrap());
+            }
+            "revert" => {
+                let revert = AppearanceThemeAction::Revert { generation };
+                assert!(apply_person_action(&mut s, revert, t(2), &mut id).unwrap());
+            }
+            _ => assert!(settle_expired(&mut s, t(16))),
+        }
+        assert!(s.theme_review.is_none());
+        assert!(row_slots(&s.layout).is_some(), "{end}");
+        let kept = end == "keep";
+        assert_eq!(
+            s.theme_id.as_deref(),
+            Some(if kept { "warm" } else { "grove" }),
+            "{end}"
+        );
+        assert_eq!(
+            s.layout.as_ref().unwrap().composer_style.is_some(),
+            kept,
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn a_layout_change_does_not_revive_a_review_something_else_ended() {
+    let mut s = person_on_grove();
+    let mut id = ids();
+    apply_agent_write(&mut s, write(Some(theme("warm", 0)), None), t(0), &mut id);
+    s.theme_id = Some("ocean".into());
+    apply_person_patch(&mut s, title_on_top(), t(1), &mut id).unwrap();
+    assert!(settle_expired(&mut s, t(16)));
+    assert_eq!(s.theme_id.as_deref(), Some("ocean"));
+}
+
+#[test]
+fn an_empty_row_arrangement_goes_back_to_the_default() {
+    let mut s = person_on_grove();
+    let mut id = ids();
+    apply_person_patch(&mut s, title_on_top(), t(0), &mut id).unwrap();
+    assert!(row_slots(&s.layout).is_some());
+    let clear = goat2_contracts::ClientAppearancePatch {
+        layout: serde_json::from_value(serde_json::json!({"sidebarRowSlots": {}})).unwrap(),
+        ..Default::default()
+    };
+    apply_person_patch(&mut s, clear, t(1), &mut id).unwrap();
+    assert_eq!(s.layout, None);
+    assert!(
+        s.theme_history.is_empty(),
+        "a person's layout opens no review"
+    );
+}
+
+#[test]
+fn saved_themes_are_bounded_together() {
+    let big = |i: i64| EnvironmentThemeRecord {
+        css: Some("x".repeat(100_000)),
+        ..theme(&format!("big-{i}"), 0)
+    };
+    let patch = |n: i64| goat2_contracts::ClientAppearancePatch {
+        custom_themes: Some((0..n).map(big).collect()),
+        ..Default::default()
+    };
+    let mut s = person_on_grove();
+    assert!(apply_person_patch(&mut s, patch(31), t(0), ids()).is_ok());
+    let before = s.clone();
+    assert!(apply_person_patch(&mut s, patch(32), t(0), ids()).is_err());
+    assert_eq!(s, before);
+
+    // Someone already above the limit may remove one theme at a time, but not add one.
+    s.custom_themes = (0..40).map(big).collect();
+    assert!(apply_person_patch(&mut s, patch(39), t(0), ids()).is_ok());
+    assert!(apply_person_patch(&mut s, patch(39), t(0), ids()).is_ok());
+    assert!(apply_person_patch(&mut s, patch(40), t(0), ids()).is_err());
+    assert_eq!(s.custom_themes.len(), 39);
 }

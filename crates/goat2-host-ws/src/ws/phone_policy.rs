@@ -58,6 +58,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             theme_id: None,
             custom_themes: None,
             theme_action: Some(_),
+            layout: None,
             ..
         } => PhoneFramePolicy::Scope("settings:write"),
         ClientFrame::UpdateAppearance { .. } => PhoneFramePolicy::LocalUiOnly,

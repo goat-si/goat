@@ -785,7 +785,7 @@ pub(super) async fn remote_control_command(
         ..
     } = &frame
     {
-        goat2_host_ports::mcp::remote_dispatch::reject_send_input_repo_source(s)
+        goat2_host_ports::mcp::remote_dispatch::reject_forwarded_send_input_strategy(s)
             .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
     }
     if let Command::RewindBranch {

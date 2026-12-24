@@ -2,6 +2,7 @@
 // Gracefully no-ops in fake-host / demo / unit-test environments where `hostHttpBase()` returns null.
 import { useEffect, useState } from "react";
 import type { FleetMachine, FleetSnapshot, MachineDecommissionOptions, MachineDecommissionRecord } from "@goat2/contracts-rs";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import {
   parseHostControlPlaneHealth,
@@ -493,7 +494,7 @@ export function useFleetControlSync(
     if (baseUrl === null || !live || !anyDraining) return;
     let cancelled = false;
     const config: FleetHostHttpConfig = { baseUrl, token };
-    const timer = setInterval(() => {
+    const stopPolling = visibleInterval(() => {
       void fetchFleetDrainStates(config).then((drainRes) => {
         if (cancelled || drainRes === null) return;
         setDrainStates(drainRes.drainStates);
@@ -505,7 +506,7 @@ export function useFleetControlSync(
     }, FLEET_DRAINING_REFRESH_MS);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [baseUrl, token, live, anyDraining]);
 

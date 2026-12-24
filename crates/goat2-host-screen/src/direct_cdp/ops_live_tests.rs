@@ -82,6 +82,22 @@ fn editing_shortcuts_map_to_commands_like_the_helper() {
 }
 
 #[test]
+fn a_capture_over_the_decode_limit_is_not_decoded() {
+    let jpeg = |width: u32| {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(width, 1))
+            .write_to(
+                &mut std::io::Cursor::new(&mut out),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        out
+    };
+    assert!(super::ops_live::decode_capture(&jpeg(16_384)).is_some());
+    assert!(super::ops_live::decode_capture(&jpeg(16_385)).is_none());
+}
+
+#[test]
 fn live_jpegs_shrink_to_the_byte_budget() {
     use super::ops_live::{LIVE_FRAME_MAX_BYTES, encode_live_jpeg};
     // Noise compresses badly: a 1440x900 frame of it at quality 90 must come down to the budget.

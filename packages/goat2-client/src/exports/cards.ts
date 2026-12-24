@@ -118,6 +118,16 @@ export {
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
 export {
+  ARCHIVED_PAGE_STEP,
+  ArchivedThreadPages,
+  ArchivedThreadsWindow,
+  GOAT2_ARCHIVED_PAGES_CAPABILITY,
+  archivedCardKey,
+  unseenArchived,
+  type ArchivedThreadsQuery,
+  type ArchivedThreadsState,
+} from "../archivedPages.ts";
+export {
   GOAT2_CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY,
   GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
   GOAT2_LAUNCH_PAGES_CAPABILITY,

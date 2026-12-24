@@ -1,3 +1,4 @@
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: thread header PR status chip (`#123` or `#123 · +2`) with single worst-state dot,
 // multi-PR popover switcher, lazy checks loading, and live `subscribe_pull_request` updates.
@@ -123,7 +124,7 @@ export function V1ThreadPrChip({
   const client = useOptionalHostClient();
   const { port, enabled, listVersion } = useForgePort(client);
   const card = useSyncExternalStore(
-    client?.subscribe ?? subscribeNoHost,
+    client ? cardsSubscribeOf(client) : subscribeNoHost,
     () => client ? findThreadCard(client.getSnapshot().state.cards, threadId) : undefined,
     () => undefined,
   );

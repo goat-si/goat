@@ -415,6 +415,37 @@
       "separator": ""
     },
     {
+      "id": "otpauth-uri",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9+.-]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})otpauth(?:-migration)?(?::|%3A)(?:\\\\?/|%2F){2}(?:[^ \\t\\r\\n\"'<>`\\\\]|\\\\[/u])*(?:[^ \\t\\r\\n\"'<>`\\\\),.]|\\\\[/u])",
+      "flags": "i",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "onepassword-service-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})ops_eyJ[A-Za-z0-9+/_-]{20,}={0,3}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "onepassword-secret-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-]|%[0-9A-Fa-f]{2}|\\\\[nrt]|\\\\u[0-9A-Fa-f]{4})A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": "",
+      "notFollowedBy": "[A-Za-z0-9]"
+    },
+    {
       "id": "card-number-alphanumeric-prefix",
       "$comment": "The engines scan both card grammars on the original input and project their merged spans through credential replacements. Scanning after those replacements also preserves new card boundaries they expose.",
       "kind": "luhn",

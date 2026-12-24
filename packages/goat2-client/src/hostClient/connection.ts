@@ -28,8 +28,14 @@ export abstract class HostClientConnection extends HostClientForge {
   /** The most this connection's host takes: one step less after each refusal (bad_frame). */
   private pagingLimit: CardsPaging = PAGING.descendants;
   private pageReadTimedOut = false;
+  /** This connection's cards subscription leaves archived threads to pages (archived_pages/1). */
+  protected subscribedArchivedPages = false;
+  /** The host refused archivedPages, or its last status did not name it: the next connection starts without it. */
+  private archivedUnsupported = false;
+  /** This connection's host refused archivedPages: it is not asked again until the next connection. */
+  private archivedRefused = false;
   private pushEnabled = false;
-  /** The cards subscription sent with more than project pages, until it is answered or replaced. */
+  /** The cards subscription sent with a field an older host refuses, until it is answered or replaced. */
   private pagedSubId: string | null = null;
   /** A first cards subscription waits this shortly for host_status, so the host does not send every card once
    * unpaged and once paged. */
@@ -47,15 +53,28 @@ export abstract class HostClientConnection extends HostClientForge {
     const offered = !flags.launchPages ? PAGING.projects : !flags.crossMachineLaunchPages ? PAGING.launches
       : !flags.descendantPages ? PAGING.fleetLaunches : PAGING.descendants;
     const wanted = Math.min(offered, this.pagingLimit) as CardsPaging;
+    this.archivedUnsupported = !flags.archivedPages;
     if (this.cardsWaitTimer !== null) { this.sendWaitingCards(wanted); return; }
     this.projectPages.setCrossMachineLaunchSupport(this.subscribedPaging >= PAGING.fleetLaunches);
-    if (wanted > this.subscribedPaging) this.resubscribeCards(wanted);
+    if (wanted > this.subscribedPaging || (this.wantsArchivedPages && !this.subscribedArchivedPages)) {
+      this.resubscribeCards(Math.max(wanted, this.subscribedPaging) as CardsPaging);
+    }
   }
 
-  /** A host that refuses a paging field (bad_frame on that subscription): ask for one step less for the rest of the
-   * connection. Returns whether the frame was that refusal. */
-  protected refuseLaunchPages(frame: HostFrame): boolean {
+  /** Archived threads can be most of the first answer, so a subscription sent before host_status asks for their pages
+   * too. Every host with paged subscriptions refuses an unknown field by subId, so an older one costs one more. */
+  private get wantsArchivedPages() { return !this.archivedUnsupported && !this.archivedRefused; }
+
+  /** A host that refuses a paging field (bad_frame on that subscription): ask without archivedPages, then for one step
+   * less each time, for the rest of the connection. Returns whether the frame was that refusal. */
+  protected refuseCardPages(frame: HostFrame): boolean {
     if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.pagedSubId) return false;
+    if (this.subscribedArchivedPages) {
+      this.archivedRefused = true;
+      this.archivedUnsupported = true;
+      this.resubscribeCards(this.subscribedPaging);
+      return true;
+    }
     this.pagingLimit = Math.max(PAGING.projects, this.subscribedPaging - 1) as CardsPaging;
     this.resubscribeCards(this.pagingLimit);
     return true;
@@ -74,8 +93,12 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   private subscribePagedCards(subId: string, paging: CardsPaging) {
+    const archivedPages = this.wantsArchivedPages;
     this.subscribedPaging = paging;
-    this.pagedSubId = paging > PAGING.projects ? subId : null;
+    this.subscribedArchivedPages = archivedPages;
+    // The new answer replaces the cards that archived pages brought: their lists read again once it is here.
+    this.projectPages.archived.setSupport(false);
+    this.pagedSubId = paging > PAGING.projects || archivedPages ? subId : null;
     this.projectPages.setCrossMachineLaunchSupport(paging >= PAGING.fleetLaunches);
     this.send({
       type: "subscribe_cards",
@@ -87,6 +110,7 @@ export abstract class HostClientConnection extends HostClientForge {
         ...(paging >= PAGING.launches ? { launchChildren: true } : {}),
         ...(paging >= PAGING.fleetLaunches ? { crossMachineLaunchChildren: true } : {}),
         ...(paging >= PAGING.descendants ? { foldDescendants: true } : {}),
+        ...(archivedPages ? { archivedPages: true } : {}),
       },
     });
   }
@@ -264,6 +288,8 @@ export abstract class HostClientConnection extends HostClientForge {
     this.pagingLimit = PAGING.descendants;
     this.pageReadTimedOut = false;
     this.pagedSubId = null;
+    this.subscribedArchivedPages = false;
+    this.archivedRefused = false;
     const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only

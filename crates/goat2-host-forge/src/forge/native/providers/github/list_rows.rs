@@ -37,6 +37,28 @@ pub(crate) async fn search_pages(
     short_stop: bool,
     stats: bool,
 ) -> Result<Page, GhError> {
+    pages(
+        cx,
+        operation,
+        (SEARCH, "PullRequestSearch"),
+        |first, after| json!({"q":q,"first":first,"after":after,"stacks":false,"stats":stats}),
+        requested,
+        short_stop,
+        valid_row,
+    )
+    .await
+}
+
+/// Every page of a search document (its text and operation name), keeping the rows `keep` accepts.
+pub(super) async fn pages(
+    cx: &Ctx,
+    operation: &'static str,
+    (document, name): (&'static str, &'static str),
+    variables: impl Fn(usize, &Option<String>) -> Value,
+    requested: usize,
+    short_stop: bool,
+    keep: impl Fn(&Value) -> bool,
+) -> Result<Page, GhError> {
     let mut rows = Vec::new();
     let mut raw_count = 0usize;
     let mut after: Option<String> = None;
@@ -48,9 +70,9 @@ pub(crate) async fn search_pages(
         let data = cx
             .graphql(Graphql::new(
                 operation,
-                SEARCH,
-                "PullRequestSearch",
-                json!({"q":q,"first":first,"after":after,"stacks":false,"stats":stats}),
+                document,
+                name,
+                variables(first, &after),
             ))
             .await?;
         let conn = data
@@ -76,7 +98,7 @@ pub(crate) async fn search_pages(
             nodes.as_array().ok_or(GhError::Invalid)?.as_slice()
         };
         raw_count += entries.len();
-        rows.extend(entries.iter().filter(|r| valid_row(r)).cloned());
+        rows.extend(entries.iter().filter(|r| keep(r)).cloned());
         let next = has_next
             .then(|| end.as_str().unwrap_or("").trim())
             .filter(|s| !s.is_empty())
@@ -107,7 +129,7 @@ fn nodes(value: &Value) -> &[Value] {
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
-fn valid_row(v: &Value) -> bool {
+pub(super) fn valid_row(v: &Value) -> bool {
     [
         "title",
         "url",

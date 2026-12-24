@@ -162,6 +162,10 @@ export function publishThreadSidebarResults(
   if (results.length === state.results.length && results.every((id, i) => id === state.results[i])) return;
   set({ results });
 }
+/** A list that closes takes its own results back, never the ones another list published since. */
+export function withdrawThreadSidebarResults(results: ReadonlyArray<string>) {
+  if (results.length === state.results.length && results.every((id, i) => id === state.results[i])) publishThreadSidebarResults([]);
+}
 export function setThreadSidebarHighlight(threadId: string | null) { set({ highlight: threadId }); }
 export function clearThreadSidebarSearch() {
   resultFinds = new Map();

@@ -6,6 +6,7 @@
 import "../i18n/groups/board.ts";
 import "./board.css";
 import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { MachineRef, BoardEvent, BoardMembership } from "@goat2/contracts-rs";
 import { PlusIcon } from "../components/solar/index.tsx";
@@ -197,7 +198,7 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
   // Subscribe only to a primitive fingerprint of board-member titles & active runs so Overview
   // re-renders when a member starts/finishes or gets titled without subscribing to the full cards map.
   useSyncExternalStore(
-    client.subscribe,
+    cardsSubscribeOf(client),
     () => {
       const allCards = client.getSnapshot().state.cards;
       return view.members

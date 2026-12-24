@@ -101,7 +101,8 @@ pub(super) fn children(
             return Err("descendant pages need a foldDescendants subscription");
         };
         let answer = fold.read(read.owner, read.subagents, read.unread_only, read.before)?;
-        for (id, keys) in [(live_id, answer.named), (sub_id, answer.rows)] {
+        let named = hidden.archived.bring(answer.named);
+        for (id, keys) in [(live_id, named), (sub_id, answer.rows)] {
             let (cards, unknown) = cards_of(host, &keys);
             deferred.extend(unknown);
             send_cards(tx, id, cards);
@@ -137,6 +138,7 @@ pub(super) fn sent(
             let node = card.machine.as_ref().map(|m| m.node_id.as_str());
             named.extend(fold.sent(node, card));
         }
+        let named = hidden.archived.bring(named);
         send_cards(tx, id, cards_of(host, &named).0);
         queue();
     }
@@ -287,7 +289,9 @@ impl ProjectFeed {
             }
         }
         self.scoped.insert(node.to_owned(), pages);
-        revealed
+        let archived = &self.hidden.archived;
+        archived.hold_back(Some(node), changes, changed);
+        archived.bring(revealed)
     }
 
     pub(super) fn forget_fold(
@@ -305,10 +309,8 @@ impl ProjectFeed {
             let cards = m.changes.iter().filter_map(changed);
             all.extend(cards.map(|card| (Some(m.cursor.node_id.as_str()), card)));
         }
-        self.hidden
-            .fold()
-            .map(|mut fold| fold.project(&all, Some(None), omitted))
-            .unwrap_or_default()
+        let revealed = (self.hidden.fold()).map(|mut f| f.project(&all, Some(None), omitted));
+        self.hidden.archived.bring(revealed.unwrap_or_default())
     }
 
     /// Drops a machine's changes that only move a count. Returns the held cards the others name.
@@ -347,16 +349,17 @@ impl ProjectFeed {
     /// The pages before a `cards_caught_up`: all of them, or those of the machines answered again.
     pub(super) fn flush_fold(&mut self, tx: &Tx, sub_id: &str) {
         let scoped = std::mem::take(&mut self.scoped);
+        let full = std::mem::take(&mut self.full_flush);
         if let Some(mut fold) = self.hidden.fold() {
-            if std::mem::take(&mut self.full_flush) {
+            if full {
                 let mut pages = self.local_project_pages.clone();
                 pages.extend(self.remote_project_pages.values().flatten().cloned());
                 pages.extend(fold.all_pages(None));
-                ack(tx, sub_id, pages, None);
+                self.ack_all(tx, sub_id, pages);
             } else {
                 for (node, mut pages) in scoped {
                     pages.extend(fold.all_pages(Some(&node)));
-                    ack(tx, sub_id, pages, Some(node));
+                    self.ack_machine(tx, sub_id, pages, node);
                 }
             }
         }

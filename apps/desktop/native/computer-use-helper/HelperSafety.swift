@@ -221,7 +221,7 @@ enum HelperSafety {
   /// OS security/authentication prompts, TCC/Screen Time surfaces, and credential vaults that
   /// are always denied to computer use regardless of user allowlists. Combined with password
   /// managers and GOAT/driver bundles in `DisplayMaskPolicy.defaultExcludedBundleIds`, this forms
-  /// the exact 45-entry 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
+  /// the exact 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
   static let alwaysBlockedBundleIds: Set<String> = [
     "com.apple.authkitui",
     "com.apple.authorizationhost",
@@ -250,10 +250,17 @@ enum HelperSafety {
     "com.1password.",
     "com.agilebits.onepassword",
     "com.bitwarden.",
+    "com.dashlane.",
     "com.keepersecurity.",
+    "com.lastpass.",
+    "com.nordsec.nordpass",
+    "com.sibersystems.roboform",
     "com.yubico.",
     "in.sinew.enpass",
+    "me.proton.pass.",
+    "org.keepassx.",
     "org.keepassxc.",
+    "windows.immersivecontrolpanel",
   ]
 
   static func isBlockedApp(bundleId: String?, extraBlocked: Set<String> = []) -> Bool {
@@ -487,16 +494,22 @@ struct DisplayMaskPolicy: Equatable {
     "com.apple.passwords",
     "com.apple.wallet",
     "com.bitwarden.desktop",
+    "com.dashlane.dashlane",
     "com.dashlane.dashlanephonefinal",
+    "com.hicknhacksoftware.macpass",
     "com.keepersecurity.passwordmanager",
     "com.lastpass.lastpass",
+    "com.lastpass.lastpassmacdesktop",
     "com.nordsec.nordpass",
+    "com.sibersystems.roboform",
+    "com.sibersystems.roboformmac",
     "com.trycua.driver",
     "com.yubico.authenticator",
     "com.yubico.yubioath",
     "in.sinew.enpass-desktop",
     "me.proton.pass.catalyst",
     "me.proton.pass.electron",
+    "org.keepassx.keepassxc",
     "org.keepassxc.keepassxc",
     "si.goat.desktop",
     "si.goat.desktop.computer-use",

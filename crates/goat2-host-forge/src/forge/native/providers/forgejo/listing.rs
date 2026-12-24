@@ -258,6 +258,7 @@ mod tests {
                         .params
                         .get("cursor")
                         .map(|v| serde_json::from_value(v.clone()).unwrap()),
+                    refresh: false,
                 };
                 provider.list_reads(&call, &request, "fixture-scope").await
             })
@@ -335,6 +336,7 @@ mod tests {
             involvement: PullRequestInvolvement::All,
             limit: 10,
             cursor: None,
+            refresh: false,
         };
         let list = provider.list_reads(&call, &request, "scope").await.unwrap();
         assert_eq!(list["items"].as_array().unwrap().len(), 1);

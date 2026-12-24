@@ -3,6 +3,7 @@
 import { useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, matchesThreadParent, threadKeyParts } from "../host/threadIdentity.ts";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -397,7 +398,7 @@ export function useChildCardsForThread(
     value: EMPTY_CHILD_CARDS,
   });
 
-  const subscribe = client ? client.subscribe : noopSubscribe;
+  const subscribe = client ? cardsSubscribeOf(client) : noopSubscribe;
   const getSnapshot = (): ChildCardsById => {
     if (!client) {
       if (cacheRef.current.cards !== null || cacheRef.current.value !== EMPTY_CHILD_CARDS) {

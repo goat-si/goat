@@ -248,6 +248,10 @@ impl RemoteSide {
                 } else {
                     pages.remote(&m.cursor.node_id, &mut m.changes);
                 }
+            } else if let Some(pages) = pages.as_ref()
+                && !restarts
+            {
+                pages.recover_archived(&self.hub, &m.cursor.node_id, &mut m.changes);
             }
             if let Some(pages) = pages.as_ref()
                 && !restarts
@@ -476,6 +480,10 @@ impl RemoteSide {
                                 released.extend(
                                     pages.hidden.release_for_launcher(Some(&node), launcher),
                                 );
+                            }
+                            if let Some(pages) = &client.pages {
+                                let archived = &pages.hidden.archived;
+                                released.extend(archived.release_after(Some(&node), change));
                             }
                         }
                     }

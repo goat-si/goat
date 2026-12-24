@@ -191,7 +191,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:972-978, 1095-1140).
   const search = useThreadSidebarSearch();
-  const isSearching = search.query.trim().length > 0;
+  // The archived view searches archived titles itself, so the live list does not search while it is open.
+  const archivedOnly = useSidebarArchivedOnly();
+  const isSearching = !archivedOnly && search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
@@ -207,7 +209,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectsSidebarEnabled = useClientSettings((s) => s.projectsSidebarEnabled);
   const extraGroupMode = useSidebarExtraGroupMode();
-  const archivedOnly = useSidebarArchivedOnly();
   const baseSidebarView = props.sidebarView ?? (projectsSidebarEnabled ? "projects" : "activity");
   const effectiveGroupMode = resolveSidebarGroupMode(baseSidebarView === "projects", extraGroupMode);
   const isGroupedNonActivity = effectiveGroupMode !== "goat";
@@ -243,7 +244,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
   const launchHeld = launchPages.some((page) => page.remaining > 0);
   const threadSearch = usePagedThreadSearch(memberPages.some((page) => page.remaining > 0) || launchHeld ? pager : undefined,
-    search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
+    archivedOnly ? "" : search.query, scopedProjectIds, memberPages, shellsData.shells, scopedKeys, launchHeld);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
@@ -343,7 +344,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     }),
   );
   const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
-  useLayoutEffect(() => { publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey]);
+  useLayoutEffect(() => { if (!archivedOnly) publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey, archivedOnly]);
 
   // Grouped views without a Priority section (Project, Status, None) isolate ALL non-snoozed pinned roots into Pinned
   // via partition.allSortedPins (maintained incrementally in sidebarPartitionCache.ts with O(1) read here).
@@ -791,6 +792,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             scopedKeys={scopedKeys}
             projectLookup={projectLookup}
             sidebarThreadSortOrder={sidebarThreadSortOrder}
+            query={search.query}
+            highlightedIndex={activeResultIndex(search)}
             onOpenThread={props.onOpenThread}
             onError={props.onError}
           />

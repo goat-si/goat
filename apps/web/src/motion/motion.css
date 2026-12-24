@@ -134,6 +134,12 @@ html[data-motion-rest="true"] .read-aloud-wave-bar {
   will-change: auto !important;
 }
 
+/* The file tree draws in a shadow root, which the selectors above cannot enter; it inherits this from its host element.
+   Set there and not on html, so a rest that starts or ends restyles the trees alone. */
+html[data-motion-rest="true"] file-tree-container {
+  --goat-tree-loading-state: paused;
+}
+
 /* Reduced motion: disable motion cleanly under both OS preference and in-app setting. */
 @media (prefers-reduced-motion: reduce) {
   [data-goat-disclosure],
