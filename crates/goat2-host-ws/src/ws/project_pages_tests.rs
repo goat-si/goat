@@ -1884,3 +1884,7 @@ async fn cross_machine_next_excludes_fleet_family_launchers_on_local_and_remote_
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["totalCount"], 15);
     assert_eq!(next_remote.last().unwrap().0["pages"][0]["remaining"], 0);
 }
+
+mod archived {
+    include!("project_pages_archived_tests.rs");
+}

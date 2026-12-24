@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { visibleInterval } from "../../lib/visibleInterval.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
@@ -383,7 +384,7 @@ export function useRoutinesController({
     // #5704: the host sends no routine frame, so while a listed routine runs the page asks again, one request at a time;
     // an answer that was out across a mutation is older than that mutation's and is dropped.
     let refreshing = false;
-    const refresh = setInterval(() => {
+    const stopRefresh = visibleInterval(() => {
       if (!hasRunning.current || refreshing) return;
       refreshing = true;
       const generation = mutationGeneration.current;
@@ -434,7 +435,7 @@ export function useRoutinesController({
     }, ROUTINE_RUNNING_REFRESH_MS);
     return () => {
       active = false;
-      clearInterval(refresh);
+      stopRefresh();
       storeEpochRef.current += 1;
       transientCredentialsRef.current.clear();
       capturedSamplesRef.current.clear();

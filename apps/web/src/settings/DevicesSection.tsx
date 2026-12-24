@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { confirmDialog } from "../surfaces.ts";
 import { V1QRCodeSvg } from "../surfaces.settings.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
@@ -201,8 +202,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // A clock only while a QR is shown (its countdown); the list's "Last seen" reads the time of the last render.
   useEffect(() => {
     if (invite === null) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    return visibleInterval(() => setNow(Date.now()), 1000);
   }, [invite]);
   // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));

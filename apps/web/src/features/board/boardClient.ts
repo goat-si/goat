@@ -3,10 +3,12 @@
 import { useSyncExternalStore } from "react";
 import type { OrchestrationRequest } from "@goat2/contracts-rs";
 import type { ThreadCard } from "@goat2/contracts-rs";
+import { cardsSubscribeOf } from "../../lib/cardsSubscribe.ts";
 import type { BoardSource } from "./boardSource.ts";
 
 export interface BoardHostClient extends BoardSource {
   readonly subscribe: (cb: () => void) => () => void;
+  readonly subscribeCards?: (cb: () => void) => () => void;
   readonly getSnapshot: () => { readonly connection?: string | undefined; readonly state: { readonly cards: Readonly<Record<string, ThreadCard>> } };
   readonly command: (body: { readonly type: "stop_thread"; readonly threadId: string }) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } | undefined }>;
   readonly changeOrchestration: (request: OrchestrationRequest) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } | undefined; readonly value?: { readonly forceStop?: { readonly status: string } } | undefined }>;
@@ -15,7 +17,7 @@ export interface BoardHostClient extends BoardSource {
 /** One member thread's card: direct key lookup with fallback to scoped remote card ids. */
 export function useMemberCard(client: BoardHostClient, threadKey: string): ThreadCard | undefined {
   return useSyncExternalStore(
-    client.subscribe,
+    cardsSubscribeOf(client),
     () => {
       const cards = client.getSnapshot().state.cards;
       const direct = cards[threadKey];

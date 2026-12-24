@@ -2356,9 +2356,9 @@ impl McpHost for McpSurface {
     async fn appearance_theme_read(
         &self,
         _caller: &Caller,
-        _args: crate::api::AppearanceThemeReadArgs,
+        args: crate::api::AppearanceThemeReadArgs,
     ) -> SurfaceResult {
-        crate::appearance::mcp::theme_read(self).await
+        crate::appearance::mcp::theme_read(self, args.css_offset).await
     }
 
     async fn appearance_theme_set(

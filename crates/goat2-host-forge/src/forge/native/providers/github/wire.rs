@@ -465,6 +465,9 @@ pub(crate) fn list_params(
     if let Some(cursor) = &request.cursor {
         params["cursor"] = json!(cursor);
     }
+    if request.refresh {
+        params["refresh"] = json!(true);
+    }
     Ok(params)
 }
 

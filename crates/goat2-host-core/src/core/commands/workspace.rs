@@ -357,6 +357,7 @@ pub(super) async fn change_thread_workspace(
         workspace.worktree_path = (!local).then(|| target.to_string_lossy().into_owned());
         workspace.branch.clone_from(&record.branch);
         workspace.managed = false;
+        workspace.note = None;
         workspace.preparation = Some(WorktreePreparation::Ready);
         workspace.same_repository = Some(true);
         vec![crate::worktree::wiring::workspace_changed(workspace)]

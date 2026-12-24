@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // PR-059: visibleInterval polls only while the page is visible and catches up once when it shows again.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { visibleInterval } from "./visibleInterval.ts";
+import { visibleInterval, visibleTimeout } from "./visibleInterval.ts";
 
 let visibility: DocumentVisibilityState = "visible";
 const setVisibility = (next: DocumentVisibilityState) => {
@@ -66,4 +66,32 @@ it("runs onShow instead of the tick when the page shows again", () => {
   vi.advanceTimersByTime(1_000);
   expect(tick).toHaveBeenCalledTimes(1);
   stop();
+});
+
+it("stays stopped when the catch-up run on show stops it", () => {
+  let stop = () => {};
+  stop = visibleInterval(() => stop(), 1_000);
+  setVisibility("hidden");
+  setVisibility("visible");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("a timeout due on a hidden page runs once when the page shows, and not after a cancel", () => {
+  const run = vi.fn();
+  visibleTimeout(run, 1_000);
+  vi.advanceTimersByTime(1_000);
+  expect(run).toHaveBeenCalledTimes(1);
+
+  const cancel = visibleTimeout(run, 1_000);
+  visibleTimeout(run, 1_000);
+  setVisibility("hidden");
+  vi.advanceTimersByTime(60_000);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+  cancel();
+  setVisibility("visible");
+  expect(run).toHaveBeenCalledTimes(2);
+  setVisibility("hidden");
+  setVisibility("visible");
+  expect(run).toHaveBeenCalledTimes(2);
 });

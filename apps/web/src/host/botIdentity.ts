@@ -3,6 +3,7 @@
 // card or streaming frame.
 import { useContext, useRef, useSyncExternalStore } from "react";
 import type { BotFace, BotProfile, MachineRef, ThreadCard } from "@goat2/contracts-rs";
+import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
 import { cardRevision } from "./cardRevisions.ts";
 import { useOptionalHostClient } from "./HostProvider.tsx";
@@ -127,7 +128,7 @@ export function useBotOfThread(threadId: string | null, nodeId?: string | null):
     if (!sameIdentity(last.current, next)) last.current = next;
     return last.current;
   };
-  return useSyncExternalStore(client !== null && threadId !== null ? client.subscribe : NO_SUBSCRIBE, read, READ_NULL);
+  return useSyncExternalStore(client !== null && threadId !== null ? cardsSubscribeOf(client) : NO_SUBSCRIBE, read, READ_NULL);
 }
 
 /** The bots of this machine a message can go to, main bot first, without the one whose chat `threadId` is. */

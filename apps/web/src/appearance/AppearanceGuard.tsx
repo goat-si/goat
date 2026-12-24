@@ -11,6 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { getAppearancePaletteState, sendAppearanceThemeAction, subscribeAppearancePalette } from "../appearanceHostSync.ts";
 import { exitSafeAppearance, safeAppearanceReason } from "../appearanceSafeMode.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { resolveHostOs, syncDocumentPlatformAttribute, type HostOs } from "../lib/platform.ts";
 import { useWebT } from "../i18n/index.ts";
 
@@ -54,8 +55,7 @@ function useNow(active: boolean): number {
   // ratchet-allow react-effect-hooks -- ticks the review countdown only while a review is open.
   useEffect(() => {
     if (!active) return;
-    const id = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(id);
+    return visibleInterval(() => setNow(Date.now()), 250);
   }, [active]);
   return now;
 }

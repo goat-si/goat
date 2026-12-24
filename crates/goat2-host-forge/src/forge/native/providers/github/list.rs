@@ -1,12 +1,14 @@
 //! Repository-scoped pull-request listing.
 use super::{
     identity::routing_identity,
-    transport::{Ctx, GhError, Graphql},
+    transport::{Ctx, GhError, Graphql, iso_millis},
 };
 use crate::forge::ForgeError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+#[path = "list_delta.rs"]
+mod delta;
 #[path = "list_rows.rs"]
 pub(super) mod rows;
 #[path = "list_stack_docs.rs"]
@@ -202,6 +204,7 @@ pub(crate) async fn rpc_list(cx: &Ctx, p: &Value) -> Result<Value, ForgeError> {
             "involvement",
             "limit",
             "cursor",
+            "refresh",
         ]
         .contains(&k.as_str())
     }) {
@@ -248,7 +251,9 @@ pub(crate) async fn rpc_list(cx: &Ctx, p: &Value) -> Result<Value, ForgeError> {
             return Err(ForgeError::Transport);
         }
     }
-    if p.get("draft").is_some_and(|v| !v.is_boolean())
+    if ["draft", "refresh"]
+        .iter()
+        .any(|k| p.get(*k).is_some_and(|v| !v.is_boolean()))
         || p.get("review").is_some_and(|v| {
             !v.as_str().is_some_and(|s| {
                 ["approved", "changes-requested", "review-required", "none"].contains(&s)
@@ -331,18 +336,17 @@ pub(crate) async fn rpc_list(cx: &Ctx, p: &Value) -> Result<Value, ForgeError> {
         && ["author", "draft", "review", "checks", "labels"]
             .iter()
             .all(|k| p.get(*k).is_none());
-    let response = rows::search_pages(
-        cx,
-        &q,
-        limit + 1 + seen.len(),
-        "listPullRequests",
-        false,
-        true,
-    )
-    .await;
+    let refresh = p["refresh"].as_bool().unwrap_or(false);
+    let response = delta::search(cx, repo, &q, limit + 1 + seen.len(), refresh).await;
     let mut continues = true;
+    let mut full = true;
+    let mut served_from = None;
     let mut page = match response {
-        Ok(page) if !page.rows.is_empty() || !listing_serves => page,
+        Ok(listing) if !listing.page.rows.is_empty() || !listing_serves => {
+            full = listing.full;
+            served_from = listing.served_from;
+            listing.page
+        }
         Ok(_) => {
             continues = false;
             rows::fallback_pages(cx, repo, state, limit + 1)
@@ -402,12 +406,17 @@ pub(crate) async fn rpc_list(cx: &Ctx, p: &Value) -> Result<Value, ForgeError> {
         page.truncated || matching.len() > limit || page.raw_count >= requested
     };
     matching.truncate(limit);
-    if cx.host.eq_ignore_ascii_case("github.com") && !matching.is_empty() {
+    // The answer names no stack, so a repeated read does not pay for this lookup again.
+    if full && cx.host.eq_ignore_ascii_case("github.com") && !matching.is_empty() {
         enrich_stacks(cx, repo, &matching).await?;
     }
     let mut fetched = Vec::new();
     for row in matching {
-        fetched.push(rows::summary(cx, repo, &row)?);
+        let mut summary = rows::summary(cx, repo, &row)?;
+        if let Some(read) = served_from {
+            summary["syncedAt"] = json!(iso_millis(read));
+        }
+        fetched.push(summary);
     }
     let mut delivered = HashSet::new();
     let items: Vec<Value> = fetched

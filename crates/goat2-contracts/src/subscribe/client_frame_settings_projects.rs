@@ -165,6 +165,13 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "crate::AppearanceThemeAction")]
                 theme_action: Option<crate::AppearanceThemeAction>,
+                /// Layout slots the person set: the keys sent replace those slots, the others stay, and an
+                /// empty `sidebarRowSlots` goes back to the default row. Opens no review. Local UI only, sent only
+                /// when `host_status.themeStudio` is true.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "crate::AppearanceLayoutSlots")]
+                layout: Option<crate::AppearanceLayoutSlots>,
             },
             /// Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.
             /// With `machine` (another Pen-linked machine, `ui_remote_panels.projects/1`) the list is that

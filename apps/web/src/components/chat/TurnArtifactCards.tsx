@@ -7,6 +7,7 @@ import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetai
 import { use, useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 
+import { cardsSubscribeOf } from "../../lib/cardsSubscribe.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { findThreadCard } from "../../host/threadIdentity.ts";
@@ -42,7 +43,7 @@ export function useThreadMachine(client: HostClient | null, threadId: string | n
     const machine = findThreadCard(client.getSnapshot().state.cards, threadId)?.machine;
     return machine ? machine.nodeId + "\u0000" + machine.name : null;
   };
-  const key = useSyncExternalStore(client ? client.subscribe : NOOP_SUBSCRIBE, read, () => null);
+  const key = useSyncExternalStore(client ? cardsSubscribeOf(client) : NOOP_SUBSCRIBE, read, () => null);
   if (key === null) return null;
   const [nodeId, name] = key.split("\u0000") as [string, string];
   return internMachine({ nodeId, name });
