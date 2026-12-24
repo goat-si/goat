@@ -27,7 +27,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import si.goat.mobile.features.bots.BotRosterPhase
 import si.goat.mobile.features.settings.SettingsRoute
-import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsEntry
 import si.goat.mobile.features.settings.bot.connectapps.ConnectAppsSheet
 import si.goat.mobile.features.bots.BotRosterSnapshot
 import si.goat.mobile.features.bots.BotTapAction
@@ -83,7 +82,6 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     LaunchedEffect(workspace.hosts, roster.environmentId) { state.synchronizeSelection(workspace) }
     val paneVisible = si.goat.mobile.navigation.LocalWorkspacePaneVisible.current
     LaunchedEffect(workspace.hosts, roster.environmentId, state.fleetState.selectedMachineId, paneVisible) { if (paneVisible) state.syncConnectApps(workspace) }
-    val connectApps by state.connectApps.state.collectAsStateWithLifecycle()
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
     val sections = state.sections(computer, roster.entries)
@@ -148,10 +146,8 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     imageClient = rosterClient,
                     environmentId = roster.environmentId,
                 )
-            }
-            if (state.query.isBlank() && roster.phase != BotRosterPhase.PENDING) {
-                item(key = "connect-apps", contentType = "connect-apps") {
-                    ConnectAppsEntry(connectApps.view.showReauthDot, Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) { state.connectAppsOpen = true }
+                if (roster.entries.isEmpty() && roster.connected && !roster.reading && !roster.displayOnlyRefresh && failure == null && !workspace.isOffline) {
+                    item(key = "empty", contentType = "notice") { BotsEmpty(onRefresh = state::retry) }
                 }
             }
             if (roster.displayOnlyRefresh) {

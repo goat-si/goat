@@ -42,6 +42,7 @@
     <string name="bot_roster_member">メンバーボット</string>
     <string name="bot_roster_needs_computer">対応が必要 · %1$s</string>
     <string name="bot_roster_working_computer">作業中 · %1$s</string>
+    <string name="bot_roster_empty">利用できるボットはまだありません。</string>
     <string name="bot_roster_no_computer">GOAT Botを搭載したコンピュータが接続されるまで利用できません</string>
     <string name="bot_roster_update_computer">ボットを追加するには%1$sのGOATを更新してください</string>
     <string name="bot_roster_no_permission">%1$sにボットを追加する権限がありません</string>
