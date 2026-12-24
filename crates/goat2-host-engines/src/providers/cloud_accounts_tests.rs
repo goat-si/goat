@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use goat2_contracts::{AccountClosedReason, ProviderEnvironmentPatch};
+use goat2_engine_api::{AccountErrorCode as Code, AccountSignal};
 use goat2_host_kit::settings::SettingsStore;
 use serde_json::json;
 
+use super::super::account_health::classify;
+use super::super::account_select::now_ms;
 use super::*;
 
 const ANTIGRAVITY: CloudAccountRule = CloudAccountRule {
@@ -125,6 +128,157 @@ fn antigravity_starts_only_on_an_account_with_a_key() {
         .map(|r| (r.instance_id.as_str(), r.takes_work()))
         .collect();
     assert_eq!(takes, [("antigravity", false), ("keyed", true)]);
+}
+
+/// An Antigravity account with a stored Gemini key, whose program signs in as mode says.
+fn keyed(id: &str, mode: &str) -> ProviderInstance {
+    ProviderInstance {
+        secret_config: vec![settings::API_KEY.to_owned()],
+        config: [(settings::AUTH_METHOD.to_owned(), mode.to_owned())].into(),
+        ..instance("antigravity", id)
+    }
+}
+
+impl Fixture {
+    fn signal(&self, id: &str, code: Code) {
+        let signal = AccountSignal {
+            code: Some(code),
+            ..AccountSignal::default()
+        };
+        let now = now_ms();
+        let verdict = classify("antigravity", None, &signal, now).unwrap();
+        let mut state = self.providers.state.lock().unwrap();
+        state.health.record("antigravity", id, verdict, now);
+    }
+    fn chosen(&self) -> Result<String, &'static str> {
+        let chosen = self.providers.select_cloud_account(&ANTIGRAVITY);
+        chosen.map_err(|e| e.reason)
+    }
+    fn named(&self, id: &str) -> Result<(), &'static str> {
+        let checked = self.providers.check_cloud_account(&ANTIGRAVITY, id);
+        checked.map_err(|e| e.reason)
+    }
+}
+
+/// The Gemini API takes the key alone, so nothing about the program or its Google sign-in closes the account.
+#[test]
+fn a_key_works_without_the_google_sign_in_and_the_program() {
+    for state in [
+        "signed out",
+        "no program",
+        "failed check",
+        "limit",
+        "revoked",
+    ] {
+        let f = fixture();
+        let auth = if state == "signed out" {
+            json!({"status": "unauthenticated"})
+        } else {
+            signed_in()
+        };
+        f.add(keyed("keyed", "oauth-personal"), auth);
+        {
+            let mut locked = f.providers.state.lock().unwrap();
+            let probe = locked.probes.get_mut("keyed").unwrap();
+            probe.installed = state != "no program";
+            if state == "failed check" {
+                probe.status = ServerProviderState::Error;
+            }
+        }
+        match state {
+            "limit" => f.signal("keyed", Code::UsageLimit),
+            "revoked" => f.signal("keyed", Code::CredentialsRevoked),
+            _ => {}
+        }
+        assert_eq!(f.chosen().as_deref(), Ok("keyed"), "{state}");
+        assert_eq!(f.named("keyed"), Ok(()), "{state}");
+        let rows = f.providers.cloud_accounts(&ANTIGRAVITY);
+        assert!(rows[0].takes_work(), "{state}");
+    }
+}
+
+/// With gemini-api-key the program runs on the same key: what it learned for good about the key holds here too.
+#[test]
+fn a_refused_key_closes_its_account_and_a_passing_limit_does_not() {
+    let with = |code| {
+        let f = fixture();
+        f.add(keyed("keyed", "gemini-api-key"), signed_in());
+        f.signal("keyed", code);
+        (f.chosen(), f.named("keyed"))
+    };
+    assert_eq!(with(Code::RateLimit), (Ok("keyed".into()), Ok(())));
+    let refused = (Err("no_open_account"), Err("account_closed"));
+    assert_eq!(with(Code::CredentialsRevoked), refused);
+    // As for a thread, a person may still name an account with an unpaid bill.
+    let unpaid = (Err("no_open_account"), Ok(()));
+    assert_eq!(with(Code::BillingRequired), unpaid);
+}
+
+#[test]
+fn a_key_account_still_obeys_pause_switch_and_policy() {
+    let f = fixture();
+    f.add(
+        keyed("keyed", "oauth-personal"),
+        json!({"status": "unauthenticated"}),
+    );
+    f.pause("antigravity", "keyed");
+    assert_eq!(f.chosen(), Err("no_open_account"));
+    assert_eq!(f.named("keyed"), Err("account_paused"));
+
+    // Another reason comes first in the account's health, and the pause still counts.
+    let f = fixture();
+    f.add(keyed("keyed", "gemini-api-key"), signed_in());
+    f.signal("keyed", Code::BillingRequired);
+    f.pause("antigravity", "keyed");
+    assert_eq!(f.named("keyed"), Err("account_paused"));
+
+    let f = fixture();
+    let mut off = keyed("keyed", "oauth-personal");
+    off.enabled = false;
+    f.add(off, signed_in());
+    assert_eq!(f.chosen(), Err("no_open_account"));
+    assert_eq!(f.named("keyed"), Err("provider_unavailable"));
+
+    let f = fixture();
+    f.add(keyed("keyed", "oauth-personal"), signed_in());
+    f.settings
+        .update(|s| s.allowed_model_providers = vec!["codex".to_owned()])
+        .unwrap();
+    assert_eq!(f.chosen(), Err("no_open_account"));
+    assert_eq!(f.named("keyed"), Err("provider_unavailable"));
+    assert!(f.providers.cloud_accounts(&ANTIGRAVITY).is_empty());
+}
+
+/// In agent-platform mode the stored key belongs to Google Cloud and opens nothing at the Gemini API.
+#[test]
+fn a_google_cloud_key_is_not_a_gemini_key() {
+    let f = fixture();
+    f.add(keyed("cloud", "agent-platform"), signed_in());
+    assert_eq!(f.chosen(), Err("no_open_account"));
+    assert_eq!(f.named("cloud"), Err("credential_missing"));
+}
+
+/// The person's default and order decide among keys, and the sign-in generation reaches the cache of answers.
+#[test]
+fn the_default_key_account_goes_first_and_keeps_its_generation() {
+    let f = fixture();
+    for id in ["a", "b"] {
+        f.add(
+            keyed(id, "oauth-personal"),
+            json!({"status": "authenticated", "email": "me@example.test"}),
+        );
+    }
+    assert_eq!(f.chosen().as_deref(), Ok("a"));
+    f.settings
+        .update(|s| {
+            s.driver_default_accounts
+                .insert("antigravity".to_owned(), "b".to_owned());
+        })
+        .unwrap();
+    assert_eq!(f.chosen().as_deref(), Ok("b"));
+    (f.providers.state.lock().unwrap().health).bump_generation("b");
+    let rows = f.providers.cloud_accounts(&ANTIGRAVITY);
+    assert_eq!(rows[1].health.credential_generation, Some(1));
 }
 
 #[test]
