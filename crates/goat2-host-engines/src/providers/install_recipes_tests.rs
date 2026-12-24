@@ -111,6 +111,11 @@ fn the_installed_binary_is_found_in_node_manager_folders() {
     ] {
         assert!(dirs.contains(&home.path().join(dir)), "{dir}: {dirs:?}");
     }
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real one.
+    let dirs: Vec<PathBuf> = dirs
+        .into_iter()
+        .filter(|dir| dir.starts_with(home.path()))
+        .collect();
     let recipe = recipe_for("antigravity").expect("antigravity recipe");
     let volta = home.path().join(".volta/bin");
     std::fs::create_dir_all(&volta).unwrap();
@@ -163,10 +168,12 @@ fn the_installed_binary_is_found_in_the_user_folders_too() {
     let bin = home.path().join(".opencode/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let recipe = recipe_for("opencode").expect("opencode recipe");
-    let dirs = search_dirs(
+    let mut dirs = search_dirs(
         Some(std::ffi::OsStr::new("/nonexistent-goat2")),
         Some(home.path()),
     );
+    // This machine's own folders (Homebrew's, BUN_INSTALL's) may hold a real OpenCode.
+    dirs.retain(|dir| dir.starts_with(home.path()));
     assert!(find_installed(recipe, &dirs).is_none());
     let program = bin.join("opencode");
     std::fs::write(&program, "#!/bin/sh\n").unwrap();

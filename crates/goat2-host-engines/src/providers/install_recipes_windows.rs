@@ -161,6 +161,9 @@ fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[path = "install_recipes_windows_npm.rs"]
+mod npm;
+
 /// Static PowerShell 5.1+ install script for `recipe`. Never interpolates user or peer input.
 /// Parameters: `-WorkDir <private_dir> -RepairPrefix <optional_npm_prefix> -AfterStop <"stopped" or empty>`
 /// (as [super::script]'s three).
@@ -189,33 +192,35 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
                  if (-not $npmCmd) { $npmCmd = Get-Command npm -ErrorAction SilentlyContinue }\n\
                  if (-not $npmCmd) { Fail-Missing 'npm' }\n",
             );
-            out.push_str(&ps1_install_into(package, &format!("{pkg}{extra}")));
-            out.push_str(&format!(
-                "if ($RepairPrefix -and $RepairPrefix.Trim().Length -gt 0) {{\n  \
+            out.push_str(&npm::install_into(
+                recipe.binary,
+                package,
+                &format!("{pkg}{extra}"),
+            ));
+            out.push_str(
+                "if ($RepairPrefix -and $RepairPrefix.Trim().Length -gt 0) {\n  \
                    Install-Into $RepairPrefix @('--prefix', $RepairPrefix)\n  \
                    exit $LASTEXITCODE\n\
-                 }}\n\
-                 $ErrorActionPreference = 'Continue'\n\
+                 }\n\
                  $prefix = (& $npmCmd.Source prefix -g 2>$null | Select-Object -First 1)\n\
-                 $ErrorActionPreference = 'Stop'\n\
                  $useDefault = $false\n\
-                 if ($prefix -and (Test-Path -LiteralPath $prefix)) {{\n  \
-                   try {{\n    \
+                 if ($prefix -and (Test-Path -LiteralPath $prefix)) {\n  \
+                   try {\n    \
                      $probe = Join-Path $prefix ('.goat2-write-probe-' + [Guid]::NewGuid().ToString('N'))\n    \
                      [IO.File]::WriteAllText($probe, '')\n    \
                      Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue\n    \
                      $useDefault = $true\n  \
-                   }} catch {{ $useDefault = $false }}\n\
-                 }}\n\
-                 if ($useDefault) {{\n  \
+                   } catch { $useDefault = $false }\n\
+                 }\n\
+                 if ($useDefault) {\n  \
                    Install-Into $prefix @()\n\
-                 }} else {{\n  \
+                 } else {\n  \
                    $fallback = Join-Path $env:LOCALAPPDATA 'goat2-npm'\n  \
                    New-Item -ItemType Directory -Force -Path $fallback | Out-Null\n  \
                    Install-Into $fallback @('--prefix', $fallback)\n\
-                 }}\n\
+                 }\n\
                  exit $LASTEXITCODE\n"
-            ));
+            );
         }
         WindowsMethod::VendorPowerShell { url, allowed_hosts } => {
             let hosts_array = allowed_hosts
@@ -281,61 +286,6 @@ pub fn ps1_script(recipe: &WindowsRecipe) -> String {
         }
     }
     out
-}
-
-/// `Install-Into <prefix> <npm arguments>`: the install, and once more when it failed over what a stopped or
-/// overlapping one left. npm moves the copy it replaces to `.<name>-<8 characters>`, always the same name for one
-/// path, and cannot delete it while the CLI runs (install_recipes_posix.rs tells the rest). Windows keeps no time at
-/// which a folder was moved, but moving one changes the folder it is in. So a leftover is one that was there before
-/// this install, in a folder nothing changed for ten minutes: an npm running in a terminal keeps its copy. One that
-/// cannot be deleted gets another name, which frees the one npm needs.
-fn ps1_install_into(package: &str, arguments: &str) -> String {
-    let (scope, name) = package.rsplit_once('/').unwrap_or(("", package));
-    let folder = ps_quote(&format!("node_modules\\{}", scope.replace('/', "\\")));
-    let (pattern, name) = (
-        ps_quote(&format!(
-            "^\\.{}-[A-Za-z0-9]{{8}}$",
-            name.replace('.', "\\.")
-        )),
-        ps_quote(name),
-    );
-    format!(
-        "function Find-Leftovers([string]$root) {{\n  \
-           $dir = Join-Path $root {folder}\n  \
-           if (-not (Test-Path -LiteralPath $dir)) {{ return }}\n  \
-           if ($AfterStop -ne 'stopped' -and (Get-Item -LiteralPath $dir -Force).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10)) {{ return }}\n  \
-           Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -match {pattern} }}\n\
-         }}\n\
-         function Clear-Leftovers([string]$root, $leftovers) {{\n  \
-           $main = Join-Path (Join-Path $root {folder}) {name}\n  \
-           $cleared = $false\n  \
-           foreach ($old in $leftovers) {{\n    \
-             if (-not (Test-Path -LiteralPath $old.FullName)) {{ continue }}\n    \
-             $works = Test-Path -LiteralPath (Join-Path $main 'package.json')\n    \
-             if (-not $works -and (Test-Path -LiteralPath (Join-Path $old.FullName 'package.json'))) {{\n      \
-               Remove-Item -LiteralPath $main -Recurse -Force -ErrorAction SilentlyContinue\n      \
-               Move-Item -LiteralPath $old.FullName -Destination $main -ErrorAction SilentlyContinue\n    \
-             }} else {{\n      \
-               Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue\n      \
-               if (Test-Path -LiteralPath $old.FullName) {{\n        \
-                 Rename-Item -LiteralPath $old.FullName -NewName ('.' + {name} + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)) -ErrorAction SilentlyContinue\n      \
-               }}\n    \
-             }}\n    \
-             if (-not (Test-Path -LiteralPath $old.FullName)) {{ $cleared = $true }}\n  \
-           }}\n  \
-           return $cleared\n\
-         }}\n\
-         function Install-Into([string]$root, [string[]]$npmArguments) {{\n  \
-           $leftovers = @(Find-Leftovers $root)\n  \
-           & $npmCmd.Source install -g @npmArguments {arguments}\n  \
-           if ($LASTEXITCODE -ne 0) {{\n    \
-             if (Clear-Leftovers $root $leftovers) {{\n      \
-               Write-Output 'Cleared what a stopped npm install left behind. Trying again.'\n      \
-               & $npmCmd.Source install -g @npmArguments {arguments}\n    \
-             }}\n  \
-           }}\n\
-         }}\n"
-    )
 }
 
 /// Static PowerShell 5.1+ uninstall script for an npm-managed Windows recipe.
@@ -635,7 +585,8 @@ pub fn describe_failure(recipe: &super::Recipe, exit: Option<i32>, output: &str)
             "This PC's policy does not let PowerShell run {name}'s installer. Install it in a terminal the way your organization allows, then check again."
         );
     }
-    if exit == Some(127) || lower.contains("env: node:") {
+    let with_npm = super::npm_package(recipe).is_some();
+    if with_npm && (exit == Some(127) || lower.contains("env: node:")) {
         return format!(
             "{name} installs with npm, and npm could not start Node.js on this machine. Install Node.js 18 or newer, then Install again."
         );
@@ -837,95 +788,6 @@ mod tests {
                 "{path}"
             );
         }
-    }
-
-    /// The real script in Windows PowerShell with a fake npm that keeps npm's rule about its leftover, started with
-    /// the module path of PowerShell 7 in its environment.
-    #[cfg(windows)]
-    #[test]
-    fn the_script_installs_updates_and_clears_a_stopped_installs_leftover() {
-        use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-        let dir = tempfile::tempdir().unwrap();
-        let root = goat2_engine_api::verbatim::plain_path(dir.path()).into_owned();
-        let scope = |prefix: &str| root.join(prefix).join("node_modules").join("@openai");
-        let package = |folder: PathBuf, text: &str| {
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("package.json"), text).unwrap();
-        };
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        let npm = r#"@echo off
-setlocal
-if "%~1"=="prefix" (echo npm warn Unknown user config 1>&2& echo ROOT\global& exit /b 0)
->>"ROOT\calls" echo %*
-set "prefix=ROOT\global"
-if "%~3"=="--prefix" set "prefix=%~4"
-set "scope=%prefix%\node_modules\@openai"
-if exist "%scope%\codex" if exist "%scope%\.codex-Ab12Cd34" (echo npm error code ENOTEMPTY 1>&2& exit /b 1)
-if not exist "%scope%\codex" mkdir "%scope%\codex"
->"%scope%\codex\package.json" echo new
-exit /b 0
-"#
-        .replace("ROOT", &root.display().to_string())
-        .replace('\n', "\r\n");
-        std::fs::write(root.join("bin").join("npm.cmd"), npm).unwrap();
-        let wrapper = root.join("wrapper.ps1");
-        std::fs::write(&wrapper, ps1_script(windows_recipe_for("codex").unwrap())).unwrap();
-        let install = |repair: &str, after_stop: &str| {
-            let system = std::env::var("SystemRoot").unwrap();
-            let mut cmd = std::process::Command::new("powershell.exe");
-            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive"])
-                .args(["-ExecutionPolicy", "Bypass", "-File"])
-                .arg(&wrapper)
-                .arg("-WorkDir")
-                .arg(&root)
-                .args(["-RepairPrefix", repair, "-AfterStop", after_stop])
-                .env("PSModulePath", r"C:\Program Files\PowerShell\7\Modules");
-            super::super::support::prepare_env(&mut cmd);
-            cmd.env("LOCALAPPDATA", root.join("local"))
-                .env(
-                    "PATH",
-                    format!(r"{}\bin;{system}\System32;{system}", root.display()),
-                )
-                .no_console_window();
-            let out = spawn_locked(|| cmd.output()).unwrap();
-            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-            (out.status.code(), text(&out.stdout) + &text(&out.stderr))
-        };
-        let installed = |prefix: &str| {
-            let file = scope(prefix).join("codex").join("package.json");
-            std::fs::read_to_string(file).unwrap_or_default()
-        };
-
-        // An update of a copy npm put in a prefix with a space in its name.
-        let mine = root.join("my npm").display().to_string();
-        let (code, said) = install(&mine, "");
-        assert_eq!(code, Some(0), "{said}");
-        assert_eq!(installed("my npm").trim(), "new");
-
-        // A first install finds no prefix folder and uses GOAT's own.
-        let (code, said) = install("", "");
-        assert_eq!(code, Some(0), "{said}");
-        assert_eq!(installed("local\\goat2-npm").trim(), "new");
-
-        // One that was moved there a moment ago may belong to an npm in a terminal: it stays.
-        package(scope("global").join("codex"), "old");
-        package(scope("global").join(".codex-Ab12Cd34"), "older");
-        let (code, said) = install("", "");
-        assert_eq!(code, Some(1), "{said}");
-        assert!(scope("global").join(".codex-Ab12Cd34").exists());
-
-        // After an install GOAT stopped it is a leftover: one more try once it is out of the way.
-        package(scope("global").join(".codex-notes"), "mine");
-        std::fs::remove_file(root.join("calls")).unwrap();
-        let (code, said) = install("", "stopped");
-        assert_eq!(code, Some(0), "{said}");
-        assert_eq!(installed("global").trim(), "new");
-        assert!(!scope("global").join(".codex-Ab12Cd34").exists());
-        assert!(scope("global").join(".codex-notes").exists());
-        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
-        assert_eq!(calls.lines().count(), 2, "{calls}");
-        assert!(calls.contains("@openai/codex@latest"), "{calls}");
-        assert!(calls.contains("--include=optional"), "{calls}");
     }
 
     #[test]

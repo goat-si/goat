@@ -79,6 +79,7 @@ fn posix_folders_cover_the_version_managers_and_their_variables() {
     let mac = posix_dirs(Some(home), true, &none);
     for expected in [
         home.join("Library/pnpm"),
+        home.join(".local/share/pnpm"),
         home.join("Library/Application Support/fnm/aliases/default/bin"),
         PathBuf::from("/opt/homebrew/bin"),
     ] {

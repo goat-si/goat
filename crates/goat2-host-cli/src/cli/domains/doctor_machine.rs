@@ -1,5 +1,7 @@
 //! The doctor's machine checks: what installing and updating provider CLIs needs here.
 
+use std::ffi::OsString;
+use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -24,6 +26,8 @@ pub(super) fn checks(found: &[Cli]) -> Vec<Check> {
         checks.extend(missing_tools(&|name| on_path(name).is_some()));
     }
     checks.extend(temporary_folder(&std::env::temp_dir()));
+    #[cfg(unix)]
+    checks.extend(goat2_engine_api::home::home_dir().and_then(|home| install_locks(&home)));
     let names: Vec<&str> =
         goat2_engine_api::process::app_image_env_edits(|name| std::env::var_os(name))
             .into_iter()
@@ -35,9 +39,16 @@ pub(super) fn checks(found: &[Cli]) -> Vec<Check> {
     checks
 }
 
-/// The first program called `name` on PATH, as Windows or a shell would start it.
+/// The PATH GOAT's installers run with: this terminal's, then the folders node and npm are usually in.
+fn installer_path() -> Option<OsString> {
+    let home = goat2_engine_api::home::home_dir();
+    let dirs = goat2_engine_api::cli_dirs::on_this_machine(home.as_deref());
+    goat2_engine_api::cli_dirs::appended(std::env::var_os("PATH").as_deref(), &dirs)
+}
+
+/// The first program called `name` an installer would start.
 fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = installer_path()?;
     let names: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd"]
     } else {
@@ -57,6 +68,9 @@ fn on_path(name: &str) -> Option<PathBuf> {
 fn answer(program: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = std::process::Command::new(program);
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    if let Some(path) = installer_path() {
+        cmd.env("PATH", path);
+    }
     cmd.args(args)
         .env("npm_config_logs_max", "0")
         .env("npm_config_update_notifier", "false")
@@ -65,6 +79,16 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .no_console_window();
     let mut child = spawn_locked(|| cmd.spawn()).ok()?;
+    // Read beside the wait: something the program left running may keep its output open after it ended.
+    let mut lines = std::io::BufReader::new(child.stdout.take()?).lines();
+    let (said, first) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let is_text = |line: &String| !line.trim().is_empty();
+        if let Some(line) = lines.by_ref().map_while(Result::ok).find(is_text) {
+            let _ = said.send(line.trim().to_owned());
+        }
+        lines.map_while(Result::ok).for_each(drop);
+    });
     let until = Instant::now() + ANSWER_WITHIN;
     loop {
         match child.try_wait() {
@@ -77,10 +101,8 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
             }
         }
     }
-    let mut text = String::new();
-    std::io::Read::read_to_string(child.stdout.as_mut()?, &mut text).ok()?;
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    Some(line.to_owned())
+    let left = until.saturating_duration_since(Instant::now());
+    first.recv_timeout(left).ok()
 }
 
 fn node_and_npm(found: &[Cli]) -> Vec<Check> {
@@ -193,6 +215,24 @@ fn missing_tools(is_there: &dyn Fn(&str) -> bool) -> Option<Check> {
     })
 }
 
+#[cfg(unix)]
+fn install_locks(home: &Path) -> Option<Check> {
+    let folder = shown(&cli_scan::unwritable_lock_folder(home)?);
+    Some(
+        check(
+            "installLocks",
+            Status::Warn,
+            format!(
+                "Your account cannot write to {folder}. GOAT keeps two npm installs apart with a file there, and installs nothing with npm without it."
+            ),
+        )
+        .fix(format!(
+            "sudo chown -R \"$(id -un)\" {}",
+            shell_word(&folder)
+        )),
+    )
+}
+
 fn temporary_folder(dir: &Path) -> Option<Check> {
     (!dir.is_dir()).then(|| {
         check(
@@ -278,7 +318,7 @@ fn powershell_policy(said: Option<&str>) -> Check {
     allow(dead_code, reason = "Windows only, tested on every OS")
 )]
 fn stale_path(newer: &[String]) -> Option<Check> {
-    let first = newer.first()?;
+    let first = shown(Path::new(newer.first()?));
     Some(
         check(
             "path",

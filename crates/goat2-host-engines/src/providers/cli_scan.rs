@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::binary_identity;
+use super::binary_identity::{self, Answer};
 use super::install_recipes::{self, Recipe};
 
 pub use goat2_engine_acp::probe::support::redact_home;
@@ -19,7 +19,7 @@ const VERSION_WITHIN: Duration = Duration::from_secs(10);
 pub struct Copy {
     pub path: PathBuf,
     pub on_path: bool,
-    /// None when it did not answer, or answered as another program.
+    /// None when it did not start or say its version.
     pub version: Option<String>,
 }
 
@@ -61,13 +61,19 @@ fn copies(recipe: &Recipe, dirs: &[PathBuf], path: Option<&OsStr>) -> Vec<Copy> 
     let mut seen = std::collections::HashSet::new();
     install_recipes::installed_files(recipe, dirs)
         .filter(|file| seen.insert(std::fs::canonicalize(file).unwrap_or_else(|_| file.clone())))
-        .map(|file| {
+        .filter_map(|file| {
+            let version = match binary_identity::answer_of(recipe.driver, &file, VERSION_WITHIN) {
+                Answer::Version(version) => Some(version),
+                Answer::Silent => None,
+                // It is listed under the provider it belongs to.
+                Answer::Other => return None,
+            };
             let folder = file.parent().unwrap_or(Path::new(""));
-            Copy {
+            Some(Copy {
                 on_path: goat2_engine_api::cli_dirs::is_on_path(folder, path),
-                version: binary_identity::version_of(recipe.driver, &file, VERSION_WITHIN),
+                version,
                 path: file,
-            }
+            })
         })
         .collect()
 }
@@ -113,21 +119,29 @@ pub fn npm_leftovers(prefix: &Path) -> Vec<PathBuf> {
 /// The folders of npm's global `prefix` this user cannot write.
 #[cfg(unix)]
 pub fn unwritable_npm_folders(prefix: &Path) -> Vec<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
     ["", "lib", "lib/node_modules", "bin"]
         .iter()
         .map(|below| prefix.join(below))
-        .filter(|dir| dir.exists())
-        .filter(|dir| {
-            let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
-                return false;
-            };
-            // SAFETY: a plain syscall on a NUL-terminated path that outlives the call.
-            unsafe {
-                libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK, libc::AT_EACCESS) != 0
-            }
-        })
+        .filter(|dir| dir.exists() && !can_write(dir))
         .collect()
+}
+
+/// The folder that keeps GOAT from making its install locks under `home`: the nearest one that is there, when this
+/// user cannot write it.
+#[cfg(unix)]
+pub fn unwritable_lock_folder(home: &Path) -> Option<PathBuf> {
+    let locks = home.join(goat2_engine_api::install_lock::LOCKS_DIR);
+    let nearest = locks.ancestors().find(|dir| dir.exists())?;
+    (!can_write(nearest)).then(|| nearest.to_path_buf())
+}
+
+#[cfg(unix)]
+fn can_write(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|path| {
+        // SAFETY: a plain syscall on a NUL-terminated path that outlives the call.
+        unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK, libc::AT_EACCESS) == 0 }
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -161,6 +175,12 @@ mod tests {
             &root.join("second/pi"),
             "[ \"$npm_config_offline$MISE_AUTO_INSTALL\" = true0 ] && echo 1.2.3",
         );
+        // Grok installs an `agent` too, and that one is no Cursor that does not start.
+        program(&root.join("home/.grok/bin/grok"), "echo grok 2.0.15");
+        for name in ["grok", "agent"] {
+            let link = root.join("alias").join(name);
+            std::os::unix::fs::symlink(root.join("home/.grok/bin/grok"), link).unwrap();
+        }
         let path =
             std::env::join_paths(["first", "second", "alias"].map(|d| root.join(d))).unwrap();
         let found = scan(Some(&path), Some(&root.join("home")));
@@ -186,7 +206,8 @@ mod tests {
             ]
         );
         assert_eq!(of("pi"), [copy("second/pi", true, Some("1.2.3"))]);
-        assert!(of("grok").is_empty());
+        assert!(of("cursor").is_empty(), "{:?}", of("cursor"));
+        assert_eq!(of("grok"), [copy("alias/grok", true, Some("2.0.15"))]);
     }
 
     #[test]

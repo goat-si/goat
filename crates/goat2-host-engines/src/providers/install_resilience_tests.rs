@@ -13,7 +13,7 @@ fn executable(path: &Path, text: &str) {
 }
 
 /// A machine with a fake npm that keeps npm's own rule: it moves the present copy to
-/// `.codex-Ab12Cd34` and fails with ENOTEMPTY (217) while something is there.
+/// `.codex-Ab12Cd34` and fails with ENOTEMPTY (217) while something is there, and links the program last.
 struct Machine {
     dir: tempfile::TempDir,
 }
@@ -34,12 +34,15 @@ printf '%s\n' "$*" >> 'ROOT/calls'
 prefix='ROOT/global'; last=
 for a in "$@"; do [ "$last" = --prefix ] && prefix=$a; last=$a; done
 scope=$prefix/lib/node_modules/@openai
+link() { mkdir -p "$prefix/bin" && echo '#!/bin/sh' > "$prefix/bin/codex" && chmod +x "$prefix/bin/codex"; }
+if [ "$1" = rebuild ]; then link; exit 0; fi
 [ ! -e 'ROOT/offline' ] || { echo 'npm error code ENOTFOUND' >&2; exit 1; }
 if [ -e "$scope/codex" ] && [ -e "$scope/.codex-Ab12Cd34" ]; then
   echo 'npm error code ENOTEMPTY' >&2; exit 217
 fi
 mkdir -p "$scope/codex" || { echo 'npm error code EACCES' >&2; exit 243; }
 echo new > "$scope/codex/package.json"
+link
 "#
             .replace("ROOT", &root),
         );
@@ -58,6 +61,11 @@ echo new > "$scope/codex/package.json"
         let folder = self.scope().join(name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("package.json"), text).unwrap();
+    }
+
+    /// The program npm links once an install is complete.
+    fn link(&self) -> PathBuf {
+        self.path("global/bin/codex")
     }
 
     fn installed(&self) -> String {
@@ -94,6 +102,7 @@ fn a_stopped_installs_leftover_is_cleared_and_the_install_tried_again() {
         let machine = Machine::new();
         machine.package("codex", "old");
         machine.package(LEFTOVER, "older");
+        executable(&machine.link(), "#!/bin/sh");
         // Folders of other packages and names npm does not make stay.
         machine.package(".codex-notes", "mine");
         machine.package(".other-Ab12Cd34", "other");
@@ -119,16 +128,55 @@ fn a_leftover_npm_may_still_be_using_stays() {
     assert_eq!(machine.calls().len(), 1);
 }
 
-/// npm was stopped after it moved the old copy away: that copy is the only one that works.
+/// npm was killed after it moved the old copy away: that copy is the only one that works, also when the new one
+/// already has its package.json, and the link a later npm put back (seen with npm 10.9.9 killed in the download).
 #[test]
 fn the_only_working_copy_is_put_back_when_the_install_cannot_finish() {
+    for (half, linked) in [(None, false), (Some("half"), false), (Some("half"), true)] {
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.scope().join("codex")).unwrap();
+        if let Some(text) = half {
+            machine.package("codex", text);
+        }
+        if linked {
+            executable(&machine.link(), "#!/bin/sh\nexit 1");
+        }
+        machine.package(LEFTOVER, "old");
+        std::fs::write(machine.path("offline"), "").unwrap();
+        assert_eq!(machine.install(None, true), Some(1), "{half:?}");
+        assert_eq!(machine.installed(), "old", "{half:?}");
+        let link = std::fs::read_to_string(machine.link()).unwrap();
+        assert!(!link.contains("exit 1"), "{half:?}: it can be started");
+        assert!(!machine.scope().join(LEFTOVER).exists());
+    }
+}
+
+/// npm was killed while it deleted the copy it had replaced: the new one is complete and stays.
+#[test]
+fn a_copy_that_works_is_never_replaced_by_a_leftover() {
     let machine = Machine::new();
-    std::fs::create_dir_all(machine.scope().join("codex")).unwrap();
-    machine.package(LEFTOVER, "old");
+    machine.package("codex", "finished");
+    executable(&machine.link(), "#!/bin/sh");
+    machine.package(LEFTOVER, "older");
     std::fs::write(machine.path("offline"), "").unwrap();
     assert_eq!(machine.install(None, true), Some(1));
-    assert_eq!(machine.installed(), "old");
-    assert!(!machine.scope().join(LEFTOVER).exists());
+    assert_eq!(machine.installed(), "finished");
+}
+
+/// A `~/.cache` of root's: a vendor's installer worked there before GOAT had a lock for it, and npm's says why not.
+#[tokio::test]
+async fn a_lock_folder_that_cannot_be_made_stops_only_npm() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cache"), "a file").unwrap();
+    let lock = Some(dir.path().join("cache/locks/npm-global.lock"));
+    let installs = Arc::new(RecipeInstalls::default().with_npm_lock(lock));
+    let (_, mut rx) = run(&installs, "exit 0", Duration::from_secs(60));
+    assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Succeeded);
+    let (_, mut rx) = run_recipe(&installs, &NPM_RECIPE, "exit 0", None);
+    let failed = end(&mut rx).await;
+    assert_eq!(failed.phase, ProviderInstallPhase::Failed);
+    let message = failed.message.unwrap_or_default();
+    assert!(message.contains("~/.cache/goat2/locks"), "{message}");
 }
 
 /// One `sudo npm install -g` leaves folders of root's in a prefix the person otherwise owns.
@@ -189,12 +237,22 @@ async fn a_vendor_install_waits_for_the_machines_lock_of_that_cli() {
 
     let same = held("cli-sh.lock");
     let ran = dir.path().join("ran");
-    let body = format!("touch '{}'", ran.display());
+    let go = dir.path().join("go");
+    let body = format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+        ran.display(),
+        go.display()
+    );
     let (_, mut rx) = run(&installs, &body, Duration::from_secs(60));
     let waiting = next_phase(&mut rx).await;
     assert_eq!(waiting.message.as_deref(), Some(WAITING), "{waiting:?}");
     assert!(!ran.exists());
     same.unlock().unwrap();
+    // Its turn came, so it no longer says that it waits.
+    let installing = next_phase(&mut rx).await;
+    assert_eq!(installing.phase, ProviderInstallPhase::Downloading);
+    assert_ne!(installing.message.as_deref(), Some(WAITING));
+    std::fs::write(&go, "").unwrap();
     assert_eq!(end(&mut rx).await.phase, ProviderInstallPhase::Succeeded);
     assert!(ran.exists());
 }
@@ -221,6 +279,9 @@ fn a_failure_with_a_fix_says_what_the_fix_is() {
         assert!(message.contains(expected), "{output}: {message}");
         assert!(!message.contains("npm error"), "{message}");
     }
+    // A vendor's script that misses some program says nothing about Node.js.
+    let message = describe_failure(recipe_for("cursor").unwrap(), Some(127), "tar: not found");
+    assert!(!message.contains("Node.js"), "{message}");
     // Not the policy: a file the installer could not open.
     let other = "+ FullyQualifiedErrorId : UnauthorizedAccessException,Microsoft.PowerShell";
     let message = describe_failure(codex, Some(1), other);

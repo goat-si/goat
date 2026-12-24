@@ -96,3 +96,34 @@ fn an_answer_is_the_first_line_of_a_program_that_succeeds() {
     );
     assert_eq!(answer(Path::new("/no/such/program"), &[]), None);
 }
+
+/// The version is there at once, whatever the program left running with its output open.
+#[cfg(unix)]
+#[test]
+fn a_program_that_leaves_a_child_behind_is_not_waited_for() {
+    let from = Instant::now();
+    let said = answer(Path::new("/bin/sh"), &["-c", "sleep 8 & echo v24.19.0"]);
+    assert_eq!(said.as_deref(), Some("v24.19.0"));
+    assert!(from.elapsed() < Duration::from_secs(7));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_folder_of_another_account_is_named_with_its_fix() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(install_locks(home.path()), None);
+    // SAFETY: geteuid has no preconditions. Root may write everywhere, so there is nothing to test.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let cache = home.path().join(".cache");
+    std::fs::create_dir(&cache).unwrap();
+    let mode = |m| std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let check = install_locks(home.path());
+    mode(0o755);
+    let check = check.unwrap();
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.fix.unwrap().ends_with("/.cache"));
+}

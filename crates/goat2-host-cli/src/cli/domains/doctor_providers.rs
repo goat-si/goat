@@ -28,7 +28,7 @@ pub(super) fn checks(found: &[Cli], host: Result<&[ServerProviderEntry], &String
             absent.push(cli.display_name);
             continue;
         }
-        checks.push(copies(cli, !entries.is_empty()));
+        checks.push(copies(cli, &entries));
         checks.extend(entries.into_iter().filter_map(|entry| instance(cli, entry)));
     }
     let line = |id, summary| Check::new(Area::Providers, id, Status::Skipped, summary);
@@ -46,8 +46,11 @@ fn at(copy: &Copy) -> String {
     shown(&copy.path)
 }
 
-/// What this terminal finds. `wanted`: the provider is turned on in GOAT.
-fn copies(cli: &Cli, wanted: bool) -> Check {
+/// What this terminal finds. `entries`: the provider as the running host sees it, where it is turned on.
+fn copies(cli: &Cli, entries: &[&ServerProviderEntry]) -> Check {
+    let wanted = !entries.is_empty();
+    // A CLI GOAT uses is fine, wherever this terminal looks.
+    let in_use = entries.iter().find(|entry| entry.probe.installed);
     let name = cli.display_name;
     let check = |status, summary: String| {
         Check::new(
@@ -105,6 +108,14 @@ fn copies(cli: &Cli, wanted: bool) -> Check {
         .fix(format!(
             "Run it with --version in this terminal to see why. {install}"
         )),
+        (None, Some(other)) if in_use.is_some() => check(
+            Status::Ok,
+            format!(
+                "{name} {} at {}. GOAT finds it, although this terminal's PATH does not have it.",
+                version(other),
+                at(other)
+            ),
+        ),
         (None, Some(other)) => check(
             Status::Warn,
             format!(
@@ -113,7 +124,17 @@ fn copies(cli: &Cli, wanted: bool) -> Check {
                 at(other)
             ),
         )
-        .fix("Add that folder to PATH in your shell profile, then restart GOAT."),
+        .fix("Add that folder to PATH in your shell profile to use it in a terminal."),
+        (None, None) if in_use.is_some() => {
+            let path = in_use.and_then(|entry| entry.probe.binary_path.as_deref());
+            let at = path.map_or(String::new(), |path| {
+                format!(" at {}", shown(std::path::Path::new(path)))
+            });
+            check(
+                Status::Ok,
+                format!("GOAT uses {name}{at}, although this terminal does not find it."),
+            )
+        }
         (None, None) => check(
             if wanted { Status::Fail } else { Status::Warn },
             format!("{name} is turned on in GOAT and not installed."),

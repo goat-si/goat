@@ -46,8 +46,13 @@ pub fn folder(data_dir: &Path, shown: &str) -> Check {
         }
     };
     match foreign_access(data_dir, &meta, shown) {
-        Some((summary, fix)) => check(id, Status::Fail, summary).fix(fix),
-        None => check(
+        Ok(Some((summary, fix))) => check(id, Status::Fail, summary).fix(fix),
+        Err(error) => check(
+            id,
+            Status::Skipped,
+            format!("Who else can change {shown} could not be read: {error}."),
+        ),
+        Ok(None) => check(
             id,
             Status::Ok,
             format!("{shown} belongs to you and only you can change it."),
@@ -68,14 +73,16 @@ pub fn shell_word(path: &str) -> String {
     format!("{home}'{}'", rest.replace('\'', "'\\''"))
 }
 
-/// Who else owns or may change `path`, with the fix.
+/// What is wrong and its fix, when someone else owns or may change `path`.
+type ForeignAccess = std::io::Result<Option<(String, String)>>;
+
 #[cfg(unix)]
-fn foreign_access(_path: &Path, meta: &std::fs::Metadata, shown: &str) -> Option<(String, String)> {
+fn foreign_access(_path: &Path, meta: &std::fs::Metadata, shown: &str) -> ForeignAccess {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
     if meta.uid() != me {
-        return Some(if me == 0 {
+        return Ok(Some(if me == 0 {
             (
                 format!("{shown} belongs to another account, and this command runs as root."),
                 "Run it as yourself, without sudo.".to_owned(),
@@ -85,31 +92,30 @@ fn foreign_access(_path: &Path, meta: &std::fs::Metadata, shown: &str) -> Option
                 format!("{shown} belongs to another account, so GOAT cannot change it."),
                 format!("sudo chown -R \"$(id -un)\" {}", shell_word(shown)),
             )
-        });
+        }));
     }
-    (meta.mode() & 0o022 != 0).then(|| {
+    Ok((meta.mode() & 0o022 != 0).then(|| {
         (
             format!("Other accounts on this machine can change {shown}."),
             format!("chmod go-w {}", shell_word(shown)),
         )
-    })
+    }))
 }
 
 #[cfg(windows)]
-fn foreign_access(path: &Path, meta: &std::fs::Metadata, shown: &str) -> Option<(String, String)> {
+fn foreign_access(path: &Path, meta: &std::fs::Metadata, shown: &str) -> ForeignAccess {
     use goat2_engine_api::owner_acl::{Kind, Pinned};
     let kind = if meta.is_dir() { Kind::Dir } else { Kind::File };
-    // One that cannot be pinned (held open by the host) says nothing about who may change it.
-    let writer = Pinned::open_readonly(path, kind)
-        .ok()?
-        .foreign_writer()
-        .ok()??;
-    Some((
-        format!("The account {writer} can change {shown} too."),
-        format!(
-            "In its Properties > Security, leave only your account, SYSTEM and Administrators with write access to {shown}."
-        ),
-    ))
+    // The account itself stays out of the report, which a person may send on.
+    let writer = Pinned::open_readonly(path, kind)?.foreign_writer()?;
+    Ok(writer.map(|_| {
+        (
+            format!("Another account or group on this PC can change {shown}."),
+            format!(
+                "In its Properties > Security, leave only your account, SYSTEM and Administrators with write access to {shown}."
+            ),
+        )
+    }))
 }
 
 /// The databases directly in the data folder.
@@ -209,7 +215,7 @@ fn damage(database: &Path, name: &str) -> Option<Problem> {
         };
         let shown = file.file_name().unwrap_or_default().to_string_lossy();
         #[cfg(unix)]
-        if let Some((summary, _)) = foreign_access(&file, &meta, &shown) {
+        if let Ok(Some((summary, _))) = foreign_access(&file, &meta, &shown) {
             use std::os::unix::fs::MetadataExt;
             // SAFETY: geteuid has no preconditions.
             if meta.uid() != unsafe { libc::geteuid() } {

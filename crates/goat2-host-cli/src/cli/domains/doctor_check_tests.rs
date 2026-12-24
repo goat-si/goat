@@ -197,6 +197,21 @@ fn the_running_host_and_this_terminal_are_compared() {
             "turned on in GOAT and not installed",
             "npm install -g @openai/codex@latest",
         ),
+        // The host has a PATH of its own: what it uses is no fault of this terminal's.
+        (
+            Vec::new(),
+            json!({"binaryPath": "/host/codex"}),
+            Status::Ok,
+            "GOAT uses Codex at /host/codex",
+            "",
+        ),
+        (
+            vec![copy("/c/codex", false, Some("0.180.0"))],
+            json!({}),
+            Status::Ok,
+            "GOAT finds it",
+            "",
+        ),
         (
             here(),
             signed_out,

@@ -5,6 +5,9 @@
 //! that was killed leaves that folder, and from then on every install into the prefix ends with ENOTEMPTY (npm 10
 //! and 11: exit 217 on Linux, 190 on macOS). A stopped install is therefore asked to end first (SIGTERM, which npm
 //! answers by putting the old copy back), and the script clears a leftover once npm failed over it.
+//!
+//! Which of the two copies works is told by starting the program. After a kill half way the new copy can have its
+//! package.json, and its link too once a later npm failed and rolled back, and still miss the platform's binary.
 
 use super::{Method, Recipe};
 
@@ -37,7 +40,7 @@ pub fn script(recipe: &Recipe) -> String {
         Method::Npm {
             package,
             extra_args,
-        } => out.push_str(&npm_script(package, extra_args)),
+        } => out.push_str(&npm_script(package, extra_args, recipe.binary)),
         Method::VendorScript { url } => {
             out.push_str("command -v curl >/dev/null 2>&1 || missing curl\n");
             out.push_str("command -v bash >/dev/null 2>&1 || missing bash\n");
@@ -62,7 +65,7 @@ pub fn script(recipe: &Recipe) -> String {
     out
 }
 
-fn npm_script(package: &str, extra_args: &[&str]) -> String {
+fn npm_script(package: &str, extra_args: &[&str], binary: &str) -> String {
     let flags: String = npm_flags(package)
         .iter()
         .map(String::as_str)
@@ -76,7 +79,8 @@ fn npm_script(package: &str, extra_args: &[&str]) -> String {
     } else {
         format!("/{scope}")
     };
-    let (folder, name) = (sh_quote(&folder), sh_quote(name));
+    let (folder, name, binary) = (sh_quote(&folder), sh_quote(name), sh_quote(binary));
+    let package = sh_quote(package);
     let eight = "[A-Za-z0-9]".repeat(8);
     format!(
         r#"command -v npm >/dev/null 2>&1 || missing npm
@@ -84,6 +88,10 @@ stopped=${{3:-}}
 # GOAT stops the install: the shell waits until npm has put the old copy back, and starts nothing more.
 ending=
 trap 'ending=1' TERM
+# works <prefix>: the copy that is there starts.
+works() {{
+  [ -f "$1/lib/node_modules"{folder}/{name}/package.json ] && "$1/bin/"{binary} --version </dev/null >/dev/null 2>&1
+}}
 # clear_leftovers <prefix>: true when it cleared one. One that may belong to an npm still running stays.
 clear_leftovers() {{
   dir="$1/lib/node_modules"{folder}
@@ -91,10 +99,10 @@ clear_leftovers() {{
   for old in "$dir/."{name}-{eight}; do
     [ -d "$old" ] && [ ! -L "$old" ] || continue
     [ "$stopped" = stopped ] || [ -n "$(find "$old" -prune -cmin +{LEFTOVER_MINUTES} 2>/dev/null)" ] || continue
-    if [ ! -f "$dir/"{name}/package.json ] && [ -f "$old/package.json" ]; then
-      rm -rf "$dir/"{name} && mv "$old" "$dir/"{name} || continue
-    else
+    if works "$1" || [ ! -f "$old/package.json" ]; then
       rm -rf "$old" || continue
+    else
+      rm -rf "$dir/"{name} && mv "$old" "$dir/"{name} || continue
     fi
     cleared=0
   done
@@ -110,7 +118,11 @@ install_into() {{
   [ -z "$ending" ] || exit 143
   clear_leftovers "$root" || return "$code"
   echo 'Cleared what a stopped npm install left behind. Trying again.'
-  npm install -g "$@"{flags} {spec}
+  code=0
+  npm install -g "$@"{flags} {spec} || code=$?
+  # The copy from before the stopped install is back, and still without its link.
+  [ "$code" -eq 0 ] || works "$root" || npm rebuild -g "$@" --ignore-scripts {package} >/dev/null 2>&1 || true
+  return "$code"
 }}
 # $2: the prefix of the install being repaired (see [npm_prefix_of]), else empty.
 if [ -n "${{2:-}}" ]; then

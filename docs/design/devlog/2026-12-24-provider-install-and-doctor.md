@@ -11,12 +11,12 @@ relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repe
 
 | # | Root cause | Where (baseline) | Source |
 |---|---|---|---|
-| R1 | An update of a Codex found through its npm shim asks npm for a verbatim prefix (`\\?\C:\...`): the check resolves `codex.cmd` to the native exe in `node_modules`, and `fs::canonicalize` returns that spelling | `install_recipes_windows.rs:314-321`, `windows_program.rs:355-358` | inferred from code, Windows run pending |
-| R2 | A stopped npm install leaves `.<name>-<8 characters>` beside the package. npm derives that name from the path, so every later install fails with ENOTEMPTY. GOAT's own cancel and timeout stop npm that way | `install_recipes.rs:257-268` | observed: npm 10.9.9 exits 217 until the folder is gone |
+| R1 | An update of a Codex found through its npm shim asks npm for a verbatim prefix (`\\?\C:\...`): the check resolves `codex.cmd` to the native exe in `node_modules`, and `fs::canonicalize` returns that spelling | `install_recipes_windows.rs:314-321`, `windows_program.rs:355-358` | observed: npm 10.9.11, 11.17.0 and 12.2.3 end every install into such a prefix with 'Maximum call stack size exceeded', exit 1; the plain spelling works |
+| R2 | A stopped npm install leaves `.<name>-<8 characters>` beside the package. npm derives that name from the path, so every later install fails with ENOTEMPTY. GOAT's own cancel and timeout stop npm that way | `install_recipes.rs:257-268` | observed: npm 10.9.9 exits 217 on Linux and npm 10.9.4 exits 190 on macOS until the folder is gone |
 | R3 | `[ -w "$prefix/lib" ]` misses a root-owned `lib/node_modules` or `bin` (left by one `sudo npm install -g`), so npm fails with EACCES where `~/.local` would have worked | `install_recipes.rs:266-268` | inferred from code |
 | R4 | AppImage variables (`LD_LIBRARY_PATH`, `PYTHONHOME`, `ARGV0`, ... under `$APPDIR`) reach installers and CLIs. Only the ACP registry's sign-in hash drops them | `env_scrub.rs:149-163`, `auth_state.rs:41-86` | inferred from code |
-| R5 | A Windows PowerShell child inherits PowerShell 7's `PSModulePath`, and its own cmdlets then fail to load | `install_recipes.rs:829-864` | Windows run pending |
-| R6 | The host's PATH is fixed at start. Node installed afterwards is not found, though the failure says "Install Node.js, then Install again" | `install_recipes_windows.rs:182-186` | inferred from code, Windows run pending |
+| R5 | A Windows PowerShell child inherits PowerShell 7's `PSModulePath`, and its own cmdlets then fail to load | `install_recipes.rs:829-864` | observed: `Get-FileHash` is gone (CommandNotFoundException), which vendor scripts check downloads with |
+| R6 | The host's PATH is fixed at start. Node installed afterwards is not found, though the failure says "Install Node.js, then Install again" | `install_recipes_windows.rs:182-186` | observed: npm.cmd is not found until the registry's PATH is added |
 | R7 | A headless host appends only `~/.local/bin`, `~/.bun/bin`, Homebrew and `/usr/local/bin`, and it removes fnm's per-shell folders without adding fnm's stable one. An fnm user has no `node` or `npm` at all | `shell_environment.rs` `merge`, `append_cli` | inferred from code |
 | R8 | nvm without `NVM_SYMLINK_CURRENT` has no fixed folder, so a login shell that times out loses node and npm | `cliPath.ts:59`, `append_cli` | inferred from code |
 | R9 | Install runs the installer again over a CLI that works, when the last check is old | `auth.rs:809-828` | inferred from code |
@@ -31,25 +31,33 @@ relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repe
    `$APPDIR` from a fixed list of path variables. What the person set stays. The host applies it to itself before any thread
    starts and keeps `APPDIR`/`APPIMAGE`, which `pen_node.rs` reads. `scrub_host_runtime_env` applies it to a child and drops those two as well.
    It does nothing unless `APPDIR` is set.
-3. **npm leftovers**: under the npm lock the script removes `.<name>-<8 alphanumerics>` beside the package. When the package
-   folder itself is missing, the leftover is the only good copy and is moved back first.
+3. **npm leftovers**: only after npm failed, and only a leftover of an install GOAT stopped or one older than ten minutes, because an npm
+   running in a terminal keeps its rollback copy there. The copy that works is found by starting the program with `--version`: a
+   `package.json` or a link in `bin` is there for a half-made copy too. When the leftover is the one that works it is put back, and linked again
+   if the retry fails. On Windows, which keeps no time for a moved folder, the write time of the folder around it is read before npm starts.
+   An install GOAT ends is asked first (SIGTERM, five seconds), so npm can roll back by itself.
 4. **Prefix choice**: npm's own prefix only when `lib/node_modules` and `bin` are writable too, else `~/.local`.
 5. **Windows**: the plain spelling of the prefix, no inherited `PSModulePath` for a PowerShell child, and before an install and after
    it the folders the registry's PATH gained since the host started are appended to the host's own PATH (Windows only, where changing the
    environment is thread safe).
-6. **Before a first install** (the check does not know a copy): a CLI already on the host's PATH that is this provider's and answers
-   `--version` ends the install as succeeded, and the check runs again. Update and repair always run the installer.
+6. **Before a first install**: when PATH holds a program by the CLI's name, GOAT checks the provider again and skips the installer only when
+   that check finds it installed and answering with its version. Update and repair always run the installer, and refuse with the owner's own command for a copy that Homebrew,
+   Bun, pnpm, Volta, Scoop, winget or Chocolatey installed.
 7. **Failure sentences** for causes that have a fix: the CLI is in use (EBUSY, EPERM, ETXTBSY), node is missing for npm,
    scripts blocked by policy. GOAT never works around a machine's PowerShell policy.
 8. **`goat2 doctor`** with no flag runs every check read-only and works with the host stopped. Each check has an id, a status (ok, warn, fail,
    skipped), one sentence and a fix. `--json` prints the same. Exit 0 without a failure, else 1. The existing `--storage` and
    `--reindex-threads` stay as they are.
    - Host: data folder, owner and access, lock against record against process against `/health`, leftover record, version against this CLI, free space.
-   - Databases: size, WAL size, header, access, `quick_check` of the card index when that needs no write.
+   - Databases: size, WAL size, header, access, and with GOAT stopped `quick_check` of each one up to 512 MB, opened so that SQLite writes nothing.
    - Providers: every copy found, the one GOAT starts, version, shadowed or broken copies, sign-in and version as the running host sees them,
      and a CLI this terminal finds but the host does not.
-   - Machine: node and npm, npm prefix access, npm leftovers, curl and bash, open file limit, and on Windows PowerShell policy and `PSModulePath`.
+   - Machine: node and npm as GOAT's installers find them, npm prefix access, npm leftovers, the install lock folder, curl and bash, the temporary folder,
+     AppImage variables, and on Windows PowerShell policy and a PATH older than the registry's.
 9. No line is added to `goat2-host-core`.
+10. **Install locks**: npm installs share the machine's npm lock. A vendor's own installer and updater take one lock per program
+   (`~/.cache/goat2/locks/cli-<program>.lock`), in the host and in the fleet updater. When the lock folder cannot be written, npm installs
+   end with a sentence that names it and a vendor's installer runs without the lock.
 
 ### Surfaces
 | Surface | Change |
@@ -66,6 +74,31 @@ relaxes `$ErrorActionPreference` around `npm prefix -g`. This work does not repe
 Each root cause gets a test that fails on the baseline. Affected crates: `cargo test` and `cargo clippy --all-targets -- -D warnings` for
 `goat2-engine-api`, `-host-kit`, `-host-engines`, `-host-diagnostics`, `-host-cli`, and `goat2-host`; `cargo fmt --check`; ratchets, parity, layers, discipline.
 Windows: the same unit tests on a Windows machine, and an update of a scratch npm install through the real script.
+
+## Reviews
+Plan audit (independent, before the code): no P0, six P1, all taken into the decisions above.
+
+| Finding | Now |
+|---|---|
+| Clearing leftovers before the install can delete a live npm's rollback copy | decision 3 |
+| Skipping the installer on a weak check can report success for a broken CLI | decision 6 |
+| New PATH folders change the ACP registry's sign-in digest | `cli_dirs::without_added` leaves out what GOAT added |
+| Updating a copy another package manager owns runs npm | `install_support.rs` `manager_command` |
+| The npm recipe lacks `--include=optional` and `--allow-scripts` | `npm_flags` |
+| The Windows fallback prefix is never on the host's PATH | `cli_dirs::windows_dirs` |
+
+Code review of `0414c0d766` (independent): no P0, one P1, eight P2, all fixed.
+
+| Finding | Fix |
+|---|---|
+| P1: a lock folder that cannot be made stops vendor installs that worked before | decision 10 |
+| A `package.json` was taken as proof of a working copy | decision 3, found again with real npm: its rollback also restores the link |
+| Grok's `agent` link reported as a Cursor that does not start | `binary_identity::answer_of` tells another program from no answer |
+| Registry PATH folder and another account's SID shown by the doctor | the home folder is `~`, the account is left out |
+| A doctor probe could wait on a child's open output | the first line is enough |
+| Exit 127 of a vendor script blamed Node.js | npm recipes only |
+| 'Waiting for another install' stayed up during the install | the first message is sent again |
+| Last access times on Windows | decision 3 |
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

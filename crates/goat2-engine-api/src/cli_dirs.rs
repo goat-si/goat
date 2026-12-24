@@ -194,6 +194,10 @@ pub fn posix_dirs(home: Option<&Path>, macos: bool, var: Var<'_>) -> Vec<PathBuf
         }
     }
     if let Some(home) = home {
+        if macos {
+            // Where pnpm goes when XDG_DATA_HOME is set.
+            dirs.push(home.join(".local/share/pnpm"));
+        }
         // fnm's other places: its Linux folder used on macOS, and the one before XDG folders.
         for other in [".local/share/fnm", ".fnm"] {
             dirs.push_existing(home.join(other).join("aliases/default/bin"));

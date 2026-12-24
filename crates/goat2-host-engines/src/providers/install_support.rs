@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use goat2_engine_api::install_lock::{InstallLockError, LOCKS_DIR};
+
 use super::{Method, Recipe};
 
 /// The npm package `recipe` installs on this OS; None for a vendor's own installer. Some CLIs differ (OpenCode is
@@ -45,6 +47,23 @@ pub(super) fn prepare_env(command: &mut Command) {
     // whose modules 5.1 cannot load, and Get-FileHash, which vendor scripts check downloads with, is gone.
     #[cfg(windows)]
     command.env_remove("PSModulePath");
+}
+
+/// Why `recipe` is not installed when the machine's lock was not taken; None when it runs without one. Two npm
+/// installs at once can break the prefix they share. A vendor's own installer needs the lock only against itself, so
+/// a folder GOAT cannot write its locks into does not stop it.
+pub(super) fn without_lock(recipe: &Recipe, error: &InstallLockError) -> Option<String> {
+    let name = recipe.display_name;
+    match error {
+        InstallLockError::TimedOut(_) => Some(format!(
+            "Another install on this machine is still running. Install {name} again when it ends."
+        )),
+        InstallLockError::Io { .. } => npm_package(recipe).map(|_| {
+            format!(
+                "GOAT cannot write to ~/{LOCKS_DIR}, where it keeps two npm installs apart. Give your account access to that folder, then Install again."
+            )
+        }),
+    }
 }
 
 /// Whether PATH holds a program by one of `recipe`'s names (nothing is started).

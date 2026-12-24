@@ -631,6 +631,7 @@ impl Run {
                     recipe.display_name
                 )),
             ),
+            Ended::Refused(why) => state(ProviderInstallPhase::Failed, Some(why)),
             Ended::Exited(Some(0), _) => {
                 let _ = self.updates.send(state(
                     ProviderInstallPhase::Verifying,
@@ -708,9 +709,10 @@ impl Run {
                             _ = cancel.wait_for(|c| *c) => return Ended::Cancelled,
                         };
                         // Its turn came: it installs now.
-                        let _ = self
-                            .updates
-                            .send(state(ProviderInstallPhase::Downloading, first_message));
+                        let _ = self.updates.send(state(
+                            ProviderInstallPhase::Downloading,
+                            first_message.clone(),
+                        ));
                         permit
                     }
                 };
@@ -726,8 +728,8 @@ impl Run {
             false => path.with_file_name(goat2_engine_api::install_lock::cli_lock_name(binary)),
         });
         let _machine = match lock.as_deref() {
-            Some(path) => match self.machine_lock(path, state).await {
-                Ok(held) => Some(held),
+            Some(path) => match self.machine_lock(path, state, first_message).await {
+                Ok(held) => held,
                 Err(ended) => return ended,
             },
             None => None,
@@ -746,20 +748,24 @@ impl Run {
         ended
     }
 
+    /// The machine's lock at `path`. None: it cannot be used, which only an npm install needs. A vendor's own
+    /// installer writes nothing another CLI's does, so it runs without one.
     async fn machine_lock(
         &mut self,
         path: &Path,
         state: &(impl Fn(ProviderInstallPhase, Option<String>) -> ProviderInstallState + Sync),
-    ) -> Result<goat2_engine_api::install_lock::InstallLock, Ended> {
+        first_message: Option<String>,
+    ) -> Result<Option<goat2_engine_api::install_lock::InstallLock>, Ended> {
         use goat2_engine_api::install_lock::{InstallLockError, acquire};
-        let failed = |e: InstallLockError| {
-            tracing::warn!(error = %e, "install lock not taken");
-            Ended::NotStarted
+        let recipe = self.recipe;
+        let without = |error: InstallLockError| {
+            tracing::warn!(%error, "install lock not taken");
+            support::without_lock(recipe, &error).map_or(Ok(None), |why| Err(Ended::Refused(why)))
         };
         match acquire(path, Duration::ZERO).await {
-            Ok(held) => return Ok(held),
+            Ok(held) => return Ok(Some(held)),
             Err(InstallLockError::TimedOut(_)) => {}
-            Err(e) => return Err(failed(e)),
+            Err(error) => return without(error),
         }
         let _ = self.updates.send(state(
             ProviderInstallPhase::Downloading,
@@ -767,7 +773,14 @@ impl Run {
         ));
         let mut cancel = self.cancel.clone();
         tokio::select! {
-            held = acquire(path, NPM_LOCK_WAIT) => held.map_err(failed),
+            held = acquire(path, NPM_LOCK_WAIT) => {
+                let held = held.map_or_else(without, |held| Ok(Some(held)));
+                // Its turn came: it installs now.
+                if held.is_ok() {
+                    let _ = self.updates.send(state(ProviderInstallPhase::Downloading, first_message));
+                }
+                held
+            }
             _ = cancel.wait_for(|c| *c) => Err(Ended::Cancelled),
         }
     }
@@ -947,6 +960,8 @@ enum Ended {
     Cancelled,
     TimedOut,
     NotStarted,
+    /// Not started, with what a person can do about it.
+    Refused(String),
 }
 
 pub use windows::{describe_failure, describe_remove_failure, remove_for_host, start_for_host};
