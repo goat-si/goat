@@ -13,6 +13,7 @@ import { DeveloperSettingsMain } from "./DeveloperSettingsPage.tsx";
 import { PermissionsSettingsMain, permissionsAvailable } from "./PermissionsPage.tsx";
 import { SecretsSettingsMain } from "./SecretsSettingsPage.tsx";
 import { CertTrustSettingsCard } from "./CertTrustSettingsCard.tsx";
+import { ChromiumSandboxCard } from "./ChromiumSandboxCard.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import type { SecuritySystemTab } from "./SettingsMode.tsx";
 import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSegmentTabs } from "./SettingsPageShell.tsx";
@@ -187,6 +188,7 @@ export function SecuritySystemSettingsMain({
             { id: "about", label: webT("settings.section.about") },
           ]}
         />
+        {scoped === null ? <ChromiumSandboxCard /> : null}
       </div>
 
       {activeTab === "os-permissions" ? (

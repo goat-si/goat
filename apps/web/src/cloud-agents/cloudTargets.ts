@@ -88,9 +88,12 @@ export function findAccount(overviews: ReadonlyArray<MachineOverview>, target: C
   return overviews.flatMap(accountRows).find((row) => sameCloudTarget(row.target, target)) ?? null;
 }
 
+/** What the target's account can do. An account can do less than its provider, depending on how it signs in. */
 export function capabilitiesOf(overviews: ReadonlyArray<MachineOverview>, target: CloudTarget): CloudAgentCapabilities | null {
   const holder = overviews.find((overview) => (overview.machine?.nodeId ?? null) === (target.machine?.nodeId ?? null));
-  return holder?.providers.find((provider) => provider.providerId === target.providerId)?.capabilities ?? null;
+  const provider = holder?.providers.find((entry) => entry.providerId === target.providerId);
+  const account = provider?.accounts.find((entry) => entry.providerInstanceId === target.providerInstanceId);
+  return account?.capabilities ?? provider?.capabilities ?? null;
 }
 
 /** The account to propose when a person has not picked one: the host's own choice, only while it is open and not at a limit. */
