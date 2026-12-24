@@ -70,8 +70,7 @@ relative colors from transparent. All were fixed with tests, except the last one
 10. **theme_read.** The answer gains guide. CSS over 6,000 bytes comes in pages (cssOffset): the main answer stays under
     the 32 KiB cap, a page under the 8 KiB one. theme_set no longer sends long CSS back.
 11. **Selectors.** THEME_CSS_HOOKS is the documented list. A test fails when a listed selector is missing from the web
-    source or refused by the sanitizer. Only data-mark-rank, data-mark-tone and
-    data-has-mark-rank may be missing until their lanes land.
+    source or refused by the sanitizer. The list equals the web list of #7254 (40 selectors).
 12. **Size limits.** The typography types move from appearance.rs to theme_customization.rs. goat2-host-core gains one
     accessor of at most five lines.
 13. **The same CSS as the web client.** The coordinator asked on 2026-12-24 that the host refuse what the web refuses

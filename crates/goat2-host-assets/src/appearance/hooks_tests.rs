@@ -3,13 +3,6 @@
 use goat2_contracts::{THEME_COLOR_ROLES, THEME_CSS_HOOKS};
 use std::path::{Path, PathBuf};
 
-/// Selectors of the inline-mark work that lands next to this list; until then the web source has none.
-const NOT_YET_IN_WEB: &[&str] = &[
-    "[data-has-mark-rank]",
-    "[data-mark-rank]",
-    "[data-mark-tone]",
-];
-
 fn repo(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -64,7 +57,7 @@ fn every_documented_selector_is_in_the_web_source() {
     let missing: Vec<&str> = THEME_CSS_HOOKS
         .iter()
         .map(|hook| hook.selector)
-        .filter(|selector| !is_written(selector, &source) && !NOT_YET_IN_WEB.contains(selector))
+        .filter(|selector| !is_written(selector, &source))
         .collect();
     assert!(
         missing.is_empty(),
