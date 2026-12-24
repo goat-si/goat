@@ -11767,6 +11767,20 @@
             "worktreePath"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A new managed worktree with the folder's `HEAD` and uncommitted changes, for threads that\nread or verify: what they write in their folder never reaches the source checkout.",
+          "properties": {
+            "type": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },

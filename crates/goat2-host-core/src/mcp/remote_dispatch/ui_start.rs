@@ -290,6 +290,7 @@ pub(crate) async fn ui_start_remote(
         request.project_id.as_ref(),
         request.cwd.as_deref(),
         client.supports_remote_repo_bootstrap,
+        client.supports_workspace_snapshot,
         &client.peer_name,
     )
     .map_err(|(r, msg)| Refused::passing(r, msg))?;

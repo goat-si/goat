@@ -802,8 +802,9 @@ impl Actor {
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         memory_block,
                         worktree_block:
-                            goat2_host_worktree::agent_rules::pinned_worktree_instructions(
-                                card_workspace.as_ref(),
+                            goat2_host_worktree::agent_rules::session_workspace_instructions(
+                                host.inner.store.card(&spec.thread_id).as_ref(),
+                                |id| host.inner.store.card(id),
                             )
                             .await,
                         final_confirm,
