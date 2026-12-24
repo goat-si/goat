@@ -39,10 +39,14 @@ it("keeps marks out of card previews", () => {
   expect(goatBotPreviewText("**Done.** :mark[Tests pass]{rank=1 tone=good}, see [log](x)")).toBe("Done. Tests pass, see log");
 });
 
-it("returns text without a mark as it is, and stays fast on hostile text", () => {
+it("returns text without a mark as it is", () => {
   const plain = "Plain [text](url) at 10:30";
   expect(stripInlineMarks(plain)).toBe(plain);
-  const started = Date.now();
-  for (const piece of [":mark[", "`", "[", ":mark[a]{", "- ", "> ", ":mark[a](", "``:mark[`"]) stripInlineMarks(piece.repeat(20_000), true);
-  expect(Date.now() - started).toBeLessThan(2_000);
+});
+
+// A scan that is not linear runs into the test's time limit here.
+it("stays linear on hostile text", () => {
+  for (const piece of [":mark[", "`", "[", ":mark[a]{", "- ", "> ", ":mark[a](", "``:mark[`"]) {
+    expect(stripInlineMarks(piece.repeat(50_000), true).length).toBeLessThanOrEqual(piece.length * 50_000);
+  }
 });

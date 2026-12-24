@@ -231,6 +231,13 @@ it("says so when the host did not remove the image", async () => {
   expect(await saveStudioTheme(saved, null)).toEqual({ ok: false, reason: "The disk is read-only" });
 });
 
+it("takes a missing image as removed", async () => {
+  await connect(true);
+  vi.spyOn(window, "fetch").mockImplementation(async () => new Response(JSON.stringify({ error: { code: "not_found", message: "No image" } }), { status: 404 }));
+  cleanup.push(() => vi.restoreAllMocks());
+  expect(await saveStudioTheme(draft(), null)).toEqual({ ok: true, device: false });
+});
+
 it("ends its own question for an agent's theme, and keeps the draft", async () => {
   const fake = await connect(true);
   const host = openStudio();

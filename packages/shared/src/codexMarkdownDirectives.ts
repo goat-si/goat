@@ -15,7 +15,7 @@ import {
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
-import { inlineMarkFromMarkdown, inlineMarkSyntax, parseWithInlineMarks, stripInlineMarks, wrapInlineMarks } from "./inlineMarks.ts";
+import { inlineMarkFromMarkdown, inlineMarkSyntax, parseWithInlineMarks, stripInlineMarks } from "./inlineMarks.ts";
 
 const COLON = 58;
 const DASH = 45;
@@ -271,11 +271,10 @@ function attachCodexDirectives(this: Processor) {
   const fromMarkdownExtensions = data.fromMarkdownExtensions ?? (data.fromMarkdownExtensions = []);
   micromarkExtensions.push(CODEX_DIRECTIVE_SYNTAX, inlineMarkSyntax);
   fromMarkdownExtensions.push(CODEX_DIRECTIVE_FROM_MARKDOWN, inlineMarkFromMarkdown);
-  if (this.parser) this.parser = parseWithInlineMarks(this.parser);
+  if (this.parser) this.parser = parseWithInlineMarks(this.parser, data);
 
   return (tree: unknown, file: MarkdownFile) => {
     transformCodexDirectives(tree as MarkdownAstNode, String(file.value));
-    wrapInlineMarks(tree as MarkdownAstNode, String(file.value));
   };
 }
 

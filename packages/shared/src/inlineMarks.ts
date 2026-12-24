@@ -9,7 +9,7 @@ import {
 } from "@goat2/client/inline-mark-text";
 import type { directiveFromMarkdown } from "mdast-util-directive";
 import { markdownLineEnding } from "micromark-util-character";
-import type { Construct, Extension, State, Tokenizer } from "micromark-util-types";
+import type { Code, Construct, Effects, Extension, State, Tokenizer } from "micromark-util-types";
 
 export {
   holdBackIncompleteMark,
@@ -78,6 +78,49 @@ const skipSyntax: Construct = { name: SYNTAX, tokenize: tokenizeSyntax };
 
 export const inlineMarkSyntax: Extension = { text: { [COLON]: skipSyntax, [RIGHT_BRACKET]: skipSyntax } };
 
+const AUTOLINKS: ReadonlySet<string | undefined> = new Set(["protocolAutolink", "wwwAutolink"]);
+
+/**
+ * A bare address takes every character up to a space, so for it and the constructs it is made of, the text ends where mark
+ * syntax starts. The parser itself still has to get the character that is there.
+ */
+function endAtSyntax(construct: Construct, there: { code: Code } = { code: null }): Construct {
+  return {
+    ...construct,
+    tokenize(effects, ok, nok) {
+      const { now } = this;
+      let finished = false;
+      const finish = (next: State): State => () => {
+        finished = true;
+        return next(there.code);
+      };
+      const guard = (state: State): State => (code) => {
+        const atSyntax = syntax.has(now().offset);
+        if (code !== null || !atSyntax) there.code = code;
+        const next = state(atSyntax ? null : code);
+        return next && !finished ? guard(next) : next;
+      };
+      const part = (inner: Parameters<Effects["attempt"]>[0]) => ("tokenize" in inner ? endAtSyntax(inner as Construct, there) : inner);
+      const bounded: Effects = {
+        ...effects,
+        attempt: (inner, ...states) => effects.attempt(part(inner), ...states),
+        check: (inner, ...states) => effects.check(part(inner), ...states),
+      };
+      return guard(construct.tokenize.call(this, bounded, finish(ok), finish(nok)));
+    },
+  };
+}
+
+function endAutolinksAtSyntax(extension: Extension): Extension {
+  if (!extension.text) return extension;
+  const ended = (construct: Construct) => (AUTOLINKS.has(construct.name) ? endAtSyntax(construct) : construct);
+  const text = Object.entries(extension.text).map(([code, constructs]) => [
+    code,
+    Array.isArray(constructs) ? constructs.map(ended) : constructs && ended(constructs),
+  ]);
+  return { ...extension, text: Object.fromEntries(text) as Extension["text"] };
+}
+
 export const inlineMarkFromMarkdown: ReturnType<typeof directiveFromMarkdown> = {
   enter: {
     [SYNTAX](token) {
@@ -91,22 +134,13 @@ export const inlineMarkFromMarkdown: ReturnType<typeof directiveFromMarkdown> = 
   },
 };
 
-/** The parser, told where the mark syntax of its text is. */
-export function parseWithInlineMarks<Parse extends (document: string, ...rest: never[]) => unknown>(parse: Parse): Parse {
-  return ((document: string, ...rest: never[]) => {
-    const outer = syntax;
-    syntax = new Map(scanInlineMarks(document)?.cuts);
-    try {
-      return parse(document, ...rest);
-    } finally {
-      syntax = outer;
-    }
-  }) as Parse;
+interface Point {
+  readonly offset?: number;
 }
 
 interface TreeNode {
   type?: string;
-  position?: { readonly start: { readonly offset?: number }; readonly end: { readonly offset?: number } };
+  position?: { readonly start: Point; readonly end: Point };
   data?: object;
   children?: TreeNode[];
 }
@@ -117,8 +151,10 @@ const within = (node: TreeNode, [start, end]: SourceRange) => {
   return from !== undefined && to !== undefined && from >= start && to <= end;
 };
 
-function wrapped(mark: InlineMark, children: TreeNode[]): TreeNode {
-  const [start, end] = [children[0]?.position?.start, children.at(-1)?.position?.end];
+// The syntax belongs to the mark's place in the source: a later plugin may parse that place again.
+function wrapped(mark: InlineMark, children: TreeNode[], opener: Point | undefined): TreeNode {
+  const start = opener ?? children[0]?.position?.start;
+  const end = children.at(-1)?.position?.end;
   return {
     type: "inlineMark",
     children,
@@ -132,27 +168,55 @@ function wrapChildren(node: TreeNode, marks: InlineMarkScan["marks"]): void {
   const children: TreeNode[] = [];
   let current: InlineMark | undefined;
   let covered: TreeNode[] = [];
+  let opener: Point | undefined;
+  let before: TreeNode["position"];
   for (const child of node.children) {
     // The syntax leaves nothing behind, and does not end a mark: an inner one counts as its text.
-    if (child.type === SYNTAX) continue;
+    if (child.type === SYNTAX) {
+      before = child.position;
+      const last = children.at(-1);
+      if (current && last?.position && before?.start.offset === current.source[1]) {
+        last.position = { start: last.position.start, end: before.end };
+      }
+      continue;
+    }
     const mark = marks.find((known) => within(child, known.source));
     if (!mark) {
       wrapChildren(child, marks);
       children.push(child);
     } else if (mark === current) {
       covered.push(child);
-      children[children.length - 1] = wrapped(mark, covered);
+      children[children.length - 1] = wrapped(mark, covered, opener);
     } else {
       covered = [child];
-      children.push(wrapped(mark, covered));
+      opener = before?.end.offset === mark.source[0] ? before.start : undefined;
+      children.push(wrapped(mark, covered, opener));
     }
     current = mark;
   }
   node.children = children;
 }
 
-/** Wraps what each mark of the source covers. A mark that starts inside emphasis and ends after it becomes one per part. */
-export function wrapInlineMarks(tree: TreeNode, source: string): void {
-  const scan = scanInlineMarks(source);
-  if (scan && scan.cuts.length > 0) wrapChildren(tree, scan.marks);
+/**
+ * The parser, told where the mark syntax of its text is. It wraps what each mark covers, before a plugin replaces nodes. A mark
+ * that starts inside emphasis and ends after it becomes one per part.
+ */
+export function parseWithInlineMarks<Parse extends (document: string, ...rest: never[]) => unknown>(
+  parse: Parse,
+  data: { micromarkExtensions?: Extension[] },
+): Parse {
+  let adapted: Extension[] | undefined;
+  return ((document: string, ...rest: never[]) => {
+    if (!adapted) data.micromarkExtensions = adapted = (data.micromarkExtensions ?? []).map(endAutolinksAtSyntax);
+    const scan = scanInlineMarks(document);
+    const outer = syntax;
+    syntax = new Map(scan?.cuts);
+    try {
+      const tree = parse(document, ...rest);
+      if (scan && scan.cuts.length > 0) wrapChildren(tree as TreeNode, scan.marks);
+      return tree;
+    } finally {
+      syntax = outer;
+    }
+  }) as Parse;
 }

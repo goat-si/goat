@@ -122,6 +122,15 @@ describe("inline marks", () => {
     expect(strong.position.start.offset).toBe(markdown.indexOf("**"));
   });
 
+  it("gives a mark the place of its whole syntax", () => {
+    const markdown = "A :mark[b :mark[c]{rank=1}]{rank=3}:mark[d] e";
+    const places = marks(parse(markdown)).map((mark) => {
+      const { position } = mark as unknown as { position: Record<"start" | "end", { offset: number }> };
+      return markdown.slice(position.start.offset, position.end.offset);
+    });
+    expect(places).toEqual([":mark[b :mark[c]{rank=1}]{rank=3}", ":mark[d]"]);
+  });
+
   // The host's file is the original. This checkout may be from before the host reads marks.
   it("tests against the host's vectors", () => {
     const at = (path: string) => NodeURL.fileURLToPath(new URL(path, import.meta.url));
@@ -176,9 +185,8 @@ describe("holdBackIncompleteMark", () => {
     expect(holdBackIncompleteMark(":mark[a :mark[b]{rank=1} c")).toBe("a :mark[b]{rank=1} c");
   });
 
+  // A scan that is not linear runs into the test's time limit here.
   it("stays linear on a long run of openers", () => {
-    const started = performance.now();
-    holdBackIncompleteMark(":mark[".repeat(20_000));
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(holdBackIncompleteMark(":mark[".repeat(50_000))).toBe("");
   });
 });

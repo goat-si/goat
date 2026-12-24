@@ -11,10 +11,12 @@ export const BACKGROUND_TYPES: readonly string[] = ["image/jpeg", "image/png", "
 
 export class ThemeStudioApiError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly status: number;
+  constructor(code: string, message: string, status: number) {
     super(message);
     this.name = "ThemeStudioApiError";
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -28,7 +30,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await (hosted?.fetch ?? fetch)(base + ROOT + path, { ...init, headers });
   const body = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok || body === null) {
-    throw new ThemeStudioApiError(body?.error?.code ?? "request_failed", body?.error?.message ?? `HTTP ${response.status}`);
+    throw new ThemeStudioApiError(body?.error?.code ?? "request_failed", body?.error?.message ?? `HTTP ${response.status}`, response.status);
   }
   return body as T;
 }
@@ -49,7 +51,12 @@ export async function putThemeBackground(themeId: string, image: Blob): Promise<
 }
 
 export async function deleteThemeBackground(themeId: string): Promise<void> {
-  await call(`/${encodeURIComponent(themeId)}/background`, { method: "DELETE" });
+  try {
+    await call(`/${encodeURIComponent(themeId)}/background`, { method: "DELETE" });
+  } catch (error) {
+    // Nothing there to remove is what the person asked for.
+    if (!(error instanceof ThemeStudioApiError && error.status === 404)) throw error;
+  }
 }
 
 export async function convertVsCodeTheme(source: string, name?: string): Promise<EnvironmentThemeRecord> {
