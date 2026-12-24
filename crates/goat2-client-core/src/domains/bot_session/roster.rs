@@ -299,6 +299,12 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
             .or_else(|| obj.get("lastMessagePreview")),
     )
     .filter(|text| !is_no_reply_suppressed(text));
+    let time = |millis: &str, text: &str| {
+        obj.get(millis)
+            .and_then(Value::as_i64)
+            .or_else(|| parse_time_ms(obj.get(text)))
+    };
+    let created_at_ms = time("createdAtMs", "createdAt");
 
     Some(ThreadCardSummary {
         thread_id,
@@ -310,11 +316,11 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         unread_count,
         active_run_started_at_ms,
         latest_answer,
-        last_activity_at_ms: obj
-            .get("lastActivityAtMs")
-            .and_then(Value::as_i64)
-            .or_else(|| parse_time_ms(obj.get("lastActivityAt")))
-            .or_else(|| parse_time_ms(obj.get("updatedAt"))),
+        // updatedAt also moves with a rename or a new model. It only stands in on cards from before both other times:
+        // a card with a creation time and no activity was never used.
+        last_activity_at_ms: time("lastActivityAtMs", "lastActivityAt")
+            .or_else(|| parse_time_ms(obj.get("updatedAt")).filter(|_| created_at_ms.is_none())),
+        created_at_ms,
     })
 }
 

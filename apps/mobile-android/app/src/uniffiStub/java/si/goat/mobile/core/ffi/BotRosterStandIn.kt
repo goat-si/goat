@@ -27,7 +27,12 @@ internal class BotRosterStandIn {
         (listOf(bot.optString("sessionThreadId")) + bot.optJSONArray("chatTabs").objects().filter { it.string("closedAt") == null }.map { it.getString("threadId") })
             .distinct().mapNotNull(cards::get).filterNot { it.optBoolean("isArchived") }
 
-    private fun lastActivity(open: List<JSONObject>) = open.filter { it.has("lastActivityAtMs") }.maxOfOrNull { it.getLong("lastActivityAtMs") }
+    /** Else when the bot was made. An empty tab does not count. */
+    private fun lastActivity(bot: JSONObject): Long? {
+        val session = cards[bot.optString("sessionThreadId")]?.takeUnless { it.optBoolean("isArchived") }
+        return openChats(bot).filter { it.has("lastActivityAtMs") }.maxOfOrNull { it.getLong("lastActivityAtMs") }
+            ?: session?.takeIf { it.has("createdAtMs") }?.getLong("createdAtMs")
+    }
 
     private fun entry(bot: JSONObject, onScreen: JSONObject?): JSONObject {
         val session = bot.optString("sessionThreadId")
@@ -45,7 +50,7 @@ internal class BotRosterStandIn {
             .put("sessionArchived", card?.optBoolean("isArchived") == true)
             .put("startedAtMs", card?.let(::started) ?: open.filter(::works).mapNotNull(::started).minOrNull())
             .put("latestAnswer", card?.string("lastMessagePreview"))
-            .put("lastActivityAtMs", lastActivity(open))
+            .put("lastActivityAtMs", lastActivity(bot))
     }
 
     fun view(request: JSONObject): JSONObject = JSONObject()
@@ -58,7 +63,7 @@ internal class BotRosterStandIn {
         val defaults = shown.take(3)
         val chosen = request.strings("pinnedKeys") ?: defaults
         val pinned = (shown.filter { it == main } + shown.filter { it != main && it in chosen }).take(6)
-        val times = rows.associate { it.key to lastActivity(openChats(it)) }
+        val times = rows.associate { it.key to lastActivity(it) }
         val unpinned = (shown - pinned.toSet()).sortedByDescending { times[it] ?: Long.MIN_VALUE }
         val visible = if (request.optBoolean("showAll")) unpinned else unpinned.take(6)
         return JSONObject().put("defaultPinnedKeys", JSONArray(defaults)).put("pinnedKeys", JSONArray(pinned)).put("unpinnedKeys", JSONArray(unpinned))

@@ -34,15 +34,21 @@ profiles and cards. It added no order.
 - `lastActivityAt` moves only when the person sends a message and when a run starts or finishes. A reply ends with the
   finish of its run. Opening or reading a chat writes no log line and moves neither.
 
-The sort key is `lastActivityAt`. A card without one was folded by an older host, and `card.rs` tells clients to use
-`updatedAt` there. iOS keeps this time from the card. Android does not: `applyThreadEventToCard` raises
+The sort key is `lastActivityAt`. A card can lack it for two reasons:
+
+- Nobody wrote in the chat yet. Such a card has `createdAt`, because the store learned to fold `lastActivityAt` first. The
+  bot counts from the day it was made, and an empty chat tab does not count. `updatedAt` would be wrong here: a new model
+  moves it.
+- The card is older than both times. `updatedAt` stands in, as `card.rs` tells clients to do.
+
+iOS keeps the time from the card. Android does not: `applyThreadEventToCard` raises
 `updatedEpochMs` to the newest log line of a batch, so opening a renamed chat would move its bot. Android therefore gets
 `ThreadSummary.lastActivityAtMs`, which only cards set. The host sends the card again when a run starts or finishes.
 
 Known differences from "latest message", which need a time the host does not record yet:
 
 - A message posted without a run, such as one from a webhook, changes the preview line and not `lastActivityAt`.
-- A message sent during a run counts when the run finishes.
+- A message the bot sends during a run counts when the run finishes. The person's message counts at once.
 - A scheduled run that ends without a message still counts, so a bot with a frequent silent routine stays near the top.
 
 Auto-settling reads `lastActivityAt` too, so changing what moves it in the store is a separate decision.
@@ -58,7 +64,9 @@ Auto-settling reads `lastActivityAt` too, so changing what moves it in the store
   first two members by name. Sorting those by time would swap the tiles with every reply.
 - With several main bots in one phone roster only the first is fixed, as before. The others are sorted by time.
 - Bots without a time come last. Equal times are ordered by bot key on the desktop, and by name, computer and bot id on the
-  phones. Neither depends on the order in which frames arrive.
+  phones. Neither depends on the order in which frames arrive. On a phone a rename can therefore swap two bots whose times
+  are equal or missing.
+- At launch, Android gets the bots before their cards. Until its card arrives, a bot keeps the time from the saved roster.
 - Times are compared as milliseconds, because two hosts may write the same moment differently.
 
 ## Plan
@@ -85,4 +93,42 @@ Independent review of this plan by Claude Opus 5.6 at high effort, reading code 
 
 ## Checks
 
-NOT RUN: everything. The change is not written yet.
+Observed on macOS on 2026-12-24 and 2026-12-25. "First commit" is `626833a715`. "Final" is the commit after it, which
+fixes the review findings.
+
+| Check | Result |
+|---|---|
+| New tests before the change | failed on the web, in Rust, on iOS and on Android with the reported order |
+| `cargo test -p goat2-client-core -p goat2-client-ffi`, final | 1,533 passed |
+| Clippy with warnings denied, client core, FFI and cache, first commit | clean |
+| `@goat2/client` tests, first commit | 4,096 passed |
+| `apps/web` unit and performance tests, first commit | 11,456 passed, 5 files failed under load, all 5 passed when run again |
+| `apps/web` browser tests of `src/bot-home` and `src/app`, first commit | 83 passed |
+| `apps/web` unit tests of the changed areas and typecheck, final | 895 passed, clean |
+| Android `testPreviewDebugUnitTest`, first commit | passed |
+| Android roster and shared vector tests, final | passed |
+| The same Android tests with the real Rust library in place of the stand-in, first commit | passed |
+| iOS `swift test --skip testALink`, final | 6,687 run, 0 failed |
+| Parity, frontend, discipline, `cargo fmt` | passed at the first commit |
+| Ratchets | one regression, `host-core-src-lines` (88,049 of 88,000), which the baseline has too |
+
+- The iOS tests that open a link hang on this Mac. `testALinkInADecisionOpensItsThread` hangs at the baseline too.
+- `Beta12FastSyncAndParityTest.retryBotRosterInPlaceOnConnectedHostAcceptsBotChangedUnderNewSubIdWithoutCardsReset` fails with
+  the real Rust library (`FfiCloudAuthException.Conflict`). It passes with the stand-in. Not checked at the baseline.
+
+NOT RUN: CI, the remaining web browser tests, Windows and Linux, and paired phone apps. This Mac has no iOS Rust targets and no
+Android NDK, so the phone images are renders with preview data and the stand-in core: iOS in the Simulator, Android in
+Robolectric.
+
+## Code review
+
+Independent review of `0c1534da02..626833a715` by Claude Opus 5.6 at high effort. Verdict: pass, no P0 or P1. Its four P2 findings
+(unused chats, Android at launch, this file, missing tests) are fixed in the final commit, which was not reviewed again. One
+suggested test is still missing: that the iOS launch snapshot is written again when only a bot's time changes.
+
+Left open from P3:
+
+- The Rust store's own saved roster is not refreshed by `card_changed`. No screen reads it.
+- iOS writes its saved roster on every change of a time. Android waits two seconds and groups them.
+- The iOS launch snapshot skips an update within two seconds of the last one and does not catch up.
+- Rust and TypeScript order keys with characters outside the Basic Multilingual Plane differently. Bot ids are ASCII.

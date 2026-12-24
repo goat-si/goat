@@ -89,18 +89,22 @@ export function botPreviewLine(card: ThreadCard | null): string {
   return goatBotPreviewText(card?.needsYou?.summary ?? card?.latestAnswerExcerpt ?? "");
 }
 
-/** When a chat last had a message or a run. updatedAt also moves with a rename or a pin, so it only stands in on the
- * cards of older hosts. */
-const chatActivityAt = (card: ThreadCard): string => card.lastActivityAt ?? card.updatedAt;
-
-/** The newest activity in a bot's session (`card`) and its open chat tabs. */
+/**
+ * The newest activity in a bot's session (`card`) and its open chat tabs, else when the bot was made. An empty tab does
+ * not count. updatedAt also moves with a rename or a new model, so it only stands in on cards from before both other
+ * times: a card with a creation time and no activity was never used.
+ */
 export function botActivityAt(cards: Readonly<Record<string, ThreadCard | undefined>>, card: ThreadCard | null, profile: BotProfile | undefined, machine?: ThreadCard["machine"]): string | null {
-  let newest = card && chatActivityAt(card);
+  let newest: string | null = null;
+  let newestMs = -Infinity;
+  const see = (at: string | null | undefined) => {
+    const ms = Date.parse(at ?? "");
+    if (at && ms > newestMs) [newest, newestMs] = [at, ms];
+  };
+  if (card) see(card.lastActivityAt ?? card.createdAt ?? card.updatedAt);
   for (const tab of profile?.chatTabs ?? []) {
     const chat = tab.closedAt ? undefined : cards[threadKey(tab.threadId, machine)];
-    if (!chat || chat.archivedAt) continue;
-    const at = chatActivityAt(chat);
-    if (newest === null || Date.parse(at) > Date.parse(newest)) newest = at;
+    if (chat && !chat.archivedAt) see(chat.lastActivityAt ?? (chat.createdAt ? null : chat.updatedAt));
   }
   return newest;
 }

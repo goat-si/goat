@@ -117,7 +117,9 @@ final class RustBotSessionStoreStandIn: @unchecked Sendable {
         var entry = entry(bot, computerID: computerID, activity: waits ? "needs_you" : running.isEmpty ? "idle" : "working")
         entry["unreadCount"] = open.reduce(0) { $0 + max($1["openAsks"] as? Int ?? 0, $1["unread"] as? Bool == true ? 1 : 0) }
         entry["startedAtMs"] = cards[session]?["activeRunStartedAtMs"] ?? running.compactMap { $0["activeRunStartedAtMs"] as? Int }.min()
+        // Else when the bot was made. An empty tab does not count.
         entry["lastActivityAtMs"] = open.compactMap { $0["lastActivityAtMs"] as? Int }.max()
+            ?? cards[session].flatMap { $0["isArchived"] as? Bool == true ? nil : $0["createdAtMs"] as? Int }
         return entry
     }
 

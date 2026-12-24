@@ -154,6 +154,11 @@ describe("cardSelectors workerThreads & bot task priority", () => {
     // Cards an older host folded have no lastActivityAt.
     expect(updatedAt(chat("s", { updatedAt: "2026-12-14T10:00:00Z" }))).toBe("2026-12-14T10:00:00Z");
     expect(updatedAt(session, chat("tab", { lastActivityAt: "2026-12-24T13:34:00Z" }))).toBe("2026-12-24T13:34:00Z");
+    // A chat nobody wrote to yet: a new model moves its updatedAt, and an empty tab is no message.
+    const unused = chat("s", { createdAt: "2026-12-10T09:00:00Z", updatedAt: "2026-12-24T13:00:00Z" });
+    expect(updatedAt(unused)).toBe("2026-12-10T09:00:00Z");
+    expect(updatedAt(unused, chat("tab", { createdAt: "2026-12-24T13:00:00Z", updatedAt: "2026-12-24T13:00:00Z" }))).toBe("2026-12-10T09:00:00Z");
+    expect(updatedAt(chat("s", { lastActivityAt: "soon" }), chat("tab", { lastActivityAt: "2026-12-24T13:34:00Z" }))).toBe("2026-12-24T13:34:00Z");
     expect(updatedAt(
       session, chat("closed", { lastActivityAt: "2026-12-24T13:34:00Z" }),
       chat("archived", { lastActivityAt: "2026-12-24T13:34:00Z", archivedAt: "2026-12-24T14:00:00Z" }),

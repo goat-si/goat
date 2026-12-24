@@ -179,9 +179,11 @@ pub struct ThreadCardSummary {
     pub active_run_started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_answer: Option<String>,
-    /// When the chat last had a message or a run. A card of an older host only says when it last changed.
+    /// When the chat last had a message or a run. None before the first one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
 }
 
 /// Projected bot row in the reconciled cold-start/live roster.
@@ -222,7 +224,7 @@ pub struct BotRosterEntryProjection {
     pub started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_answer: Option<String>,
-    /// The newest activity in the session and the open chat tabs.
+    /// The newest activity in the session and the open chat tabs. A bot nobody wrote to yet has the time it was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

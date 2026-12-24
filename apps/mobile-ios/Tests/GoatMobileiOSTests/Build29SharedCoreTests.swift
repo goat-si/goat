@@ -171,6 +171,33 @@ final class Build29SharedCoreTests: XCTestCase {
         let workspace = WorkspaceSnapshot(accountInitials: "G", activeMachine: nil, machines: [], bots: reported(Self.reportedTimes), threads: [], inboxItems: [], librarySections: [])
         let launch = try JSONDecoder().decode(NativeHotShellSnapshot.self, from: JSONEncoder().encode(NativeHotShellSnapshot.build(from: workspace)))
         XCTAssertEqual(BotRosterLayout(launch.bots.map { $0.toBotRosterItem() }, pinnedIDs: []).sections.unpinned.map(\.id), ["d", "c", "a", "b"])
+        let older = try JSONDecoder().decode(NativeHotShellBotSummary.self, from: Data(
+            #"{"id":"a","environmentID":"mac","name":"A","roleSummary":"","unreadCount":0,"needsYou":false,"isOwnedAgent":true}"#.utf8
+        ))
+        XCTAssertNil(older.lastActivityAtMs)
+        let savedByOlder = #"{"mac":{"savedAt":\#(Date().timeIntervalSince1970),"bots":[{"id":"a","name":"A","roleSummary":"","machineID":"mac","isOwnedAgent":true}]}}"#
+        defaults.set(Data(savedByOlder.utf8), forKey: BotRosterDiskCache.storageKey)
+        let machine = MachineSummary(id: "mac", name: "Mac", transportLabel: "", status: .offline, activeThreadCount: 0)
+        XCTAssertEqual(BotRosterDiskCache(defaults: defaults).loadOfflineBots(scopeKey: "mac", machines: [machine]).map(\.id), ["a"], "saved by an older version")
+    }
+
+    /// A new model moves the updatedAt of a chat that was never used. An empty tab is no message.
+    func testABotNobodyWroteToIsDatedByWhenItWasMade() throws {
+        func date(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text) }
+        func unused(_ id: String, _ created: String) -> ThreadSummary {
+            var chat = ThreadSummary(
+                id: "mac::" + id, title: id, projectName: "", machineName: "", previewText: "", runState: ThreadListStatus.ready.runState, unreadCount: 0,
+                isPinned: false, machineID: "mac", status: .ready, updatedAt: date("2026-12-24T15:00:00Z")
+            )
+            chat.createdAt = date(created)
+            return chat
+        }
+        let (session, tab) = (unused("s", "2026-12-20T09:00:00Z"), unused("t", "2026-12-24T14:00:00Z"))
+        XCTAssertEqual(try project(["s": session, "t": tab]).lastActivityAt, date("2026-12-20T09:00:00Z"))
+        var written = tab
+        written.lastActivityAt = date("2026-12-24T14:30:00Z")
+        XCTAssertEqual(try project(["s": session.copying(isPinned: true), "t": written]).lastActivityAt, date("2026-12-24T14:30:00Z"))
+        XCTAssertEqual(session.copying(isPinned: true).createdAt, session.createdAt)
     }
 
     func testABotWithoutAComputerIsListed() {

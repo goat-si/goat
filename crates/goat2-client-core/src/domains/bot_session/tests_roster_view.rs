@@ -430,6 +430,37 @@ fn only_messages_and_runs_of_open_chats_move_a_bot() {
 }
 
 #[test]
+fn a_bot_nobody_wrote_to_is_listed_by_when_it_was_made() {
+    let mut store = reported();
+    // A new model moves updatedAt of a chat that was never used. An empty tab is no message.
+    let created = |at: &str| json!({ "createdAt": at, "updatedAt": "2026-12-24T15:00:00Z" });
+    card(
+        &mut store,
+        "mac",
+        "b-new-bot-2-main",
+        created("2026-12-20T09:00:00Z"),
+    );
+    card(
+        &mut store,
+        "mac",
+        "b-new-bot-2-tab",
+        created("2026-12-24T14:00:00Z"),
+    );
+    assert_eq!(
+        unpinned(&store, BotRosterStyle::Phone),
+        "d-irene c-shuffle b-new-bot-2 a-new-bot"
+    );
+}
+
+#[test]
+fn a_roster_saved_by_an_older_version_loads_without_times() {
+    let saved: CachedHotShellBot =
+        serde_json::from_value(json!({ "id": "ada", "environmentId": "mac", "name": "Ada" }))
+            .expect("saved bot");
+    assert_eq!(saved.last_activity_at_ms, None);
+}
+
+#[test]
 fn a_saved_roster_keeps_its_order_while_the_machine_is_away() {
     let mut store = reported();
     ingest(&mut store, "mac", &json!({ "type": "cards_caught_up" }));

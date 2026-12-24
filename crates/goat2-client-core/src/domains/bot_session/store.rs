@@ -36,13 +36,19 @@ pub(super) struct EnvironmentRosterState {
 }
 
 impl EnvironmentRosterState {
-    /// When the bot last had a message or a run in its session or an open chat tab.
+    /// When the bot last had a message or a run in its session or an open chat tab, else when it was made. An empty tab
+    /// does not count.
     fn last_activity_at_ms(&self, profile: &BotProfileRecord) -> Option<i64> {
         profile
             .open_thread_ids()
             .filter_map(|thread_id| self.cards.get(thread_id))
             .filter(|card| !card.is_archived)
-            .filter_map(|card| card.last_activity_at_ms)
+            .filter_map(|card| {
+                card.last_activity_at_ms.or_else(|| {
+                    card.created_at_ms
+                        .filter(|_| card.thread_id == profile.session_thread_id)
+                })
+            })
             .max()
     }
 }
