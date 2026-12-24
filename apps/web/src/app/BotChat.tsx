@@ -77,7 +77,7 @@ import { BotStallDock } from "../bot-home/BotStallDock.tsx";
 import { HostPoolFailoverBanner } from "../bot-home/PoolFailoverBanner.tsx";
 import { ProactiveBriefingCard } from "../bot-home/ProactiveBriefingCard.tsx";
 import { useDeferredMount } from "../bot-home/deferredMount.tsx";
-import { BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
+import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { btn } from "./rail.tsx";
 
 function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
@@ -658,10 +658,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       }}
     />
   ) : null;
-  // The history is on its way and nothing of the chat is known yet. A chat with a first line, a message being sent or a
-  // turn starting shows its timeline at once. The placeholder lies over the empty timeline, which stays mounted.
-  const historyPending = view !== undefined && !view.caughtUp && !view.subscriptionError && snap.connection === "open"
-    && view.lines.length === 0 && outbox.length === 0 && pending.length === 0 && !startingTurn;
   const transcript =
     chatKey && !timelineMounted ? (
       <BotTranscriptSkeleton />
@@ -714,7 +710,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
             />
           }
         />
-        {historyPending ? <div style={{ display: "flex", inset: 0, pointerEvents: "none", position: "absolute" }}><BotTranscriptSkeleton /></div> : null}
+        <BotHistoryPlaceholder view={view} connected={snap.connection === "open"} sending={outbox.length > 0 || pending.length > 0 || startingTurn} />
       </V1Boundary>
       </BotChatTranscriptLayer>
     ) : emptyStateNode ?? (

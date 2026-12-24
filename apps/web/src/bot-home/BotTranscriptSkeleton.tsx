@@ -4,6 +4,7 @@
 // flash of bars (UX-STATE-01: skeleton for a known structure, no fake content).
 import "../motion/microMotion.css";
 import "./botChatPolish.css";
+import type { ThreadView } from "../host/store.ts";
 import * as P from "../paper/parts.tsx";
 import { CHAT_LANE_PADDING } from "../timeline/chatLanePadding.ts";
 import { useBotHomeCopy } from "./copy.ts";
@@ -28,6 +29,13 @@ export function BotTranscriptSkeleton() {
       </div>
     </div>
   );
+}
+
+/** Lies over a chat's empty timeline, which stays mounted, while its history is on its way and nothing of it is known yet.
+ * A chat with a first line, a message being sent or a turn starting shows its timeline at once. */
+export function BotHistoryPlaceholder({ view, connected, sending }: { readonly view: ThreadView; readonly connected: boolean; readonly sending: boolean }) {
+  if (!connected || sending || view.caughtUp || view.subscriptionError || view.lines.length > 0) return null;
+  return <div style={{ display: "flex", inset: 0, pointerEvents: "none", position: "absolute" }}><BotTranscriptSkeleton /></div>;
 }
 
 /** The whole chat while its chunk loads: the transcript above a card in the composer's place. */

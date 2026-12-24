@@ -16,6 +16,7 @@ import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../thre
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
+import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -40,6 +41,16 @@ export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof u
   const streaming = useHostSelector((s) => hasRunningThread(s.state.cards), Object.is);
   useDesktopIdleReclaimSignals(idleReclaimViewOf(ui, streaming));
   return null;
+}
+
+/** The sidebar in its own column, with the handle at its edge that sets the width. */
+export function DockedSidebar({ size, children }: { readonly size: ReturnType<typeof useThreadSidebarWidth>; readonly children: ReactNode }) {
+  return (
+    <div data-resizable-sidebar="">
+      {children}
+      <SidebarResizeHandle width={size.width} minWidth={size.minWidth} maxWidth={size.maxWidth} onCommitWidth={size.setWidth} onReset={size.resetWidth} />
+    </div>
+  );
 }
 
 /** The cards map for a screen that lists cards (usage, settings, the split pane and its picker): it re-renders with the
