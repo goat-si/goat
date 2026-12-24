@@ -12,6 +12,8 @@ pub mod reducer;
 pub mod ticket;
 
 #[cfg(test)]
+mod redact_gutter_tests;
+#[cfg(test)]
 mod redact_tests;
 #[cfg(test)]
 mod reducer_tests;

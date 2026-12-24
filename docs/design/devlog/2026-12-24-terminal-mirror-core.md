@@ -46,8 +46,9 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
   still moves the cursor between its characters is hidden whole: two attempts to guess what such moves mean both leaked.
 - **The width of a row is a range.** Marks and joined pictures take a different number of cells from program to program, so an
   uncertain width never ends a wrapped secret.
-- **Marks that a program repeats before every row (`> `, `# `, `+ `, `- `, bullets) count as a frame.** One that touches the text
-  (`+text`) counts when a row beside it has the same one in the same column, or a line number is before it. In a list, the first word
+- **Marks that a program repeats before every row (`> `, `# `, `+ `, `- `, bullets) count as a frame.** One that touches the text can
+  be a diff's (`-eyJ...`) or belong to it (`--token`), and nothing in a row tells which. So the text is read each way, one after
+  another, and what one reading hides stays hidden. In a list, the first word
   of the item below a hidden value can therefore be hidden with it.
 - **A token that starts with `eyJ` is looked through for 16 KiB.** If it goes on after that, all of it is hidden, so the limit
   cannot show anything.
@@ -90,20 +91,25 @@ Contracts, drivers, dispatch and the apps come in the next slice (PR-H1b). Nothi
 - Independent review, round 5 (same model, on `38bb36b350`): 0 P0, 2 P1, 1 P2. P1: a panic on commands that name key markers
   (`sed '/-----BEGIN/,/-----END .../p'`), which the round 4 fix had brought in, and a wrapped token in a diff whose marks touch the
   text. P2: known values that hold a mark themselves. All are fixed with tests that failed first.
+- Independent review, round 6 (same model, on `aa5f359cfc`): 0 P0, 2 P1, 2 P2. P1: a flag alone on a row under another flag lost its
+  dashes and with them its value's protection, and a token on one line of a diff was shown when the terminal wrapped it. Both came
+  from choosing one meaning for a mark. P2: a subtraction that could underflow, and quadratic time when every row ends in
+  something hidden. All are fixed, with tests that failed first except for the time.
 - Layout fuzz (a throwaway program, not in the tree) on the final code. A leak is 12 letters and digits in a row of a secret that is
-  hidden when unbroken, on the full screen or at one of three random points while it grows. 1,174,999 texts, 0 leaks, 0 panics:
-  - 8 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
+  hidden when unbroken, on the full screen or at one of three random points while it grows. 558,628 texts, 0 leaks, 0 panics:
+  - 19 kinds of secret and known values with and without marks, wrapped by cell width or by words at 14 to 113 columns, after
     Korean, Japanese, combining marks and joined emoji, with 28 kinds of frames, prefixes, touching marks, bullets, line numbers
-    and marks at the end of a row;
+    and marks at the end of a row, or on one line of a diff or a search result;
+  - commands with a secret flag at any place, and a key in JSON, whole or cut;
   - private key rows, whole or cut, with and without markers, with 11 kinds of gutter, some after a certificate or armor headers.
-  - Beside them 200,000 texts of key markers in random order, for panics only.
-  - An earlier version of the same program finds the round 4 leaks in the commit before their fixes, in about half of the texts
-    with a repeated prefix.
+  - Beside them 100,000 texts of key markers in random order, for panics only.
+  - Earlier versions of the program find the leaks of rounds 4 and 6 in the commits before their fixes.
 - On the way the fuzz found leaks no review had: a dot before a long token was counted as one of its dots, a row of a growing
   secret that looks like a word released the rows above it, an end marker that was still growing or wrapped was not
-  recognized, and a second token shape inside a long token took away the edge where it starts. All are fixed.
-- 10,134 windows of 40 rows from repository files: 29 hide more than the shared rules alone.
-- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 155 ms by content. The slowest case took 1.9 s before.
+  recognized, a second token shape inside a long token took away the edge where it starts, a name that is itself broken lost its
+  value, and the middle of a key in JSON was shown. All are fixed.
+- 10,134 windows of 40 rows from repository files: 22 hide more than the shared rules alone.
+- Time of `screen` in a release build for 800 rows of 90 characters: 1 to 302 ms by content. The slowest case took 1.9 s before.
 - The results of the gates on the head are in the PR.
 - NOT RUN: `real_hc_older_core_*` (needs an older hc), a load proof, Windows.
 

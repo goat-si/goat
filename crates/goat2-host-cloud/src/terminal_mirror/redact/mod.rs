@@ -148,8 +148,9 @@ impl MirrorRedactor {
                 touched: true,
             };
         }
-        let end = settled(&plain.text).unwrap_or(plain.text.len());
-        let text = &plain.text[..end];
+        let plain = rows::join_markers(&plain.text);
+        let end = settled(&plain).unwrap_or(plain.len());
+        let text = &plain[..end];
         let known = self.known.hide(text);
         let shown = rows::redact(&known);
         Redacted {

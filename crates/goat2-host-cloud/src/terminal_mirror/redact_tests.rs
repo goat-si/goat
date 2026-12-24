@@ -2,30 +2,30 @@ use super::redact::*;
 use super::reducer::PromptKind;
 use super::ticket::{OptionRole, PromptContent, PromptOption, PromptSubject};
 
-const HIDDEN: &str = "[REDACTED]";
+pub(super) const HIDDEN: &str = "[REDACTED]";
 
 /// A made-up key in a known shape, put together here so that no scanner takes this file for a leak.
-fn key() -> String {
+pub(super) fn key() -> String {
     ["sk", "-ant-", "api03-", &"Ab3dEf6hIj".repeat(9)].concat()
 }
 
-fn screen(raw: &str) -> Redacted {
+pub(super) fn screen(raw: &str) -> Redacted {
     MirrorRedactor::default().screen(raw)
 }
 
-fn view(content: &PromptContent) -> PromptView {
+pub(super) fn view(content: &PromptContent) -> PromptView {
     PromptView::of(content, &MirrorRedactor::default())
 }
 
 /// No run of `len` characters of `secret` is in `text`.
-fn assert_hidden(text: &str, secret: &str, len: usize) {
+pub(super) fn assert_hidden(text: &str, secret: &str, len: usize) {
     for start in 0..=secret.len() - len {
         let part = &secret[start..start + len];
         assert!(!text.contains(part), "{part:?} is in {text:?}");
     }
 }
 
-fn approval(command: Option<&str>) -> PromptContent {
+pub(super) fn approval(command: Option<&str>) -> PromptContent {
     let option = |label: &str, role| PromptOption {
         label: label.into(),
         role,
@@ -99,7 +99,7 @@ fn a_key_with_something_unseen_inside_is_hidden() {
 }
 
 /// `text` broken after every `width` characters, each row inside a frame.
-fn broken(text: &str, width: usize, open: &str, close: &str) -> String {
+pub(super) fn broken(text: &str, width: usize, open: &str, close: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let rows: Vec<String> = chars
         .chunks(width)
@@ -573,7 +573,7 @@ fn a_plain_looking_row_of_a_secret_does_not_release_the_rows_above() {
 }
 
 /// Rows of base64 as in the middle of a private key, all different.
-fn key_rows(count: usize) -> Vec<String> {
+pub(super) fn key_rows(count: usize) -> Vec<String> {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut seed = 7_u32;
     let mut row = || {
@@ -752,101 +752,10 @@ fn a_numbered_list_of_names_is_not_a_key() {
 }
 
 #[test]
-fn a_secret_under_a_prefix_that_every_row_repeats_is_hidden() {
-    let token = [
-        "eyJ",
-        "bHB8zwZruma5fhbGciOiJIUzI1NiJ9",
-        ".eyJ",
-        &"FiTLtwHmChZdq7".repeat(9),
-        ".9f4Ilud6dOStcpInq3kW8vB2xR5",
-    ]
-    .concat();
-    let known = "Tm9-harbor-Violet-0042-meadow-Copper-9981-stone-Bridge-winter-kettle";
-    let redactor = MirrorRedactor::new([known]);
-    for prefix in ["> ", "> > ", "# ", "+ ", "- ", "// ", "• ", "│ > "] {
-        for secret in [&token, &key(), known] {
-            for width in [18, 40, 78] {
-                let text = format!("the key is {secret} and so on");
-                let rows: Vec<String> = text
-                    .as_bytes()
-                    .chunks(width)
-                    .map(|row| format!("{prefix}{}", String::from_utf8_lossy(row)))
-                    .collect();
-                let text = format!("{prefix}From the notes:\n{}\n", rows.join("\n"));
-                for shown in [redactor.screen(&text), redactor.growing(&text)] {
-                    let shown = shown
-                        .text
-                        .replace(['\n', ' ', '>', '#', '+', '-', '/', '•', '│'], "");
-                    assert_hidden(&shown, &secret.replace('-', ""), 10);
-                }
-            }
-        }
-    }
-    let quote = "> some words\n>\n> - and more\n# of them";
-    assert_eq!(screen(quote).text, quote);
-}
-
-#[test]
-fn a_key_with_an_empty_row_before_its_data_is_hidden_without_its_end() {
-    let rows = key_rows(3);
-    for (label, header) in [
-        ("PGP PRIVATE KEY BLOCK", ""),
-        ("PGP PRIVATE KEY BLOCK", "Version: Example 1\n"),
-        (
-            "RSA PRIVATE KEY",
-            "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00FF\n",
-        ),
-    ] {
-        for count in 1..=3 {
-            let begin = ["-----BEGIN ", label, "-----"].concat();
-            let data = rows[..count].join("\n");
-            let text = format!("$ head key\n{begin}\n{header}\n{data}\n\nand more");
-            let shown = screen(&text);
-            assert_eq!(shown.text, format!("$ head key\n{HIDDEN}\n\nand more"));
-        }
-    }
-}
-
-#[test]
-fn key_rows_with_two_line_numbers_are_hidden() {
-    let rows: Vec<String> = key_rows(6)
-        .iter()
-        .enumerate()
-        .map(|(n, row)| format!("  {}  {} + {row}", n + 11, n + 12))
-        .collect();
-    let text = rows.join("\n") + "\n";
-    assert_eq!(screen(&text).text.trim_end(), HIDDEN);
-    assert_eq!(MirrorRedactor::default().growing(&text).text, "");
-}
-
-#[test]
 fn a_command_with_a_space_that_is_none_cannot_be_approved() {
     for space in ["\u{a0}", "\u{3000}", "\u{2003}"] {
         let shown = view(&approval(Some(&format!("cp a{space}b c"))));
         assert_eq!(shown.approve_hidden, Some(ApproveHidden::Disguised));
-    }
-}
-
-#[test]
-fn a_second_shape_inside_a_long_token_does_not_show_its_start() {
-    // The part after the hyphen looks like a token of its own, and it is broken as well.
-    let token = [
-        "eyJ",
-        "aK6hcqfCUG8ftsrA6sOa963eFgAJDSUr",
-        ".eyJ",
-        &"IH0oP3FGBa".repeat(48),
-        "-hf",
-        "_glmXzApQO3dXFwYLBOp9wRrkDlyvX3",
-        &"AMEeWK0P54".repeat(8),
-        ".agxJ3eRefO5vRmfbh6NMNv8C1",
-    ]
-    .concat();
-    for width in 40..60 {
-        for prefix in ["", "- "] {
-            let rows = broken(&token, width, prefix, "");
-            let shown = screen(&format!("{prefix}to a cargo\n{rows}\n"));
-            assert_hidden(&shown.text, &token, 10);
-        }
     }
 }
 
@@ -868,86 +777,4 @@ fn commands_that_name_key_markers_are_read() {
         let shown = view(&approval(Some(&command)));
         assert_eq!(shown.approve_hidden, Some(ApproveHidden::Redacted));
     }
-}
-
-#[test]
-fn a_secret_in_a_diff_whose_marks_touch_the_text_is_hidden() {
-    let token = [
-        "eyJ",
-        "t220sbHB8zwZruma5fhbGciOiJIUzI1NiJ9",
-        ".eyJ",
-        &"stS2JzgeFiTLtwHmChZd".repeat(7),
-        ".n7yLm56Dx3A69f4Ilud6dOStcpInq",
-    ]
-    .concat();
-    let known = "Tm9-harbor-Violet-0042-meadow-Copper-9981-stone-Bridge";
-    let redactor = MirrorRedactor::new([known]);
-    for (first, below) in [
-        ("  2 +", "    +"),
-        ("  2 -", "    -"),
-        (">", ">"),
-        ("-", "-"),
-        ("+", "+"),
-        (">>", ">>"),
-    ] {
-        for name in [
-            "",
-            "SERVICE_LINK=",
-            "const db = createClient(url, \"",
-            "token: ",
-        ] {
-            for secret in [&token, &key(), known] {
-                for width in [26, 40, 75, 400] {
-                    let text = format!("{name}{secret}");
-                    let rows: Vec<&str> = text
-                        .as_bytes()
-                        .chunks(width)
-                        .map(|row| std::str::from_utf8(row).unwrap())
-                        .collect();
-                    let text = format!("{first}{}\n", rows.join(&format!("\n{below}")));
-                    for shown in [redactor.screen(&text), redactor.growing(&text)] {
-                        let shown = shown.text.replace(['\n', ' ', '>', '+', '-'], "");
-                        assert_hidden(&shown, &secret.replace('-', ""), 10);
-                    }
-                }
-            }
-        }
-    }
-    let diff = "  2 -let a = 1;\n  2 +let a = 2;\n    +let b = 3;\n-p\n-x --token";
-    assert_eq!(screen(diff).text, diff);
-    // The mark belongs to the flag that names the value.
-    assert!(
-        !screen("-token plumorchard\n-x")
-            .text
-            .contains("plumorchard")
-    );
-}
-
-#[test]
-fn a_known_value_with_marks_in_it_is_hidden_in_every_layout() {
-    let value = "tulip + Zx9 + h77 + ab1";
-    let shown = MirrorRedactor::new([value]).screen("say tulip + Zx9 \n+ h77 + ab1 now");
-    assert_eq!(shown.text, format!("say {HIDDEN} now"));
-    let value = "- plum one\n- kiwi two\n- fig three";
-    let shown =
-        MirrorRedactor::new([value]).screen("│ - plum one  │\n│ - kiwi two  │\n│ - fig three │\n");
-    for part in ["plum", "kiwi", "three"] {
-        assert!(!shown.text.contains(part), "{}", shown.text);
-    }
-}
-
-#[test]
-fn rows_that_start_with_a_hyphen_of_the_secret_are_not_a_gutter() {
-    let tail = "Sl33LA2XiSIEtWNvq19nVo7g7BiJ8lgxyRjobYKTKiL3IkDj";
-    let shown = screen(&format!("the key is {}\n-ant-api03-MH\n-{tail} and", "sk"));
-    assert_hidden(&shown.text, tail, 8);
-    let shown = screen(&format!(
-        "2 +the key is {}\n  +-ant-api03-MH\n  +-{tail} and",
-        "sk"
-    ));
-    assert_hidden(&shown.text, tail, 8);
-    // A shell goes on after a backslash.
-    let value = "plum-Zx9-orchard-h77-violet";
-    let shown = MirrorRedactor::new([value]).screen("say plum-Zx9-or\\\nchard-h7\\\n7-violet now");
-    assert_eq!(shown.text, format!("say {HIDDEN} now"));
 }
