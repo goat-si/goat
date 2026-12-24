@@ -49,6 +49,15 @@ internal fun BotsPending(pinned: Int, rows: Int, more: Boolean, immediateRecover
     }
 }
 
+/** A connected computer that has no bots, as on iOS (BotsTabView.swift). */
+@Composable
+internal fun BotsEmpty(onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, top = 36.dp, end = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.bot_roster_empty), color = GoatTheme.colors.foregroundMuted, fontSize = 14.sp, textAlign = TextAlign.Center)
+        TextButton(onClick = onRefresh) { Text(stringResource(R.string.action_refresh)) }
+    }
+}
+
 /** RN features/workspace/BotsRosterPending.tsx:81-106. */
 @Composable
 internal fun BotsRefreshNotice(failure: String?, onRetry: (() -> Unit)?) {

@@ -1257,6 +1257,14 @@ class Beta25BotsConnectorsInboxTest {
         ui.await("the sheet") { ui.has("0 connected") }
     }
 
+    @Test
+    fun aConnectedComputerWithoutBotsSaysSoAndOffersARefresh() = runTest {
+        val live = attachLive()
+        val ui = renderShell(live, bots = emptyList())
+        ui.await("the empty roster") { ui.has("No bots available yet.") }
+        assertTrue("${ui.texts()}", ui.isEnabled("Refresh") && ui.isEnabled("Connect apps"))
+    }
+
     // ---- GP-08: a command card with text in the composer ----
 
     @Test
@@ -1386,9 +1394,11 @@ class Beta25BotsConnectorsInboxTest {
         }
     }
 
-    private fun emitBots(live: Live) {
+    private val threeBots = listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")
+
+    private fun emitBots(live: Live, bots: List<Pair<String, String>> = threeBots) {
         live.emit("""{"type":"cards_reset","subId":"sub-cards"}""")
-        for ((id, name) in listOf("goat" to "GOAT", "scout" to "Scout", "arch" to "Archivist")) {
+        for ((id, name) in bots) {
             val bot = JSONObject().put("botId", id).put("role", if (id == "goat") "main" else "member").put("name", name)
                 .put("purpose", "").put("sessionThreadId", "thr-$id")
                 .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus"))
@@ -1398,8 +1408,8 @@ class Beta25BotsConnectorsInboxTest {
     }
 
     /** The whole app, so the header, its dot and the sheet are wired as on a phone. */
-    private fun renderShell(live: Live): Ui {
-        emitBots(live)
+    private fun renderShell(live: Live, bots: List<Pair<String, String>> = threeBots): Ui {
+        emitBots(live, bots)
         return render { GoatWorkspaceApp(coreClient = live.client) }
     }
 

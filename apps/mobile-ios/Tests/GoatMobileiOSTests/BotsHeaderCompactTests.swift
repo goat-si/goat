@@ -99,6 +99,7 @@ final class BotsHeaderCompactTests: XCTestCase {
         let screen = await tab([ConnectAppsFixtures.connector("linear")])
         defer { screen.close() }
         let shown = screen.settled().labels
+        XCTAssertTrue(shown.contains("Open GOAT"), "the bots are on screen: \(shown)")
         XCTAssertFalse(shown.contains { $0.contains(Self.entrySubtitle) }, "a card under the bots: \(shown)")
         let plug = screen.frames("Connect apps")
         XCTAssertEqual(plug.count, 1, "\(shown)")

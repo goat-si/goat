@@ -146,6 +146,9 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
                     imageClient = rosterClient,
                     environmentId = roster.environmentId,
                 )
+                if (roster.entries.isEmpty() && roster.connected && !roster.reading && !roster.displayOnlyRefresh && failure == null && !workspace.isOffline) {
+                    item(key = "empty", contentType = "notice") { BotsEmpty(onRefresh = state::retry) }
+                }
             }
             if (roster.displayOnlyRefresh) {
                 item(key = "refresh-notice", contentType = "notice") {
