@@ -4,7 +4,7 @@
 
 use goat2_contracts::bot::BotSessionCapabilities as Caps;
 use goat2_contracts::{
-    ItemId, MachineRef, ModelSelection, ParentRef, RunId, RuntimeMode, ThreadId, ThreadKind,
+    ItemId, ModelSelection, ParentRef, RunId, RuntimeMode, ThreadId, ThreadKind,
 };
 use serde_json::{Value, json};
 
@@ -254,15 +254,11 @@ async fn a_write_answers_a_link_that_opens_from_any_thread_and_machine() {
     let (host, _codex, _data) = make_host_with_artifacts().await;
     let maker = thread(&host, "thr_maker", None);
     let guest = thread(&host, "thr_guest", Some(Caps::NO_PERSONAL_CAPABILITIES));
-    host.set_machine(MachineRef {
-        node_id: "mac-studio-1".into(),
-        name: "Mac Studio".into(),
-    });
     // A title cannot end the label early or start another link.
     let (id, made) = create(&host, &maker, "a](https://evil.test) [b").await;
     assert_eq!(
         made["link"],
-        format!("[a (https evil.test) b](goat-artifact://v1/{id}?host=mac-studio-1)")
+        format!("[a (https evil.test) b](goat-artifact://v1/{id}?host=local-dev)")
     );
     // A thread kept from the owner's other conversations is not told the machine's id.
     let (id, made) = create(&host, &guest, "Guest note").await;

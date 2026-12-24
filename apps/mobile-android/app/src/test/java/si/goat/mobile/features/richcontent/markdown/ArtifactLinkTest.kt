@@ -96,6 +96,8 @@ class ArtifactLinkTest {
             assertEquals(listOf("goat-artifact://v1/$id$query"), text.getStringAnnotations(LINK_TAG, 0, text.length).map { it.item })
             return decodeReferenceChip(text.getStringAnnotations(THREAD_CHIP_TAG, 0, text.length).single().item)
         }
+        // Other tests in this process list the same sample id.
+        KnownArtifacts.forget(id)
         assertEquals(ReferenceChip("an old title", ""), chip())
         KnownArtifacts.remember(ArtifactRecord(id, "Release plan", "html", 2, "v2", 2, 1))
         assertEquals(ReferenceChip("Release plan", "html"), chip())
