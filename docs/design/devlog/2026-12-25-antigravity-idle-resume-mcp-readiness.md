@@ -54,7 +54,8 @@ repeating the notice. So GOAT keeps the clarification and the wire filter, and t
    0700 on Unix, owner-only descriptor on Windows) and adds its path to that server's env once, before the first setup
    call, so every attempt in the process sends identical `mcpServers`. If the folder cannot be made, the session opens
    unchecked, as today. After setup the gate waits up to 500 ms for a locked file. If
-   there is none it repeats `session/resume` for the same session, at most twice, within 20 s in total.
+   there is none it repeats `session/resume` for the same session, at most twice. No repeat starts or keeps
+   being waited for past 20 s, and the last look for the file can add 500 ms.
    - A repeat needs `sessionCapabilities.resume`. Without it the gate never falls back to `session/load`.
    - A refused repeat (send gate) fails the start as today. Any other error keeps the first setup and goes to step 4, so
      a repeat can never retire a session or start a sign-in. A dead process fails at the next write, as today.
@@ -65,7 +66,7 @@ repeating the notice. So GOAT keeps the clarification and the wire filter, and t
    - A drop guard removes the folder, also when the handshake is cancelled.
    - Probes, text generation and sign-in runs are excluded. The waits are constants of the module.
 4. **When the tools still do not load**: start anyway. The warning is kept in the session state and emitted once, with the
-   first update of a turn the agent received, so a turn whose prompt was refused never carries it. Refusing would block every Antigravity thread where an administrator disabled
+   first update of a turn the agent received (session metadata does not count, it can arrive before the prompt), so a turn whose prompt was refused never carries it. Refusing would block every Antigravity thread where an administrator disabled
    MCP servers. There the warning returns after every recycle. That is accepted, because it is true each time.
 5. **Notice**: no behavior change. Update the provenance comment, and test that a repeated resume sends the clarification once.
 
@@ -93,6 +94,10 @@ that arrives after `agy` gave up would count as ready. It also adds host-core li
   Clearing the file before each repeat was not adopted: a repeat with loaded tools lists nothing, so it would never return.
 - Plan round 2 (same auditor): PASS, five P2. A killed bridge's file (now locked), the idle marker after a refused repeat,
   the warning on a refused turn and an unavailable folder are fixed. The repeated warning is accepted above.
+- Code review round 1 (another independent Opus 5.6 high): FAIL, one P1 and two P2, all fixed. `goat2-host` compiles the mock
+  agent's source without depending on the bridge crate, so its binaries did not build (the mock now uses the re-export in
+  `goat2_engine_acp::mcp`). Session metadata could use up the warning before a refused prompt. A repeat could start after the
+  time budget. The two P2 fixes have unit tests that failed first.
 
 ## Verification
 Red first, commit `0be8f75761` (tests, mock and plan only): the bridge test, the host listing test and four engine tests failed for
@@ -108,8 +113,10 @@ Live, GOAT's engine with the shipped bridge and `agy` 1.6.3, where the first `to
 | Check | Result |
 |---|---|
 | `cargo fmt --all -- --check` | exit 0 |
-| `cargo clippy --all-targets -- -D warnings` on the five crates below | exit 0 |
-| `cargo test` on `goat2-acp-mcp-bridge`, `goat2-engine-acp`, `goat2-host-mcp`, `goat2-engine-cursor`, `goat2-host-engines` | 2066 passed, 7 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo test` on `goat2-acp-mcp-bridge`, `goat2-engine-acp`, `goat2-engine-cursor`, and the `goat2-host-mcp` listing tests | 1343 passed, 0 failed |
+| `cargo test` on all of `goat2-host-mcp` and `goat2-host-engines` (before the review fixes, which touch neither) | 7 failed, below |
+| `cargo test -p goat2-host` with `real_acp`, `antigravity_attachments`, `acp_registry` | 40 passed, 0 failed, 2 ignored (all of `real_acp` is marked ignored) |
 | `pnpm check:ratchets`, `pnpm check:parity`, `scripts/check-layers.py --manifests` | exit 0, no limit changed |
 
 The 7 failures are all `mcp::stdio_pool::tests` in `goat2-host-mcp` (request timeouts). The same 7 fail with that crate at

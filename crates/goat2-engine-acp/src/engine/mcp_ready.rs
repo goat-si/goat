@@ -76,6 +76,7 @@ impl McpReady {
             }
             let Some(repeat) = repeat
                 .as_ref()
+                .filter(|_| tokio::time::Instant::now() < deadline)
                 .filter(|_| !shared.stopping.load(Ordering::SeqCst))
             else {
                 return ToolsLoad::Missing;
@@ -110,5 +111,65 @@ impl McpReady {
 impl Drop for McpReady {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use serde_json::json;
+
+    use super::super::test_support::{active_turn, test_shared};
+    use super::*;
+
+    /// The turn exists before its prompt is written, and a refused prompt discards it. Session metadata can
+    /// arrive in between, so it must not use up the warning.
+    #[tokio::test]
+    async fn the_warning_waits_for_an_update_only_a_received_prompt_causes() {
+        let (shared, mut events) = test_shared();
+        {
+            let mut state = shared.state.lock().unwrap();
+            state.turn = Some(active_turn(1, "go"));
+            state.goat_tools_missing = true;
+        }
+        let update = |update: serde_json::Value| json!({"sessionId": "sess-1", "update": update});
+        shared.on_session_update(&update(
+            json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+        ));
+        assert!(shared.state.lock().unwrap().goat_tools_missing);
+
+        let chunk = update(
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+        );
+        shared.on_session_update(&chunk);
+        shared.on_session_update(&chunk);
+        let mut warnings = 0;
+        while let Ok(event) = events.try_recv() {
+            warnings += usize::from(format!("{event:?}").contains("without GOAT's tools"));
+        }
+        assert!(!shared.state.lock().unwrap().goat_tools_missing);
+        assert_eq!(warnings, 1);
+    }
+
+    /// A repeat written after the budget ended would still run in the agent beside the first prompt.
+    #[tokio::test(start_paused = true)]
+    async fn no_repeat_is_sent_once_the_budget_is_spent() {
+        let (shared, _events) = test_shared();
+        let dir = tempfile::tempdir().unwrap();
+        let ready = McpReady {
+            dir: dir.path().join("ready"),
+        };
+        let sent = AtomicUsize::new(0);
+        let slow_repeat = || async {
+            sent.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(REPEAT_BUDGET - REPORT_GRACE - Duration::from_millis(100)).await;
+            Ok(SessionSetup::default())
+        };
+        assert_eq!(
+            ready.load(&shared, Some(slow_repeat)).await,
+            ToolsLoad::Missing
+        );
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
     }
 }

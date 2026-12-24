@@ -48,7 +48,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use goat2_acp_mcp_bridge::ready::ToolsReady;
+use goat2_engine_acp::mcp::ToolsReady;
 use serde_json::{Value, json};
 
 use super::{Agent, env, flag};

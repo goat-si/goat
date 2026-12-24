@@ -600,7 +600,10 @@ impl Shared {
             let root_update = subagent_event.is_none() && child.is_none();
             if root_update && let Some(turn) = state.turn.as_mut() {
                 turn.before_root_update(kind, update, &mut out);
-                if std::mem::take(&mut state.goat_tools_missing) {
+                // Metadata can arrive before the prompt is written, and a refused prompt drops the turn.
+                if !is_startup_metadata_update(params)
+                    && std::mem::take(&mut state.goat_tools_missing)
+                {
                     let message = mcp_ready::MISSING_TOOLS_NOTICE.to_owned();
                     turn.projector.notice(message, true, &mut out);
                 }
