@@ -78,7 +78,9 @@ On the rebased branch:
 - `cargo test -p goat2-host-cua --lib`, `cargo test -p goat2-host --test stage_routes`,
   `cargo test -p goat2-host-ws --test route_wire_classification`: all pass.
 - `cargo clippy -p goat2-host-cua -p goat2-host-ws -p goat2-host --all-targets -- -D warnings`, `cargo fmt --check`: clean.
-- `scripts/test-computer-use-helper.sh`: all suites pass, no private system symbols.
+- `scripts/test-computer-use-helper.sh`: all suites pass except `HelperSafetyTests`, no private system symbols. That suite fails the same way on
+  unchanged `bd6059e164`: #7309 added a check for a password-manager app id that is not in the always-blocked list. This lane
+  does not touch those files.
 - `node --test apps/desktop/src/updates/updateSupervisor.test.ts`: compiles the real supervisor and runs the real swap script
   against 14 moves. One case failed about once in 14 runs because its fixture created a file before writing it. With an atomic
   write it passed 18 of 18.
