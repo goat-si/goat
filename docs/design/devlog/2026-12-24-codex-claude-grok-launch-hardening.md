@@ -164,6 +164,11 @@ Each test failed before its fix.
 `check-discipline` reads only committed code, so its clean result before 72c75880ca5 covered none of this change. On that
 commit it reports one wall-clock line in a test. The line builds a start time 60 s in the past and now carries the reason.
 
+Round 2 (independent reviewer, 2026-12-24, on 65021e5bc58): PASS, 0 P0, 0 P1, 1 new P2. All six findings of round 1 are
+closed. The new P2, a Grok slot switched during startup, is listed under Open Gaps. The reviewer also started the real
+1.0.116 three times in one scratch home: signing in with a key leaves no `auth.json`, so the next start does not take the
+key for an account.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
@@ -203,6 +208,11 @@ signed-in Codex, Claude or Grok turn, and a Claude Code session with the real CL
   disconnect), which its own lock check cannot see. A database set to `journal_mode=delete` shows no lock while idle. The
   lock ranges were measured on Linux only.
 - On Windows an overlay home is never repaired, because its files can be hard links to the shared home.
+- A Grok slot switched between the launch and the `initialize` answer: the process keeps the home of the first slot, while
+  the sign-in choice reads the new one. If only the first slot has an account and a key is stored, the turn being started can
+  be billed to the key (the `authenticate` request was reproduced with a fake Grok). The next turn restarts on the new
+  slot. The fix is to choose from the launched process's `GROK_HOME`, which means passing it through `flavor.rs` and
+  `engine/factory_handshake.rs`, outside this lane.
 - An expired Grok sign-in next to a key still opens the session the old way, which newer CLIs refuse. Using the key
   there would change who pays without asking.
 - A Grok subscription whose CLI refuses `session/new` still needs `cached_token` to be listed. Not observed, because it
