@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { withClientRuntimeImports } from "./testing/clientRuntimeImports.ts";
+import { withEnglishInCode } from "./testing/interfaceWords.ts";
 
 // The row adds screen metadata, thumbnails, and setup refusal recovery. Strip every approved seam and check
 // that the remainder is still the v1 lift byte for byte.
@@ -393,7 +394,7 @@ function assertV1AfterAdaptations(source: string) {
 }
 
 describe("v1 TimelineWorkEntryRow: recorded adaptations", () => {
-  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8"));
+  const source = withClientRuntimeImports("TimelineWorkEntryRow.tsx", withEnglishInCode("TimelineWorkEntryRow.tsx", readFileSync(fileURLToPath(new URL("../components/chat/TimelineWorkEntryRow.tsx", import.meta.url)), "utf8")));
 
   it("is v1's byte for byte without the adaptations", () => {
     assertV1AfterAdaptations(source);
