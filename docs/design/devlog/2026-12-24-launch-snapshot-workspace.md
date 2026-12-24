@@ -82,7 +82,7 @@ variant unseen), and tighter reminder conditions.
 - Restore: `crates/goat2-host-worktree/src/worktree/restore_core/recreate.rs`,
   `crates/goat2-host-worktree-runtime/src/worktree/restore/`.
 - Catalog: `crates/goat2-host-mcp-catalog/src/catalog/remote_dispatch.json` (schema, guide).
-- Web demo host: `apps/web/src/host/fake-host/helpers.ts` if the type needs it.
+- Web demo host: `apps/web/src/host/fake-host/helpers.ts`.
 
 ## Tests (red first)
 
@@ -96,8 +96,35 @@ variant unseen), and tighter reminder conditions.
 
 ## Verification Proofs
 
-Pending.
+Code at `fbf7842763`, rebased on `origin/goat2` `f11179d7b3`, on a Linux runner.
+
+- RED before the implementation: `c52d_workspace` 1 failed, `goat2-host-worktree` `snapshot_tests` 11 failed,
+  `goat2-host-ports` 2 failed, all because `snapshot` was an unknown type. Each protection was also removed on its own
+  afterwards: linking `symlinkDirectories` fails `configured_directories_are_not_linked_to_the_source`, passing
+  `SnapshotConsumed` to the saved launch fails `a_saved_launch_records_the_attempt`.
+- `cargo test --lib`: worktree 368, worktree-runtime 74, ports 649, peer 93, mcp 396, mcp-catalog 36, mcp-dispatch 746,
+  forge 951, core 728 passed, 0 failed.
+- `cargo test -p goat2-contracts`: 1,045 passed in 162 binaries, the generated file drift check included.
+- `cargo test -p goat2-host` for `core_behaviour`, `worktree_threads`, `session_instructions`, `remote_dispatch_pen2`,
+  `remote_ui_thread_start`, `plan_children`, `worktree_restore`, `fork_command`: 667 passed, 0 failed.
+- `cargo clippy --all-targets -- -D warnings` on the ten changed crates and on `core_behaviour`, `cargo fmt --all
+  --check`: clean.
+- `pnpm check:ratchets` passes (`host-core-src-lines` 87200 of 88000), `pnpm check:parity` 0 findings,
+  `pnpm -r typecheck` clean, `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Code review: independent (`claude-opus-5-6`, high) on the first commit, no P0 or P1, 2 P2, PASS. Both P2 are fixed
+  (the source named in the session text, the reminder for helpers of a snapshot thread), as are aliased paths, the
+  reminder that vanished with an archived starter, retries of permanent refusals, the note left after a workspace
+  change and the test gaps for the capture loop and Stop. These fixes had no second review.
+- NOT RUN: macOS and Windows. The checkout, capture and restore code is shared with worktree forks, which run there.
+- NOT RUN: a real provider session. The end-to-end tests use the fake engine with real Git repositories.
+- NOT RUN: the other `goat2-host` test binaries, the workspace-wide suite, and web, Electron and mobile tests.
 
 ## Open Gaps
 
-Pending.
+- A second attempt that crashes between planning its branch and recording its checkout, after the first checkout was
+  deleted by hand, leaves an unfinished worktree without the message an ordinary worktree gives (review P3).
+- The guide names submodules, scratch and no commit as limits. Sparse checkouts, unresolved merges and nested
+  untracked repositories are only named by the refusal, because the entry is at its byte cap (review P3).
+- No test covers a snapshot of a checkout of a managed repository end to end, or the owning machine's refusal of a
+  task snapshot without a folder (review P3).
+- Local `task.create` has no snapshot. Next step: an `isolation: "snapshot"` value if coordinators ask for it.
