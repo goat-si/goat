@@ -553,7 +553,7 @@ export class FaceMotion {
     this.nextMove = this.tick + steps + this.steps(this.pick(pause) * (this.isCalm ? calmPause : 1));
   }
 
-  /** Next entry of the shuffled bag: never what was drawn last, no big move after another, and no full turn too soon. */
+  /** Next entry of the shuffled bag: never what was played last, no big move after another, and no full turn too soon. */
   private draw(): string | null {
     const source = this.rule.bag;
     for (let round = 0; round < 2; round++) {
@@ -606,6 +606,8 @@ export class FaceMotion {
       this.lastFullTurn = this.tick;
     }
     this.big = data.big === true;
+    // Also for a move from a cue or a person, so the first draw after it does not repeat it.
+    this.last = this.variant(move);
     const steps = this.steps(data.len);
     this.running.push({ data, start: this.tick, end: this.tick + steps });
     for (const cue of data.gaze ?? []) this.planCue(this.tick, cue, 1, asked);
