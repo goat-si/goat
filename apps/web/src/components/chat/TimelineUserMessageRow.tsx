@@ -179,7 +179,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
       ) : null}
       <div
         className={cn(
-          "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground",
+          "min-w-0 max-w-[80%] rounded-(--radius-bubble) bg-message text-message-foreground",
           expanded && "w-full",
         )}
       >
@@ -256,7 +256,7 @@ function FoldedMessageHeader(props: {
       aria-label={props.summary ? undefined : `Message from ${props.name}`}
       data-scroll-anchor-ignore
       onClick={props.onToggle}
-      className="flex w-full min-w-0 items-center gap-1.5 rounded-2xl px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex w-full min-w-0 items-center gap-1.5 rounded-(--radius-bubble) px-3 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"
     >
       {Lead ? <Lead className="size-4 shrink-0 stroke-2 text-muted-foreground" /> : null}
       {props.lead ? (
@@ -695,8 +695,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         />
       ) : (
         <div
+          data-user-message-bubble=""
           className={cn(
-            "relative min-w-0 max-w-[70%] rounded-2xl px-4 py-2.5 text-message-foreground",
+            "relative min-w-0 max-w-[70%] rounded-(--radius-bubble) px-4 py-2.5 text-message-foreground",
             userMessage.attribution === "guest" ? guestBubbleClassName(false) : "bg-message",
           )}
         >
