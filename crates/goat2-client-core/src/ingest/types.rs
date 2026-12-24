@@ -60,6 +60,7 @@ pub enum HostFrameRouteKind {
     CardsReset,
     CardChanged,
     CardPage,
+    GroupRollups,
     CardsChanged,
     CardRemoved,
     CardsCaughtUp,
@@ -145,7 +146,7 @@ pub enum HostFrameRouteKind {
 }
 
 /// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 89] = [
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 90] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::Providers,
@@ -155,6 +156,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 89] = [
     HostFrameRouteKind::CardsReset,
     HostFrameRouteKind::CardChanged,
     HostFrameRouteKind::CardPage,
+    HostFrameRouteKind::GroupRollups,
     HostFrameRouteKind::CardsChanged,
     HostFrameRouteKind::CardRemoved,
     HostFrameRouteKind::CardsCaughtUp,
@@ -250,6 +252,7 @@ impl HostFrameRouteKind {
             Self::CardsReset => "cards_reset",
             Self::CardChanged => "card_changed",
             Self::CardPage => "card_page",
+            Self::GroupRollups => "group_rollups",
             Self::CardsChanged => "cards_changed",
             Self::CardRemoved => "card_removed",
             Self::CardsCaughtUp => "cards_caught_up",
@@ -345,6 +348,7 @@ impl HostFrameRouteKind {
             Self::CardsReset
             | Self::CardChanged
             | Self::CardPage
+            | Self::GroupRollups
             | Self::CardsChanged
             | Self::CardRemoved
             | Self::CardsCaughtUp => HostFrameDomain::Cards,
