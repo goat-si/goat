@@ -53,7 +53,7 @@ import type { UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
 import { runBotTabCommand } from "./botTabCommands.ts";
-import { innerSidebarJumpItems, railSlotElement, visibleSpaceRows } from "./sidebarJump.ts";
+import { innerSidebarJumpItems, railSlotElement, topSectionsToggle, visibleSpaceRows } from "./sidebarJump.ts";
 
 export interface ModelPickerToggleRequest {
   readonly inSideChat: boolean;
@@ -271,6 +271,15 @@ export function dispatchDailyShortcut(
       event.preventDefault();
       deps.toggleSidebarActivity();
       return true;
+
+    case "toggle_sidebar_sections": {
+      // The deferred section list owns the sections store, so the first frame only presses its button.
+      const toggle = topSectionsToggle(doc);
+      if (!toggle) return false;
+      event.preventDefault();
+      toggle.click();
+      return true;
+    }
 
     case "new_thread":
       event.preventDefault();
@@ -661,6 +670,7 @@ export function dispatchDailyShortcut(
 const FORWARDED_COMMANDS: ReadonlySet<string> = new Set([
   "sidebar.toggle",
   "sidebar.toggleActivity",
+  "sidebar.toggleSections",
   "rightPanel.toggle",
   "rightPanel.close",
   "rightPanel.toggleMaximized",

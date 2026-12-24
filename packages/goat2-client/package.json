@@ -380,6 +380,10 @@
       "types": "./src/provider-meta/index.ts",
       "import": "./src/provider-meta/index.ts"
     },
+    "./inline-mark-text": {
+      "types": "./src/shared/inlineMarkText.ts",
+      "import": "./src/shared/inlineMarkText.ts"
+    },
     "./goat-bot-preview-text": {
       "types": "./src/shared/goatBotPreviewText.ts",
       "import": "./src/shared/goatBotPreviewText.ts"

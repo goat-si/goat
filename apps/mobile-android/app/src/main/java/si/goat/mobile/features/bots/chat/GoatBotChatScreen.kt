@@ -211,6 +211,7 @@ private fun GoatBotChatScreenContent(
     val headerVis = GoatBotHeaderVisibility.resolve(snapshot, hasEditBotDestination = GoatBotHomeTargets.canEditBot(snapshot))
     val customize = if (headerVis.showEditBot) ({ editingBot = true }) else onCustomize
     val selectedMatchEntryId = state.focusedFindMatch?.entryId ?: state.findMatchEntryIds.getOrNull(state.findSelectedIndex)
+    val searchedMessageId = rememberGoatBotMessageJump(viewModel, snapshot?.activeThreadId)
     val conversationKey = "${snapshot?.environmentId.orEmpty()}:${snapshot?.activeChatTabId ?: snapshot?.activeThreadId ?: "main"}"
 
     // S1-01: Suppress foreground pushes & unread badges while this bot chat is foreground & uncovered.
@@ -388,7 +389,7 @@ private fun GoatBotChatScreenContent(
                         transcript = transcript,
                         streamingFlow = viewModel.streamingEntry,
                         botName = botName,
-                        focusedEntryId = selectedMatchEntryId,
+                        focusedEntryId = selectedMatchEntryId ?: searchedMessageId,
                         onLoadOlderHistory = viewModel::loadOlderHistory,
                         loadAvatarImage = avatarLoader,
                         onOpenArtifact = onOpenArtifact,

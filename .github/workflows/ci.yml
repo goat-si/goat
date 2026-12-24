@@ -556,6 +556,21 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
 
+      # Matches engines.node ("26.12.1") in root package.json (signs the installer fixtures).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Here that means LibreSSL
+      # and a Python without cryptography, as on a new Mac.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
+
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -913,6 +928,16 @@ jobs:
       - name: Test the release .dSYM cleanup
         shell: bash
         run: bash scripts/test-release-dsym-cleanup.sh
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Ubuntu's own OpenSSL 3 is covered
+      # too; the macOS jobs run the same three on LibreSSL.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
 
       # Surface parity gates across the Rust host, Go Pen 2 and Web/Desktop (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
@@ -2040,6 +2065,21 @@ jobs:
           key: macos
           save-if: false
           cache-on-failure: true
+
+      # Matches engines.node ("26.12.1") in root package.json (signs the installer fixtures).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      # The one-line installers must check SHA256SUMS.sig with only what the system ships (scripts/install-goat2-server.sh and
+      # pen/install/install.sh): their built-in Perl Ed25519 verifier against RFC 8032 and Node, then whole installs of a
+      # locally signed release with PATH=/usr/bin:/bin:/usr/sbin:/sbin. Here that means LibreSSL
+      # and a Python without cryptography, as on a new Mac.
+      - name: Test the installers' signature check on the system PATH
+        shell: bash
+        run: |
+          node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
+          sh scripts/test-install-goat2-server.sh
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings

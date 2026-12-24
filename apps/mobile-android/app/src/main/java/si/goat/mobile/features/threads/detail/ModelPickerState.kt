@@ -9,6 +9,9 @@ import si.goat.mobile.features.threads.ComposerModelTrait
 import si.goat.mobile.features.threads.ComposerOptionValue
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.isDefaultProviderInstance
+import si.goat.mobile.features.threads.providerDriverLabel
+import si.goat.mobile.features.threads.providerTabKey
 
 /** Identical model slugs on separate signed-in accounts remain distinct selections. */
 internal fun ComposerModelOption.matchesSelection(selection: ComposerSelection): Boolean =
@@ -24,8 +27,8 @@ internal enum class ModelPickerStage {
 }
 
 /**
- * One tab of the Stage 2 horizontal provider dock: Favorites (`★`) followed by one tab per provider account. [Provider.key] is
- * the account ([ComposerModelOption.providerInstanceKey]); [Provider.name] is only what it is called.
+ * One tab of the Stage 2 horizontal provider dock: Favorites (`★`) followed by one tab per provider. [Provider.key] is what its
+ * accounts share ([ComposerModelOption.providerTabKey]); [Provider.name] is only what it is called.
  */
 internal sealed interface ModelPickerProviderTab {
     data object Favorites : ModelPickerProviderTab
@@ -90,15 +93,25 @@ internal data class ModelPickerState(
     val query: String = "",
     /** The dock tab chosen in Stage 2; null follows the current model's provider. */
     val chosenTab: ModelPickerProviderTab? = null,
+    /** The account picked in a tab since Stage 2 opened, by [ModelPickerProviderTab.Provider.key]. */
+    val chosenAccounts: Map<String, String> = emptyMap(),
     val favoriteModelIds: Set<String> = emptySet(),
     val showLegacy: Boolean = false,
     val manageHidden: Boolean = false,
     val hiddenModelIds: Set<String> = emptySet(),
     val unhiddenModelIds: Set<String> = emptySet(),
 ) {
-    fun openModelList(): ModelPickerState = copy(stage = ModelPickerStage.MODELS, query = "", chosenTab = null)
+    fun openModelList(): ModelPickerState =
+        copy(stage = ModelPickerStage.MODELS, query = "", chosenTab = null, chosenAccounts = emptyMap())
 
     fun selectTab(tab: ModelPickerProviderTab): ModelPickerState = copy(chosenTab = tab, query = "")
+
+    /** Lists the models of [account] in its provider's tab. It only looks: the selection changes when a model is picked. */
+    fun selectAccount(account: ComposerModelOption): ModelPickerState = copy(
+        chosenTab = ModelPickerProviderTab.Provider(account.providerTabKey, account.provider),
+        chosenAccounts = chosenAccounts + (account.providerTabKey to account.providerInstanceKey),
+        query = "",
+    )
 
     fun isFavorite(modelId: String): Boolean = modelId in favoriteModelIds
 
@@ -172,28 +185,47 @@ internal data class ModelPickerState(
     fun hasLegacyModels(models: List<ComposerModelOption>): Boolean = models.any { it.isLegacy }
 
     fun activeTab(models: List<ComposerModelOption>): ModelPickerProviderTab {
-        val accounts = accountTabs(models)
+        val tabs = providerTabs(models)
         when (val current = chosenTab) {
             ModelPickerProviderTab.Favorites -> return current
-            is ModelPickerProviderTab.Provider -> accounts.firstOrNull { it.key == current.key }?.let { return it }
+            is ModelPickerProviderTab.Provider -> tabs.firstOrNull { it.key == current.key }?.let { return it }
             null -> Unit
         }
-        // The chosen account's own tab comes first: resolve() may answer with a sibling that lists the same model.
-        val selectedKey = draft.providerInstanceId?.trim()?.takeIf { id -> accounts.any { it.key == id } } ?: ComposerModelOption.resolve(
+        val selectedKey = draftAccount(models)?.providerTabKey
+        return tabs.firstOrNull { it.key == selectedKey } ?: tabs.firstOrNull() ?: ModelPickerProviderTab.Favorites
+    }
+
+    /** The account the draft sends with. It comes before resolve(), which may answer with a sibling that lists the same model. */
+    private fun draftAccount(models: List<ComposerModelOption>): ComposerModelOption? {
+        val id = draft.providerInstanceId?.trim()
+        return models.firstOrNull { it.providerInstanceKey == id } ?: ComposerModelOption.resolve(
             models = models,
             modelId = draft.modelId,
             providerInstanceId = draft.providerInstanceId,
-        )?.providerInstanceKey
-        return accounts.firstOrNull { it.key == selectedKey } ?: accounts.firstOrNull() ?: ModelPickerProviderTab.Favorites
+        )
     }
 
-    /** Rows of the active Stage 2 dock tab: one provider's models, or favorites (all models while searching). */
+    /**
+     * The account whose models the tab [tabKey] lists: the one picked in the menu, else the draft's, else the provider's first
+     * account. An account that cannot run any model comes last, because nothing in its list could be picked.
+     */
+    fun activeAccount(models: List<ComposerModelOption>, tabKey: String): ComposerModelOption? {
+        val accounts = tabAccounts(models, tabKey)
+        fun listed(key: String?) = accounts.firstOrNull { it.providerInstanceKey == key }
+        listed(chosenAccounts[tabKey])?.let { return it }
+        listed(draftAccount(models)?.providerInstanceKey)?.let { return it }
+        val usable = accounts.filter { account -> models.any { it.providerInstanceKey == account.providerInstanceKey && !it.isUnavailable } }
+        return usable.firstOrNull { isDefaultProviderInstance(it.providerDriver.orEmpty(), it.providerInstanceKey) }
+            ?: usable.firstOrNull() ?: accounts.firstOrNull()
+    }
+
+    /** Rows of the active Stage 2 dock tab: the models of its active account, or favorites (all models while searching). */
     fun visibleModels(models: List<ComposerModelOption>): List<ComposerModelOption> {
         val needle = query.trim()
         val revealLegacy = manageHidden || showLegacy
         val scoped = when (val tab = activeTab(models)) {
             ModelPickerProviderTab.Favorites -> if (needle.isEmpty()) models.filter { isFavorite(it) } else models
-            is ModelPickerProviderTab.Provider -> models.filter { it.providerInstanceKey == tab.key }
+            is ModelPickerProviderTab.Provider -> activeAccount(models, tab.key)?.providerInstanceKey.let { key -> models.filter { it.providerInstanceKey == key } }
         }
         val visibilityFiltered = scoped.filter { option ->
             val selected = rowMarking(option, draft).selectedFill
@@ -210,7 +242,11 @@ internal data class ModelPickerState(
     }
 
     fun searchPlaceholder(models: List<ComposerModelOption>): String = when (val tab = activeTab(models)) {
-        is ModelPickerProviderTab.Provider -> "Search ${tab.name} models"
+        is ModelPickerProviderTab.Provider -> {
+            // The search covers one account, so with several it names that account.
+            val account = activeAccount(models, tab.key).takeIf { it?.providerHasSiblings == true || tabAccounts(models, tab.key).size > 1 }
+            "Search ${account?.provider ?: tab.name} models"
+        }
         ModelPickerProviderTab.Favorites -> "Search all models"
     }
 
@@ -388,13 +424,24 @@ internal data class ModelPickerState(
             hiddenModelIds = hiddenModelIds,
         )
 
-        /** One tab per provider account, in catalog first-seen order. */
-        private fun accountTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab.Provider> =
-            models.distinctBy { it.providerInstanceKey }.map { ModelPickerProviderTab.Provider(it.providerInstanceKey, it.provider) }
+        /**
+         * One tab per provider, in catalog first-seen order. A provider with several accounts goes by its own name, also while
+         * only one of them lists models; with one account, by the name of that account.
+         */
+        private fun providerTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab.Provider> =
+            models.groupBy { it.providerTabKey }.map { (key, options) ->
+                val first = options.first()
+                val shared = options.any { it.providerHasSiblings || it.providerInstanceKey != first.providerInstanceKey }
+                ModelPickerProviderTab.Provider(key, first.providerDriver?.takeIf { shared }?.let(::providerDriverLabel) ?: first.provider)
+            }
 
-        /** Stage 2 horizontal provider dock tabs: Favorites first, then one tab per provider account. */
+        /** The accounts with models in the tab [tabKey], one option each. */
+        fun tabAccounts(models: List<ComposerModelOption>, tabKey: String): List<ComposerModelOption> =
+            models.filter { it.providerTabKey == tabKey }.distinctBy { it.providerInstanceKey }
+
+        /** Stage 2 horizontal provider dock tabs: Favorites first, then one tab per provider. */
         fun dockTabs(models: List<ComposerModelOption>): List<ModelPickerProviderTab> =
-            listOf(ModelPickerProviderTab.Favorites) + accountTabs(models)
+            listOf(ModelPickerProviderTab.Favorites) + providerTabs(models)
 
         /** Effort rail steps. Persistent is its own option (infinity), never a rail step. */
         fun effortSteps(model: ComposerModelOption?): List<String> =

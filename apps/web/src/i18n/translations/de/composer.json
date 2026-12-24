@@ -308,6 +308,7 @@
   "composer.sourceBuiltIn": "Integriert",
   "composer.sourcePersonal": "Persönlich",
   "composer.sourceRepo": "Repo",
+  "composer.sourceSystem": "System",
   "composer.stash": "Ablage",
   "composer.stashCloseOne": "Versteckte Eingabeaufforderungen: {count}. Versteck schließen.",
   "composer.stashCloseOther": "Versteckte Eingabeaufforderungen: {count}. Versteck schließen.",

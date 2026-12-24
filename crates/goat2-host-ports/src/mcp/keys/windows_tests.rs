@@ -773,3 +773,48 @@ fn a_foreign_side_file_that_appears_after_the_check_fails_the_open() {
     assert!(marker(data.path()).exists(), "not recorded");
     assert_fails_closed(data.path());
 }
+
+/// A recorded refusal holds also when this build accepts the file that explains it: another account
+/// may have opened the store before its permissions were what they are now.
+#[test]
+fn a_recorded_refusal_holds_for_a_shape_this_build_accepts() {
+    let data = tempfile::tempdir().unwrap();
+    write_outcomes_and_crash(data.path());
+    let wal = side_file(data.path(), "-wal");
+    icacls(&wal, &["/grant", &format!("*{}:F", user_sid())]);
+    drop(Pinned::create(&marker(data.path()), Kind::File).unwrap());
+    assert_fails_closed(data.path());
+    assert!(marker(data.path()).exists());
+    assert_eq!(verdict(&wal), Verdict::Other, "the file was changed");
+}
+
+/// #7004: a log left by an elevated GOAT names this user alone, but Administrators own it (icacls
+/// does not show that). It is taken over and every outcome is still there. Only an elevated process
+/// can make such a file, so a standard one checks the rule on descriptors alone (owner_acl's tests).
+#[test]
+fn a_log_left_by_an_elevated_host_is_taken_over() {
+    let data = tempfile::tempdir().unwrap();
+    let (args, ok, t0) = write_outcomes_and_crash(data.path());
+    let wal = side_file(data.path(), "-wal");
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let owned = std::process::Command::new("icacls")
+        .no_console_window()
+        .arg(&wal)
+        .args(["/setowner", "*S-1-5-32-544"])
+        .output()
+        .unwrap();
+    if !owned.status.success() {
+        eprintln!("NOT RUN: this process is not elevated and cannot give a file to Administrators");
+        return;
+    }
+    let line = Pinned::open_readonly(&wal, Kind::File)
+        .unwrap()
+        .describe_acl()
+        .unwrap();
+    assert!(line.contains(" owner=S-1-5-32-544 "), "{line}");
+    let (handle, reason) = open_handle_explained(Some(data.path().to_path_buf()));
+    assert!(handle.durable().is_some(), "refused: {reason:?}");
+    assert!(!marker(data.path()).exists());
+    drop(handle);
+    assert_outcomes_kept(data.path(), &args, &ok, t0);
+}

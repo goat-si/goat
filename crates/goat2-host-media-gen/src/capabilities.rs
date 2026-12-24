@@ -6,7 +6,8 @@
 //! - `GET /api/media-gen/capabilities` (Web & Mobile UI controls).
 
 use goat2_contracts::{
-    MediaCapabilitiesResponse, MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind,
+    MediaCapabilitiesResponse, MediaKind, MediaModelCapability, MediaOperation, MediaOutputSize,
+    MediaRouteKind,
 };
 
 /// Hardcoded allowlist of vault secret names permitted for official BYOK media generation.
@@ -43,6 +44,28 @@ pub struct ModelProfile {
     pub durations_seconds: &'static [u32],
     pub max_two_frame_duration_seconds: Option<u32>,
     pub r2v_max_resolution: Option<&'static str>,
+    /// Rendering effort values the vendor API documents for this model (empty: no choice).
+    pub qualities: &'static [&'static str],
+    /// Output file formats the vendor API documents for this model (empty: no choice).
+    pub output_formats: &'static [&'static str],
+    /// Documented pixel size per aspect ratio (empty when the API names no fixed size).
+    pub output_sizes: &'static [OutputSizeSpec],
+}
+
+/// One documented output pixel size of a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSizeSpec {
+    pub aspect_ratio: &'static str,
+    pub resolution: Option<&'static str>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl OutputSizeSpec {
+    /// `WIDTHxHEIGHT` as the OpenAI Images API `size` parameter spells it.
+    pub fn pixel_string(&self) -> String {
+        format!("{}x{}", self.width, self.height)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,9 +79,41 @@ const IMAGE_RATIOS_WIDE: &[&str] = &["1:1", "4:3", "3:4", "16:9", "9:16", "3:2",
 const VIDEO_RATIOS_STD: &[&str] = &["16:9", "9:16", "1:1", "4:3", "3:4"];
 const VIDEO_RATIOS_GOOGLE: &[&str] = &["16:9", "9:16"];
 
+// OpenAI Images API `size` for GPT Image models: `auto` or one of three named sizes
+// (https://platform.openai.com/docs/api-reference/images/create). Only the ratios of those three
+// named sizes are advertised, so a chosen ratio always maps to a size the API documents.
+const OPENAI_IMAGE_RATIOS: &[&str] = &["1:1", "3:2", "2:3"];
 const OPENAI_IMAGE_RES: &[&str] = &["auto", "1024x1024", "1536x1024", "1024x1536"];
-const GOOGLE_IMAGE_RES: &[&str] = &["1K", "2K", "4K", "8K"];
-const XAI_IMAGE_RES: &[&str] = &["1k", "1.5k", "2k"];
+const OPENAI_IMAGE_SIZES: &[OutputSizeSpec] = &[
+    OutputSizeSpec {
+        aspect_ratio: "1:1",
+        resolution: None,
+        width: 1024,
+        height: 1024,
+    },
+    OutputSizeSpec {
+        aspect_ratio: "3:2",
+        resolution: None,
+        width: 1536,
+        height: 1024,
+    },
+    OutputSizeSpec {
+        aspect_ratio: "2:3",
+        resolution: None,
+        width: 1024,
+        height: 1536,
+    },
+];
+// `quality` and `output_format` of the same endpoint
+// (https://developers.openai.com/api/docs/guides/image-generation).
+const OPENAI_IMAGE_QUALITIES: &[&str] = &["auto", "low", "medium", "high"];
+const OPENAI_IMAGE_FORMATS: &[&str] = &["png", "jpeg", "webp"];
+// Gemini `image_size` tiers (https://ai.google.dev/gemini-api/docs/image-generation).
+const GOOGLE_IMAGE_RES: &[&str] = &["1K", "2K", "4K"];
+// xAI `resolution` and `quality` for grok-imagine-image-2.0
+// (https://docs.grok.com/developers/model-capabilities/images/generation).
+const XAI_IMAGE_RES: &[&str] = &["1k", "2k"];
+const XAI_IMAGE_2_QUALITIES: &[&str] = &["auto", "low", "medium"];
 const XAI_VIDEO_RES: &[&str] = &["480p", "720p", "1080p"];
 const GOOGLE_VIDEO_RES: &[&str] = &["360p", "720p", "1080p", "4k"];
 const VEO_VIDEO_RES: &[&str] = &["720p", "1080p", "4k"];
@@ -93,6 +148,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: &[],
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "openai",
@@ -112,11 +170,14 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         max_keyframes: 0,
         keyframe_grid_thirds: false,
         supports_audio: false,
-        aspect_ratios: IMAGE_RATIOS_STD,
+        aspect_ratios: OPENAI_IMAGE_RATIOS,
         resolutions: OPENAI_IMAGE_RES,
         durations_seconds: &[],
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: OPENAI_IMAGE_QUALITIES,
+        output_formats: OPENAI_IMAGE_FORMATS,
+        output_sizes: OPENAI_IMAGE_SIZES,
     },
     ModelProfile {
         provider: "openai",
@@ -136,11 +197,14 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         max_keyframes: 0,
         keyframe_grid_thirds: false,
         supports_audio: false,
-        aspect_ratios: IMAGE_RATIOS_STD,
+        aspect_ratios: OPENAI_IMAGE_RATIOS,
         resolutions: OPENAI_IMAGE_RES,
         durations_seconds: &[],
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: OPENAI_IMAGE_QUALITIES,
+        output_formats: OPENAI_IMAGE_FORMATS,
+        output_sizes: OPENAI_IMAGE_SIZES,
     },
     ModelProfile {
         provider: "xai",
@@ -165,6 +229,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: &[],
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: XAI_IMAGE_2_QUALITIES,
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "xai",
@@ -189,6 +256,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: &[],
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "xai",
@@ -213,6 +283,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: XAI_VIDEO_DURATIONS,
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: Some("720p"),
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "xai",
@@ -237,6 +310,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: XAI_VIDEO_DURATIONS,
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: Some("720p"),
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "xai",
@@ -261,6 +337,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: XAI_VIDEO_DURATIONS,
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: Some("720p"),
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "google",
@@ -285,6 +364,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: GOOGLE_OMNI_DURATIONS,
         max_two_frame_duration_seconds: Some(10),
         r2v_max_resolution: None,
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "google",
@@ -309,6 +391,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: VEO_DURATIONS,
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
     ModelProfile {
         provider: "google",
@@ -333,6 +418,9 @@ pub const MODEL_PROFILES: &[ModelProfile] = &[
         durations_seconds: VEO_DURATIONS,
         max_two_frame_duration_seconds: None,
         r2v_max_resolution: None,
+        qualities: &[],
+        output_formats: &[],
+        output_sizes: &[],
     },
 ];
 
@@ -398,6 +486,23 @@ pub fn to_wire_capability(profile: &ModelProfile, configured: bool) -> MediaMode
             .collect(),
         durations_seconds: profile.durations_seconds.to_vec(),
         r2v_max_resolution: profile.r2v_max_resolution.map(str::to_owned),
+        output_formats: profile
+            .output_formats
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        qualities: profile.qualities.iter().map(|s| (*s).to_owned()).collect(),
+        output_sizes: profile
+            .output_sizes
+            .iter()
+            .map(|size| MediaOutputSize {
+                aspect_ratio: size.aspect_ratio.to_owned(),
+                resolution: size.resolution.map(str::to_owned),
+                width: size.width,
+                height: size.height,
+            })
+            .collect(),
+        output_sizes_approximate: false,
     }
 }
 

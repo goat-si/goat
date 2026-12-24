@@ -264,7 +264,9 @@ struct GoatBotBotReplyView: View {
                         prose(ink: ink)
                             .accessibilityElement(children: .contain)
                             .accessibilityLabel(
-                                row.isFailure ? BotL10n.failedReply(row.text, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : row.text
+                                row.isFailure
+                                    ? BotL10n.failedReply(InlineMarkScanner.strip(row.text), GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                                    : InlineMarkScanner.strip(row.text)
                             )
                     }
                     if let detail = row.failureDetail {

@@ -1,34 +1,46 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.components.GoatPillChip
-import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.designsystem.components.GoatProviderInstanceBadgeGlyph
 import si.goat.mobile.designsystem.components.GoatProviderKind
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -36,13 +48,6 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.accountIn
-
-/** The accounts of the driver of [key], one option each, or nothing when that account is the only one. */
-internal fun siblingAccounts(models: List<ComposerModelOption>, key: String): List<ComposerModelOption> {
-    val account = models.firstOrNull { it.providerInstanceKey == key && it.providerHasSiblings } ?: return emptyList()
-    return models.filter { it.providerDriver == account.providerDriver }.distinctBy { it.providerInstanceKey }
-        .takeIf { it.size > 1 }.orEmpty()
-}
 
 /** The account's name where the reader needs it: only when another account has the same driver. */
 internal fun ComposerModelOption.accountNameIfShared(): String? = provider.trim().takeIf { providerHasSiblings && it.isNotEmpty() }
@@ -95,39 +100,92 @@ internal fun ProviderAccountPill(name: String, content: Color, container: Color,
     )
 }
 
+/** What tells the account apart from one with the same name: its masked address, and its plan or workspace. */
+private fun ComposerModelOption.accountDetails(): List<String> = listOfNotNull(providerMaskedEmail, providerAccountLabel).distinct() - provider
+
 /**
- * Top of the Stage 2 card while the shown account has siblings: whose models these are, and one tap to the other accounts of
- * the same provider. Draws nothing for a provider with one account.
+ * Top of the Stage 2 card for a provider with several accounts: one line that says whose models are listed, and a menu to list
+ * those of another account. While the other accounts list no models there is nothing to switch to, so the line only names the
+ * account. Draws nothing for a provider with one account.
  */
 @Composable
-internal fun ModelPickerAccountBar(
-    models: List<ComposerModelOption>,
-    activeTab: ModelPickerProviderTab,
-    onSelectTab: (ModelPickerProviderTab) -> Unit,
+internal fun ModelPickerAccountMenu(
+    accounts: List<ComposerModelOption>,
+    active: ComposerModelOption,
+    onSelectAccount: (ComposerModelOption) -> Unit,
 ) {
-    val key = (activeTab as? ModelPickerProviderTab.Provider)?.key ?: return
-    val accounts = remember(models, key) { siblingAccounts(models, key) }
-    val active = accounts.firstOrNull { it.providerInstanceKey == key } ?: return
+    val canSwitch = accounts.size > 1
+    if (!canSwitch && !active.providerHasSiblings) return
     val colors = GoatTheme.colors
-    Column(modifier = Modifier.fillMaxWidth()) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget).padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .then(
+                    if (canSwitch) {
+                        Modifier.clickable(onClickLabel = stringResource(R.string.b30_account_change), role = Role.DropdownList) { expanded = true }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(start = 12.dp, end = 4.dp),
         ) {
-            ProviderAccountGlyph(active, size = 20.dp, tint = colors.foreground)
-            Column(modifier = Modifier.weight(1f)) {
+            ProviderAccountGlyph(active, size = 16.dp, tint = colors.foreground)
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = colors.foreground, fontWeight = FontWeight.SemiBold)) { append(active.provider) }
+                    active.accountDetails().firstOrNull()?.let { append(" · $it") }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (canSwitch) {
+                Box(modifier = Modifier.size(GoatTokens.MinTouchTarget), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        PickerDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            AccountMenuRows(accounts, active) { account ->
+                expanded = false
+                if (account.providerInstanceKey != active.providerInstanceKey) onSelectAccount(account)
+            }
+        }
+    }
+}
+
+/** One row per account. A check mark, and nothing else, marks the account whose models are listed. */
+@Composable
+internal fun AccountMenuRows(accounts: List<ComposerModelOption>, active: ComposerModelOption, onPick: (ComposerModelOption) -> Unit) {
+    accounts.forEach { account ->
+        AccountMenuItem(account, selected = account.providerInstanceKey == active.providerInstanceKey) { onPick(account) }
+    }
+}
+
+@Composable
+private fun AccountMenuItem(account: ComposerModelOption, selected: Boolean, onClick: () -> Unit) {
+    val colors = GoatTheme.colors
+    DropdownMenuItem(
+        text = {
+            Column {
                 Text(
-                    text = active.provider,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    text = account.provider,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val detail = listOfNotNull(active.providerMaskedEmail, active.providerAccountLabel).distinct().joinToString(" · ")
-                if (detail.isNotEmpty()) {
+                val details = account.accountDetails()
+                if (details.isNotEmpty()) {
                     Text(
-                        text = detail,
+                        text = details.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -135,22 +193,20 @@ internal fun ModelPickerAccountBar(
                     )
                 }
             }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).selectableGroup(),
-        ) {
-            accounts.forEach { account ->
-                GoatPillChip(
-                    selected = account.providerInstanceKey == key,
-                    onClick = { onSelectTab(ModelPickerProviderTab.Provider(account.providerInstanceKey, account.provider)) },
-                    accessibilityLabel = stringResource(R.string.b29_account_use, account.provider),
-                    role = Role.Tab,
-                ) { chip ->
-                    ProviderAccountGlyph(account, size = 14.dp, tint = chip.content)
-                    GoatPillLabel(account.provider, chip.content, maxWidth = 120.dp)
-                }
-            }
-        }
-    }
+        },
+        leadingIcon = { ProviderAccountGlyph(account, size = 16.dp, tint = colors.foreground) },
+        trailingIcon = if (selected) {
+            { Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp)) }
+        } else {
+            null
+        },
+        onClick = onClick,
+        modifier = Modifier
+            .widthIn(min = 232.dp)
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics {
+                role = Role.RadioButton
+                this.selected = selected
+            },
+    )
 }

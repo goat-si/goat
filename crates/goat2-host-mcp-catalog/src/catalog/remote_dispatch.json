@@ -104,6 +104,7 @@
         },
         "message": { "type": "string" },
         "notifyOnCompletion": { "type": "boolean" },
+        "linked": { "type": "boolean", "description": "false: no parent, launcher or wakes; this machine only." },
         "reportDelivery": {
           "type": "string",
           "enum": ["wake", "inbox", "none"],
@@ -137,7 +138,7 @@
         }
       },
       {
-        "title": "Launch a top-level thread on a remote Pen 2 peer",
+        "title": "Launch on a remote Pen 2 peer",
         "args": {
           "title": "Run Linux verification suite",
           "host": "peer-b",
@@ -148,10 +149,10 @@
         }
       },
       {
-        "title": "Launch a top-level thread on a chosen provider and model",
+        "title": "Launch on a chosen provider and model",
         "args": {
           "title": "Audit the release checklist",
-          "message": "Audit docs/release.md against the current scripts and report gaps.",
+          "message": "Audit docs/release.md and report gaps.",
           "modelSelection": {
             "instanceId": "codex",
             "model": "gpt-6.1-terra",
@@ -161,7 +162,7 @@
         }
       },
       {
-        "title": "Launch a remote coding worktree on any peer without pre-registered project or cwd",
+        "title": "Launch a remote worktree without a registered project or cwd",
         "args": {
           "title": "Implement remote worktree fix",
           "host": "peer-b",
@@ -170,7 +171,7 @@
             "githubRepo": "owner/repo",
             "baseRef": "main"
           },
-          "message": "Fix the failing unit test and report back.",
+          "message": "Fix the failing unit test.",
           "clientRequestId": "launch-remote-wt-1"
         }
       }

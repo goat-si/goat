@@ -707,7 +707,7 @@ fn a_file_with_two_entries_for_this_user_is_made_exact() {
         shown(&file)
     );
     assert!(pinned.is_strictly_owner_only_file().unwrap());
-    assert!(pinned.is_new_owner_only_file().unwrap());
+    assert!(pinned.is_owner_only_file_of_user_or_admins().unwrap());
     pinned.make_exact().unwrap();
     assert_eq!(
         pinned.verdict().unwrap(),
@@ -719,12 +719,72 @@ fn a_file_with_two_entries_for_this_user_is_made_exact() {
     set_protected_dacl(&file, &format!("D:P(A;;FA;;;{me})(A;;FR;;;WD)"));
     let pinned = Pinned::open(&file, Kind::File).unwrap();
     assert!(!pinned.is_strictly_owner_only_file().unwrap());
-    assert!(!pinned.is_new_owner_only_file().unwrap());
+    assert!(!pinned.is_owner_only_file_of_user_or_admins().unwrap());
     let line = pinned.describe_acl().unwrap();
     assert!(line.starts_with("reason=foreign_account "), "{line}");
     let dir = Pinned::create(&root.path().join("dir"), Kind::Dir).unwrap();
     assert!(!dir.is_strictly_owner_only_file().unwrap());
-    assert!(!dir.is_new_owner_only_file().unwrap());
+    assert!(!dir.is_owner_only_file_of_user_or_admins().unwrap());
+}
+
+/// #7004: what an elevated GOAT's SQLite leaves in the private folder is owned by Administrators and
+/// names this user alone. Any other owner, and any entry for another account (Administrators and
+/// SYSTEM included), is still refused.
+#[test]
+fn a_file_of_an_elevated_process_that_names_only_this_user_is_owner_only() {
+    let me = user_sid();
+    let only_user = |text: &str| {
+        let sd = sddl(text).unwrap();
+        let user = TokenUser::current().unwrap();
+        names_only_user(sd.0, user.sid()).unwrap()
+    };
+    for owner in [me.as_str(), "BA"] {
+        for dacl in [
+            format!("D:(A;ID;FA;;;{me})"),
+            format!("D:AI(A;ID;FA;;;{me})"),
+            format!("D:P(A;;FA;;;{me})"),
+        ] {
+            assert!(only_user(&format!("O:{owner}{dacl}")), "O:{owner}{dacl}");
+        }
+        for dacl in [
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;BU)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;WD)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FR;;;AU)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FA;;;BA)"),
+            format!("D:(A;ID;FA;;;{me})(A;ID;FA;;;SY)"),
+            format!("D:(D;ID;FW;;;BG)(A;ID;FA;;;{me})"),
+            "D:(A;ID;FA;;;BA)".to_owned(),
+            "D:P".to_owned(),
+            "D:NO_ACCESS_CONTROL".to_owned(),
+            String::new(),
+        ] {
+            assert!(!only_user(&format!("O:{owner}{dacl}")), "O:{owner}{dacl}");
+        }
+    }
+    for owner in ["O:WD", "O:BU", "O:SY", "O:AU", ""] {
+        let text = format!("{owner}D:(A;ID;FA;;;{me})");
+        assert!(!only_user(&text), "{text}");
+    }
+}
+
+/// A file made in the private folder without any descriptor of its own, as SQLite makes its side
+/// files, passes whoever the process's default owner is (this user, or Administrators when it runs
+/// elevated) and can be made exact, owner included.
+#[test]
+fn a_file_made_with_the_default_owner_in_a_private_folder_is_taken_over() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("private");
+    drop(Pinned::create(&dir, Kind::Dir).unwrap());
+    let file = dir.join("side");
+    std::fs::write(&file, b"x").unwrap();
+    let pinned = Pinned::open(&file, Kind::File).unwrap();
+    let line = pinned.describe_acl().unwrap();
+    assert!(
+        pinned.is_owner_only_file_of_user_or_admins().unwrap(),
+        "{line}"
+    );
+    pinned.make_exact().unwrap();
+    assert_eq!(pinned.verdict().unwrap(), Verdict::Exact, "was {line}");
 }
 
 /// A file another program holds is told apart from a path that holds something else.

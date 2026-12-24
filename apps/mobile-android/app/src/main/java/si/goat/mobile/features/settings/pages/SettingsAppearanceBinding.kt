@@ -30,15 +30,19 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatAccessibilityColorsStore
 import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatMarkTheme
 import si.goat.mobile.designsystem.theme.GoatThemePaletteId
 import si.goat.mobile.designsystem.theme.GoatThemePalettes
 import si.goat.mobile.designsystem.theme.LocalGoatColors
+import si.goat.mobile.designsystem.theme.LocalGoatMarks
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.SettingsColorScheme
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
 import si.goat.mobile.features.settings.SettingsLocalPrefsStore
 import si.goat.mobile.features.settings.SettingsSuiteSnapshot
 import si.goat.mobile.features.settings.SettingsThemePalette
+import si.goat.mobile.features.threads.list.LocalThreadRowSlots
+import si.goat.mobile.features.threads.list.ThreadRowSlots
 
 /**
  * The app's own theme preferences (AppPreferences), which MainActivity themes the running app from. RN keeps
@@ -209,13 +213,24 @@ internal fun ComputerThemedApp(client: GoatCoreClient, preferences: AppPreferenc
     // The phone's own theme below already carries the reader's color choices; a computer's theme gets them here.
     val shown = remember(tokens, accessibility) { tokens?.let(accessibility::applyTo) }
     val colors = shown ?: LocalGoatColors.current
-    CompositionLocalProvider(LocalGoatColors provides colors, LocalContentColor provides colors.foreground) {
+    val marks = remember(appearance, darkTheme) { GoatMarkTheme.decode(selectedCustomTheme(appearance), darkTheme, ::safeThemeColor) }
+    val rowSlots = remember(appearance) { ThreadRowSlots.from(appearance?.optJSONObject("layout")?.opt("sidebarRowSlots")) }
+    CompositionLocalProvider(
+        LocalGoatColors provides colors, LocalContentColor provides colors.foreground,
+        LocalGoatMarks provides marks, LocalThreadRowSlots provides rowSlots,
+    ) {
         MaterialTheme(
             colorScheme = shown?.toMaterialColorScheme() ?: MaterialTheme.colorScheme,
             typography = MaterialTheme.typography,
             content = content,
         )
     }
+}
+
+/** The custom theme of an appearance while it is the selected one. */
+internal fun selectedCustomTheme(appearance: JSONObject?): JSONObject? {
+    val themeId = (appearance?.opt("themeId") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return appearance.optJSONObject("environmentTheme")?.takeIf { it.optString("id") == themeId }
 }
 
 /**
@@ -244,11 +259,16 @@ private fun customThemeTokens(colors: JSONObject, darkTheme: Boolean): GoatColor
     val canvas = role("canvas", base.screen)
     val surface = role("surface", if (darkTheme) base.card else base.screen, canvas)
     val raised = role("surfaceRaised", if (darkTheme) base.groupedCard else base.card, canvas)
-    val border = role("border", base.border, canvas)
-    val screen = if (darkTheme) canvas else surface
-    val card = if (darkTheme) surface else raised
-    val grouped = if (darkTheme) raised else lerp(surface, border, 0.25f)
-    val surfaces = listOf(screen, card, grouped)
+    val wantedBorder = role("border", base.border, canvas)
+    val wanted = listOf(
+        if (darkTheme) canvas else surface, if (darkTheme) surface else raised,
+        if (darkTheme) raised else lerp(surface, wantedBorder, 0.25f),
+    )
+    // The theme's own surfaces can be so far apart that no text can be read on all of them (iOS HostThemeColors).
+    val isReadable = listOf(Color.Black, Color.White).any { ink -> wanted.all { contrast(ink, it) >= MIN_TEXT_CONTRAST } }
+    val surfaces = if (isReadable) wanted else listOf(base.screen, base.card, base.groupedCard)
+    val (screen, card, grouped) = surfaces
+    val border = if (isReadable) wantedBorder else base.border
     fun ink(name: String, fallback: Color) = readableOn(role(name, fallback, screen), surfaces, fallback)
     val text = ink("text", base.foreground)
     val muted = ink("textMuted", base.foregroundMuted)

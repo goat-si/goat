@@ -23,6 +23,12 @@ const onHardReloadChord = (platform: string) =>
   );
 
 describe("forwardedPreviewShortcuts hard reload claim", () => {
+  it("forwards Collapse all / Expand all sections out of a focused page (#7001)", () => {
+    expect(forwardedPreviewShortcuts([], getResolvedKeybindings(), false, "MacIntel")).toContainEqual({
+      command: "sidebar.toggleSections", shortcut: expect.objectContaining({ key: "g", modKey: true, altKey: true, shiftKey: false }),
+    });
+  });
+
   it("keeps forwarding Cmd/Ctrl+W and Cmd/Ctrl+Shift+T to the right panel while the bot chat holds focus (#6310)", () => {
     document.body.innerHTML = '<div data-bot-chat-column><textarea id="composer"></textarea></div>';
     document.getElementById("composer")!.focus();

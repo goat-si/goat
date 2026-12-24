@@ -1,3 +1,5 @@
+import { stripInlineMarks } from "./inlineMarkText.ts";
+
 // A preview can start with an entire chat message or end halfway through a Markdown span.
 const PREVIEW_PREFIX = 512;
 
@@ -23,8 +25,9 @@ export function expandableSummary(markdown: string): string {
 }
 
 function scanPreview(markdown: string, preservePlain: boolean): string {
-  let formatted = false;
-  const text = previewPrefix(markdown);
+  const prefix = previewPrefix(markdown);
+  const text = stripInlineMarks(prefix);
+  let formatted = text !== prefix;
   if (!text) return "";
   const block = /(?:>[ \t]*|#{1,6}[ \t]+|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/y;
   const rule = /(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*)$/my;

@@ -453,6 +453,8 @@ export interface Goat2DesktopBridge {
   /** Discussion #2667: read/write packaged desktop "Open at login" OS registration. */
   getLoginItemState?(): Promise<unknown>;
   setLoginItemEnabled?(enabled: boolean): Promise<unknown>;
+  /** Linux: whether this run has Chromium's sandbox (parse with settings/chromiumSandboxStatus.ts); null elsewhere. */
+  getChromiumSandboxStatus?(): Promise<unknown>;
   openExternal?(url: string): Promise<boolean>;
   getPrimaryPasteEnabled?(): boolean;
   getSystemLocale?(): string | null;
