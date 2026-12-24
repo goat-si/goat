@@ -1,6 +1,6 @@
 // "Past external jobs · N": one closed line under the thread list, and in it the archived ones under a line of their own. Opening a
 // line reads one page of jobs and none of their threads.
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon } from "../components/solar/index.tsx";
 import { ROW_ACTIVE, ROW_FRAME, ROW_IDLE, ROW_SLIM, ROW_SLIM_RADIUS } from "../sidebar/sidebarRowFrame.ts";
 import "../i18n/groups/externalJobs.ts";
@@ -18,26 +18,27 @@ const showJobMenu = async (input: Parameters<typeof openJobMenu>[0]) => (await i
 interface Props { readonly client: JobsHost | null; readonly openJobId: string | null; readonly onOpenJob: (jobId: string) => void }
 
 export function PastExternalJobs(props: Props) {
-  const { pastCount, archivedCount } = useJobs(props.client);
-  if (!props.client || pastCount + archivedCount === 0) return null;
+  const { client } = props;
+  const { pastCount, archivedCount } = useJobs(client);
+  const [pastOpen, setPastOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  if (!client || pastCount + archivedCount === 0) return null;
   return (
     <div data-past-external-jobs="" className="mx-0.5 flex max-h-72 min-h-0 shrink-0 flex-col overflow-y-auto px-1">
-      {pastCount > 0
-        ? <Fold {...props} client={props.client} kind="past" count={pastCount}>{archivedCount > 0 ? <Fold {...props} client={props.client} kind="archived" count={archivedCount} /> : null}</Fold>
-        : <Fold {...props} client={props.client} kind="archived" count={archivedCount} />}
+      {pastCount > 0 ? <Fold {...props} key="past" client={client} kind="past" count={pastCount} open={pastOpen} onOpenChange={setPastOpen} /> : null}
+      {archivedCount > 0 && (pastOpen || pastCount === 0) ? <Fold {...props} key="archived" client={client} kind="archived" count={archivedCount} open={archivedOpen} onOpenChange={setArchivedOpen} /> : null}
     </div>
   );
 }
 
-function Fold({ client, openJobId, onOpenJob, kind, count, children }: Props & { readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly children?: ReactNode }) {
+function Fold({ client, openJobId, onOpenJob, kind, count, open, onOpenChange }: Props & { readonly client: JobsHost; readonly kind: JobListKind; readonly count: number; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const t = useWebT();
-  const [open, setOpen] = useState(false);
   const pages = useJobList(client, kind, open);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const label = t(kind === "past" ? "externalJobs.past" : "externalJobs.archived", { count });
   return (
     <section aria-label={label} className="flex shrink-0 flex-col">
-      <button type="button" data-external-jobs-toggle={kind} aria-expanded={open} onClick={() => setOpen(!open)} className={LINE}>
+      <button type="button" data-external-jobs-toggle={kind} aria-expanded={open} onClick={() => onOpenChange(!open)} className={LINE}>
         <Chevron aria-hidden className="size-3.5 shrink-0 opacity-75" /><span className="truncate tabular-nums">{label}</span>
       </button>
       {open ? (
@@ -65,7 +66,6 @@ function Fold({ client, openJobId, onOpenJob, kind, count, children }: Props & {
           ) : null}
         </ul>
       ) : null}
-      {open ? children : null}
     </section>
   );
 }
