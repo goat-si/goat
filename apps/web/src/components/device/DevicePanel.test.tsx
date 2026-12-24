@@ -8,7 +8,7 @@ import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceStateStoreForTests } from "../../state/device";
 import { DevicePanel } from "./DevicePanel";
 import { V1Boundary } from "../../surfaces";
-import { ToastProvider } from "../ui/toast";
+import { AppToastProvider } from "../../popup/AppToasts.tsx";
 vi.mock("~/state/session", async (original) => ({ ...await original<typeof import("../../state/session")>(), useEnvironmentScope: () => true }));
 const mock = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock("~/state/device", async (original) => {
@@ -33,7 +33,7 @@ async function mount(value: DeviceServiceState, expected: string, respond?: Resp
   globalThis.fetch = vi.fn(async (url, init?: RequestInit) => { calls.push(String(url)); requests.push({ url: String(url), init }); return respond?.(String(url), init) ?? new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } }); }) as typeof fetch;
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  await act(async () => { root.render(createElement(V1Boundary, null, createElement(ToastProvider, null, createElement(AppAtomRegistryProvider, null, createElement(DevicePanel, { mode: "inline", threadRef: scopeThreadRef(env, threadId), surface: { id: "device-test" as `device:${string}`, kind: "device" }, visible: true, onDismissSetup: () => {} }))))); });
+  await act(async () => { root.render(createElement(V1Boundary, null, createElement(AppToastProvider, null, createElement(AppAtomRegistryProvider, null, createElement(DevicePanel, { mode: "inline", threadRef: scopeThreadRef(env, threadId), surface: { id: "device-test" as `device:${string}`, kind: "device" }, visible: true, onDismissSetup: () => {} }))))); });
   await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
   return { container, root, calls, requests };
 }

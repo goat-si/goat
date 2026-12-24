@@ -1,3 +1,4 @@
+import type { ToastPlacement } from "~/components/ui/toast.logic";
 import { observeResize } from "~/lib/observeResize";
 
 /** One gap around a toast: from the top bar, the column edge, the details card and the composer. */
@@ -17,14 +18,6 @@ export interface ToastBox {
   readonly top: number;
   readonly right: number;
   readonly bottom: number;
-}
-
-export interface ToastPlacement {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  /** Height the whole stack may use before it scrolls. */
-  readonly room: number;
 }
 
 export interface ToastSurroundings {

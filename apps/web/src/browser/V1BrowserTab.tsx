@@ -38,7 +38,8 @@ import {
 import { reportPreviewAddressError } from "../components/preview/previewAddressError";
 import { previewNavigationStatus } from "../components/preview/previewEmptyStateLogic";
 import { Button } from "../components/ui/button";
-import { toastManager, ToastProvider } from "../components/ui/toast";
+import { toastManager } from "../components/ui/toast";
+import { AppToastProvider } from "../popup/AppToasts.tsx";
 import { useHasAppRootToastProvider } from "../V1AppRootOverlay";
 import { getClientSettings } from "../hooks/useSettings";
 import { randomUUID } from "../lib/utils";
@@ -703,7 +704,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
           </div>
         ) : null}
       </div>
-      {visible && !hasAppRootToast ? <ToastProvider /> : null}
+      {visible && !hasAppRootToast ? <AppToastProvider /> : null}
     </div>
   );
 }

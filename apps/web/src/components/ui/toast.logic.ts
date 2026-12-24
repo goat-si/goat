@@ -138,3 +138,12 @@ export function shouldRenderThreadScopedToast(
 
   return activeThreadRef?.threadId === toastThreadId;
 }
+
+/** Where the stack stands (popup/toastPlacement.ts). */
+export interface ToastPlacement {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  /** Height the whole stack may use before it scrolls. */
+  readonly room: number;
+}
