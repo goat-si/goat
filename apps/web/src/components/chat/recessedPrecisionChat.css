@@ -80,6 +80,33 @@
   letter-spacing: 0;
 }
 
+/* Read-only checklist boxes. The browser draws a disabled box in pale grey, so a finished step was the faintest one. */
+@media (forced-colors: none) {
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 0.875rem;
+    height: 0.875rem;
+    border: 1px solid color-mix(in srgb, var(--fg-primary, currentColor) 48%, transparent);
+    border-radius: 3.5px;
+    background-color: transparent;
+  }
+
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled:checked {
+    border-color: transparent;
+    background-color: var(--fg-muted, currentColor);
+  }
+
+  .chat-markdown li.task-list-item input[type="checkbox"]:disabled:checked::before {
+    content: "";
+    width: 0.625rem;
+    height: 0.625rem;
+    background-color: var(--surface-well, Canvas);
+    clip-path: polygon(14% 47%, 5% 57%, 38% 88%, 95% 24%, 85% 14%, 38% 68%);
+  }
+}
+
 /* In-progress `- [~]` plan checklist marker aligned with GFM `[ ]`/`[x]` checkboxes. */
 .chat-markdown li.task-list-item[data-task-state="in-progress"] {
   list-style-type: none;
