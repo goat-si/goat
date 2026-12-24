@@ -758,6 +758,7 @@ fn what_a_file_names_is_remembered_only_while_the_file_is_the_same() {
         if changed() != state.changed {
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded poll until the file system counts a new time of change, no child runs
         std::thread::sleep(Duration::from_millis(5));
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, bytes).unwrap();
