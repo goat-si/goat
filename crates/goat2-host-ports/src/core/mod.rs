@@ -10,6 +10,7 @@ pub mod branch;
 /// Live cards forwarder from the store to `cards_tx` in cardSeq order (moved from goat2-host-core, host free).
 pub mod card_forward;
 pub mod chat_approval;
+pub mod child_preparation;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
@@ -23,6 +24,7 @@ pub mod dedupe_cache;
 pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
+pub mod driver_names;
 pub mod fork;
 /// Redacted, branch-isolated thread history renderer for PR text generation.
 pub mod git_text_context;

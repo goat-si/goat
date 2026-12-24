@@ -58,7 +58,7 @@ impl Host {
         Ok(card)
     }
 
-    fn is_thread_running(&self, id: &ThreadId) -> bool {
+    pub(crate) fn is_thread_running(&self, id: &ThreadId) -> bool {
         self.runtime_of(id).and_then(|rt| rt.active_run).is_some()
             || self
                 .inner
@@ -102,14 +102,25 @@ impl Host {
         false
     }
 
-    /// Promotes a child thread by detaching it from its parent into a top-level thread.
+    /// Cuts a thread off its parent or launcher for good (#7242): the link on its card, the launch
+    /// binding and the completion wakes. Nothing is owed to the old owner after this answers, so
+    /// it can be deleted. Refused where the link carries limits ([detach::decide]).
     ///
-    /// Runs inside the thread's actor so the detach is ordered with runs and queue edits, writes a
-    /// `thread.changed` clearing `parent` (and promoting `kind` from `worker` to `user`), updates
-    /// the host runtime so the detached thread no longer counts against the former parent's child
-    /// budget or wakes/reports to it, and stops any idle worker session.
-    pub async fn promote_thread(&self, id: &ThreadId) -> Result<ThreadCard, Refusal> {
-        crate::core::commands::ask(self, id, Msg::Promote).await
+    /// Lock order as `thread.unwatch`: the owner's wake admission lock (no wake is on its way to
+    /// its mailbox), then its caller fence (no call of its run is acting on this thread as its
+    /// own). The caller holds no thread's fence.
+    pub async fn detach_thread(
+        &self,
+        id: &ThreadId,
+        ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<ThreadCard, Refusal> {
+        let owner = (self.inner.store.card(id)).and_then(|card| detach::link_owner(&card));
+        let owner = owner.unwrap_or_else(|| id.clone());
+        let admission = self.inner.mesh.remote_dispatch().wake_admission(&owner);
+        let _admitted = admission.lock().await;
+        let fence = self.fence_lock(&owner);
+        let _fenced = fence.lock().await;
+        crate::core::commands::ask(self, id, |tx| Msg::Detach(ceiling, tx)).await
     }
 
     /// Promotes a thread's worktree branch into a target branch without switching the project

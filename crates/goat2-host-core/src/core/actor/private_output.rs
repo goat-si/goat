@@ -9,6 +9,7 @@ use goat2_contracts::McpServerConfig;
 use goat2_host_ports::connectors::provenance::private_output::{
     PrivateOutputStatus, is_google_workspace_source, names_google_workspace_tool,
 };
+use goat2_host_ports::thread_actions::detach::linked;
 
 use super::*;
 
@@ -223,23 +224,4 @@ impl Actor {
         }
         status.blocks_memory()
     }
-}
-
-/// The threads a card names as its parent, launcher, fork source and side chat owner. Content moves
-/// both ways over each: tasks and history down, results and merge-backs up.
-fn linked(card: &ThreadCard) -> impl Iterator<Item = String> + use<> {
-    [
-        card.parent
-            .as_ref()
-            .map(|p| p.thread_id.as_str().to_owned()),
-        card.launched_by
-            .as_ref()
-            .map(|l| l.thread_id.as_str().to_owned()),
-        card.forked_from
-            .as_ref()
-            .map(|f| f.thread_id.as_str().to_owned()),
-        card.side_chat_of.as_ref().map(|t| t.as_str().to_owned()),
-    ]
-    .into_iter()
-    .flatten()
 }

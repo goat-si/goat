@@ -51,7 +51,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::HoldQueue { .. }
         | Msg::StartQueued(..)
         | Msg::Queue(..)
-        | Msg::Promote(..)
+        | Msg::Detach(..)
         | Msg::ChildResult { .. } => 1,
         Msg::SwitchProvider { .. }
         | Msg::ReconcileBotProvider { .. }
@@ -305,6 +305,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 }
                 continue;
             }
+            actor.park_archived();
             actor.withdraw_stale_starts();
             // Watch updates held during a turn go now, together, once nothing runs.
             if actor.watch_updates_held && matches!(actor.phase, Phase::Idle) {

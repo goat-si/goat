@@ -193,11 +193,31 @@ pub struct BatchRules<'a> {
     /// A usage-limit hold is open: only a person's own message (never a retry, a child's report
     /// or a host wake) may start a run until the hold is resolved.
     pub usage_limit_open: bool,
+    /// An archived thread runs only what a person put there ([runs_while_archived]).
+    pub archived: bool,
+}
+
+/// What may start a run on an archived thread (#7240): a person's own message, or the resume or
+/// retry they asked for. A child's or launched thread's report, a host or board wake, a routine,
+/// an engine continuation and an agent's message stay queued until the thread is unarchived.
+fn runs_while_archived(q: &QueuedInput) -> bool {
+    is_person_queued(q)
+        || super::persistence::is_resume(&q.input_id)
+        || super::usage_limit::retry_origin_run_of_input(&q.input_id).is_some()
 }
 
 /// The one selector for the next run's inputs: begin_run, the permit checks and the start
 /// withdrawal all read it, so they always agree.
 pub fn next_batch(pending: &[QueuedInput], rules: &BatchRules<'_>) -> Vec<QueuedInput> {
+    let open: Vec<_>;
+    let pending = if rules.archived {
+        open = (pending.iter().filter(|q| runs_while_archived(q)))
+            .cloned()
+            .collect();
+        open.as_slice()
+    } else {
+        pending
+    };
     let batch = if rules.usage_limit_open {
         let people: Vec<_> = pending
             .iter()

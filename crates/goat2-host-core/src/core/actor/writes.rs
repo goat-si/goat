@@ -224,6 +224,7 @@ impl Actor {
                 }
                 () if matches!(mode, InputMode::Collect) => Some("collect"),
                 () if held => Some("held"),
+                () if !person && self.archived() => Some("archived"),
                 () if !self.fork_holds.is_empty() => Some("fork_hold"),
                 () if self.is_fenced() => Some("fenced"),
                 () if self.not_before.is_some_and(|t| Instant::now() < t) => Some("collect_window"),
@@ -300,7 +301,8 @@ impl Actor {
                 .cloned()
                 .collect();
         }
-        let bot = (self.host.inner.store.card(&self.id)).is_some_and(|c| c.kind == ThreadKind::Bot);
+        let card = self.host.inner.store.card(&self.id);
+        let bot = card.as_ref().is_some_and(|c| c.kind == ThreadKind::Bot);
         let continuations: Vec<_> = self.continuations.iter().map(|c| c.0.clone()).collect();
         crate::core::queue_policy::next_batch(
             pending,
@@ -308,8 +310,26 @@ impl Actor {
                 bot,
                 continuations: &continuations,
                 usage_limit_open: self.has_open_usage_limit(),
+                archived: card.is_some_and(|c| c.archived_at.is_some()),
             },
         )
+    }
+
+    pub(super) fn archived(&self) -> bool {
+        (self.host.inner.store.card(&self.id)).is_some_and(|c| c.archived_at.is_some())
+    }
+
+    /// #7240: what an archived thread may not run waits under the queue hold, as after a Stop. It
+    /// is not busy (an update need not wait for it), and unarchiving shows it without starting it:
+    /// the person's Resume or next message does.
+    pub(super) fn park_archived(&mut self) {
+        if self.held || !matches!(self.phase, Phase::Idle) || self.preparing || !self.archived() {
+            return;
+        }
+        let pending = self.pending();
+        if !pending.is_empty() && self.batch_from(&pending).is_empty() {
+            self.set_held(true);
+        }
     }
 
     /// The same selector as [Self::batch_from] (a continuation already runs alone there).
@@ -336,6 +356,9 @@ impl Actor {
     pub(super) async fn check_queued_start(&mut self, input_id: &InputId) -> Result<(), Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
+        }
+        if self.archived() {
+            return Err(Refusal::new(Reason::NotAllowed, "the thread is archived"));
         }
         // Stopped: the Stop hold is set and no run is active, starting or picked already.
         if !self.held || !matches!(self.phase, Phase::Idle) || self.start_only.is_some() {

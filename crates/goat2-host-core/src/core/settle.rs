@@ -390,6 +390,12 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId, completed: boo
                     continue;
                 }
                 let child = host.inner.store.card(&reported.child_thread_id);
+                // A detached child (#7242) wakes its old parent no more.
+                if (child.as_ref())
+                    .is_some_and(|c| c.parent.as_ref().is_none_or(|p| &p.thread_id != parent))
+                {
+                    continue;
+                }
                 let wakes = goat2_contracts::child_result_wakes_parent(
                     &reported.child_thread_id,
                     child.as_ref().and_then(|c| c.parent.as_ref()),

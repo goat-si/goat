@@ -36,7 +36,7 @@ function stringArrayEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
 
 /** The card a scoped ref names: a remote environment's card sits under its machine-scoped key (L1 S2); this
  * environment's ref may name a local card or (through its bare id) a remote one. */
-function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
+export function cardForRef(cards: Readonly<Record<string, ThreadCard>>, ref: Pick<ScopedThreadRef, "environmentId" | "threadId">): ThreadCard | undefined {
   if (ref.environmentId === GOAT2_ENVIRONMENT_ID) return findThreadCard(cards, ref.threadId) ?? undefined;
   return cards[threadKey(ref.threadId, { nodeId: ref.environmentId })] ?? undefined;
 }

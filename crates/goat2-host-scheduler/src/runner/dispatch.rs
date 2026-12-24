@@ -644,7 +644,8 @@ impl Runner {
         let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
             Some(bound_id) => {
                 let tid = ThreadId::new(bound_id.clone());
-                if host.store().card(&tid).is_none() {
+                let bound = host.store().card(&tid);
+                if bound.is_none() {
                     let err_msg = "bound thread not found";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
@@ -661,6 +662,16 @@ impl Runner {
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::PermissionDenied(
                         "bound bot is archived; restore the bot before running this scheduled task"
+                            .to_owned(),
+                    ));
+                }
+                // #7240: a routine never runs an archived thread; the skipped firing is recorded.
+                if bound.is_some_and(|c| c.archived_at.is_some()) {
+                    let err_msg = "bound thread is archived";
+                    let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
+                    self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
+                    return Err(ScheduleError::PermissionDenied(
+                        "bound thread is archived; unarchive it before running this scheduled task"
                             .to_owned(),
                     ));
                 }

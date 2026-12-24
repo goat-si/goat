@@ -3,6 +3,7 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 6); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::api::{Reason, Refusal};
 
 impl RemoteDispatchService {
     pub fn open(data_dir: Option<&Path>, default_dialer: Option<Arc<dyn PeerDialer>>) -> Arc<Self> {
@@ -149,14 +150,65 @@ impl RemoteDispatchService {
             .is_some_and(|b| &b.launcher_thread_id == caller_thread_id)
     }
 
+    /// Runs `change` with `thread`'s local launch out of the saved ledger, and puts the launch back
+    /// when it fails. The ledger goes first: a binding that outlived the card's link would link
+    /// the thread again at the next start ([Self::restore_watchers]).
+    pub(crate) fn cut_local_launch<T>(
+        &self,
+        thread: &ThreadId,
+        seq: u64,
+        change: impl FnOnce() -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let edit = |edit: &mut dyn FnMut(&mut PersistedState) -> bool| {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match edit(&mut guard.persisted) {
+                true => self.persist_checked(&guard.persisted),
+                false => Ok(()),
+            }
+        };
+        let mut cut = None;
+        let saved = edit(&mut |state| {
+            cut = state.cut_local_launch(thread.as_str(), seq);
+            cut.is_some()
+        });
+        let result = saved
+            .map_err(|e| Refusal::new(Reason::Internal, format!("could not save the detach: {e}")))
+            .and_then(|()| change());
+        if result.is_ok() {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(watcher) = guard.watchers.remove(thread) {
+                watcher.abort();
+            }
+        } else if let Some(cut) = cut.take() {
+            let mut cut = Some(cut);
+            let restored = edit(&mut |state| {
+                cut.take().is_some_and(|cut| {
+                    state.restore_local_launch(cut);
+                    true
+                })
+            });
+            let _ = restored.inspect_err(|e| tracing::warn!(%thread, %e, "launch not restored"));
+        }
+        result
+    }
+
+    /// Whether a wake of `thread_id` no longer goes to its launcher: a completed run end it
+    /// unwatched, or anything from a thread detached since (#7242).
+    pub(crate) fn local_wake_dropped(&self, thread_id: &ThreadId, completed: bool) -> bool {
+        self.local_launch(thread_id)
+            .is_none_or(|b| completed && !b.notify_on_completion)
+    }
+
+    /// The launch of `thread_id` by a thread on this machine, while they are linked.
+    pub fn local_launch(&self, thread_id: &ThreadId) -> Option<LocalLaunchBinding> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (guard.persisted.local_launches.get(thread_id.as_str())).cloned()
+    }
+
     /// Whether the launcher of `thread_id` (launched on this machine) turned its completion wakes
     /// off after the launch (`thread.unwatch`): its watcher then drops completed run ends.
     pub(crate) fn local_launch_unwatched(&self, thread_id: &ThreadId) -> bool {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .persisted
-            .local_launches
-            .get(thread_id.as_str())
+        self.local_launch(thread_id)
             .is_some_and(|b| !b.notify_on_completion)
     }
 

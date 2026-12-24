@@ -4652,6 +4652,15 @@ export const client_frame__set_thread_parent = {
   "type": "set_thread_parent"
 } satisfies ClientFrame;
 
+export const client_frame__set_thread_parent_detach = {
+  "clientRequestId": "key",
+  "detach": true,
+  "parentThreadId": null,
+  "reqId": "r",
+  "threadId": "child",
+  "type": "set_thread_parent"
+} satisfies ClientFrame;
+
 export const client_frame__settle_thread = {
   "clientRequestId": "c",
   "expectedLatestRunId": "run",
@@ -20894,6 +20903,11 @@ export const thread_offload_result__unknown = {
 export const thread_organize_input__canonical = {
   "action": "snooze",
   "snoozedUntil": "2024-02-29T00:00:00Z"
+} satisfies ThreadOrganizeInput;
+
+export const thread_organize_input__detach = {
+  "action": "detach",
+  "clientRequestId": "key"
 } satisfies ThreadOrganizeInput;
 
 export const thread_organize_input__reparent = {

@@ -1,4 +1,4 @@
-//! Actor methods: Resolving requests, organize, promote and queue edits.
+//! Actor methods: Resolving requests, organize, detach and queue edits.
 
 use super::*;
 
@@ -732,85 +732,78 @@ impl Actor {
         }
     }
 
-    /// Promotes a child thread by detaching it from its parent into a top-level thread.
-    pub(super) async fn promote(&mut self) -> Result<goat2_contracts::ThreadCard, Refusal> {
+    /// Cuts this thread off its parent or launcher ([detach::decide], [Host::detach_thread]).
+    pub(super) async fn detach(
+        &mut self,
+        ceiling: Option<goat2_contracts::RuntimeMode>,
+    ) -> Result<ThreadCard, Refusal> {
+        use crate::thread_actions::detach;
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        let running = !matches!(self.phase, Phase::Idle) || self.preparing;
-        let active_run = self
-            .host
-            .runtime_of(&self.id)
-            .and_then(|rt| rt.active_run)
-            .is_some();
-        let mut outcome: Option<Result<Option<ThreadKind>, Refusal>> = None;
-        let written = self.host.append_decided(&self.id, |card| {
-            if card.archived_at.is_some() {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!("Thread {} is archived.", card.id),
-                )));
-                return Vec::new();
-            }
-            if card.parent.is_none() {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!("Thread {} is already a top-level thread.", card.id),
-                )));
-                return Vec::new();
-            }
-            if running || active_run || card.status == goat2_contracts::ThreadStatus::Running {
-                outcome = Some(Err(Refusal::new(
-                    Reason::NotAllowed,
-                    format!(
-                        "Thread {} is still running. Stop it before promoting.",
-                        card.id
-                    ),
-                )));
-                return Vec::new();
-            }
-            let next_kind = (card.kind == ThreadKind::Worker).then_some(ThreadKind::User);
-            let change = goat2_contracts::ThreadChanged {
-                parent: Some(None),
-                kind: next_kind.clone(),
-                ..goat2_contracts::ThreadChanged::default()
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
+        let missing = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+        let store = self.host.inner.store.clone();
+        let card = store.card(&self.id).ok_or_else(missing)?;
+        let running = !matches!(self.phase, Phase::Idle)
+            || self.preparing
+            || self.host.is_thread_running(&self.id);
+        detach::decide(&card, running, ceiling.as_ref())?;
+        let owner = detach::link_owner(&card).ok_or_else(missing)?;
+        if crate::bot::capabilities::passes_limits_on(&self.host, &owner) {
+            return Err(crate::thread_actions::refuse(detach::CARRIES_LIMITS.into()));
+        }
+        // A round the parent still counts as running (its input never ran) ends there first, so no
+        // restart settles it as this parent's child. Recorded only: it wakes nobody.
+        if (store.fold(&owner)).is_some_and(|f| f.running_child_ids.contains(&self.id)) {
+            let ended = ChildReported {
+                child_thread_id: self.id.clone(),
+                child_run_id: None,
+                status: ChildResultStatus::Interrupted,
+                summary: "The thread was detached before it finished.".into(),
+                child_cursor: ThreadCursor {
+                    epoch: card.epoch.clone(),
+                    seq: card.applied_seq,
+                },
             };
-            outcome = Some(Ok(next_kind));
-            vec![LogEvent::ThreadChanged(Box::new(change))]
-        });
-        let appended = match written {
-            Ok(appended) => appended,
-            Err(err) => {
-                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                self.trip_fence();
-                return Err(fenced_refusal());
+            (self
+                .host
+                .append(&owner, vec![LogEvent::ChildReported(ended)]))
+            .map_err(|e| Refusal::new(Reason::Internal, e.to_string()))?;
+        }
+        let seq = store.last_seq(&owner).unwrap_or(0);
+        let dispatch = self.host.inner.mesh.remote_dispatch();
+        let card = dispatch.cut_local_launch(&self.id, seq, || {
+            let mut refused = missing();
+            let written = self.host.append_decided(&self.id, |card| {
+                match detach::decide(card, running, ceiling.as_ref()) {
+                    Ok(change) => return vec![LogEvent::ThreadChanged(Box::new(change))],
+                    Err(refusal) => refused = refusal,
+                }
+                Vec::new()
+            });
+            match written {
+                Ok(appended) => appended.map(|a| a.card).ok_or(refused),
+                Err(err) => {
+                    tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                    self.trip_fence();
+                    Err(fenced_refusal())
+                }
             }
-        };
-        let next_kind = match outcome {
-            Some(Ok(kind)) => kind,
-            Some(Err(refusal)) => return Err(refusal),
-            None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
-        };
+        })?;
         self.parent = None;
         self.host.runtime_update(&self.id, |rt| {
             rt.parent = None;
-            if let Some(kind) = next_kind {
-                rt.kind = Some(kind);
-            }
+            rt.kind = Some(card.kind.clone());
         });
         self.host.detach_child_waiters(&self.id);
+        // An idle worker's engine session was briefed as a child: the next turn starts afresh.
         if matches!(self.phase, Phase::Idle) && self.session.is_some() {
-            self.stop_session("promoted").await;
+            self.stop_session("detached").await;
         }
-        match appended {
-            Some(appended) => Ok(appended.card),
-            None => self
-                .host
-                .inner
-                .store
-                .card(&self.id)
-                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
-        }
+        Ok(card)
     }
 
     /// The thread's latest run: the active one, else the last `run.started` in the log (read
