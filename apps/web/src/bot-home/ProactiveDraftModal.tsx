@@ -228,7 +228,7 @@ export function ProactiveDraftModal({
             style={{
               backgroundColor: "var(--surface-code-well)",
               border: "1px solid var(--border-subtle)",
-              borderRadius: 10,
+              borderRadius: "var(--radius-control)",
               display: "flex",
               flexDirection: "column",
               gap: 4,

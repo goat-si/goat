@@ -36,7 +36,7 @@ const terminalsMark = (size: number, active = false) => (
 );
 const RAIL_MARK_STYLE = { flexShrink: 0 } as const;
 /** Drawn like the Paper rail items: 30x30 with a 15px mark. */
-const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
+const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: "calc(var(--radius-control) - 2px)", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
 const RAIL_ITEM_ACTIVE_STYLE = { ...RAIL_ITEM_STYLE, backgroundColor: "var(--surface-row-selected)" } as const;
 
 const RAIL_ACTIVE: P.El = { "data-active": true, "aria-current": "page" };

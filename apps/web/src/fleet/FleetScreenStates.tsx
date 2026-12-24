@@ -51,11 +51,11 @@ export function FleetLoadingSkeleton() {
         <div style={{ ...CARD_STYLE, display: "flex", flexDirection: "column", gap: 14, minHeight: 168 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 12 }}>
             <span className="goat2-skeleton-bar" style={{ height: 14, width: 136 }} />
-            <span className="goat2-skeleton-bar" style={{ height: 24, width: 88, borderRadius: 8 }} />
+            <span className="goat2-skeleton-bar" style={{ height: 24, width: 88, borderRadius: "calc(var(--radius-control) - 2px)" }} />
           </div>
           <div style={{ alignItems: "center", display: "flex", flex: 1, justifyContent: "center", gap: 28, paddingBlock: 16 }}>
-            <span className="goat2-skeleton-bar" style={{ borderRadius: 12, height: 48, width: 124 }} />
-            <span className="goat2-skeleton-bar" style={{ borderRadius: 12, height: 48, width: 124 }} />
+            <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-row)", height: 48, width: 124 }} />
+            <span className="goat2-skeleton-bar" style={{ borderRadius: "var(--radius-row)", height: 48, width: 124 }} />
           </div>
         </div>
 
@@ -73,7 +73,7 @@ export function FleetLoadingSkeleton() {
               }}
             >
               <div style={{ alignItems: "center", display: "flex", gap: 10, flex: 1, minWidth: 0 }}>
-                <span className="goat2-skeleton-bar" style={{ borderRadius: 8, flexShrink: 0, height: 28, width: 28 }} />
+                <span className="goat2-skeleton-bar" style={{ borderRadius: "calc(var(--radius-control) - 2px)", flexShrink: 0, height: 28, width: 28 }} />
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, maxWidth: 220 }}>
                   <span className="goat2-skeleton-bar" style={{ height: 13, width: index === 0 ? "66%" : "52%" }} />
                   <span className="goat2-skeleton-bar" style={{ height: 11, width: index === 0 ? "48%" : "38%" }} />

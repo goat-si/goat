@@ -42,7 +42,7 @@ const SKELETON_ROWS = 3;
 /** Known structure, unknown content: rows shaped like task rows, static (no shimmer to stop under reduced motion). */
 function TasksSkeleton({ label }: { readonly label: string }) {
   const bar = (width: string, height: number) => (
-    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height, width }} />
+    <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: "max(0px, calc(var(--radius-mark) - 2px))", display: "block", height, width }} />
   );
   return (
     <div className="bh-group-card" data-tasks-loading="" role="status" aria-label={label} aria-busy="true">

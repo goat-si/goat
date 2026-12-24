@@ -40,7 +40,7 @@ export function FleetFilterBar(props: {
         style={{
           alignItems: "center",
           backgroundColor: "var(--surface-row-hover)",
-          borderRadius: 8,
+          borderRadius: "calc(var(--radius-control) - 2px)",
           boxSizing: "border-box",
           display: "flex",
           flex: "1 1 220px",

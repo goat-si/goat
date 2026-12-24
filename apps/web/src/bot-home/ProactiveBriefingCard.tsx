@@ -258,7 +258,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 16,
+          borderRadius: "var(--radius-card)",
           boxSizing: "border-box",
           color: "var(--fg-primary)",
           display: "flex",
@@ -497,7 +497,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
                         appearance: "none",
                         backgroundColor: "var(--fg-primary)",
                         border: "1px solid var(--fg-primary)",
-                        borderRadius: 8,
+                        borderRadius: "calc(var(--radius-control) - 2px)",
                         color: "var(--fg-on-primary)",
                         cursor: busyKey === null ? "pointer" : "default",
                         display: "inline-flex",

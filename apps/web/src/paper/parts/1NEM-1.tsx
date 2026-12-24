@@ -47,7 +47,7 @@ export function TlUser({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '16px' }}>
       <div style={{ alignItems: 'end', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <div style={{ backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '16px', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
+        <div style={{ backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: 'calc(var(--radius-bubble) - 2px)', boxSizing: 'border-box', maxWidth: '70%', paddingBlock: '10px', paddingInline: '16px' }}>
           <div style={{ boxSizing: 'border-box' }}>
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink, #0D0D0D)', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '22.75px', overflowWrap: 'anywhere' }}>
               {text}
@@ -67,7 +67,7 @@ export function TlFold({ label, root, open }: { label: ReactNode; root: El; open
     <div style={{ boxSizing: 'border-box', paddingBottom: '6px' }}>
       <div style={{ borderBottomColor: 'var(--goat2-border-soft, #ECECEC99)', borderBottomStyle: 'solid', borderBottomWidth: '1px', boxSizing: 'border-box', paddingBottom: '8px', paddingRight: '2px', paddingTop: '4px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-          <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '4px', paddingInline: '4px' }}>
+          <div {...root} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', gap: '4px', paddingInline: '4px' }}>
             <div style={{ boxSizing: 'border-box', color: 'var(--goat2-muted-soft, #5D5D5DD9)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12.5px', lineHeight: '20.3125px' }}>
               {label}
             </div>
@@ -85,7 +85,7 @@ export function TlFold({ label, root, open }: { label: ReactNode; root: El; open
 /** 1NEM-1 0.0.1.0.0.0.3 */
 export function TlRowExplored({ text }: { text: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -111,7 +111,7 @@ export function TlRowExplored({ text }: { text: ReactNode }) {
 /** 1NEM-1 0.0.1.0.0.0.4 */
 export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNode; del: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -154,7 +154,7 @@ export function TlRowEdited({ text, add, del }: { text: ReactNode; add: ReactNod
 /** 1NEM-1 0.0.1.0.0.0.5 */
 export function TlRowRan({ text }: { text: ReactNode }) {
   return (
-    <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+    <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
         <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
           <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -187,7 +187,7 @@ export function TlRowRan({ text }: { text: ReactNode }) {
 export function TlRowFailed({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
-      <div style={{ borderRadius: '6px', boxSizing: 'border-box', padding: '2px' }}>
+      <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', padding: '2px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
           <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
             <div style={{ boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', width: '24px' }}>
@@ -254,7 +254,7 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBottom: '8px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', minHeight: '24px' }}>
-        <div style={{ borderRadius: '6px', boxSizing: 'border-box', maxWidth: '100%', minHeight: '24px', minWidth: '0px', overflow: 'clip', width: 'fit-content' }}>
+        <div style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', maxWidth: '100%', minHeight: '24px', minWidth: '0px', overflow: 'clip', width: 'fit-content' }}>
           <div style={{ boxSizing: 'border-box', padding: '2px' }}>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', minHeight: '24px' }}>
               <div style={{ alignItems: 'baseline', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '1px', minWidth: '0px' }}>
@@ -291,7 +291,7 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.1.3 */
 export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; label: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
+    <div {...button} style={{ alignItems: 'center', borderRadius: 'calc(var(--radius-control) - 2px)', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
       {icon}
       <div style={{ boxSizing: 'border-box', color: 'var(--goat2-ink-soft, #0D0D0DCC)', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
         {label}
@@ -399,7 +399,7 @@ export function TlsSectionThreads({ label }: { label: ReactNode }) {
 export function TlsRow({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
-      <div {...root} style={{ borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
+      <div {...root} style={{ borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', overflow: 'clip' }}>
         <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
             {icon}
@@ -425,7 +425,7 @@ export function TlsRow({ icon, title, status, project, right, root }: { icon: Re
 export function TlsRowSelected({ icon, title, status, project, right, root }: { icon: ReactNode; title: ReactNode; status: ReactNode; project: ReactNode; right: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial', paddingBlock: '2px' }}>
-      <div {...root} style={{ backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: '6px', boxSizing: 'border-box', overflow: 'clip' }}>
+      <div {...root} style={{ backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', overflow: 'clip' }}>
         <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
             {icon}
@@ -566,7 +566,7 @@ export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }
 export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode; title: ReactNode; time: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial' }}>
-      <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '36px', opacity: '0.7', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', borderRadius: 'var(--radius-mark)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '36px', opacity: '0.7', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', display: 'flex', filter: 'grayscale(100%)', opacity: '0.4' }}>
           {avatar}
         </div>

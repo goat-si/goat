@@ -449,7 +449,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
               data-fleet-action-feedback=""
               style={{
                 backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                borderRadius: 8,
+                borderRadius: "calc(var(--radius-control) - 2px)",
                 boxShadow: `${statusNoticeIsError ? "var(--goat2-danger-border, #F2C9C9)" : RULE} 0px 0px 0px 1px inset`,
                 color: statusNoticeIsError ? "var(--goat2-danger-text, #b42318)" : DIM,
                 fontFamily: SANS,

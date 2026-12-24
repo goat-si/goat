@@ -360,7 +360,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           ) : null}
         </div>
       ) : showDropSlot ? (
-        <div {...dropOnTiles()} data-pin-slot="" style={{ alignItems: "center", background: "var(--goat2-input-bg, #EDEDED)", borderRadius: 12, color: "var(--goat2-faint, #8F8F8F)", display: "flex", fontSize: 12, height: 44, justifyContent: "center", margin: "2px 0 8px" }}>
+        <div {...dropOnTiles()} data-pin-slot="" style={{ alignItems: "center", background: "var(--goat2-input-bg, #EDEDED)", borderRadius: "var(--radius-row)", color: "var(--goat2-faint, #8F8F8F)", display: "flex", fontSize: 12, height: 44, justifyContent: "center", margin: "2px 0 8px" }}>
           {copy.pinDropHere}
         </div>
       ) : null}
