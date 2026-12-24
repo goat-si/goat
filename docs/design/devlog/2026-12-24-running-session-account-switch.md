@@ -1,7 +1,7 @@
 # Threads move to the new account (issue #7245)
 
 Branch `fix/7245-running-session-switch`, based on `goat2` at `a372950d35`. Work class C4 (settings contract, account
-edits, thread runs). Status: built. The plan was audited (7 P1, 7 P2) and changed below.
+edits, thread runs). Status: built, reviewed and tested. The plan was audited (7 P1, 7 P2) and changed below.
 
 ## Problem
 
@@ -28,8 +28,13 @@ edits, thread runs). Status: built. The plan was audited (7 P1, 7 P2) and change
 6. **The stop of a move belongs to the host.** Wait-mode children keep running, and neither the parent nor a launcher is
    told that the thread ended, because it goes on. The actor holds that report. It is told after all when the thread does
    not go on: the message is cancelled, the thread is stopped or signed out, or no account takes over (audit P1-4, P1-5).
-   Waits, scheduled tasks and the bot work ledger follow the work into its next run (audit P1-7). An active goal ends with
-   the old session, so its text goes into the "continue" message (audit P1-6).
+   Everyone who waits for a run asks one rule first (`goat2-host-ports/src/core/run_follow.rs`, on
+   `Providers::{failover_decided, carried_on, limit_passes}`): thread waits, reply waits, the wakes of a launcher and
+   scheduled tasks follow the work into its next run, for a stopped turn and for one that reached a limit (audit P1-7,
+   review round 1). The mark that a thread is failing over is set before the run end is in the log, every way out of a
+   move ends it, and a mark older than 120 seconds no longer counts, so no waiter can hang on it (review round 2).
+   An active goal ends with the old session, so its text goes into the "continue" message (audit P1-6).
+   Messages that wait in the queue start only once it is decided, and after the work that goes on.
 7. **Bot chats are never interrupted.** Their existing deferred switch applies when the turn ends.
 8. **Automatic failover** picks an account that is signed in, on, not paused, open for the model and not used up.
    `excludeApiKeysFromAutoSwitch` leaves out every API key account here, also a chosen default. `codexAllowExtraCredits`
@@ -54,13 +59,16 @@ edits, thread runs). Status: built. The plan was audited (7 P1, 7 P2) and change
 - Selection: `goat2-host-engines/src/providers/account_moves.rs` (which threads, which account, tried accounts) and `account_edit.rs`.
 - Orchestration: `goat2-host-control-runtime/src/control/account_moves.rs`, started from `goat2-host/src/server.rs`.
 - `goat2-host-core`: `actor/account_move.rs`, `switch.rs`, `finish.rs`, `completion_gate.rs` and the settings
-  command. Paid for by shorter `NewInput` literals and by moving pure rules to `goat2-host-ports`: 87,953 lines (87,958 before).
+  command. Paid for by shorter `NewInput` literals and by moving pure rules to `goat2-host-ports`: 87,954 lines (87,958 before).
 - Web: `accountView.ts`, `providerOrder.ts`, `RateLimitRecoveryBar.tsx`, the question for `ask` in the confirm dialog, nine locales.
 - CLI and MCP: `provider use` and `provider.use` say how many threads are affected. `--move-threads` is the CLI's answer to `ask`.
 - Mobile: `phone_policy.rs` keeps `patch_provider_accounts` on the computer, so a phone has no default-account control and no
   text for this setting. Nothing to change unless the audit finds a reader.
 
-## Tests, each red first
+## Tests
+
+The first 16 tests of `account_moves.rs` were seen failing before the runner was on. The later ones came with the fixes of
+the two review rounds, and most of those were not run against the old code.
 
 1. Default change with nothing saved: a running thread continues and a limited one resumes on the new account.
 2. `ask`: nothing moves, the answer counts the threads, `move_threads` moves them. `keep`: nothing moves, no count.
@@ -71,15 +79,26 @@ edits, thread runs). Status: built. The plan was audited (7 P1, 7 P2) and change
 7. A moved child does not report an interruption to its parent, and its own children keep running.
 8. A restart between the switch and the retry still resumes the thread.
 9. A thread that waits for an answer moves after the answer.
-10. A limit older than 24 hours stays stopped.
+10. A limit older than 24 hours stays stopped: no test yet, the rule is only read in `fail_over`.
 11. Web: the unset default, the question, the limit bar, a refused move.
 12. A saved `ask` or `keep` survives reading and an unrelated settings change.
+
+## Known limits
+
+- A bot's limited message is not sent again when another message is already queued, or when the host stops between the
+  switch and the retry. It stays in the history. The switch of a bot chat closes the limit before the retry.
+- A thread that is only queued loses its active goal when it moves. Its queued message goes along.
+- GOAT's own snooze is not known after a restart, so a snoozed limited thread can go on at the next start.
+- `set_default` from another machine needs `ManageSettings` only, although it moves threads with the policy `restart`.
+- Live voice action cards read the log on their own and still say that the turn failed at a limit.
 
 ## Verification Proofs
 
 - Red first: with the runner off, `cargo test -p goat2-host --test account_moves` gave 3 passed, 13 failed. The 3 are the
   cases where nothing may move.
-- Green: the same command gave 16 passed. `--test core_behaviour` gave 369 passed.
-- `cargo clippy --workspace --all-targets -- -D warnings`: exit 0, before the CLI texts and the `run_watch` split.
-- `check:parity`, `check:i18n` (9 languages, 0 missing), `check:frontend`, `check-layers.py`, `check-discipline.ts`: pass.
+- The commands and results on the final head are listed in the pull request.
+- Code review (independent, `claude-opus-5-6`, high): round 1 found 2 P1, round 2 found 2 P1, the check of those fixes ended
+  at APPROVE with no P0 or P1. Two of its P2 were fixed after it (the order of the queue after a move, a race in
+  `limit_passes`), and no reviewer has read that last change.
+- Web entry bundle: 4,642,581 B raw against 4,642,612 B on the base, 1,387,295 B gzip against 1,387,157 B.
 - NOT RUN: iOS xcodebuild/swift test on Linux. No mobile file changed.
