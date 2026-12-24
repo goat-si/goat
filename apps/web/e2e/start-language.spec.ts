@@ -72,25 +72,25 @@ const drawFrames = (page: Page, count: number) => page.evaluate((frames) => new 
 
 const seen = (page: Page) => page.evaluate(() => (window as unknown as { __seen: Seen }).__seen);
 
-async function expectOnlyKorean(page: Page) {
+async function expectOnlyKorean(page: Page, data: readonly string[] = []) {
   // The pages that load after the first frame are read too.
   await page.waitForLoadState("networkidle");
   await drawFrames(page, 2);
   const result = await seen(page);
-  expect(result.wrong).toEqual([]);
+  expect(result.wrong.filter((text) => !data.includes(text))).toEqual([]);
   expect(result.korean).toBe(true);
 }
 
-for (const [name, scene, marker] of [
-  ["Settings > General", "settings-general", '[data-settings-page="general"]'],
-  ["Settings > Storage", "storage-measure", "[data-settings-page]"],
-  ["Settings > Providers", "2LEV-2", "[data-settings-page]"],
-  ["Fleet", "fleet-unified", "[data-main-well]"],
+for (const [name, scene, marker, data] of [
+  ["Settings > General", "settings-general", '[data-settings-page="general"]', []],
+  ["Settings > Storage", "storage-measure", "[data-settings-page]", []],
+  ["Settings > Providers", "2LEV-2", "[data-settings-page]", []],
+  ["Fleet", "fleet-unified", "[data-main-well]", ["This device"]], // the demo host's own name for its machine (fake-host/scenes.ts)
 ] as const) {
   test(name + " opens in Korean without an English frame", async ({ page }) => {
     await startInKorean(page, () => page.goto("/?fake=" + scene, { waitUntil: "commit" }));
     await expect(page.locator(marker).first()).toBeVisible({ timeout: READY_MS });
-    await expectOnlyKorean(page);
+    await expectOnlyKorean(page, data);
   });
 }
 
@@ -118,7 +118,9 @@ async function watchFirstText(page: Page, language: "en" | "ko") {
     const first = { at: 0 };
     (window as unknown as { __first: typeof first }).__first = first;
     new MutationObserver(() => {
-      if (!first.at && document.querySelector("#root")?.textContent?.trim()) first.at = performance.now();
+      // index.html's own boot shell holds hidden text before the app draws anything.
+      const root = document.querySelector("#root");
+      if (!first.at && !root?.querySelector('[data-boot-shell="html"]') && root?.textContent?.trim()) first.at = performance.now();
     }).observe(document, { subtree: true, childList: true, characterData: true });
   }, language);
 }

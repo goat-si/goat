@@ -9,6 +9,8 @@ for (const language of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto("/?fake=machine-picker");
     await page.waitForFunction(() => Boolean((window as unknown as { __goat2Fake?: unknown }).__goat2Fake));
+    // The demo host exists before the first render, and the shortcut's listener comes with the workspace.
+    await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible({ timeout: 20_000 });
     await page.keyboard.press("ControlOrMeta+n");
     const toolbar = page.locator("[data-new-thread-toolbar]");
     const controls = toolbar.locator("button:visible");
