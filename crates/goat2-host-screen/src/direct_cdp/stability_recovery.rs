@@ -79,7 +79,12 @@ async fn configure_reattached_session(
     let _ =
         install_headless_virtual_authenticator(browser.transport.as_ref(), &target, deadline).await;
     let _ = browser
-        .call_target(&target, "Runtime.enable", json!({}), deadline)
+        .call_target(
+            &target,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": super::ops_logs::HISTORY_SCRIPT.as_str(), "worldName": WORLD_NAME}),
+            deadline,
+        )
         .await;
     let _ = browser
         .call_target(&target, "Network.enable", json!({}), deadline)
@@ -203,6 +208,8 @@ pub(crate) async fn reattach_session_once(
             .await;
         return Err(ReattachError::Failed(CdpError::Closed));
     }
+    // After the tab knows its new session: the events of an unknown one are dropped.
+    super::ops_logs::enable_if_wanted(browser, tab_id, &new_session_id, deadline).await;
     Ok(new_session_id)
 }
 

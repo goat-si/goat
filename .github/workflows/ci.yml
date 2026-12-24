@@ -574,6 +574,12 @@ jobs:
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
+
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}
         run: |
@@ -2083,6 +2089,12 @@ jobs:
 
       - name: Check and lint workspace targets (Clippy)
         run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+
+      # The computer use helper's own Swift checks: its rules, its settle and MCP fixtures, a whole compile and the scan
+      # for private system calls. They need no permissions and no window. Also after a Clippy failure.
+      - name: Test the computer use helper (Swift)
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-computer-use-helper.sh
 
       - name: Run macOS unit tests
         if: ${{ !cancelled() }}

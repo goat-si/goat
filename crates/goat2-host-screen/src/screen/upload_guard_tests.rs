@@ -448,3 +448,180 @@ fn strip_verbatim_and_case_and_data_dir_edge_cases() {
         );
     }
 }
+
+/// Every file below `dir`, as path below it -> content.
+fn files_below(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                found.insert(name, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+fn album() -> (TempDir, PathBuf) {
+    let root = TempDir::new().unwrap();
+    let album = root.path().join("album");
+    fs::create_dir_all(album.join("deep/deeper")).unwrap();
+    fs::write(album.join("a.txt"), "a").unwrap();
+    fs::write(album.join(".hidden"), "h").unwrap();
+    fs::write(album.join("deep/deeper/b.txt"), "b").unwrap();
+    (root, album)
+}
+
+fn stage_dir(root: &TempDir, dir: &Path) -> Result<StagedUpload, &'static str> {
+    stage_upload_file_path(dir.to_str().unwrap(), &[root.path().to_path_buf()])
+}
+
+#[test]
+fn a_directory_is_staged_whole_under_its_name_and_removed_with_its_handle() {
+    let (root, album) = album();
+    let staged = stage_dir(&root, &album).unwrap();
+    assert!(staged.is_directory);
+    assert_eq!(staged.path.file_name().unwrap(), "album");
+    assert!(!staged.path.starts_with(root.path()));
+    assert_eq!(files_below(&staged.path), files_below(&album));
+    // The backend stages the host's copy once more.
+    let again = stage_upload_file_path(
+        staged.path.to_str().unwrap(),
+        std::slice::from_ref(&staged.root),
+    );
+    assert_eq!(files_below(&again.unwrap().path), files_below(&album));
+    let path = staged.path.clone();
+    drop(staged);
+    assert!(!path.exists());
+}
+
+#[test]
+fn one_bad_entry_refuses_the_whole_directory() {
+    for bad in [
+        "deep/.env",
+        "deep/id_rsa.pub",
+        "deep/deeper/server.pem",
+        ".ssh/known",
+        ".config/gh/hosts.yml",
+        ".git/config",
+    ] {
+        let (root, album) = album();
+        let at = album.join(bad);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, "x").unwrap();
+        assert!(stage_dir(&root, &album).is_err(), "{bad}");
+    }
+    let (root, album) = album();
+    // The upload root itself, a folder without files, a folder outside.
+    assert!(stage_dir(&root, root.path()).is_err());
+    let empty = album.join("empty/inner");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(stage_dir(&root, empty.parent().unwrap()).is_err());
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("a.txt"), "a").unwrap();
+    assert!(stage_dir(&root, outside.path()).is_err());
+    let traversal = format!("{}/album/../album", root.path().display());
+    assert!(stage_upload_file_path(&traversal, &[root.path().to_path_buf()]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_and_special_files_refuse_a_directory() {
+    use std::os::unix::fs::symlink;
+    let outside = TempDir::new().unwrap();
+    fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    for link_to_folder in [false, true] {
+        let (root, album) = album();
+        let target = if link_to_folder {
+            outside.path().to_path_buf()
+        } else {
+            outside.path().join("secret.txt")
+        };
+        symlink(target, album.join("deep/link")).unwrap();
+        assert_eq!(
+            stage_dir(&root, &album).err(),
+            Some("upload directory contains a symbolic link")
+        );
+    }
+    let (root, album) = album();
+    symlink(&album, root.path().join("alias")).unwrap();
+    assert!(stage_dir(&root, &root.path().join("alias")).is_err());
+    assert!(stage_dir(&root, &root.path().join("alias/deep")).is_err());
+    let _socket = std::os::unix::net::UnixListener::bind(album.join("sock")).unwrap();
+    assert!(stage_dir(&root, &album).is_err());
+    fs::remove_file(album.join("sock")).unwrap();
+    // Two names that would be cleaned to the same one.
+    fs::write(album.join("bad\nname"), "x").unwrap();
+    assert!(stage_dir(&root, &album).is_err());
+}
+
+#[test]
+fn a_directory_stays_within_every_limit() {
+    use super::directory::{DIRECTORY_LIMITS, DirectoryLimits, stage_directory};
+    let (root, _album) = album();
+    let canonical = canonicalize_clean(root.path()).unwrap();
+    let stage = |limits| stage_directory(&canonical, &[OsStr::new("album")], limits);
+    // a.txt, .hidden, b.txt; deep, deeper; three bytes.
+    let fits = DirectoryLimits {
+        files: 3,
+        entries: 5,
+        depth: 2,
+        bytes: 3,
+    };
+    assert!(stage(fits).is_ok());
+    assert!(stage(DirectoryLimits { files: 2, ..fits }).is_err());
+    assert!(stage(DirectoryLimits { entries: 4, ..fits }).is_err());
+    assert!(stage(DirectoryLimits { depth: 1, ..fits }).is_err());
+    assert!(stage(DirectoryLimits { bytes: 2, ..fits }).is_err());
+    assert_eq!(
+        (DIRECTORY_LIMITS.files, DIRECTORY_LIMITS.depth),
+        (1_000, 16)
+    );
+}
+
+/// A folder swapped for a link again and again while it is staged never brings in a file from outside.
+#[cfg(unix)]
+#[test]
+fn a_swapped_folder_never_leaks_a_file_from_outside() {
+    let (root, album) = album();
+    let outside = TempDir::new().unwrap();
+    fs::create_dir(outside.path().join("deeper")).unwrap();
+    fs::write(outside.path().join("deeper/b.txt"), "secret").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (stop, deep, parked, outside) = (
+            stop.clone(),
+            album.join("deep"),
+            root.path().join("parked"),
+            outside.path().to_path_buf(),
+        );
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                fs::rename(&deep, &parked).unwrap();
+                std::os::unix::fs::symlink(&outside, &deep).unwrap();
+                fs::remove_file(&deep).unwrap();
+                fs::rename(&parked, &deep).unwrap();
+            }
+        })
+    };
+    for _ in 0..300 {
+        if let Ok(staged) = stage_dir(&root, &album) {
+            assert!(
+                files_below(&staged.path)
+                    .values()
+                    .all(|content| content != "secret")
+            );
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    swapper.join().unwrap();
+}

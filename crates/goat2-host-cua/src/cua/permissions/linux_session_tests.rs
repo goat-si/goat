@@ -106,7 +106,7 @@ fn each_check_fails_on_its_own_cause() {
 }
 
 #[test]
-fn wayland_sessions_wait_for_the_portal_and_gnome_50_is_unavailable() {
+fn wayland_sessions_wait_for_the_portal_and_gnome_50_is_limited() {
     let wayland = LinuxPreflightSnapshot {
         xdg_session_type: s("wayland"),
         wayland_display: s("wayland-0"),
@@ -132,12 +132,22 @@ fn wayland_sessions_wait_for_the_portal_and_gnome_50_is_unavailable() {
     assert_eq!(xwayland.capture, St::Waiting);
     assert_eq!(xwayland.input, St::Limited);
 
-    let gnome50 = session(&LinuxPreflightSnapshot {
-        gnome_shell_major: Some(50),
-        ..wayland
-    });
-    assert_eq!(gnome50.session, St::ActionNeeded);
-    assert_eq!(gnome50.capture, St::Unavailable);
+    let gnome50 = |winrects: bool| {
+        session(&LinuxPreflightSnapshot {
+            gnome_shell_major: Some(50),
+            gnome_winrects_present: Some(winrects),
+            ..wayland.clone()
+        })
+    };
+    let blocked = gnome50(true);
+    assert_eq!(blocked.session, St::ActionNeeded);
+    assert_eq!(
+        (blocked.capture, blocked.input),
+        (St::Unavailable, St::Unavailable)
+    );
+    let limited = gnome50(false);
+    assert_eq!(limited.session, St::Ready);
+    assert_eq!((limited.capture, limited.input), (St::Limited, St::Limited));
 }
 
 #[cfg(target_os = "linux")]
