@@ -184,7 +184,7 @@ fun PullRequestConfirmDialog(
         containerColor = colors.card,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         title = { Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
-        text = { Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+        text = { Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
@@ -215,7 +215,7 @@ fun PullRequestAlertDialog(
         containerColor = colors.card,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         title = { Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
-        text = { Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+        text = { Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_ok), style = MaterialTheme.typography.labelLarge, color = colors.foreground)

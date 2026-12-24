@@ -7,6 +7,9 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -91,7 +94,11 @@ class Beta29WebViewRendererRobolectricTest {
     }
 
     private fun aLostPreviewComesBackAndThenOffersToReload() {
-        show { LockedDownHtmlView(html = "<p>Report</p>") }
+        var html by mutableStateOf("<p>Report</p>")
+        show { LockedDownHtmlView(html = html) }
+        // The files of a page can arrive after its view was made.
+        html = "<p>Report</p><img src=\"data:image/png;base64,AA\">"
+        ui.settle()
         repeat(2) {
             val page = pages().single()
             lose(page)

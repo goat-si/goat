@@ -420,7 +420,7 @@ internal fun PullRequestFileDiffContent(
                 when {
                     state.diffUnavailableMessage != null -> {
                         Text(
-                            text = tr(state.diffUnavailableMessage),
+                            text = tr.message(state.diffUnavailableMessage),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(24.dp),
@@ -529,7 +529,7 @@ internal fun PullRequestFileDiffContent(
                             state.truncatedNotice?.let { notice ->
                                 item(key = "truncated-notice") {
                                     Text(
-                                        text = tr(notice),
+                                        text = tr.message(notice),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.foregroundMuted,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -595,7 +595,7 @@ private fun DiffTopBanners(
     }
     if (state.viewedError != null) {
         Text(
-            text = tr(state.viewedError),
+            text = tr.message(state.viewedError),
             style = MaterialTheme.typography.bodySmall,
             color = colors.danger,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

@@ -12,10 +12,10 @@ import si.goat.mobile.R
  * by its English pattern ("b25_pr_source", "b29_copy_source") and rendered from the phone's language ("b25_pr_text",
  * "b29_copy_text", same order). Text without a pattern, such as a branch name, is returned as is.
  *
- * In a source pattern "{0}" is copied verbatim and "{0*}" is itself app copy that gets translated.
+ * In a source pattern "{0}" is copied verbatim, "{0*}" is itself app copy that gets translated, and "{0#}" is only a number.
  */
 class CopyTranslator(source: List<String>, target: List<String>) : (String) -> String {
-    private class Pattern(shape: String, val template: String, val translated: Set<Int>, val order: List<Int>, val start: Int, val literal: Int, val opening: String) {
+    private class Pattern(shape: String, val template: String, val translated: Set<Int>, val order: List<Int>, val start: Int, val literal: Int, val opening: String, val sentence: Boolean) {
         val regex by lazy(LazyThreadSafetyMode.NONE) { Regex(shape, RegexOption.DOT_MATCHES_ALL) }
     }
 
@@ -31,10 +31,11 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
             if (slots.isEmpty()) {
                 exact[from] = text
             } else {
+                val words = WORD.findAll(SLOT.replace(from, " ")).count()
                 val regex = StringBuilder()
                 var end = 0
                 slots.forEach { slot ->
-                    regex.append(Regex.escape(from.substring(end, slot.range.first))).append("(.+?)")
+                    regex.append(Regex.escape(from.substring(end, slot.range.first))).append(if (slot.groupValues[2] == "#") NUMBER else "(.+?)")
                     end = slot.range.last + 1
                 }
                 regex.append(Regex.escape(from.substring(end)))
@@ -46,6 +47,7 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
                     start = slots.first().range.first,
                     literal = SLOT.replace(from, "").length,
                     opening = from.substring(0, slots.first().range.first),
+                    sentence = words >= 5 || (words >= 3 && (from.last() in ".?!" || ": {" in from)),
                 )
             }
         }
@@ -54,18 +56,27 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
         patterns = parsed.sortedWith(compareByDescending<Pattern> { it.start }.thenByDescending { it.literal })
     }
 
-    /** [text] when it is one whole phrase of the app. For text that may come from the computer, where a pattern could hit by chance. */
+    /** [text] when it is one whole phrase of the app, for a word that may also be a name. */
     fun phrase(text: String): String = exact[normalize(text)] ?: text
 
-    override fun invoke(text: String): String {
+    /**
+     * For a message that either the app or the computer wrote. Only a whole phrase or a full sentence of the app is
+     * translated. A short pattern such as "Open {0*}" could match the words of the computer by chance.
+     */
+    fun message(text: String): String = translate(text, sentencesOnly = true)
+
+    override fun invoke(text: String): String = translate(text, sentencesOnly = false)
+
+    private fun translate(text: String, sentencesOnly: Boolean): String {
         val key = normalize(text)
         exact[key]?.let { return it }
         for (pattern in patterns) {
+            if (sentencesOnly && !pattern.sentence) continue
             if (!key.startsWith(pattern.opening)) continue
             val match = pattern.regex.matchEntire(key) ?: continue
             val values = pattern.order.withIndex().associate { (group, index) ->
                 val value = match.groupValues[group + 1]
-                index to if (index in pattern.translated) invoke(value) else value
+                index to if (index in pattern.translated) translate(value, sentencesOnly) else value
             }
             return SLOT.replace(pattern.template) { values.getValue(it.groupValues[1].toInt()) }
         }
@@ -73,7 +84,9 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
     }
 
     companion object {
-        private val SLOT = Regex("\\{(\\d)(\\*?)\\}")
+        private val SLOT = Regex("\\{(\\d)([*#]?)\\}")
+        private val WORD = Regex("[A-Za-z']+")
+        private const val NUMBER = "(\\d[\\d.,\u00A0\u202F]*[KMB+]?)"
 
         @Volatile private var cached: Pair<String, CopyTranslator>? = null
 

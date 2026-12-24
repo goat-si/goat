@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">Требуют внимания: %1$d</string>
     <string name="b29_new_task_in_project">в %1$s?</string>
     <string name="b29_new_task_on_machine">на %1$s</string>
+    <string name="b29_stop_thread">Остановить: %1$s</string>
     <string-array name="b29_copy_text">
         <item>* при оплате по полному тарифу API</item>
         <item>Добавлено: 1, удалено: {0}</item>
@@ -276,7 +277,8 @@
         <item>Не удалось загрузить этот diff. Нажмите, чтобы повторить.</item>
         <item>Не удалось загрузить этот {0*}.</item>
         <item>Не удалось загрузить {0*}</item>
-        <item>Не удалось подключиться к {0}: {1}</item>
+        <item>Не удалось подключиться к среде: {0}</item>
+        <item>Не удалось подключиться к средам: {0}</item>
         <item>Не удалось прочитать использование других машин. Повторите попытку.</item>
         <item>Не удалось прочитать использование {0}. Повторите попытку.</item>
         <item>Не удалось сохранить новый хаб.</item>

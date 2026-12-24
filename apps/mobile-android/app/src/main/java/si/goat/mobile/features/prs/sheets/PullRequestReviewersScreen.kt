@@ -135,7 +135,7 @@ internal fun PullRequestReviewersBody(
                         state.actionError?.let { err ->
                             SelectionContainer {
                                 Text(
-                                    text = tr(err),
+                                    text = tr.message(err),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.danger,
                                 )
@@ -359,7 +359,7 @@ private fun ManualReviewerFallback(
             state.actionError?.let { err ->
                 SelectionContainer {
                     Text(
-                        text = tr(err),
+                        text = tr.message(err),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.danger,
                     )

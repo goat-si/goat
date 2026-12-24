@@ -166,7 +166,7 @@ fun UsageCenteredMessage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = tr(message),
+            text = tr.message(message),
             style = MaterialTheme.typography.bodyLarge,
             color = colors.foregroundMuted,
             textAlign = TextAlign.Center,
@@ -383,7 +383,7 @@ internal fun UsageScopedNoticeCard(
     val colors = GoatTheme.colors
     UsageInsetCard(modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(tr(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.message(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (onRetry != null || onShowAllMachines != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (onRetry != null) UsageTonalButton(stringResource(R.string.action_try_again), onRetry)

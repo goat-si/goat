@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">%1$d 项需要你处理</string>
     <string name="b29_new_task_in_project">在 %1$s 中？</string>
     <string name="b29_new_task_on_machine">在 %1$s 上</string>
+    <string name="b29_stop_thread">停止 %1$s</string>
     <string-array name="b29_copy_text">
         <item>* 按完整 API 费率计费估算</item>
         <item>新增 1 行，删除 {0} 行</item>
@@ -276,7 +277,8 @@
         <item>无法加载此差异。点按重试。</item>
         <item>无法加载此 {0*}。</item>
         <item>无法加载 {0*}</item>
-        <item>无法连接 {0}：{1}</item>
+        <item>无法连接环境：{0}</item>
+        <item>无法连接环境：{0}</item>
         <item>无法读取其他机器的用量。请重试。</item>
         <item>无法读取 {0} 的用量。请重试。</item>
         <item>无法保存新中枢。</item>

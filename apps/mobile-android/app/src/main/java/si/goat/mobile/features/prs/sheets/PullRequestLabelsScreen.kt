@@ -167,7 +167,7 @@ internal fun PullRequestLabelsBody(
                     ) {
                         state.readOnlyReason?.let { reason ->
                             Text(
-                                text = tr(reason),
+                                text = tr.message(reason),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.foregroundMuted,
                             )
@@ -175,7 +175,7 @@ internal fun PullRequestLabelsBody(
                         state.actionError?.let { err ->
                             SelectionContainer {
                                 Text(
-                                    text = tr(err),
+                                    text = tr.message(err),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.danger,
                                 )

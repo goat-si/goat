@@ -87,12 +87,13 @@ internal fun ThreadListV2Row(
     val tr = appCopy()
     var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
 
+    val stopLabel = stringResource(R.string.b29_stop_thread, entry.thread.title)
     val primarySpec = remember(swipeModel.primary, onRowAction) {
         swipeModel.primary?.let { primary ->
             GoatSwipeActionSpec(
                 label = tr(primary.label),
                 icon = primary.icon.toImageVector(),
-                accessibilityLabel = tr(primary.accessibilityLabel),
+                accessibilityLabel = if (primary.action == ThreadRowAction.Stop) stopLabel else tr(primary.accessibilityLabel),
                 destructive = primary.destructive,
                 isPrimary = true,
                 onClick = { onRowAction(primary.action) },

@@ -163,7 +163,7 @@ fun UsageTokensPane(
                                     )
                                 }
                                 for (msg in series.sourceMessages) {
-                                    Text(tr(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    Text(tr.message(msg), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                                 }
                             }
                         }

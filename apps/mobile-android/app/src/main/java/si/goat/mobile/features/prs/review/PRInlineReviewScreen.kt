@@ -292,7 +292,7 @@ private fun SuppressedNotice(preview: ReviewFilePreview.Suppressed, onLoad: () -
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(tr(preview.title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-        Text(tr(preview.message), fontSize = 14.sp, color = colors.foregroundMuted)
+        Text(tr.message(preview.message), fontSize = 14.sp, color = colors.foregroundMuted)
         val action = preview.actionLabel
         if (action != null) {
             Button(

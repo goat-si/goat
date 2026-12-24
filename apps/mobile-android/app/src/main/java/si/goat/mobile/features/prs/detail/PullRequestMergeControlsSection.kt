@@ -248,7 +248,7 @@ internal fun PullRequestMergeControls(
             }
             if (state.connected && status == null && reason != null) {
                 Text(
-                    text = tr(reason),
+                    text = tr.message(reason),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(horizontal = 4.dp),

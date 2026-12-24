@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">%1$d éléments requièrent votre attention</string>
     <string name="b29_new_task_in_project">dans %1$s ?</string>
     <string name="b29_new_task_on_machine">sur %1$s</string>
+    <string name="b29_stop_thread">Arrêter %1$s</string>
     <string-array name="b29_copy_text">
         <item>* si facturé au tarif API complet</item>
         <item>1 ajout, {0} suppressions</item>
@@ -276,7 +277,8 @@
         <item>Impossible de charger ce diff. Touchez pour réessayer.</item>
         <item>Impossible de charger cette {0*}.</item>
         <item>Impossible de charger {0*}</item>
-        <item>Impossible de joindre {0} : {1}</item>
+        <item>Impossible de joindre l’environnement : {0}</item>
+        <item>Impossible de joindre les environnements : {0}</item>
         <item>Impossible de lire l’utilisation des autres machines. Réessayez.</item>
         <item>Impossible de lire l’utilisation de {0}. Réessayez.</item>
         <item>Impossible d’enregistrer le nouveau hub.</item>
@@ -330,7 +332,7 @@
         <item>Le diff a été tronqué avant d\'être entièrement analysé. L\'extrait brut est affiché.</item>
         <item>L\'association directe HTTP/HTTPS nécessite un QR GOAT2 Pen de votre ordinateur.</item>
         <item>Connexion directe</item>
-        <item>Ignorer</item>
+        <item>Supprimer</item>
         <item>Supprimer le brouillon, {0}</item>
         <item>Abandonner le brouillon ?</item>
         <item>Déconnecté · utilisation enregistrée affichée</item>

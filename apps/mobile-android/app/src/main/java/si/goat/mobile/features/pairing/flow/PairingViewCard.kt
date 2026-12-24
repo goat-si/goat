@@ -375,7 +375,7 @@ private fun PairingProgressContent(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = tr(message),
+                text = tr.message(message),
                 style = PairingText.base,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -383,7 +383,7 @@ private fun PairingProgressContent(
         }
         if (!networkNotice.isNullOrEmpty()) {
             Text(
-                text = tr(networkNotice),
+                text = tr.message(networkNotice),
                 style = PairingText.sm,
                 color = colors.foregroundMuted,
             )
@@ -410,7 +410,7 @@ private fun PairingInfoRow(message: String) {
             modifier = Modifier.size(22.dp),
         )
         Text(
-            text = tr(message),
+            text = tr.message(message),
             style = PairingText.sm,
             color = colors.foregroundMuted,
             modifier = Modifier.weight(1f),

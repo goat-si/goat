@@ -174,7 +174,7 @@ fun PairedPenMachinesSection(
         }
         if (!error.isNullOrEmpty()) {
             PairingCaption(
-                text = tr(error),
+                text = tr.message(error),
                 color = colors.danger,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )

@@ -151,7 +151,7 @@ internal fun PullRequestEditSheetBody(
         )
         state.readOnlyReason?.let { reason ->
             Text(
-                text = tr(reason),
+                text = tr.message(reason),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -160,7 +160,7 @@ internal fun PullRequestEditSheetBody(
         if (errorText != null) {
             SelectionContainer {
                 Text(
-                    text = tr(errorText),
+                    text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )

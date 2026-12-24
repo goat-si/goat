@@ -113,7 +113,7 @@ internal fun RenameThreadDialog(
                 )
                 if (!localError.isNullOrBlank()) {
                     Text(
-                        text = tr(localError.orEmpty()),
+                        text = tr.message(localError.orEmpty()),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                     )
@@ -172,7 +172,7 @@ internal fun DeleteThreadConfirmDialog(
         },
         text = {
             Text(
-                text = tr(message),
+                text = tr.message(message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -398,7 +398,7 @@ internal fun CustomSnoozeDialog(
                 ) {
                     if (!errorMessage.isNullOrBlank()) {
                         Text(
-                            text = tr(errorMessage.orEmpty()),
+                            text = tr.message(errorMessage.orEmpty()),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                         )
@@ -467,7 +467,7 @@ internal fun ThreadsActionAlertDialog(
         },
         text = {
             Text(
-                text = tr(message),
+                text = tr.message(message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )

@@ -578,7 +578,7 @@ fun ThreadsScreen(
                         if (state.feedbackMessage != null) {
                             item(key = "threads-feedback", contentType = ThreadsListItemContentType.FEEDBACK) {
                                 GoatFeedbackBanner(
-                                    message = tr(state.feedbackMessage.orEmpty()),
+                                    message = tr.message(state.feedbackMessage.orEmpty()),
                                     isWarning = true,
                                     onDismiss = activeViewModel::dismissFeedback,
                                 )
@@ -712,7 +712,7 @@ fun ThreadsScreen(
         // RN features/home/ThreadUndoNotice.tsx:73-99 — floating bottom undo toast clearing the FAB.
         state.rowActions.undoNotice?.let { notice ->
             GoatUndoToast(
-                message = tr(notice.message),
+                message = tr.message(notice.message),
                 onAction = activeViewModel::undoLastAction,
                 onDismiss = activeViewModel::dismissUndoNotice,
                 modifier = Modifier
@@ -752,7 +752,7 @@ fun ThreadsScreen(
         state.rowActions.alert?.let { alert ->
             ThreadsActionAlertDialog(
                 title = tr(alert.title),
-                message = tr(alert.message),
+                message = tr.message(alert.message),
                 onDismiss = activeViewModel::dismissActionAlert,
             )
         }

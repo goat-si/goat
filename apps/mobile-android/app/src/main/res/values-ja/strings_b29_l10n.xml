@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">確認が必要な項目 %1$d件</string>
     <string name="b29_new_task_in_project">%1$s で？</string>
     <string name="b29_new_task_on_machine">%1$s で</string>
+    <string name="b29_stop_thread">%1$sを停止</string>
     <string-array name="b29_copy_text">
         <item>* API 標準料金で課金された場合</item>
         <item>1行追加、{0}行削除</item>
@@ -276,7 +277,8 @@
         <item>この差分を読み込めませんでした。タップして再試行してください。</item>
         <item>この {0*} を読み込めませんでした。</item>
         <item>{0*} を読み込めませんでした</item>
-        <item>{0} に接続できませんでした: {1}</item>
+        <item>環境に接続できませんでした: {0}</item>
+        <item>環境に接続できませんでした: {0}</item>
         <item>他のマシンの使用量を読み取れませんでした。もう一度お試しください。</item>
         <item>{0} の使用量を読み取れませんでした。もう一度お試しください。</item>
         <item>新しいハブを保存できませんでした。</item>

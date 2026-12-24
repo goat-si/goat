@@ -51,6 +51,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -404,6 +406,9 @@ private fun AddProjectFlowScreen(
         navigator.navigate(GoatRoute.Thread(GoatThreadTarget.Draft(draft)))
     }
 
+    // The button is a verb. The catalog's "Open" is the state of a pull request.
+    val openLabel = stringResource(R.string.action_open)
+
     /** RN useOpenExistingProject: a folder that is already a project is opened, and brought back when archived. */
     suspend fun showExisting(existing: NewTaskProject) {
         val available = !existing.isArchived ||
@@ -412,10 +417,11 @@ private fun AddProjectFlowScreen(
             NewTaskAlert(
                 tr("Project already exists"),
                 existing.title,
-                listOf(NewTaskAlertButton(tr("Cancel")), NewTaskAlertButton("Open") { openProject(existing) }),
+                listOf(NewTaskAlertButton(tr("Cancel")), NewTaskAlertButton(openLabel) { openProject(existing) }),
+                messageIsName = true,
             )
         } else {
-            NewTaskAlert(tr("Project already exists"), tr("${existing.title} is still archived. Try again later."))
+            NewTaskAlert(tr("Project already exists"), tr.message("${existing.title} is still archived. Try again later."))
         }
     }
 
@@ -559,7 +565,7 @@ private fun AddProjectFlowScreen(
                         }
                     }
                 }
-                statusMessage?.let { Text(tr(it), color = colors.foregroundMuted) }
+                statusMessage?.let { Text(tr.message(it), color = colors.foregroundMuted) }
                 Button(
                     // Only a new project can do without a folder: the computer makes one from the title.
                     enabled = when {

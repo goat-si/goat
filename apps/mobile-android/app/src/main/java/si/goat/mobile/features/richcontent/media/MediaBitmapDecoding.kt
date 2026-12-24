@@ -33,6 +33,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -216,8 +217,10 @@ private fun LockedDownStaticWebView(
     val latestOnOpenLink by rememberUpdatedState(onOpenLink)
     val lifecycleOwner = LocalLifecycleOwner.current
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
-    // How often the system ended this page's renderer.
-    var losses by remember(html) { mutableIntStateOf(0) }
+    // How often the system ended this page's renderer. The view outlives a change of [html] and keeps writing here, so the
+    // state stays the same object and starts again at 0 for a new page.
+    var losses by remember { mutableIntStateOf(0) }
+    LaunchedEffect(html) { losses = 0 }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

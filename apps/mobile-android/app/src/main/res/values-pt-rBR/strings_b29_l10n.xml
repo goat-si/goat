@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">%1$d itens precisam da sua atenção</string>
     <string name="b29_new_task_in_project">em %1$s?</string>
     <string name="b29_new_task_on_machine">em %1$s</string>
+    <string name="b29_stop_thread">Parar %1$s</string>
     <string-array name="b29_copy_text">
         <item>* se cobrado pela tarifa integral da API</item>
         <item>1 adição, {0} exclusões</item>
@@ -276,7 +277,8 @@
         <item>Não foi possível carregar este diff. Toque para tentar novamente.</item>
         <item>Não foi possível carregar esta {0*}.</item>
         <item>Não foi possível carregar {0*}</item>
-        <item>Não foi possível acessar {0}: {1}</item>
+        <item>Não foi possível acessar o ambiente: {0}</item>
+        <item>Não foi possível acessar os ambientes: {0}</item>
         <item>Não foi possível ler o uso das outras máquinas. Tente novamente.</item>
         <item>Não foi possível ler o uso de {0}. Tente novamente.</item>
         <item>Não foi possível salvar o novo hub.</item>

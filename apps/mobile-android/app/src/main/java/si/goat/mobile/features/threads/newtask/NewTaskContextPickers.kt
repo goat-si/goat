@@ -258,7 +258,7 @@ private fun BranchEmptyState(load: NewTaskLoad<*>?, searching: Boolean, onRetry:
             searching -> tr("No matching branches")
             else -> tr("No branches available")
         }
-        Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+        Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
         if (load is NewTaskLoad.Failed) {
             Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = colors.groupedCard, contentColor = colors.foreground)) {
                 Text(stringResource(R.string.bot_roster_retry))

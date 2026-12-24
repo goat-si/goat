@@ -106,7 +106,7 @@ internal fun PullRequestListErrorsBanner(messages: List<String>) {
             }
             if (expanded) {
                 Text(
-                    text = messages.joinToString("\n") { tr(it) },
+                    text = messages.joinToString("\n") { tr.message(it) },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
@@ -142,7 +142,7 @@ internal fun PullRequestListPaginationFooter(
             }
             loadMoreError != null -> {
                 Text(
-                    text = tr(loadMoreError),
+                    text = tr.message(loadMoreError),
                     style = MaterialTheme.typography.bodySmall,
                     color = GoatTheme.colors.foregroundMuted,
                 )

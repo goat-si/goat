@@ -84,7 +84,7 @@ fun ProjectsManagerScreen(
                 Text(tr(alert.title), color = colors.foreground, style = MaterialTheme.typography.titleMedium)
             },
             text = {
-                Text(tr(alert.message), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
+                Text(tr.message(alert.message), color = colors.foreground, style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
                 val okLabel = stringResource(R.string.action_ok)

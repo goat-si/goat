@@ -11,6 +11,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.prs.list.PullRequestMenuNode
 import si.goat.mobile.features.prs.list.PullRequestNestedMenu
@@ -19,8 +21,17 @@ import si.goat.mobile.features.threads.list.DeleteThreadConfirmDialog
 import si.goat.mobile.features.threads.list.ThreadRowContextMenu
 import si.goat.mobile.features.threads.list.ThreadRowMenuEntry
 import si.goat.mobile.features.threads.list.formatThreadDeletionMessage
+import si.goat.mobile.features.threads.newtask.NewTaskAlert
+import si.goat.mobile.features.threads.newtask.NewTaskAlertDialog
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskPendingDraftSection
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.HomeFloatingBottomDock
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** On a Korean phone, text that the logic files write in English is shown in Korean, and names stay as they are. */
 @RunWith(RobolectricTestRunner::class)
@@ -98,6 +109,27 @@ class Beta29KoreanCopyRobolectricTest {
         }
         ui.assertShows("“Fix login”이(가) 최근 삭제됨으로 이동해요.")
         ui.assertAbsent("Delete thread?")
+    }
+
+    @Test
+    fun aSavedDraftSaysItsStateOnceInKorean() {
+        val project = NewTaskProjectRef("mini", "website")
+        val pending = listOf(
+            NewTaskDraftState(requestId = "a", project = project, text = "Fix login"),
+            NewTaskDraftState(requestId = "b", text = "Write notes"),
+        )
+        show {
+            CompositionLocalProvider(LocalGoatNavigator provides GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())) { NewTaskPendingDraftSection(PreviewGoatCoreClient(), pending) }
+        }
+        ui.assertShows("초안 · website")
+        ui.assertAbsent("Draft")
+    }
+
+    @Test
+    fun aProjectNameInADialogStaysAsItIs() {
+        show { NewTaskAlertDialog(NewTaskAlert("Project already exists", "Archive", messageIsName = true), onDismiss = {}) }
+        ui.assertShows("Archive")
+        ui.assertAbsent("Project already exists")
     }
 
     @Test

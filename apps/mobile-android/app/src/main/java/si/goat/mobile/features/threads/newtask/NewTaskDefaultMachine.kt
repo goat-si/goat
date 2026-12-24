@@ -181,7 +181,7 @@ internal fun DefaultMachineNotice(notice: DefaultMachineView.Notice) {
     NewTaskGroupedCard {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr(notice.title), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            Text(tr(notice.detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.message(notice.detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             notice.onRetry?.let { GoatSecondaryButton(text = stringResource(R.string.action_try_again), onClick = it) }
         }
     }

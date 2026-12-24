@@ -19,6 +19,7 @@
     <string name="b29_new_task_on_machine">on %1$s</string>
     <!-- App sentences written in English by the logic files; designsystem/l10n/CopyTranslator.kt renders b29_copy_text, same order.
          "{0}" is copied as it is and "{0*}" is app copy that is translated too. -->
+    <string name="b29_stop_thread">Stop %1$s</string>
     <string-array name="b29_copy_source" translatable="false">
         <item>* if billed at full API rate</item>
         <item>1 addition, {0} deletions</item>
@@ -26,8 +27,8 @@
         <item>2-digit number match</item>
         <item>6-digit verification code</item>
         <item>Account</item>
-        <item>Across {0} session</item>
-        <item>Across {0} sessions</item>
+        <item>Across {0#} session</item>
+        <item>Across {0#} sessions</item>
         <item>Action failed unexpectedly. Please retry.</item>
         <item>Actions</item>
         <item>Actions may use broader source control permissions than the original environment.</item>
@@ -278,7 +279,8 @@
         <item>Couldn\'t load this diff. Tap to try again.</item>
         <item>Couldn\'t load this {0*}.</item>
         <item>Couldn\'t load {0*}</item>
-        <item>Couldn\'t reach {0}: {1}</item>
+        <item>Couldn\'t reach environment: {0}</item>
+        <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
         <item>Couldn\'t save the new hub.</item>
@@ -438,9 +440,9 @@
         <item>In 1 hour</item>
         <item>In 1 minute</item>
         <item>In GOAT Desktop, open Settings › Machines › Devices that can connect › Pair a device, then scan the QR code.</item>
-        <item>In {0} days</item>
-        <item>In {0} hours</item>
-        <item>In {0} minutes</item>
+        <item>In {0#} days</item>
+        <item>In {0#} hours</item>
+        <item>In {0#} minutes</item>
         <item>Include upstream repos</item>
         <item>Increase duration</item>
         <item>Inline review comment</item>
@@ -464,8 +466,8 @@
         <item>Less</item>
         <item>Limit reached, delete a view first</item>
         <item>Line</item>
-        <item>Line {0}</item>
-        <item>Lines {0}-{1}</item>
+        <item>Line {0#}</item>
+        <item>Lines {0#}-{1#}</item>
         <item>Link</item>
         <item>Link {0*}</item>
         <item>Linked prompt ready. Replace draft?</item>
@@ -797,7 +799,7 @@
         <item>Show more ({0})</item>
         <item>Show open only</item>
         <item>Show usage of: {0}</item>
-        <item>Show {0} more</item>
+        <item>Show {0#} more</item>
         <item>Show {0} more of {1} launched threads</item>
         <item>Showing {0}</item>
         <item>Sign in</item>
@@ -1041,46 +1043,46 @@
         <item>waiting for host state</item>
         <item>{0*} Showing saved totals.</item>
         <item>{0*} Your current machine is removed from this phone after the new one connects.</item>
-        <item>{0} active day</item>
-        <item>{0} active days</item>
-        <item>{0} additions, 1 deletion</item>
-        <item>{0} additions, {1} deletions</item>
+        <item>{0#} active day</item>
+        <item>{0#} active days</item>
+        <item>{0#} additions, 1 deletion</item>
+        <item>{0#} additions, {1#} deletions</item>
         <item>{0} cache writes</item>
         <item>{0} connection diagnostics</item>
         <item>{0} did not answer.</item>
         <item>{0} did not answer. Try again.</item>
         <item>{0} didn\'t answer. It may be offline or asleep.</item>
-        <item>{0} errors loading pull requests</item>
+        <item>{0#} errors loading pull requests</item>
         <item>{0} is not available on the computer. Choose another model.</item>
         <item>{0} is not installed on the computer. Install it there, or choose another model.</item>
         <item>{0} is offline</item>
         <item>{0} is still archived. Try again later.</item>
         <item>{0} launch on SSH hosts as last reported</item>
         <item>{0} launches on SSH hosts as last reported</item>
-        <item>{0} lines selected</item>
-        <item>{0} need you</item>
-        <item>{0} not connected</item>
+        <item>{0#} lines selected</item>
+        <item>{0#} need you</item>
+        <item>{0#} not connected</item>
         <item>{0} of cost · {1} tokens</item>
         <item>{0} of observed input</item>
         <item>{0} of tokens · no known rates</item>
         <item>{0} of tokens · {1}</item>
-        <item>{0} pending line comment</item>
-        <item>{0} pending line comments</item>
+        <item>{0#} pending line comment</item>
+        <item>{0#} pending line comments</item>
         <item>{0} per active day</item>
         <item>{0} per active hour</item>
         <item>{0} premium</item>
         <item>{0} pull request routing</item>
-        <item>{0} running</item>
+        <item>{0#} running</item>
         <item>{0} runs an older build that can\'t read other machines\' usage. Update GOAT there to see it.</item>
         <item>{0} runs an older build that doesn\'t share its usage. Update GOAT there to see it.</item>
         <item>{0} runs an older server version and is excluded from totals.</item>
         <item>{0} stays on its branch</item>
-        <item>{0} subagent</item>
-        <item>{0} subagents</item>
-        <item>{0} tests hidden</item>
+        <item>{0#} subagent</item>
+        <item>{0#} subagents</item>
+        <item>{0#} tests hidden</item>
         <item>{0} the raw cost</item>
-        <item>{0} thread</item>
-        <item>{0} threads</item>
+        <item>{0#} thread</item>
+        <item>{0#} threads</item>
         <item>{0}. Copy trace ID {1}. Long press to copy the trace ID</item>
         <item>{0}. Open ChatGPT with the account you connected.</item>
         <item>“{0}” and its conversation history are deleted permanently.</item>
@@ -1348,7 +1350,8 @@
         <item>Couldn\'t load this diff. Tap to try again.</item>
         <item>Couldn\'t load this {0*}.</item>
         <item>Couldn\'t load {0*}</item>
-        <item>Couldn\'t reach {0}: {1}</item>
+        <item>Couldn\'t reach environment: {0}</item>
+        <item>Couldn\'t reach environments: {0}</item>
         <item>Couldn\'t read the other machines\' usage. Try again.</item>
         <item>Couldn\'t read {0}\'s usage. Try again.</item>
         <item>Couldn\'t save the new hub.</item>

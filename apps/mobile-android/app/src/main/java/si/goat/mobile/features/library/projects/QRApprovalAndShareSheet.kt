@@ -251,7 +251,7 @@ private fun ReviewBlock(
     }
     val error = state.error
     if (!error.isNullOrBlank()) {
-        Text(tr(error), color = colors.danger, style = MaterialTheme.typography.bodyMedium)
+        Text(tr.message(error), color = colors.danger, style = MaterialTheme.typography.bodyMedium)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         // QrApprovalSheet.tsx:751-777

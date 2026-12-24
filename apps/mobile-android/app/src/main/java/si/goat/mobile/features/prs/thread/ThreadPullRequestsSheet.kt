@@ -183,7 +183,7 @@ internal fun ThreadPullRequestsSheetContent(
             }
             state.lines.isEmpty() -> {
                 Text(
-                    text = tr(state.emptyMessage),
+                    text = tr.message(state.emptyMessage),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                     textAlign = TextAlign.Center,
@@ -241,7 +241,7 @@ internal fun ThreadPullRequestsSheetContent(
                 Text(tr(alert.title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             },
             text = {
-                Text(tr(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(tr.message(alert.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             },
             confirmButton = {
                 TextButton(onClick = onDismissAlert, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {

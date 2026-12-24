@@ -123,8 +123,8 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
                 val rawSubtitle = newTaskPendingDraftSubtitle(draft, catalog)
                 val subtitle = when {
                     rawSubtitle == "Draft" -> draftWord
-                    rawSubtitle.startsWith("Draft · ") -> draftWord + rawSubtitle.removePrefix(tr("Draft"))
-                    rawSubtitle.startsWith(tr("Queued")) -> queuedWord + rawSubtitle.removePrefix(tr("Queued"))
+                    rawSubtitle.startsWith("Draft · ") -> draftWord + rawSubtitle.removePrefix("Draft")
+                    rawSubtitle.startsWith("Queued") -> queuedWord + rawSubtitle.removePrefix("Queued")
                     else -> rawSubtitle
                 }
                 Row(

@@ -17,6 +17,7 @@
     <string name="b29_home_needs_attention">%1$d Einträge brauchen deine Aufmerksamkeit</string>
     <string name="b29_new_task_in_project">in %1$s?</string>
     <string name="b29_new_task_on_machine">auf %1$s</string>
+    <string name="b29_stop_thread">%1$s stoppen</string>
     <string-array name="b29_copy_text">
         <item>* bei Abrechnung zum vollen API-Tarif</item>
         <item>1 hinzugefügt, {0} gelöscht</item>
@@ -276,7 +277,8 @@
         <item>Dieser Diff konnte nicht geladen werden. Zum Wiederholen tippen.</item>
         <item>{0*} konnte nicht geladen werden.</item>
         <item>{0*} konnte nicht geladen werden</item>
-        <item>{0} ist nicht erreichbar: {1}</item>
+        <item>Umgebung nicht erreichbar: {0}</item>
+        <item>Umgebungen nicht erreichbar: {0}</item>
         <item>Die Nutzung der anderen Rechner konnte nicht gelesen werden. Versuche es erneut.</item>
         <item>Die Nutzung von {0} konnte nicht gelesen werden. Versuche es erneut.</item>
         <item>Der neue Hub konnte nicht gespeichert werden.</item>

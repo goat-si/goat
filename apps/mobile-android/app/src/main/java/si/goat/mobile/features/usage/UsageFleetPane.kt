@@ -356,7 +356,7 @@ private fun HubNoticeCard(
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(notice.environmentLabel, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            Text(tr(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.message(notice.message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (onOpenScanQr != null) {
                 Button(
                     onClick = { onOpenScanQr(notice.environmentId) },
@@ -386,7 +386,7 @@ private fun FleetEmptyCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(tr(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground, textAlign = TextAlign.Center)
-            Text(tr(detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
+            Text(tr.message(detail), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
             if (onAction != null) {
                 Button(
                     onClick = onAction,

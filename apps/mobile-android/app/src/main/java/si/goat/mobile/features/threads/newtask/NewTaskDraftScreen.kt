@@ -376,11 +376,11 @@ fun NewTaskDraftScreen(
         val sendBlockedReason = sendGate.reason ?: sendGate.blockedModel?.let { modelBlockText(it) ?: stringResource(R.string.b25a1_model_unavailable, it.provider) }
             ?: sendGate.missingModel?.let { stringResource(R.string.b25a1_model_not_offered, it.modelLabel.ifBlank { it.modelId }) }
         sendBlockedReason?.let { reason ->
-            Text(tr(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val warning = state.deliveryError ?: MAYBE_STARTED.takeIf { state.sent != null && state.queued == null && !state.submitting }
         warning?.let { reason ->
-            Text(tr(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+            Text(tr.message(reason), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
         }
         val canSend = (state.text.isNotBlank() || state.attachments.isNotEmpty()) &&
             !state.submitting &&
@@ -589,7 +589,7 @@ private fun NoModelDraft(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box { environmentControl() }
-            Text(tr(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            Text(tr.message(message), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
         }
         Box(
             modifier = Modifier

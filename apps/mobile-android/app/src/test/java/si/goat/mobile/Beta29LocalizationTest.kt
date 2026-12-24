@@ -118,7 +118,8 @@ class Beta29LocalizationTest {
     }
 
     private fun copyArray(folder: String, name: String): List<String> {
-        val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$folder/strings_b29_l10n.xml")).getElementsByTagName("string-array")
+        val file = if (name.startsWith("b25_pr_")) "strings_b25_a3.xml" else "strings_b29_l10n.xml"
+        val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File(res, "$folder/$file")).getElementsByTagName("string-array")
         val list = (0 until nodes.length).map { nodes.item(it) as Element }.single { it.getAttribute("name") == name }.getElementsByTagName("item")
         return (0 until list.length).map { index -> ESCAPES.fold(list.item(index).textContent) { text, (raw, plain) -> text.replace(raw, plain) } }
     }
@@ -136,7 +137,47 @@ class Beta29LocalizationTest {
         val refusal = "In {0}: the host said no"
         assertEquals("a message of the computer stays whole", refusal, korean.phrase(refusal))
         val english = CopyTranslator(source, copyArray("values", "b29_copy_text"))
-        source.forEach { assertEquals(it, it.replace("*}", "}"), english(it.replace("*}", "}"))) }
+        // A number slot takes only digits, so it is tried with one.
+        source.map { NUMBER_SLOT.replace(it, "7").replace("*}", "}") }.forEach { assertEquals(it, it, english(it)) }
+    }
+
+    /** The catalog the app uses: the pull request phrases and the rest. */
+    private fun shipped(locale: String) = CopyTranslator(
+        copyArray("values", "b25_pr_source") + copyArray("values", "b29_copy_source"),
+        copyArray("values-$locale", "b25_pr_text") + copyArray("values-$locale", "b29_copy_text"),
+    )
+
+    @Test
+    fun wordsOfTheComputerAndNamesAreNotRewritten() {
+        for (locale in LOCALES) {
+            val tr = shipped(locale)
+            for (text in listOf(
+                "The path is outside of the workspace.",
+                "Permission denied and the lock could not be removed",
+                "Your changes conflict with 3 of 5 files",
+                "Could not read the list of files",
+                "Research and Development",
+                "Two of a kind",
+            )) {
+                assertEquals("$locale: $text", text, tr(text))
+                assertEquals("$locale message: $text", text, tr.message(text))
+            }
+            for (text in listOf("Open the lock file first", "Remove node_modules?", "Archive is damaged", "Next step is unknown")) {
+                assertEquals("$locale message: $text", text, tr.message(text))
+            }
+        }
+    }
+
+    @Test
+    fun countsAndSentencesOfTheAppAreStillTranslated() {
+        val tr = shipped("ko")
+        assertEquals("2 / 14", tr("2 of 14"))
+        assertEquals("파일 1,204개", tr("1,204 files"))
+        assertEquals("환경에 연결하지 못했어요: mini", tr.message("Couldn't reach environment: mini"))
+        assertEquals("Open source app은(는) 아직 보관 상태예요. 나중에 다시 시도하세요.", tr.message("Open source app is still archived. Try again later."))
+        assertEquals("라벨을 불러오지 못했어요", tr.message("Couldn't load labels"))
+        assertEquals("안 함", tr("Never"))
+        assertEquals("정리", tr("Settle"))
     }
 
     /** All pages share one renderer process. Android ends the app when any page does not answer for its loss. */
@@ -172,6 +213,7 @@ class Beta29LocalizationTest {
         val LOCALES = listOf("ko", "ja", "zh", "es", "fr", "de", "pt-rBR", "ru")
         val SLOT = Regex("%(?:\\d+\\$)?[sdf]")
         val COPY_SLOT = Regex("\\{\\d\\*?\\}")
+        val NUMBER_SLOT = Regex("\\{\\d#\\}")
         val OLD_NAME = Regex("GOAT 2(?! \\(?Dev)")
         val WEB_CLIENT = Regex(":\\s*WebViewClient\\(\\)")
         val WEB_VIEW = Regex("(?<![A-Za-z])WebView\\((?!\\))")

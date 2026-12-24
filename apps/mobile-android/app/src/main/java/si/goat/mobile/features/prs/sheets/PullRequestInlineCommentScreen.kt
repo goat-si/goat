@@ -200,7 +200,7 @@ internal fun PullRequestInlineCommentBody(
         if (errorText != null) {
             SelectionContainer {
                 Text(
-                    text = tr(errorText),
+                    text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.danger,
                 )

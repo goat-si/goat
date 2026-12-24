@@ -449,6 +449,8 @@ data class NewTaskAlert(
     val message: String?,
     val buttons: List<NewTaskAlertButton> = listOf(NewTaskAlertButton("OK")),
     val onDismiss: (() -> Unit)? = null,
+    /** The message is only a name, such as a project's, and is shown as it is. */
+    val messageIsName: Boolean = false,
 )
 
 @Composable
@@ -459,7 +461,7 @@ internal fun NewTaskAlertDialog(alert: NewTaskAlert, onDismiss: () -> Unit) {
         onDismissRequest = { onDismiss(); alert.onDismiss?.invoke() },
         containerColor = colors.card,
         title = { Text(tr(alert.title), color = colors.foreground) },
-        text = alert.message?.let { message -> { Text(tr(message), color = colors.foregroundMuted) } },
+        text = alert.message?.let { message -> { Text(if (alert.messageIsName) message else tr.message(message), color = colors.foregroundMuted) } },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val okLabel = stringResource(R.string.a8_composer_ok)
@@ -491,7 +493,7 @@ internal fun NewTaskPromptDialog(
         title = { Text(tr(title), color = colors.foreground) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(tr(message), color = colors.foregroundMuted)
+                Text(tr.message(message), color = colors.foregroundMuted)
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
