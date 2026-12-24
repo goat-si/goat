@@ -43,11 +43,28 @@ const frames = async (count: number) => {
   for (let index = 0; index < count; index += 1) await new Promise(requestAnimationFrame);
 };
 
-async function open(size: readonly [number, number], state: ConstructorParameters<typeof UiStore>[0], ready: string) {
+/** One marker per screen, so a case never measures another screen or one that is still loading. */
+const SCREENS = {
+  thread: { state: { mode: "threads", threadId: "t-attachments" }, ready: ['[data-timeline="t-attachments"]', COMPOSER], never: [] },
+  "a new chat": { state: { mode: "threads", threadId: null }, ready: ["[data-chat-header]", COMPOSER], never: ["[data-timeline]"] },
+  "a bot chat": { state: { mode: "bots", botId: "reviewer" }, ready: ["[data-bot-chat-tabs]", COMPOSER], never: ["[data-chat-header]"] },
+  settings: { state: { mode: "settings", settingsPath: "/settings/general" }, ready: ["[data-settings-nav]", "[data-main-well] [role=switch]"], never: [COMPOSER] },
+  "the inbox": { state: { mode: "inbox" }, ready: ["[data-inbox-detail]"], never: [COMPOSER] },
+} as const;
+type Screen = keyof typeof SCREENS;
+
+function expectScreen(screen: Screen) {
+  for (const selector of SCREENS[screen].ready) expect(shown(selector).length, screen + " shows " + selector).toBeGreaterThan(0);
+  for (const selector of SCREENS[screen].never) expect(shown(selector).length, screen + " has no " + selector).toBe(0);
+}
+
+async function open(size: readonly [number, number], screen: Screen) {
   await page.viewport(size[0], size[1]);
+  // The app goes back to the place in the history entry, which outlives a mount (ui-state/history.ts).
+  history.replaceState(null, "", location.href);
   const fake = new FakeHost(demoWorld());
   const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-  const ui = new UiStore(state, null);
+  const ui = new UiStore({ ...SCREENS[screen].state, sidebarOpen: true }, null);
   const host = document.createElement("div");
   host.style.cssText = "width:100vw;height:100vh";
   document.body.append(host);
@@ -58,7 +75,7 @@ async function open(size: readonly [number, number], state: ConstructorParameter
     </HostProvider>,
   );
   cleanups.push(() => { root.unmount(); client.close(); fake.close(); host.remove(); });
-  await vi.waitFor(() => expect(shown(ready).length).toBeGreaterThan(0), LAZY);
+  await vi.waitFor(() => expectScreen(screen), LAZY);
   await rest(size);
   await frames(5);
 }
@@ -150,7 +167,6 @@ async function expectClear(size: readonly [number, number]) {
   viewport.scrollTop = 0;
 }
 
-const THREAD = { mode: "threads", threadId: "t-attachments", sidebarOpen: true } as const;
 /** The panel's state outlives a test, so every thread test sets it. */
 async function setRightPanel(open: boolean) {
   const toggle = () => one("[data-right-panel-toggle]")!;
@@ -164,7 +180,7 @@ describe.each(SIZES)("toasts at %i x %i", (width, height) => {
   const size = [width, height] as const;
 
   it("clear the thread, with the details card open and closed", async () => {
-    await open(size, THREAD, COMPOSER);
+    await open(size, "thread");
     await setRightPanel(false);
     if (shown(CARD).length > 0) detailsButton().click();
     await vi.waitFor(() => expect(shown(CARD)).toHaveLength(0));
@@ -178,7 +194,7 @@ describe.each(SIZES)("toasts at %i x %i", (width, height) => {
   });
 
   it("clear the thread beside the right panel, with the details card open and closed", async () => {
-    await open(size, THREAD, COMPOSER);
+    await open(size, "thread");
     await setRightPanel(true);
     await raise();
     await expectClear(size);
@@ -188,22 +204,18 @@ describe.each(SIZES)("toasts at %i x %i", (width, height) => {
     await expectClear(size);
   });
 
-  it.each([
-    ["a new chat", { mode: "threads", threadId: null, sidebarOpen: true }, COMPOSER],
-    ["a bot chat", { mode: "bots", botId: "reviewer", threadId: null, sidebarOpen: true }, COMPOSER],
-    ["settings", { mode: "settings", settingsPath: "/settings/general", threadId: null, sidebarOpen: true }, "[data-main-well] button"],
-    ["the inbox", { mode: "inbox", threadId: null, sidebarOpen: true }, "[data-main-well] button"],
-  ] as const)("clear %s", async (_name, state, ready) => {
-    await open(size, state, ready);
-    if (state.mode === "threads") await setRightPanel(false);
+  it.each(["a new chat", "a bot chat", "settings", "the inbox"] as const)("clear %s", async (screen) => {
+    await open(size, screen);
+    if (screen === "a new chat") await setRightPanel(false);
     await raise();
     await expectClear(size);
+    expectScreen(screen);
   });
 });
 
 it("scrolls an open stack that does not fit above the composer", async () => {
   const size = [1024, 420] as const;
-  await open(size, THREAD, COMPOSER);
+  await open(size, "thread");
   await setRightPanel(false);
   await raise();
   const viewport = one('[data-slot="toast-viewport"]')!;
@@ -216,7 +228,7 @@ it("scrolls an open stack that does not fit above the composer", async () => {
 });
 
 it.each([["left", -90, 0], ["right", 90, 0], ["up", 0, -90]] as const)("goes away with a swipe %s", async (direction, x, y) => {
-  await open([1440, 900], THREAD, COMPOSER);
+  await open([1440, 900], "thread");
   toastManager.add({ type: "success", title: "Path copied", timeout: 0 });
   await vi.waitFor(() => expect(one(TOAST)).not.toBeNull());
   await settle();
@@ -236,7 +248,7 @@ it.each([["left", -90, 0], ["right", 90, 0], ["up", 0, -90]] as const)("goes awa
 });
 
 it("measures nothing while no toast is shown and leaves the page where it was", async () => {
-  await open([1440, 900], THREAD, COMPOSER);
+  await open([1440, 900], "thread");
   const composer = () => JSON.stringify(shown(COMPOSER)[0]!.getBoundingClientRect());
   const before = composer();
   const read = vi.spyOn(document, "querySelectorAll");
