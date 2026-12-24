@@ -123,6 +123,12 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
     let machine = match &frame {
         Command::ArtifactList { machine, .. }
         | Command::ArtifactGet { machine, .. }
+        | Command::ArtifactQuery { machine, .. }
+        | Command::ArtifactFacets { machine, .. }
+        | Command::ArtifactPreviews { machine, .. }
+        | Command::ArtifactSetArchived { machine, .. }
+        | Command::ArtifactSetPurpose { machine, .. }
+        | Command::ArtifactMarkOpened { machine, .. }
         | Command::ArtifactReadText { machine, .. }
         | Command::ArtifactCreate { machine, .. }
         | Command::ArtifactPromote { machine, .. }
@@ -182,6 +188,22 @@ pub async fn ui_command(host: &Host, frame: crate::api::Command) -> crate::api::
             let page = blocking(move || store.list(&query).map_err(store_refusal));
             CommandValue {
                 artifact_list: Some(Box::new(page.await.map_err(convert)?.into())),
+                ..Default::default()
+            }
+        }
+        read @ (Command::ArtifactQuery { .. }
+        | Command::ArtifactFacets { .. }
+        | Command::ArtifactPreviews { .. }) => {
+            let answer = blocking(move || store.library_read(read).map_err(store_refusal));
+            answer.await.map_err(convert)?
+        }
+        change @ (Command::ArtifactSetArchived { .. }
+        | Command::ArtifactSetPurpose { .. }
+        | Command::ArtifactMarkOpened { .. }) => {
+            let write = move || store.library_write(change);
+            let detail = committed(host, write, |out| Some((out.artifact.clone(), false)));
+            CommandValue {
+                artifact_detail: Some(Box::new(detail.await.map_err(convert)?)),
                 ..Default::default()
             }
         }

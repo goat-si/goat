@@ -425,6 +425,11 @@ pub(super) fn prune_rolling(
     Ok(doomed.len() as u64)
 }
 
+/// A stored open enum value; a value of a newer build stays as it is.
+fn open_value<T: serde::de::DeserializeOwned>(value: String) -> Option<T> {
+    serde_json::from_value(serde_json::Value::String(value)).ok()
+}
+
 pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ArtifactRecord, String)> {
     let kind: String = r.get(2)?;
     let status: String = r.get(3)?;
@@ -448,6 +453,12 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
             starred: r.get(12)?,
             version_count: Some(r.get(13)?),
             pinned_count: r.get(14)?,
+            purpose: open_value(r.get(15)?),
+            purpose_source: open_value(r.get(16)?),
+            source_kind: r.get::<_, Option<String>>(17)?.and_then(open_value),
+            source_id: r.get(18)?,
+            archived_at_ms: r.get::<_, Option<i64>>(19)?.map(to_u64),
+            last_opened_at_ms: r.get::<_, Option<i64>>(20)?.map(to_u64),
             created_at_ms: to_u64(r.get(9)?),
             updated_at_ms: to_u64(r.get(10)?),
         },
@@ -455,7 +466,9 @@ pub(super) fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(Artifa
     ))
 }
 
-pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, starred, (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id), (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id AND v.pinned = 1)";
+pub(super) const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, starred, (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id), (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = artifacts.artifact_id AND v.pinned = 1), purpose, purpose_source, source_kind, source_id, archived_at_ms, last_opened_at_ms";
+/// Columns in [ARTIFACT_COLUMNS].
+pub(super) const ARTIFACT_COLUMN_COUNT: usize = 21;
 
 pub(super) fn with_capabilities(
     (mut record, caps): (ArtifactRecord, String),

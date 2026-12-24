@@ -47,7 +47,11 @@ impl ArtifactStore {
             backup_artifact_db_before_migration(&writer, &root, &db_path)?;
         }
         sqlite::backup_if_migrating(&writer, &db_path);
-        sqlite::migrate(&mut writer)?;
+        let fail = |point| config.fail_at(point);
+        if current_version > 0 && current_version < ARTIFACT_SCHEMA_VERSION {
+            fail(FailPoint::AfterMigrationBackup)?;
+        }
+        sqlite::migrate(&mut writer, &fail)?;
         sqlite::ensure_list_indexes(&writer)?;
         sqlite::harden_files(&db_path)?;
         // Every directory entry on the store's path is durable before anything commits, also

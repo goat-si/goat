@@ -85,7 +85,7 @@ impl ArtifactStore {
             } => {
                 let version_id = new_version_id();
                 tx.execute(
-                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?10)",
+                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin, title_key, source_kind, source_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?10, ?11, ?12, ?6)",
                     params![
                         artifact_id.as_str(),
                         title,
@@ -97,6 +97,8 @@ impl ArtifactStore {
                         serde_json::to_string(capabilities).unwrap_or_else(|_| "{}".into()),
                         to_i64(now),
                         origin.as_str(),
+                        schema_v5::title_key(title),
+                        if thread_id.is_some() { "thread" } else { "person" },
                     ],
                 )
                 .map_err(sql)?;
@@ -342,7 +344,7 @@ impl ArtifactStore {
         let conn = self.writer();
         let n = conn
             .execute(
-                "UPDATE artifacts SET thread_id = NULL WHERE thread_id = ?1",
+                "UPDATE artifacts SET thread_id = NULL, source_id = IIF(source_kind = 'thread', NULL, source_id) WHERE thread_id = ?1",
                 params![thread_id.as_str()],
             )
             .map_err(sql)?;

@@ -48,14 +48,23 @@ use store_write::*;
 mod crash_tests;
 mod diff;
 mod disk;
+mod extract;
 #[cfg(test)]
 mod gc_tests;
 pub mod kv;
+mod library;
+#[cfg(test)]
+mod library_bench_tests;
+#[cfg(test)]
+mod library_tests;
+mod library_write;
 #[cfg(test)]
 mod list_bench_tests;
 #[cfg(test)]
 mod list_delete_tests;
 mod recovery;
+mod schema_v5;
+mod search;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -80,6 +89,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use library::{LibraryFilter, LibraryQuery};
 pub use recovery::RecoveryReport;
 pub use sqlite::MaintenanceReport;
 
@@ -208,6 +218,26 @@ impl ArtifactStoreConfig {
             fail: None,
         }
     }
+
+    /// Stops an open at a migration point when a test asks for it.
+    #[cfg(test)]
+    fn fail_at(&self, point: FailPoint) -> Result<(), ArtifactStoreError> {
+        match self
+            .fail
+            .as_ref()
+            .map_or(FailAction::Continue, |f| f(point))
+        {
+            FailAction::Continue => Ok(()),
+            FailAction::Exit => std::process::exit(77),
+            FailAction::Crash | FailAction::FailIo => Err(err(Code::IoError, "simulated crash")),
+        }
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn fail_at(&self, _point: FailPoint) -> Result<(), ArtifactStoreError> {
+        Ok(())
+    }
 }
 
 /// Points in the write and recovery protocol where tests stop the store (crash tests).
@@ -234,6 +264,12 @@ pub(crate) enum FailPoint {
     RecoveryAfterUnlink,
     /// Recovery, scanning a store directory: one entry (an injected read error fails the open).
     RecoveryScanEntry,
+    /// Migration: after the database was copied, before the first schema step.
+    AfterMigrationBackup,
+    /// Migration to schema 5: after its columns were filled, before its indexes.
+    DuringMigration,
+    /// Migration: after a schema step ran, before it commits.
+    BeforeMigrationCommit,
 }
 
 #[cfg(test)]

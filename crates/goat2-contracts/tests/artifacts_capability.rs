@@ -44,6 +44,12 @@ fn record() -> ArtifactRecord {
         starred: false,
         version_count: None,
         pinned_count: 0,
+        purpose: None,
+        purpose_source: None,
+        source_kind: None,
+        source_id: None,
+        archived_at_ms: None,
+        last_opened_at_ms: None,
         created_at_ms: 1,
         updated_at_ms: 2,
     }
@@ -155,4 +161,46 @@ fn ui_artifact_commands_are_closed_and_machine_is_optional() {
         );
     }
     assert!(serde_json::from_value::<ClientFrame>(serde_json::json!({"type":"subscribe_artifacts","subId":"a","machine":{"nodeId":"node","name":"Node"}})).is_ok());
+}
+
+#[test]
+fn library_frames_are_closed_and_a_null_purpose_must_be_named() {
+    let id = "art_00000000000000000000000000000000";
+    let version = "artv_00000000000000000000000000000000";
+    let base = |mut frame: serde_json::Value| {
+        frame["reqId"] = serde_json::json!("r");
+        frame["clientRequestId"] = serde_json::json!("k");
+        frame
+    };
+    for frame in [
+        serde_json::json!({"type":"artifact_query"}),
+        serde_json::json!({"type":"artifact_query","view":"archived","query":"배포","in":"content","sort":"title","limit":60,"cursor":"q1.x","sourceKind":"bot"}),
+        serde_json::json!({"type":"artifact_facets","view":"opened","in":"title","purpose":"guide"}),
+        serde_json::json!({"type":"artifact_set_archived","artifactId":id,"archived":false}),
+        serde_json::json!({"type":"artifact_set_purpose","artifactId":id,"purpose":"report"}),
+        serde_json::json!({"type":"artifact_set_purpose","artifactId":id,"purpose":null}),
+        serde_json::json!({"type":"artifact_mark_opened","artifactId":id}),
+        serde_json::json!({"type":"artifact_previews","versionIds":[version]}),
+    ] {
+        let mut frame = base(frame);
+        frame["machine"] = serde_json::json!({"nodeId":"node","name":"Node"});
+        let parsed = serde_json::from_value::<ClientFrame>(frame.clone())
+            .unwrap_or_else(|e| panic!("{frame}: {e}"));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), frame);
+        assert_eq!(parsed.client_request_id(), Some("k"));
+        frame["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
+    }
+    for bad in [
+        serde_json::json!({"type":"artifact_set_purpose","artifactId":id}),
+        serde_json::json!({"type":"artifact_set_archived","artifactId":id}),
+        serde_json::json!({"type":"artifact_facets","sort":"title"}),
+        serde_json::json!({"type":"artifact_query","query":null}),
+    ] {
+        let bad = base(bad);
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
 }
