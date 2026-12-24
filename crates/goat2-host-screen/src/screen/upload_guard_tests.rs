@@ -624,4 +624,7 @@ fn a_swapped_folder_never_leaks_a_file_from_outside() {
     }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     swapper.join().unwrap();
+    // The same folder is staged once nobody swaps it, so the refusals above were about the swap.
+    let staged = stage_dir(&root, &album).unwrap();
+    assert!(files_below(&staged.path).len() > 1);
 }

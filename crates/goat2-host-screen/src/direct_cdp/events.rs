@@ -199,6 +199,7 @@ pub(super) fn handle_with_target(
                 super::stability::cleanup_detached_oopif(&mut state, None, Some(frame), None);
                 if let Some(entry) = tab.and_then(|t| state.tabs.get_mut(&t)) {
                     entry.network.frame_left(frame);
+                    entry.logs.frame_left(frame);
                 }
             }
         }
@@ -294,6 +295,9 @@ pub(super) fn handle_with_target(
                 let (source, unjudged, document) = {
                     let blocked_hosts = (browser.policy)().blocked_hosts;
                     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if super::ops_logs::withhold_orphan(&mut state, &tab, session, method, params) {
+                        return;
+                    }
                     let source = super::oopif::log_source(
                         &mut state,
                         &tab,

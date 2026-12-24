@@ -18,6 +18,7 @@ mod console;
 use console::Unjudged;
 pub(crate) use console::{
     Covered, HISTORY_SCRIPT, enable as enable_console, enable_if_wanted, read_history, unjudged,
+    withhold_orphan,
 };
 
 /// Entries kept per tab (observation.ts LOG_BUFFER_LIMIT); older ones are dropped and counted.
@@ -149,6 +150,11 @@ impl TrackedRequests {
 }
 
 impl LogBuffer {
+    /// A child frame was removed.
+    pub(crate) fn frame_left(&mut self, frame: &str) {
+        self.console.frame_left(frame);
+    }
+
     /// Console errors and uncaught exceptions among the entries kept.
     pub(crate) fn error_count(&self) -> usize {
         self.entries
@@ -445,6 +451,8 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             .logs
             .entries
             .iter()
+            // One that arrived after the settling above waits for the next read.
+            .filter(|e| e.unjudged.is_none() && e.replayed.is_none())
             .filter(|e| {
                 e.child
                     .as_ref()

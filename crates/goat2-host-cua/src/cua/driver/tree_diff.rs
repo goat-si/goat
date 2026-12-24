@@ -25,6 +25,8 @@ pub(super) const UNSUPPORTED: &str = "unsupported_driver";
 pub(super) const UNVERIFIED: &str = "unverified";
 /// Differences in a row after which the driver sends a full read.
 const MAX_CHAIN_DEPTH: u64 = 3;
+/// Deepest indent written for a removed line, whose depth nothing confirms.
+const MAX_DEPTH: usize = 1_000;
 const SWITCH_ENV: &str = "CUA_DRIVER_AX_DSL_DIFF";
 
 pub(super) fn switched_on() -> bool {
@@ -47,7 +49,28 @@ struct TreeDiff {
 enum LineOp {
     Update { depth: usize, line: String },
     Add { depth: usize, line: String },
-    Remove {},
+    Remove { depth: usize, line: String },
+}
+
+/// The operations as the driver writes them for a reader, one per line. The host writes this itself, so
+/// the text always says what was checked. Only a removed line cannot be checked, as the new tree
+/// does not have it.
+fn rendered(diff: &TreeDiff) -> String {
+    if diff.ops.is_empty() {
+        return format!("no change since {}", diff.base_snapshot_id);
+    }
+    let lines = diff.ops.iter().map(|op| {
+        let (sign, depth, line) = match op {
+            LineOp::Update { depth, line } => ('~', depth, line),
+            LineOp::Add { depth, line } => ('+', depth, line),
+            LineOp::Remove { depth, line } => ('-', depth, line),
+        };
+        format!("{sign} {}{line}", "  ".repeat((*depth).min(MAX_DEPTH)))
+    });
+    lines.collect::<Vec<_>>().join(
+        "
+",
+    )
 }
 
 /// Whether the difference leads from the snapshot asked for to this tree.
@@ -95,9 +118,11 @@ pub(super) fn check(request: &Map<String, Value>, state: &mut Map<String, Value>
         .zip(text(request, PARAM))
         .zip(text(state, "snapshot_id"))
         .zip(text(state, "tree_markdown"))
-        .is_some_and(|(((diff, asked), snapshot), tree)| fits(&diff, &asked, &snapshot, &tree));
-    if !fit {
-        refuse(state, UNVERIFIED);
+        .filter(|(((diff, asked), snapshot), tree)| fits(diff, asked, snapshot, tree))
+        .map(|(((diff, _), _), _)| rendered(&diff));
+    match (fit, state.get_mut(DIFF)) {
+        (Some(text), Some(diff)) => diff["rendered"] = Value::from(text),
+        _ => refuse(state, UNVERIFIED),
     }
 }
 

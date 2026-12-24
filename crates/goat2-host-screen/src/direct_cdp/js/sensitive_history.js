@@ -6,7 +6,10 @@
   var MAX_VALUES = 1024, MAX_CHARS = 1048576, MAX_FIELDS = 500;
   var LOOK_MS = 100, FULL_MS = 1000, FULL_COST_FACTOR = 50;
   var values = new Set(), chars = 0, complete = true;
-  var last = new WeakMap(), fullAt = -Infinity, cost = 0;
+  // Full reads after a change may take this long in one go, and this share of the time in all.
+  var BURST_MS = 50, CHANGE_SHARE = 0.1;
+  var last = new WeakMap(), fullAt = -Infinity, cost = 0, spent = 0, startedAt = performance.now();
+  var missed = false, coveredFrom = fromStart ? 0 : Date.now();
   var getters = ["HTMLInputElement", "HTMLTextAreaElement"].map(function (name) {
     var proto = globalThis[name] && globalThis[name].prototype;
     var found = proto && Object.getOwnPropertyDescriptor(proto, "value");
@@ -50,16 +53,24 @@
     } catch (_) { complete = false; }
     fullAt = performance.now();
     cost = fullAt - start;
+    spent += cost;
+    // A change went unread before this: what was logged until now may hold a value nobody saw.
+    if (missed) { missed = false; coveredFrom = Date.now(); }
+  }
+  function readChange() {
+    if (spent <= BURST_MS + (performance.now() - startedAt) * CHANGE_SHARE) readAll();
+    else missed = true;
   }
   // Plain fields are compared on every look. Shadow roots, frames and editable elements are only seen
-  // by the full read, which runs at most 1/50 of the time.
+  // by the full read, which runs at most 1/50 of the time without a change.
   function look() {
-    if (fieldsChanged() || performance.now() - fullAt >= Math.max(FULL_MS, cost * FULL_COST_FACTOR)) readAll();
+    if (fieldsChanged()) readChange();
+    else if (performance.now() - fullAt >= Math.max(FULL_MS, cost * FULL_COST_FACTOR)) readAll();
   }
   function onEvent(event) {
     var from = event.composedPath()[0];
     // A field in a shadow root is in neither list.
-    if (from instanceof Node && from.getRootNode() instanceof ShadowRoot) readAll();
+    if (from instanceof Node && from.getRootNode() instanceof ShadowRoot) readChange();
     else look();
   }
   ["input", "change", "focusin", "focusout", "keydown", "pointerdown", "click", "submit", "pagehide"].forEach(function (type) {
@@ -71,8 +82,7 @@
   setInterval(look, LOOK_MS);
   globalThis[KEY] = {
     share: share,
-    at: fromStart ? 0 : Date.now(),
-    read: function () { readAll(); return { values: Array.from(values), complete: complete }; }
+    read: function () { readAll(); return { values: Array.from(values), complete: complete, at: coveredFrom }; }
   };
   look();
 })

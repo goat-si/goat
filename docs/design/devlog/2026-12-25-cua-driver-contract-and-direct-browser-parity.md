@@ -25,7 +25,8 @@ So the host's `ax_dsl_diff` / `since_snapshot_id` request could never have been 
 
 - `driver/tree_diff.rs` is the released difference contract. The capability `ax_dsl_diff` is true when the driver advertises
   `diff_from_snapshot_id`. A driver without it no longer gets the parameter, because its schema refuses unknown keys and the
-  whole read would fail. A difference that does not fit the tree it came with is taken out. Both leave the whole tree and a
+  whole read would fail. A difference that does not fit the tree it came with is taken out. The text of a removed line
+  cannot be checked, as the new tree does not have it. Both leave the whole tree and a
   reason (`unsupported_driver`, `unverified`). The guessed request, its kept trees and its hash are gone.
 - The control socket (`two_lane/1`) and the frame file (`shm_ring_8mib/1`) are written down as contracts: who writes what, in
   which order, the byte layout, the limits and the way back to the ordinary call. **No released driver has either, so both
@@ -38,8 +39,10 @@ So the host's `ax_dsl_diff` / `since_snapshot_id` request could never have been 
   replays the document's earlier messages. They keep the time the page logged them, and a reattached session repeats
   nothing. An attached Chrome tab still never gets it.
 - Masking of those earlier messages: a script in the isolated world keeps every value the document's sensitive fields held,
-  by the same rule as the reader. It looks on events, on new elements and every 100 ms, and reads the whole document at
-  most 2 % of the time. A message its history does not cover is withheld and counted in `dropped`. So is a child frame's request
+  by the same rule as the reader. It looks on events, on new elements and every 100 ms. Without a change it reads the whole document at
+  most 2 % of the time. Reads after a change may take 50 ms at once and 10 % of the time in all. When that is used up, the
+  messages from before the next full read count as not covered. A message whose script context is gone is withheld too, as
+  nobody can tell which frame it came from. A message its history does not cover is withheld and counted in `dropped`. So is a child frame's request
   whose document is not known once the script contexts are, and a message of a frame that was closed to agents under an
   earlier address.
 - `evaluate` told a parse error from a throw by a stack V8 only reports while Runtime is on. It now uses the frames in the
@@ -80,7 +83,7 @@ rules for judging changes were not copied. They would have loosened masking for 
 
 | Check | Base | Now |
 |---|---|---|
-| `goat2-host-screen` unit tests | 1141 passed | 1157 passed, 1 ignored |
+| `goat2-host-screen` unit tests | 1141 passed | 1159 passed, 1 ignored |
 | `goat2-host-cua` unit tests | not measured | 1201 passed, 10 ignored |
 | Page reloaded behind another headless tab | refused, `unpainted_tab` | captured and clicked |
 | New live input tests on the old code | 4 of 5 fail | 5 pass |
@@ -97,7 +100,14 @@ deadline. It did not come back in 19 traced runs and its cause is not known. The
   show a sandbox (requests are judged later, by script contexts), the history needs the reader's rule and its own limit,
   replayed messages can be older than the history, the first screenshot plan could accept changes it does not see
   (dropped after the measurement), and the GNOME backend would have stayed off.
-- REVIEW_RESULT
+- Code review of 5ded34b357 by an independent reviewer: 0 P0, 1 P1, 8 P2.
+  - P1: an exception that a closed frame in the page's own process threw before it was removed was shown as the tab's own at the
+    first read. V8 drops the script context of such a message, so it looked like the page's. Reproduced in Chrome 157 with a failing
+    test (what_a_closed_frame_logged_stays_closed_after_the_frame_is_gone), then fixed: such messages are withheld and counted once.
+  - All eight P2 were taken: counting of withheld lines, lines that arrive while a read settles, the cost limit of the history,
+    the check of a closed parent frame, the growth of a map, two tests that could pass for the wrong reason, and the readable
+    form of a tree difference, which the host now writes from the operations it checked.
+- REVIEW_ROUND_2
 
 ## Known limits
 

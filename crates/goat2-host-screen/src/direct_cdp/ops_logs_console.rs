@@ -25,6 +25,9 @@ const CONSOLE_ENABLE_BUDGET: Duration = Duration::from_secs(2);
 /// Sensitive values kept per tab for masking its log lines.
 const MAX_LOG_SECRETS: usize = 4096;
 
+/// Stands for the frame of withheld messages nobody can place; no real frame id is empty.
+const NO_FRAME: &str = "";
+
 const HISTORY_FN: &str = include_str!("js/sensitive_history.js");
 const HISTORY_READ_FN: &str = include_str!("js/sensitive_history_read.js");
 const SENSITIVE_VALUES_FN: &str = include_str!("js/sensitive_values.js");
@@ -97,6 +100,32 @@ impl Console {
         let newest = self.newest.entry(child).or_insert(logged_at);
         *newest = newest.max(logged_at);
         Some(replayed)
+    }
+
+    /// A message from before the console was on that names no living script context. V8 forgets the
+    /// context when its document goes, so nobody can tell whose it was. A new page clears what the
+    /// old one logged, so it was a child frame's. None when it is not such a message, else whether it
+    /// counts as withheld: a session that replays what an earlier one brought does not count twice.
+    fn orphan(&mut self, session: &str, method: &str, params: &Value) -> Option<bool> {
+        let context = match method {
+            "Runtime.consoleAPICalled" => &params["executionContextId"],
+            "Runtime.exceptionThrown" => &params["exceptionDetails"]["executionContextId"],
+            _ => return None,
+        };
+        let (asked_at, held) = self.on.get(session)?;
+        let at = params["timestamp"].as_f64().unwrap_or(0.0);
+        if context.as_i64().is_some_and(|id| id != 0) || at >= *asked_at {
+            return None;
+        }
+        let counts = held.values().all(|newest| at > *newest);
+        let newest = self.newest.entry(Some(NO_FRAME.to_owned())).or_insert(at);
+        *newest = newest.max(at);
+        Some(counts)
+    }
+
+    /// The frame is gone, and with it everything it could still log.
+    pub(crate) fn frame_left(&mut self, frame: &str) {
+        self.newest.remove(&Some(frame.to_owned()));
     }
 
     fn remember(&mut self, values: Vec<String>) {
@@ -202,6 +231,24 @@ pub(crate) async fn read_history(handle: &TabHandle) -> Option<Covered> {
         since: read["since"].as_f64()?,
         complete: read["complete"].as_bool()?,
     })
+}
+
+/// Withholds a message whose document is gone ([Console::orphan]); returns whether it was one.
+pub(crate) fn withhold_orphan(
+    state: &mut State,
+    tab_id: &str,
+    session: &str,
+    method: &str,
+    params: &Value,
+) -> bool {
+    let Some(tab) = state.tabs.get_mut(tab_id) else {
+        return false;
+    };
+    let Some(counts) = tab.logs.console.orphan(session, method, params) else {
+        return false;
+    };
+    tab.logs.dropped += u64::from(counts);
+    true
 }
 
 /// Whose request this is cannot be told yet: it names a child frame, and the session's script contexts
@@ -323,9 +370,12 @@ pub(super) fn settle_replayed(
     let always_open = |frame: &str| {
         let mut current = Some(frame.to_owned());
         for _ in 0..64 {
-            let Some(at) = current.filter(|at| *at != main) else {
-                return true;
+            let Some(at) = current else {
+                return false;
             };
+            if at == main {
+                return true;
+            }
             let closed = |url: &str| {
                 !oopif::inherits_parent(url) && oopif::is_fenced_frame_url(url, &blocked_hosts)
             };

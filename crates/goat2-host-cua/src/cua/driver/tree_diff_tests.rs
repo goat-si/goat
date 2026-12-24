@@ -112,6 +112,12 @@ fn a_difference_that_does_not_fit_its_tree_is_taken_out() {
             "the whole tree stays"
         );
     }
+    // The readable form is written from the operations that were checked.
+    let mut state = reads[changed].clone();
+    let good = state[DIFF]["rendered"].clone();
+    state[DIFF]["rendered"] = json!("+ something else");
+    check(&asked(&reads[changed - 1]), &mut state);
+    assert_eq!(state[DIFF]["rendered"], good);
     // Nobody asked for a difference.
     let mut state = reads[changed].clone();
     check(&Map::new(), &mut state);

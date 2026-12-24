@@ -10,7 +10,7 @@
     var found = history.read();
     found.values.forEach(function (value) { if (!seen.has(value)) { seen.add(value); out.values.push(value); } });
     out.complete = out.complete && found.complete;
-    out.since = Math.max(out.since, history.at);
+    out.since = Math.max(out.since, found.at);
     for (var i = 0; i < win.frames.length; i += 1) visit(win.frames[i], depth + 1);
   }
   visit(window, 0);

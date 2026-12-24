@@ -77,9 +77,9 @@ async fn a_value_logged_and_cleared_before_the_first_read_stays_masked() {
         r#"<body><p id=p></p><input id=f type=password><script>f.addEventListener("input", () => { console.log("got:" + f.value); f.value = ""; });
         setTimeout(() => { f.value = "hunter2secret"; f.dispatchEvent(new Event("input", {bubbles: true})); }, 100); // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
         setTimeout(() => { p.textContent = "page done"; }, 600)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
-        // In a frame the page can read, which is gone again.
+        // In a frame the page can read, which is gone again in the same turn: only the history can know it.
         r#"<body><p id=p></p><script>const i = document.createElement("iframe"); i.srcdoc = '<input id=f type=password value="hunter2secret">';
-        i.onload = () => { console.log("got:" + i.contentDocument.getElementById("f").value); setTimeout(() => i.remove(), 500); }; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+        i.onload = () => { console.log("got:" + i.contentDocument.getElementById("f").value); i.remove(); }; // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
         document.body.append(i); setTimeout(() => { p.textContent = "page done"; }, 1200)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
         // In an open shadow root.
         r#"<body><p id=p></p><div id=h></div><script>const r = h.attachShadow({mode: "open"}); r.innerHTML = '<input type=password>';
@@ -97,6 +97,63 @@ async fn a_value_logged_and_cleared_before_the_first_read_stays_masked() {
         assert!(!line.contains("hunter2secret"), "{page}: {line}");
         assert!(line.len() > 4, "the page did log a value: {page}: {line}");
     }
+}
+
+/// The history of a heavy page that changes its field all the time may not take all the page's time. It then
+/// misses values, and the lines from before it caught up are withheld.
+#[tokio::test]
+async fn a_history_that_cannot_keep_up_withholds_what_it_missed() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(
+        r#"<body><p id=p></p><input id=f type=password><div id=d></div><script>
+        d.innerHTML = "<div contenteditable>text</div>".repeat(20000); let n = 0;
+        const t = setInterval(() => { f.value = "hunter2secret" + n; console.log("got:" + f.value); f.dispatchEvent(new Event("input", {bubbles: true}));
+          f.value = ""; if (++n === 60) { clearInterval(t); p.textContent = "page done"; } }, 5)</script>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    assert!(read_until(&port, &tab, "page done").await);
+    let read = logs(&port, &tab).await;
+    let shown = texts(&read);
+    assert!(!shown.iter().any(|t| t.contains("hunter2secret")), "{read}");
+    let dropped = read["dropped"].as_u64().unwrap();
+    assert!(dropped > 0, "{read}");
+    assert_eq!(shown.len() as u64 + dropped, 60);
+    port.shutdown().await;
+}
+
+/// V8 forgets which script context a message came from once that context is gone.
+#[tokio::test]
+async fn what_a_closed_frame_logged_stays_closed_after_the_frame_is_gone() {
+    let Some(port) = port_or_skip() else { return };
+    // Another port is another origin of the same site, so the frame runs in the page's process.
+    let frame = Server::start(html(
+        r#"<body><script>console.log("closed line"); setTimeout(() => { parent.postMessage("threw", "*"); throw new Error("closed words"); }, 50)</script>"#, // discipline-allow: test-fixed-sleep the page's own timer, the test waits for its result
+    ))
+    .await;
+    let address = frame.url("/signin");
+    for leave in ["f.remove()", "f.src = 'about:blank'"] {
+        let body = format!(
+            r#"<body><p id=p></p><script>console.log("own line"); const f = document.createElement("iframe"); f.src = "{address}";
+            onmessage = () => {{ f.onload = () => {{ p.textContent = "page done"; }}; {leave}; if (!f.isConnected) p.textContent = "page done"; }};
+            document.body.append(f)</script>"#
+        );
+        let page = Server::start(std::sync::Arc::new(move |_: &str| {
+            ("text/html".to_owned(), Vec::new(), body.clone())
+        }))
+        .await;
+        let tab = open(&port, &page.url("/")).await;
+        assert!(read_until(&port, &tab, "page done").await);
+        let read = logs(&port, &tab).await;
+        assert_eq!(texts(&read), ["own line"], "{leave}: {read}");
+        assert_eq!(read["dropped"], 2, "{leave}: both are counted");
+        // A new session replays them once more, and they are neither shown nor counted again.
+        reattach(&port, &tab).await;
+        let read = logs(&port, &tab).await;
+        assert_eq!(texts(&read), ["own line"], "{leave}: {read}");
+        assert_eq!(read["dropped"], 2, "{leave}: {read}");
+    }
+    port.shutdown().await;
 }
 
 #[tokio::test]
