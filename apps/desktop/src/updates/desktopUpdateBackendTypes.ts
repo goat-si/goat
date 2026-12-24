@@ -8,6 +8,9 @@ import type { DetectedUpdateEnvironment } from "./detectUpdateEnvironment.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
 import type { UpdateHostIdentity } from "./UpdaterPort.ts";
+import type { HostStopResult, ReplaceOutcome } from "../hostSupervisorContract.ts";
+import type { HostCoreSource } from "./hostCoreStatus.ts";
+import type { InstallQuestion } from "./desktopUpdatesHelpers.ts";
 
 export interface ResolveDesktopReleasePublicKeysInput {
   readonly isPackaged?: boolean;
@@ -57,7 +60,7 @@ export interface CreateDesktopUpdaterBackendOptions<
   readonly ipcMain: UpdaterIpcMain<TEvent>;
   readonly isTrustedInvoke: (event: TEvent) => boolean;
   readonly getBroadcastTargets: () => Iterable<UpdaterBroadcastTarget>;
-  readonly askInstall: () => Promise<InstallChoice>;
+  readonly askInstall: (question: InstallQuestion) => Promise<InstallChoice>;
   /** Launches a verified update installer on the host OS; empty string indicates success. */
   readonly openVerifiedArtifact: (downloadedFile: string) => Promise<string>;
   /** Opens or reveals the update helper log file. */
@@ -86,8 +89,13 @@ export interface CreateDesktopUpdaterBackendOptions<
     currentPid(): number | null;
     compatible(stagedPath: string, targetVersion: string, expectedPid: number): Promise<UpdateHostIdentity | null>;
     release(identity: UpdateHostIdentity): Promise<boolean>;
-    stopIfIdle(targetVersion: string): Promise<boolean>;
+    /** Stops the host for a full update. Without force the host itself decides idle. */
+    stop(targetVersion: string, force: boolean): Promise<HostStopResult>;
+    /** The update did not go on after the stop: the app stays open and needs its host again. */
+    resume(): Promise<void>;
   };
+  /** A host older than the one this app ships, and the person's "Restart host now". */
+  readonly hostCore?: HostCoreSource & { restart(force: boolean): Promise<ReplaceOutcome> };
   readonly autoDownload?: boolean;
   readonly checkTimeoutMs?: number;
   readonly idleInstallDelayMs?: number;
@@ -113,6 +121,10 @@ export interface DesktopUpdaterBackend {
   configure(): void;
   isQuittingForUpdate(): boolean;
   preservedHost(): UpdateHostIdentity | null;
+  /** The host's state changed (attached, replaced, queued). */
+  hostChanged(): void;
+  /** The downloaded version a normal quit installs, or null. */
+  installOnQuitVersion(): string | null;
   clearQuittingForUpdate(): void;
   /**
    * The app keeps running after a quit that would have installed a handed-off update (the person cancelled it, or

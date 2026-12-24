@@ -8,6 +8,7 @@ import type {
   DesktopUpdateInstallMode,
   DesktopUpdateInstallRequest,
   DesktopUpdateState,
+  RestartHostResult,
 } from "./updateMachine.ts";
 
 export interface UpdaterIpcEvent {
@@ -51,6 +52,8 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
   readonly confirmWorkspaceMounted?: () => Promise<ConfirmUpdateWorkspaceResult | boolean>;
   /** Reveals or opens the swap/install helper log file. */
   readonly openUpdateLog?: () => Promise<boolean>;
+  /** Replaces a host older than this app ships. Without force a busy host is only reported. */
+  readonly restartHost?: (force: boolean) => Promise<RestartHostResult>;
   readonly onDispose?: () => void;
   readonly log?: (line: string) => void;
 }
@@ -65,6 +68,7 @@ const VALID_INSTALL_MODES = new Set<DesktopUpdateInstallMode>([
   "interactive",
   "force",
   "when-work-finishes",
+  "ui-only",
   "cancel",
 ]);
 
@@ -109,6 +113,7 @@ const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_INSTALL,
   IPC_CHANNELS.UPDATE_FORCE_QUIT_AND_RELAUNCH,
   IPC_CHANNELS.UPDATE_OPEN_LOG,
+  IPC_CHANNELS.UPDATE_RESTART_HOST,
   IPC_CHANNELS.UPDATE_DISMISS_POST_UPDATE,
   IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
 ] as const;
@@ -229,6 +234,16 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event): Promise<boolean> => {
       assertTrusted(event);
       return (await options.openUpdateLog?.()) ?? false;
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.UPDATE_RESTART_HOST,
+    async (event, raw?: unknown): Promise<RestartHostResult> => {
+      assertTrusted(event);
+      if (options.restartHost === undefined) throw new Error("This build cannot restart its host.");
+      // Only the person's confirmed answer ends running work; anything else asks the host first.
+      return options.restartHost(typeof raw === "object" && raw !== null && (raw as { force?: unknown }).force === true);
     },
   );
 

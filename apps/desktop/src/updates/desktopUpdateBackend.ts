@@ -1,6 +1,8 @@
 import { validateVerifiedArtifactForInstall } from "./updateIntegrity.ts";
 export { validateVerifiedArtifactForInstall };
-import type { QuitAndInstallRequest, UpdateHostIdentity } from "./UpdaterPort.ts";
+import type { QuitAndInstallOutcome, QuitAndInstallRequest, UpdateHostIdentity } from "./UpdaterPort.ts";
+import { createHostCoreStatus } from "./hostCoreStatus.ts";
+import { localizeHostReason } from "../app/hostWindowTitle.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
@@ -27,7 +29,7 @@ import {
 import { deltasDisabled } from "./deltaOta.ts";
 import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
 import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
-import type { StagingSubPhase } from "./updateMachine.ts";
+import type { RestartHostResult, StagingSubPhase } from "./updateMachine.ts";
 import { liveHandoffArtifacts, writeHandoffRecord } from "./updateCache.ts";
 import {
   createFileUpdateStorage,
@@ -545,13 +547,26 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     info: { readonly version: string },
     request: QuitAndInstallRequest,
     verifiedSha256: string,
-  ): Promise<"deferred" | undefined> {
+  ): Promise<QuitAndInstallOutcome> {
     const automatic = request.automatic === true;
     const personAway = (): boolean =>
       !automatic ||
       (isPersonAway(options.presence) &&
         updates.getState().installPolicy === "restart-when-idle" &&
         options.runningWork.count() === 0);
+    // The host's part of a full update. An outcome means that this install does not go on now.
+    const stopHost = async (): Promise<QuitAndInstallOutcome> => {
+      if (installingOnQuit || request.preserveHost || !options.hostHandoff) return undefined;
+      const result = await options.hostHandoff.stop(info.version, request.force === true);
+      if (result.kind === "busy") {
+        options.log?.(`updates: the install of ${info.version} waits: ${result.busyThreads} run(s) started meanwhile`);
+        return { busy: result.busyThreads };
+      }
+      if (result.kind !== "refused") return undefined;
+      options.log?.(`updates: the host was not stopped for ${info.version}: ${result.reason}`);
+      if (automatic) return "deferred";
+      throw new UpdateDiagnostic("updateHostStopFailed", { reason: localizeHostReason(result.reason) });
+    };
     const deferred = async (): Promise<"deferred"> => {
       await options.rendererRestart?.cancel().catch(() => undefined);
       quittingForUpdate = false;
@@ -644,10 +659,10 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
           }
           preservedHost = proof;
         }
-        if (!installingOnQuit && !request.force && !retain && options.hostHandoff &&
-            !await options.hostHandoff.stopIfIdle(info.version).catch(() => false)) {
+        const held = await stopHost();
+        if (held !== undefined) {
           await cancelHandOff();
-          return deferred();
+          return held;
         }
         if (applied.method === "windows-installer") await recordHandoff(downloadedFile, applied.helperPid ?? null);
         options.log?.(
@@ -657,8 +672,11 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         if (!personAway()) return deferred();
         await prepareWindows();
         // This fallback launches an external installer with no cancellation channel.
-        if (!installingOnQuit && !request.force && options.hostHandoff &&
-            !await options.hostHandoff.stopIfIdle(info.version)) return deferred();
+        const held = await stopHost();
+        if (held !== undefined) {
+          await cancelHandOff();
+          return held;
+        }
         const openError = await options.openVerifiedArtifact(downloadedFile);
         if (typeof openError === "string" && openError.trim().length > 0) {
           throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
@@ -669,6 +687,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       }
     } catch (error) {
       if (handedOff) await cancelHandOff();
+      await options.hostHandoff?.resume().catch((resumeError: unknown) => options.log?.(`updates: the host did not come back: ${String(resumeError)}`));
       await options.rendererRestart?.cancel().catch(() => undefined);
       preservedHost = null;
       quittingForUpdate = false;
@@ -736,6 +755,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     quittingForUpdate = false;
     preservedHost = null;
     await options.rendererRestart?.cancel().catch(() => undefined);
+    await options.hostHandoff?.resume().catch(() => undefined);
     const cancelPath = handOffCancelPath;
     const swapGen = handOffSwapGeneration;
     if (!handedOff || cancelPath === null) return;
@@ -825,6 +845,21 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ...(options.presence !== undefined ? { presence: options.presence } : {}),
   });
 
+  const hostCore = options.hostCore
+    ? createHostCoreStatus({ source: options.hostCore, runningWork: options.runningWork, publish: (state) => updates.setHostCore(state) })
+    : null;
+  /** "Restart host now": an update that is already restarting owns the host. */
+  async function restartHost(force: boolean): Promise<RestartHostResult> {
+    const refused = (reason: string): RestartHostResult => ({ kind: "refused", reason: localizeHostReason(reason) });
+    if (["restarting_stopping_work", "restarting_swapping", "relaunching"].includes(updates.getState().status)) {
+      return refused("the host is already stopping or restarting.");
+    }
+    const outcome = await options.hostCore?.restart(force);
+    if (outcome?.kind === "replaced") return { kind: "replaced" };
+    if (outcome?.kind === "busy") return { kind: "busy", busyThreads: outcome.busyThreads };
+    return refused(outcome?.kind === "refused" ? outcome.reason : "the host changed meanwhile.");
+  }
+
   const ipc = installDesktopUpdaterIpc({
     ipcMain: options.ipcMain,
     updates,
@@ -843,7 +878,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       const err = await options.openVerifiedArtifact(updateLogPath).catch(() => "failed");
       return typeof err === "string" && err.trim().length === 0;
     },
-    onDispose: () => options.runningWork.dispose?.(),
+    restartHost,
+    onDispose: () => { hostCore?.dispose(); options.runningWork.dispose?.(); },
     ...(options.log !== undefined ? { log: options.log } : {}),
   });
 
@@ -878,6 +914,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       await endRecordedEngineGroups(dataDir, ownedPid, undefined, options.log ?? (() => undefined));
     },
     preservedHost: () => preservedHost,
+    hostChanged: () => hostCore?.refresh(),
+    installOnQuitVersion: () => updates.installOnQuitVersion(),
     clearQuittingForUpdate(): void {
       quittingForUpdate = false;
     },

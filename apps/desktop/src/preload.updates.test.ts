@@ -14,6 +14,7 @@ interface ExposedUpdatesBridge {
   readonly checkForUpdate?: () => Promise<{ checked: boolean; state: DesktopUpdateState }>;
   readonly downloadUpdate?: () => Promise<unknown>;
   readonly installUpdate?: () => Promise<unknown>;
+  readonly restartHostCore?: (force: boolean) => Promise<unknown>;
   readonly confirmUpdateWorkspace?: () => Promise<boolean>;
   readonly onUpdateState?: (listener: (state: DesktopUpdateState) => void) => () => void;
 }
@@ -187,5 +188,24 @@ describe("preload desktop updater bridge", () => {
     assert.equal(desktop.downloadUpdate, undefined);
     assert.equal(desktop.installUpdate, undefined);
     assert.equal(desktop.onUpdateState, undefined);
+  });
+
+  it("passes the host core state, the app-only choice and Restart host now", async () => {
+    const { desktop, invokes, listeners } = loadPreload({ commit: "abc123", branch: "goat2", builtAt: null, dirty: false });
+    const received: DesktopUpdateState[] = [];
+    desktop.onUpdateState?.((state) => received.push(state));
+    const push = (state: unknown) => listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, state);
+    const hostCore = { runningVersion: "v1.0.0", shippedVersion: "v1.1.0", replaceQueued: true, busyThreads: null };
+    const base = initialState("1.1.0", "latest");
+    const restart = { attemptId: "a", startedAtMs: 1, deadlineMs: 2, activeWorkCount: 2, preStaged: true, uiOnlyAvailable: true };
+    push({ ...base, hostCore, restart });
+    push({ ...base, hostCore: null });
+    push({ ...base, hostCore: { ...hostCore, busyThreads: 3 } });
+    assert.equal(received.length, 3);
+    for (const bad of [{ ...hostCore, busyThreads: -1 }, { ...hostCore, shippedVersion: 1 }, { ...hostCore, replaceQueued: "yes" }, "stale"]) push({ ...base, hostCore: bad });
+    push({ ...base, restart: { ...restart, uiOnlyAvailable: "yes" } });
+    assert.equal(received.length, 3, "malformed payloads never reach the page");
+    await desktop.restartHostCore?.(true);
+    assert.deepEqual(JSON.parse(JSON.stringify(invokes.at(-1))), { channel: IPC_CHANNELS.UPDATE_RESTART_HOST, args: [{ force: true }] });
   });
 });

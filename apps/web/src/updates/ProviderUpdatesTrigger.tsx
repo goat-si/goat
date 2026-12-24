@@ -129,7 +129,8 @@ function ProviderUpdatesTriggerInner({
   const appUpdate =
     desktop.state !== null &&
     ["available", "downloading", "staging", "ready", "downloaded", "restarting_confirm_active", "restarting_stopping_work", "restarting_swapping", "relaunching"].includes(desktop.state.status);
-  const totalCount = fleetCount === null && !appUpdate ? null : (fleetCount ?? 0) + (appUpdate ? 1 : 0);
+  const hostCoreStale = !!desktop.state?.hostCore;
+  const totalCount = fleetCount === null && !appUpdate && !hostCoreStale ? null : (fleetCount ?? 0) + Number(appUpdate) + Number(hostCoreStale);
   const capability = shared.capability;
 
   if (!client) {
@@ -157,8 +158,10 @@ function ProviderUpdatesTriggerInner({
   };
 
   const restartReady = variant === "sidebar" && desktop.state?.status === "ready" && desktop.state.preStaged === true &&
-    !desktop.state.pendingRestartReason && !desktop.state.errorContext;
+    !desktop.state.pendingRestartReason && !desktop.state.errorContext && !hostCoreStale;
   const label = restartReady ? t("desktop.updates.installAction") :
+    // An old host core outranks the count, and its click opens the dialog that explains and restarts it.
+    variant === "sidebar" && hostCoreStale ? t("desktop.updates.hostCoreTitle") :
     variant === "sidebar"
       ? totalCount ? t("fleetUpdates.trigger.availableCount", { count: totalCount }) : t("fleetUpdates.trigger.openModal")
       : variant === "machines"
