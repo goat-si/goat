@@ -489,6 +489,18 @@ async fn the_library_answers_pages_counts_and_changes() {
         previews["value"]["artifactPreviews"]["previews"][0]["text"], "# 배포 보고서",
         "{previews}"
     );
+    let content = command(
+        &mut ws,
+        ask(
+            json!({"type":"artifact_query","query":"plan","in":"content"}),
+            "content",
+        ),
+    )
+    .await;
+    let content = &content["value"]["artifactQuery"];
+    assert_eq!(content["items"].as_array().unwrap().len(), 1, "{content}");
+    assert_eq!(content["items"][0]["artifactId"], ids[1]["artifactId"]);
+    assert!(content.get("indexing").is_none(), "{content}");
     // The older list keeps showing every artifact.
     let list = command(&mut ws, ask(json!({"type":"artifact_list"}), "l")).await;
     assert_eq!(

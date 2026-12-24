@@ -14,7 +14,9 @@ const BATCH: usize = 256;
 /// Blob folders one step looks at; most hold one or two files.
 const FOLDERS: usize = 64;
 /// Artifacts one step of the library stage looks at; it may read the text of each.
-const ARTIFACTS: usize = 64;
+const ARTIFACTS: usize = 32;
+/// Texts one transaction indexes.
+const DIGESTS: usize = 4;
 const PAUSE: Duration = Duration::from_millis(5);
 
 enum Stage {
@@ -25,8 +27,10 @@ enum Stage {
     /// Artifacts with a storage file (`None` until they are listed).
     Storage(Option<Vec<ArtifactId>>),
     Totals,
-    /// Artifacts after this id still need to be filed.
+    /// Artifacts after this id still need to be filed and indexed.
     Library(String),
+    /// Whether the next step starts the merge that drops deleted words.
+    Words(bool),
     Done,
 }
 
@@ -120,6 +124,10 @@ impl ArtifactStore {
             Stage::Totals => (Stage::Library(String::new()), self.sweep_totals()),
             Stage::Library(after) => match self.sweep_library(&after) {
                 Ok(Some(last)) => (Stage::Library(last), Ok(())),
+                done => (Stage::Words(true), done.map(|_| ())),
+            },
+            Stage::Words(first) => match self.sweep_words(first) {
+                Ok(true) => (Stage::Words(false), Ok(())),
                 done => (Stage::Done, done.map(|_| ())),
             },
             Stage::Done => (Stage::Done, Ok(())),
@@ -266,27 +274,33 @@ impl ArtifactStore {
         Ok(())
     }
 
-    /// Files the next artifacts by the current purpose rules (after a migration or a rule change);
-    /// answers the last id it looked at.
+    /// Files the next artifacts by the current purpose rules (after a migration or a rule change)
+    /// and indexes the ones whose document is missing or old; answers the last id it looked at.
     fn sweep_library(&self, after: &str) -> Result<Option<String>, ArtifactStoreError> {
-        let ids: Vec<ArtifactId> = {
+        let rows: Vec<(ArtifactId, u32, String, bool)> = {
             let conn = self.reader()?;
             let mut stmt = conn
-                .prepare_cached("SELECT artifact_id FROM artifacts WHERE artifact_id > ?1 ORDER BY artifact_id LIMIT ?2")
+                .prepare_cached("SELECT a.artifact_id, a.latest_version, a.latest_version_id, d.version_id IS a.latest_version_id FROM artifacts a LEFT JOIN artifact_search_docs d ON d.artifact_id = a.artifact_id WHERE a.artifact_id > ?1 ORDER BY a.artifact_id LIMIT ?2")
                 .map_err(sql)?;
             stmt.query_map(params![after, ARTIFACTS as i64], |r| {
-                r.get::<_, String>(0).map(ArtifactId::new)
+                Ok((
+                    ArtifactId::new(r.get::<_, String>(0)?),
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                ))
             })
             .map_err(sql)?
             .collect::<Result<_, _>>()
             .map_err(sql)?
         };
-        let Some(last) = ids.last().map(|id| id.as_str().to_owned()) else {
+        let Some(last) = rows.last().map(|row| row.0.as_str().to_owned()) else {
             return Ok(None);
         };
         let mut filed = Vec::new();
-        for id in &ids {
-            let input = library_write::load_rule_input(&*self.reader()?, id)?;
+        let mut digests = Vec::new();
+        for (id, version, version_id, indexed) in rows {
+            let input = library_write::load_rule_input(&*self.reader()?, &id)?;
             if let Some(input) = input
                 && !input
                     .rule
@@ -296,19 +310,50 @@ impl ArtifactStore {
                 let interactive = self.is_interactive(&input);
                 filed.push((input, interactive));
             }
+            if !indexed {
+                let digest = match self.read(&id, Some(version)) {
+                    Ok(content) => search::Digest::new(&content.artifact.kind, &content.text),
+                    Err(e) if matches!(e.code, Code::Busy | Code::NotFound) => continue,
+                    // A damaged text gets an empty document, so the index still completes.
+                    Err(_) => search::Digest::default(),
+                };
+                digests.push((id, version_id, digest));
+            }
         }
         self.fail(FailPoint::SweepBeforeFiling)?;
-        if !filed.is_empty() {
+        for (input, interactive) in &filed {
+            library_write::store_rule(&self.writer(), input, *interactive)?;
+        }
+        // Few per transaction: a long text takes a while to index, and writers wait meanwhile.
+        for few in digests.chunks(DIGESTS) {
             let mut conn = self.writer();
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
-            for (input, interactive) in &filed {
-                library_write::store_rule(&tx, input, *interactive)?;
+            for (id, version_id, digest) in few {
+                // Another version, or none, is the latest by now: its writer indexed it.
+                let latest: bool = tx
+                    .prepare_cached("SELECT EXISTS (SELECT 1 FROM artifacts WHERE artifact_id = ?1 AND latest_version_id = ?2)")
+                    .and_then(|mut stmt| stmt.query_row([id.as_str(), version_id], |r| r.get(0)))
+                    .map_err(sql)?;
+                if latest {
+                    search::store_digest(&tx, id.as_str(), version_id, digest)?;
+                }
             }
             tx.commit().map_err(sql)?;
         }
         Ok(Some(last))
+    }
+
+    /// Takes the words of deleted and replaced texts out of the content index.
+    fn sweep_words(&self, first: bool) -> Result<bool, ArtifactStoreError> {
+        let mut conn = self.writer();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let more = search::merge_step(&tx, first)?;
+        tx.commit().map_err(sql)?;
+        Ok(more)
     }
 
     /// Compares the running totals with the rows they stand for.

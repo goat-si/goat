@@ -66,6 +66,8 @@ mod purpose;
 mod recovery;
 mod schema_v5;
 mod search;
+#[cfg(test)]
+mod search_tests;
 mod sqlite;
 mod sweep;
 #[cfg(test)]
@@ -617,6 +619,7 @@ struct Prepared {
     compressed: Vec<u8>,
     /// [purpose::is_interactive] of the text.
     interactive: bool,
+    digest: search::Digest,
 }
 
 impl Prepared {
@@ -627,6 +630,7 @@ impl Prepared {
             compressed: blobs::compress(text.as_bytes())
                 .map_err(io_err("could not compress artifact text"))?,
             interactive: purpose::is_interactive(kind, text),
+            digest: search::Digest::new(kind, text),
         })
     }
 }

@@ -214,6 +214,7 @@ fn only_the_storage_of_deleted_artifacts_is_swept() {
         store.kv().set(&made.artifact_id, "k", "v").unwrap();
         made.artifact_id
     };
+    let kept = with_storage("kept");
     let gone = with_storage("gone");
     delete(&store, &gone);
     store.kv().set(&gone, "k", "left behind").unwrap();
@@ -229,8 +230,10 @@ fn only_the_storage_of_deleted_artifacts_is_swept() {
     assert_eq!(sweep.report.kv_orphans_removed, 1);
     let report = finish(&store, RecoveryReport::default());
     assert_eq!(report.kv_orphans_removed, 0);
-    assert_eq!(store.kv().stored_ids().unwrap(), [new.clone()]);
-    assert_eq!(store.kv().get(&new, "k").unwrap().as_deref(), Some("v"));
+    for id in [&kept, &new] {
+        assert_eq!(store.kv().get(id, "k").unwrap().as_deref(), Some("v"));
+    }
+    assert_eq!(store.kv().stored_ids().unwrap().len(), 2);
 }
 
 #[test]

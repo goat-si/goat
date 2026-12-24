@@ -239,6 +239,66 @@ fn library_bench() {
             })
             .collect();
         facets.sort_by(f64::total_cmp);
+        {
+            // 60 words from 400 per artifact, one of them in nearly every text.
+            let mut conn = store.writer();
+            let tx = conn.transaction().unwrap();
+            let ids: Vec<(String, String)> = tx
+                .prepare("SELECT artifact_id, latest_version_id FROM artifacts")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for (n, (id, version)) in ids.iter().enumerate() {
+                let mut text = format!("배포했습니다 only{n} ");
+                for w in 0..60 {
+                    text.push_str(&format!("word{} ", (n * 31 + w * 17) % 400));
+                }
+                let digest = search::Digest::new(&ArtifactKind::Markdown, &text);
+                search::store_digest(&tx, id, version, &digest).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        for (name, text) in [
+            ("in every text", "배포"),
+            ("in 1 of 7", "word7"),
+            ("in one", "only777"),
+            ("in none", "zzz"),
+        ] {
+            let filter = LibraryFilter {
+                query: Some(text.into()),
+                search_in: ArtifactSearchIn::Content,
+                ..Default::default()
+            };
+            let query = LibraryQuery {
+                filter: filter.clone(),
+                sort: ArtifactSort::Updated,
+                limit: None,
+                cursor: None,
+            };
+            let time = |f: &dyn Fn()| {
+                let mut all: Vec<f64> = (0..21)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        f();
+                        ms(start)
+                    })
+                    .collect();
+                all.sort_by(f64::total_cmp);
+                (all[10], all[19])
+            };
+            let page = time(&|| {
+                store.query(&query).unwrap();
+            });
+            let counts = time(&|| {
+                store.facets(&filter).unwrap();
+            });
+            println!(
+                "  content, word {name}: page p50 {:.1} p95 {:.1} ms; facets p50 {:.1} p95 {:.1} ms",
+                page.0, page.1, counts.0, counts.1
+            );
+        }
         times.sort_by(|a, b| a.0.total_cmp(&b.0));
         let at = |p: usize| times[(times.len() - 1) * p / 100].0;
         println!(

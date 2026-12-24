@@ -171,6 +171,12 @@ impl ArtifactStore {
             .ok_or_else(|| err(Code::Corrupt, "artifact row disappeared"))?;
         let version_record = load_version(&tx, &artifact_id, version)?
             .ok_or_else(|| err(Code::Corrupt, "version row disappeared"))?;
+        search::store_digest(
+            &tx,
+            artifact_id.as_str(),
+            version_record.version_id.as_str(),
+            &plan.prepared.digest,
+        )?;
         let outcome = WriteOutcome {
             artifact,
             version: version_record,
