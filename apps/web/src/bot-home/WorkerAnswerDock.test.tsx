@@ -15,6 +15,9 @@ import { useComposerDock } from "../requests/useDock.tsx";
 import { type BotChatTestTransport, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost } from "./botChatTestHarness.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("../npm-shims/tanstack-react-router", async (importOriginal) => ({ ...(await importOriginal<object>()), useNavigate: () => navigate }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -244,6 +247,52 @@ describe("WorkerPanel answers a task that needs the person (#7221)", () => {
     act(() => askQuestion(feed(transport, "t-late"), "t-late"));
     await settle();
     expect(drawer(host)?.textContent).toContain("Where should it go?");
+  });
+});
+
+describe("WorkerPanel answers a worker on another machine with the special cards (#7221)", () => {
+  const openRemote = async (id: string, kind: string, summary: string, request: Record<string, unknown>) => {
+    const { client, transport } = connectedClient(asking(id, kind, summary, { machine: STUDIO }));
+    // The remote bot's own thread names the bot; this machine's roster must not.
+    const cards = transport.sent.find((s) => s.type === "subscribe_cards") as { subId: string };
+    transport.emit({ type: "card_changed", subId: cards.subId, card: makeBotCard("t-main", { title: "Studio Bot", machine: STUDIO }) });
+    const host = open(client, threadKey(id, STUDIO));
+    const f = feed(transport, id, STUDIO);
+    act(() => { f.event(1, { type: "request.opened", requestId: "req-1", runId: null, itemId: null, kind, summary, ...request } as never); f.caughtUp(1); });
+    await settle();
+    return { client, host };
+  };
+
+  it("declines a secret there, without a text box that could log it", async () => {
+    const { client, host } = await openRemote("t-sec", "secret", "Deploy key", { secret: { kind: "api_key", label: "Deploy key", reason: "To release" } });
+    expect(drawer(host)?.textContent).toContain("Deploy key");
+    expect(answerArea(host)!.querySelector('[data-testid="composer-editor"]')).toBeNull();
+    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    const answerSecret = vi.spyOn(client, "answerSecretRequest").mockResolvedValue(accepted);
+    await act(async () => { button(drawer(host)!, "Decline")!.click(); });
+    const sent = [...answerSecret.mock.calls, ...command.mock.calls].map(([body]) => body);
+    expect(sent).toEqual([expect.objectContaining({ threadId: "t-sec", machine: STUDIO, requestId: "req-1", answer: { type: "decline" } })]);
+  });
+
+  it("finishes a handoff there", async () => {
+    const { client, host } = await openRemote("t-hand", "handoff", "Sign in to the store", { handoff: { target: { kind: "desktop" }, title: "Sign in to the store", location: "Desktop" } });
+    expect(drawer(host)?.textContent).toContain("Sign in to the store");
+    const command = vi.spyOn(client, "command").mockResolvedValue(accepted);
+    await act(async () => { button(drawer(host)!, "Dismiss")!.click(); });
+    expect(command.mock.calls.map(([body]) => body)).toEqual([expect.objectContaining({ type: "resolve_request", threadId: "t-hand", machine: STUDIO, requestId: "req-1", outcome: "cancel" })]);
+  });
+
+  it("names the remote bot on a Computer Use approval", async () => {
+    const { host } = await openRemote("t-cua", "approval", "Allow computer use for Safari", { computerUseApp: { app: "Safari" } });
+    expect(drawer(host)?.querySelector('[data-goat2-cua-dock="approval"]') ?? answerArea(host)!.querySelector('[data-goat2-cua-dock="approval"]')).not.toBeNull();
+    expect(answerArea(host)!.textContent).toContain("Studio Bot");
+  });
+
+  it("opens the worker's own machine for a missing Computer Use permission", async () => {
+    const { host } = await openRemote("t-perm", "approval", "Accessibility permission needed", { item: { ...makeItem("t-perm", "r1", "ask", AT, { type: "approval_request", requestId: "req-1", requestKind: "permission", prompt: "Accessibility permission needed" }), status: "waiting" } });
+    navigate.mockClear();
+    await act(async () => { button(answerArea(host)!, "Open settings")!.click(); });
+    expect(navigate).toHaveBeenCalledWith({ to: "/settings/computer-use", search: { scopeMachine: "peer-1" } });
   });
 });
 

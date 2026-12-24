@@ -58,7 +58,7 @@ export function GeneralWorkTimeline(props: {
   const enabled = !pending && (!card.machine || remote) && !card.archivedAt;
   return (
     <section className="gw-track" data-worker-panel={props.threadId}>
-      <h2 data-panel-title="">{card.title}</h2>
+      <h2 data-panel-title="" tabIndex={-1}>{card.title}</h2>
       <div className="gw-meta" data-worker-meta="">
         <span className="gw-dot" aria-hidden="true" />
         {copy[state]}{props.elapsed && <span>· {props.elapsed}</span>}

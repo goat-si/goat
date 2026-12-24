@@ -14,8 +14,9 @@ async function openBot(page: Page, scheme: "light" | "dark") {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
   await page.goto("/?fake=2R-1");
+  // The first page of a run waits for the dev server to compile the app.
+  await expect(page.locator("[data-task]").first()).toBeVisible({ timeout: 40_000 });
   await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(scheme === "dark");
-  await expect(page.locator("[data-task]").first()).toBeVisible();
   await page.evaluate(() => {
     type Thread = { card: Record<string, unknown>; lines: unknown[] };
     const fake = (window as unknown as { __goat2Fake: { world: { threads: Record<string, Thread> }; touch(t: Thread, patch: Record<string, unknown>): void } }).__goat2Fake;
@@ -180,3 +181,35 @@ test("the next-question shortcut reaches a request in the panel", async ({ page 
   for (let i = 0; i < 2 && (await drawer.locator(":focus").count()) === 0; i++) await page.keyboard.press("ControlOrMeta+Shift+u");
   await expect(drawer.locator(":focus")).toHaveCount(1);
 });
+
+test("answering by keyboard keeps focus in the panel", async ({ page }) => {
+  await openBot(page, "light");
+  await task(page, "t-ask-tests").click();
+  const panel = page.locator("[data-worker-frame]");
+  await panel.getByRole("button", { name: "Approve", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator("[data-worker-answer]")).toHaveCount(0);
+  await expect(panel.locator("[data-panel-title]")).toBeFocused();
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test("general bot work keeps the answer buttons' own look (" + scheme + ")", async ({ page }) => {
+    await openBot(page, scheme);
+    const look = async () => {
+      const approve = page.locator("[data-worker-answer]").getByRole("button", { name: "Approve", exact: true });
+      await expect(approve).toBeVisible();
+      return approve.evaluate((el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.color, s.borderRadius, s.fontSize, s.fontWeight]; });
+    };
+    await task(page, "t-ask-tests").click();
+    const coding = await look();
+    await page.locator("[data-worker-frame]").getByRole("button", { name: "Back to Overview" }).click();
+    await page.evaluate(() => {
+      const fake = (window as unknown as { __goat2Fake: { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: Record<string, unknown>): void } }).__goat2Fake;
+      fake.touch(fake.world.threads["t-ask-tests"], { botWorkKind: "general" });
+    });
+    await task(page, "t-ask-tests").click();
+    await expect(page.locator(".gw-track")).toBeVisible();
+    expect(await look()).toEqual(coding);
+    await saveShot(page, "worker-general-" + scheme);
+  });
+}

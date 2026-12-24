@@ -17,12 +17,13 @@
   gap: .55rem;
   margin-block: .45rem .85rem;
 }
-.gw-meta, .gw-count, .gw-track p {
+/* The answer controls (.bh-worker-answer) keep the look they have in every other panel and thread. */
+.gw-meta, .gw-count, .gw-track p:where(:not(.bh-worker-answer *)) {
   font-size: .875rem;
   color: var(--goat2-muted);
   font-variant-numeric: tabular-nums;
 }
-.gw-track p { margin-block: 1.25rem; }
+.gw-track p:where(:not(.bh-worker-answer *)) { margin-block: 1.25rem; }
 .gw-track .gw-dot {
   display: block;
   box-sizing: border-box;
@@ -39,7 +40,7 @@
   font-size: .875rem;
   font-weight: 500;
 }
-.gw-track :where(button:not(.bh-button)) {
+.gw-track :where(button:not(.bh-button, .bh-worker-answer *)) {
   cursor: pointer;
   color: inherit;
   background: transparent;
@@ -49,9 +50,9 @@
   border-radius: .5rem;
   transition: background-color 90ms ease-out;
 }
-.gw-track button:disabled { opacity: .55; cursor: default; }
-.gw-track button:enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
-.gw-track button:focus-visible { outline: medium solid var(--goat2-focus-ring); outline-offset: -.1rem; }
+.gw-track button:where(:not(.bh-worker-answer *)):disabled { opacity: .55; cursor: default; }
+.gw-track button:where(:not(.bh-worker-answer *)):enabled:hover { background-color: var(--goat2-surface-subtle); transition-duration: 0ms; }
+.gw-track button:where(:not(.bh-worker-answer *)):focus-visible { outline: medium solid var(--goat2-focus-ring); outline-offset: -.1rem; }
 .gw-track ol { margin: 1.25rem 0; padding: 0; list-style: none; }
 .gw-track li { position: relative; color: var(--goat2-muted); }
 .gw-track li[data-state="active"], .gw-track li:last-child:not([data-state="upcoming"]) { color: var(--goat2-ink); font-weight: 500; }

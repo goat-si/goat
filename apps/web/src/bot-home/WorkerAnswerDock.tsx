@@ -5,6 +5,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { BackgroundThreadContext } from "../components/chat/backgroundThread.ts";
 import { useHostSelector, type useThread } from "../host/HostProvider.tsx";
+import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useWebLocale } from "../i18n/index.ts";
@@ -23,6 +24,26 @@ function keepDigitsHere(event: KeyboardEvent<HTMLElement>) {
   if (!event.metaKey && !event.ctrlKey && !event.altKey && /^[1-9]$/.test(event.key) && !isEditableFocused(event.target)) event.preventDefault();
 }
 
+/** The controls leave once the request is answered. Focus that was on them goes to the panel's title, never on to whatever
+ * the page has next. One stable ref callback: a new one each render would run this cleanup while the person types. */
+function keepFocusInPanel(area: HTMLDivElement) {
+  const frame = area.closest("[data-worker-frame]");
+  let held = area.contains(document.activeElement);
+  const enter = () => { held = true; };
+  // A control that turns disabled while its answer is sent drops focus to nowhere: that still counts as held.
+  const leave = (event: FocusEvent) => { if (event.relatedTarget instanceof Node && !area.contains(event.relatedTarget)) held = false; };
+  area.addEventListener("focusin", enter);
+  area.addEventListener("focusout", leave);
+  return () => {
+    area.removeEventListener("focusin", enter);
+    area.removeEventListener("focusout", leave);
+    if (!held) return;
+    queueMicrotask(() => {
+      if (document.activeElement === null || document.activeElement === document.body) frame?.querySelector<HTMLElement>("[data-panel-title]")?.focus({ preventScroll: true });
+    });
+  };
+}
+
 export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
   readonly card: ThreadCard;
   /** The store key (threadKey: machine-scoped for a remote card); commands take card.id plus card.machine. */
@@ -36,8 +57,12 @@ export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
   const locale = useWebLocale();
   const navigate = useV1Navigate();
   const { machine } = card;
-  // Bot ids repeat across machines (every main bot is "goat"), so only a local card reads this machine's roster.
-  const botName = useHostSelector((s) => (!machine && card.botId ? s.state.bots[card.botId]?.name : undefined), Object.is);
+  // Bot ids repeat across machines (every main bot is "goat"): a remote worker's bot is named by its own session's card.
+  const botName = useHostSelector((s) => {
+    if (!machine) return card.botId ? s.state.bots[card.botId]?.name : undefined;
+    const parent = card.parent ? s.state.cards[threadKey(card.parent.threadId, machine)] : undefined;
+    return parent?.kind === "bot" ? parent.title : undefined;
+  }, Object.is);
   const editorRef = useRef<V1ComposerEditorHandle | null>(null);
   const [draft, setDraftText] = useState(() => typedAnswers.get(threadId) ?? "");
   const setDraft = (text: string) => {
@@ -68,7 +93,7 @@ export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
     </button>
   );
   return (
-    <div className="bh-worker-answer" onKeyDown={keepDigitsHere}>
+    <div ref={keepFocusInPanel} className="bh-worker-answer" onKeyDown={keepDigitsHere}>
       {dock.drawer === null ? (
         <>
           {summary ? <div className="bh-worker-body bh-worker-clamp-4">{goatBotPreviewText(summary)}</div> : null}

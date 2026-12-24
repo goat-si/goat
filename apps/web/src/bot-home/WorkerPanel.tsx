@@ -504,7 +504,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   return frame(
     <>
       <div className="bh-worker-title-block">
-        <div data-panel-title="" className="bh-worker-title">
+        <div data-panel-title="" tabIndex={-1} className="bh-worker-title">
           {card.title}
         </div>
         <div data-worker-meta="" className="bh-worker-meta">

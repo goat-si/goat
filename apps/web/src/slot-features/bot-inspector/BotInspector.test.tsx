@@ -6,7 +6,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../../host/client.ts";
-import { click, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
+import { click, flush, mountBotHome, setUpDom, tearDown, waitFor } from "../../bot-home/botHomeAppHarness.tsx";
 import { slackStatusStore } from "../../bot-home/connectStatus.ts";
 import { libraryItems } from "./libraryItems.ts";
 
@@ -347,5 +347,21 @@ describe("Activity counts filter the lists (#7221)", () => {
     await waitFor(() => bucket("running").disabled, "the empty Running count");
     expect(bucket("running").getAttribute("aria-pressed")).toBe("false");
     expect(tasks().length).toBeGreaterThan(1);
+  });
+
+  it("never moves the person off another tab when the filtered bucket empties there", async () => {
+    const { container, host } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    const bucket = () => panel.querySelector<HTMLButtonElement>('button[data-bot-activity-bucket="running"]')!;
+    await waitFor(() => bucket() && !bucket().disabled, "the Running count");
+    await click(bucket(), "Running");
+    await click(q(panel, '[data-inspector-tab="library"]'), "Library");
+    const fake = host as unknown as { world: { threads: Record<string, unknown> }; touch(t: unknown, patch: unknown): void };
+    await act(async () => { fake.touch(fake.world.threads["t-fix-empty"], { status: "idle", latestRunOutcome: "completed" }); });
+    await flush(100);
+    expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
+    await click(q(panel, '[data-inspector-tab="activity"]'), "Activity");
+    expect(bucket().disabled).toBe(true);
+    expect(bucket().getAttribute("aria-pressed")).toBe("false");
   });
 });

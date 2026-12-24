@@ -11,7 +11,7 @@ import type { BotRowData } from "../host/store.ts";
 
 /** The bot inspector's tabs; the workspace keeps the open one per bot. */
 export type InspectorTab = "activity" | "library" | "settings";
-/** The open tab and the Activity filter of the bot they belong to; another bot starts on Activity, unfiltered. */
+/** The open tab and the Activity filter of the bot they belong to (its machine-scoped key); another starts on Activity, unfiltered. */
 export interface InspectorView { readonly botId: string | null; readonly tab: InspectorTab; readonly bucket?: BotActivityBucket | null }
 
 /** Opens a task row's context menu where the pointer is (#5893: Open, Archive, Delete), by store key, told whether the

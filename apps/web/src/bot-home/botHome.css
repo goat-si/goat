@@ -988,6 +988,8 @@ button.bh-group-row:focus-visible,
 .bh-worker-answer > * { flex-shrink: 0; }
 .bh-worker-section[data-worker-answer] ~ .bh-worker-activity-wrap { min-height: 72px; }
 .gw-track > .bh-worker-section[data-worker-answer] { flex-shrink: 0; }
+/* Takes focus only from the script, after the answer controls leave. */
+[data-worker-frame] [data-panel-title]:focus { outline: none; }
 /* The options' 1-9 keys belong to the chat beside the panel, so their hints do not show here. */
 .bh-worker-answer [data-slot="kbd"] { display: none; }
 /* The dock's drawer is drawn open at the bottom, to sit on a composer. Without one it closes into a card. */
