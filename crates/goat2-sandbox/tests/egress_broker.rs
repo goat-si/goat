@@ -241,7 +241,8 @@ fn launch_paths() -> Vec<&'static [&'static str]> {
 }
 
 /// Needs the internet, so only on request: GOAT2_LIVE_EGRESS=1.
-/// The first plain request only wakes the way there: some networks lose it after a quiet time, also without a sandbox.
+/// The plain requests before the last only wake the way there: some networks lose the first one to each address after a
+/// quiet time, also without a sandbox.
 #[test]
 fn a_listed_host_answers_through_the_proxy() {
     if std::env::var_os("GOAT2_LIVE_EGRESS").is_none() {
@@ -255,7 +256,7 @@ fn a_listed_host_answers_through_the_proxy() {
             "/bin/sh",
             "-c",
             "curl -s -o /dev/null -m 20 -w '%{http_connect}/%{http_code} ' https://example.com/; \
-             curl -s -m 5 -o /dev/null http://example.com/; \
+             for try in 1 2 3 4; do curl -s -o /dev/null -m 5 http://example.com/ && break; done; \
              curl -s -o /dev/null -m 20 -w '%{http_code}' http://example.com/",
         ]);
         let out = run(&policy, &args);

@@ -104,7 +104,7 @@ Base sources with the new tests (macOS):
 
 `named_local_ports...` passes on the macOS base, where the feature existed. The Linux tests of the old refusal were changed.
 
-Measured on an Apple silicon Mac, development build:
+Measured on an Apple silicon Mac, development build of `ead71a7699`:
 
 | Start | Before | After |
 |---|---|---|
@@ -112,15 +112,18 @@ Measured on an Apple silicon Mac, development build:
 | Launcher, network `allowlist`, median of 150 | refused | 25.77 ms |
 | Screen cell, hello to ready, median of 200 | 13.41 ms | 13.47 ms |
 
-- macOS (observed, `ead71a7699`): `cargo test -p goat2-sandbox -p goat2-screen-cell -p goat2-host-projects` exit 0. Clippy with
-  `-D warnings` clean for both crates. With `GOAT2_LIVE_EGRESS=1` a listed public host answered over HTTPS and HTTP.
-- Linux 6.12 x86-64 (reported by a verification thread, `9e41ea90de`): `goat2-sandbox` 243 passed, 0 failed. Clippy clean.
-  `goat2-host-projects` sandbox tests 16 passed. With Bubblewrap 0.9.0: `egress_broker` 5, `self_check` 4 and `shell_policy` 2
-  passed, also with the switches that forbid skipping. `--self-check --use-bwrap` passed 20 of 20.
-- Linux, `e7056d1092` (reported by a verification thread): both crates 474 passed, 0 failed. On the base sources 7 of the new
-  tests fail there. The live internet test failed once with a timeout of the plain HTTP request and passed in 4 of 4 reruns.
-  Later the same stall was seen on that machine without the sandbox: port 80 of both IPv4 addresses connected and then gave
-  no answer for 10 seconds, and worked again soon after. So the cause is outside this change.
+- macOS (observed): `cargo test -p goat2-sandbox -p goat2-screen-cell` exit 0 and clippy with `-D warnings` clean for both
+  crates on every reviewed head. `goat2-host-projects` passed 164 tests at `ead71a7699`. With `GOAT2_LIVE_EGRESS=1` a listed
+  public host answered over HTTPS and HTTP.
+- Linux 6.12 x86-64 (reported by a verification thread, `fb18c46c74`): both crates 481 passed, 0 failed, 2 ignored (helpers other
+  tests start). Clippy clean. With Bubblewrap 0.9.0 and the switches that forbid skipping, `egress_broker` passed 6 with the live
+  request, `self_check` 4 and `shell_policy` 2. 2,943 random scripts passed the shell rules and did nothing forbidden in
+  bash 5.2 and dash 0.5.12. `goat2-host-projects` sandbox tests passed 16 at `be97545d6f`. On the base sources 7 of the new
+  tests fail there.
+- `--self-check --use-bwrap` passed 20 of 20 at `9e41ea90de`.
+- The live test sometimes failed on that Linux machine because a plain HTTP request got no answer. Plain sockets without the
+  sandbox showed the same: after a quiet time the first request to each address on port 80 was acknowledged and never answered,
+  while later connections worked. The cause is outside this change, and the test now repeats that request.
 - The first Linux run found a false alarm: a non-blocking connection to a closed local port first answers `in progress`. The
   probe now waits for the real answer. No escape was seen, and the checking server counted no connection.
 
@@ -165,6 +168,10 @@ The fifth round (`223044de5e`) found 2 P0 in the same place: a target that was o
 and `..` behind the data volume of a Mac leads elsewhere than its text says. Both are unknown now. The random test had no
 way to find them, so it now also builds redirections with links, variables and folder names, and watches the whole guarded
 folder.
+
+The sixth round (`fb18c46c74`) passed with no P0, P1 or P2. Besides new scripts it let macOS resolve 82,288 random paths that lead
+into a guarded folder and compared the result with the verdict: none was allowed. Its one P3 (`TMPPREFIX`, which moves
+temporary files of zsh) was fixed after the review.
 
 ## Repository gates
 

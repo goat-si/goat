@@ -159,6 +159,7 @@ fn what_cannot_be_judged_asks() {
         "bash -c 'tool x'",
         "/bin/tool x",
         "HOME=/tmp zsh -c true",
+        "TMPPREFIX=/etc/x; cat <<< a",
         "env BASH_ENV=x bash -c true",
         "su -ctouch root",
         "wait -p 'a[$(rm)]'",
