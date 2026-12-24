@@ -37,6 +37,10 @@ all nine languages (en, ko, ja, zh-Hans, de, es, fr, pt-BR, ru).
 - Catalog: 2,887 entries at the base, 3,871 now. None dropped, none changed, none empty in any of the nine languages.
 - `swift build --build-tests`: exit 0, 0 warnings.
 - `swift test` without the three tests below: 6543 XCTest tests with 89 skipped and 0 failures, and 878 Swift Testing tests passed.
+- Two runs before the last one had one failure each while the load average was 17 to 27, in tests this slice does not touch:
+  `testP0_3_LiveClientAndMemoryHandlerDeallocateCleanlyAfterSoakBursts` (3 of 10 runs of its class failed too) and
+  `testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow`. At a load of about 12 both passed 20 of 20, here and
+  at the base. The last full run, on `e9d87a21dc`, had no failure.
 - `xcodebuild` Debug for the Simulator: succeeded, 0 warnings. Native ratchets and `check-discipline`: 0 findings.
   The largest changed production file has 752 lines.
 - Independent review (Opus 5.6, high), round 1 on `8b93e9e004`: one P1 (token input was labelled "answer" in es, fr, pt-BR and ru),
