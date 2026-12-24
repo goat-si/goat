@@ -20,7 +20,8 @@ import si.goat.mobile.designsystem.components.HeaderCircleShadowOffsetY
 import si.goat.mobile.designsystem.components.HeaderCircleShadowRadius
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.features.threads.detail.ThreadUiState
-import si.goat.mobile.features.threads.detail.composerPlaceholderText
+import si.goat.mobile.features.threads.detail.ComposerPlaceholder
+import si.goat.mobile.features.threads.detail.composerPlaceholder
 import si.goat.mobile.features.threads.detail.pendingRequestSlotMaxHeightDp
 
 /**
@@ -37,17 +38,17 @@ class ComposerAndHeaderFixesTest {
     @Test
     fun threadComposerPlaceholderUsesAskAnythingAndDeclineWithFeedback() {
         val base = ThreadUiState(threadId = "t-1", hasSnapshot = true)
-        assertEquals("Ask anything", composerPlaceholderText(base))
-        assertEquals("Ask anything", composerPlaceholderText(base.copy(isOffline = true)))
-        assertEquals("Connect a host to message", composerPlaceholderText(base.copy(hasSnapshot = false)))
+        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(base))
+        assertEquals(ComposerPlaceholder.ASK_ANYTHING, composerPlaceholder(base.copy(isOffline = true)))
+        assertEquals(ComposerPlaceholder.CONNECT_HOST, composerPlaceholder(base.copy(hasSnapshot = false)))
 
         assertEquals(
-            "Decline with feedback",
-            composerPlaceholderText(base.copy(hasPendingApproval = true)),
+            ComposerPlaceholder.DECLINE_WITH_FEEDBACK,
+            composerPlaceholder(base.copy(hasPendingApproval = true)),
         )
         assertEquals(
-            "Decline with feedback",
-            composerPlaceholderText(base, hasPendingApproval = true),
+            ComposerPlaceholder.DECLINE_WITH_FEEDBACK,
+            composerPlaceholder(base, hasPendingApproval = true),
         )
 
         val inlineApproval = ThreadFeedItem(
@@ -65,12 +66,12 @@ class ComposerAndHeaderFixesTest {
             ),
         )
         assertEquals(
-            "Decline with feedback",
-            composerPlaceholderText(base.copy(items = listOf(inlineApproval))),
+            ComposerPlaceholder.DECLINE_WITH_FEEDBACK,
+            composerPlaceholder(base.copy(items = listOf(inlineApproval))),
         )
         assertEquals(
-            "Ask anything",
-            composerPlaceholderText(
+            ComposerPlaceholder.ASK_ANYTHING,
+            composerPlaceholder(
                 base.copy(
                     items = listOf(
                         inlineApproval.copy(

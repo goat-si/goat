@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -74,16 +75,16 @@ import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
-internal fun composerPlaceholderText(
+internal fun composerPlaceholder(
     state: ThreadUiState,
     hasPendingApproval: Boolean = false,
-): String = when {
-    !state.hasSnapshot -> ComposerCopy.placeholderConnectHost()
+): ComposerPlaceholder = when {
+    !state.hasSnapshot -> ComposerPlaceholder.CONNECT_HOST
     hasPendingApproval ||
         state.hasPendingApproval ||
         state.items.any { it.approval?.decisionState == InlineDecisionState.PENDING } ->
-        ComposerCopy.placeholderDeclineWithFeedback()
-    else -> ComposerCopy.placeholderAskAnything()
+        ComposerPlaceholder.DECLINE_WITH_FEEDBACK
+    else -> ComposerPlaceholder.ASK_ANYTHING
 }
 
 /**
@@ -106,7 +107,7 @@ internal data class ThreadComposerRenderSlice(
     val sendAllowed: Boolean = true,
     val composerSelection: ComposerSelection,
     val availableModels: List<ComposerModelOption>,
-    val placeholder: String,
+    val placeholder: ComposerPlaceholder,
     val sendBlockedReason: String?,
     val dictationActive: Boolean,
     val hasVisiblePopover: Boolean = false,
@@ -126,7 +127,7 @@ internal fun buildThreadComposerRenderSlice(
     state: ThreadUiState,
     sendAllowed: Boolean,
     sendBlockedReason: String?,
-    placeholderOverride: String?,
+    placeholderOverride: ComposerPlaceholder?,
     hasPendingApproval: Boolean,
     dictationActive: Boolean,
 ): ThreadComposerRenderSlice = ThreadComposerRenderSlice(
@@ -142,7 +143,7 @@ internal fun buildThreadComposerRenderSlice(
     sendAllowed = sendAllowed,
     composerSelection = state.composerSelection,
     availableModels = state.availableModels,
-    placeholder = placeholderOverride ?: composerPlaceholderText(state, hasPendingApproval = hasPendingApproval),
+    placeholder = placeholderOverride ?: composerPlaceholder(state, hasPendingApproval = hasPendingApproval),
     sendBlockedReason = sendBlockedReason,
     dictationActive = dictationActive,
     hasVisiblePopover = state.popoverState?.isVisible == true,
@@ -216,7 +217,7 @@ internal fun ThreadComposerBar(
     sendAllowed: Boolean = true,
     sendBlockedReason: String? = null,
     // Lane A9 hook: explicit placeholder override when needed.
-    placeholder: String? = null,
+    placeholder: ComposerPlaceholder? = null,
     hasPendingApproval: Boolean = false,
     onStartLiveVoice: (() -> Unit)? = null,
     liveVoiceActive: Boolean = false,
@@ -423,7 +424,7 @@ private fun ThreadComposerBarContent(
                                 if (ThreadMentionDraft.of(typed).hasChips) pastedChips += 1L
                                 onDraftChange(mentions.withBody(typed))
                             },
-                            placeholder = slice.placeholder,
+                            placeholder = stringResource(slice.placeholder.text),
                             enabled = slice.isReady && !slice.isSending,
                             externalRevision = fieldRevision,
                             sync = sync,

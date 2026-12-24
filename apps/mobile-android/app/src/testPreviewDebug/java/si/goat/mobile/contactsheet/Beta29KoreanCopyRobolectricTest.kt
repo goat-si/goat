@@ -2,6 +2,7 @@ package si.goat.mobile.contactsheet
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import org.junit.After
 import org.junit.Test
@@ -12,11 +13,19 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import si.goat.mobile.core.models.NewTaskProjectRef
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.prs.list.PullRequestMenuNode
 import si.goat.mobile.features.prs.list.PullRequestNestedMenu
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.detail.ThreadUiState
+import si.goat.mobile.features.threads.detail.ModelPickerAccountBar
+import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
+import si.goat.mobile.features.threads.detail.ThreadComposerBar
 import si.goat.mobile.features.threads.list.DeleteThreadConfirmDialog
 import si.goat.mobile.features.threads.list.ThreadRowContextMenu
 import si.goat.mobile.features.threads.list.ThreadRowMenuEntry
@@ -136,5 +145,33 @@ class Beta29KoreanCopyRobolectricTest {
     fun theHomeDockSpeaksKorean() {
         show { HomeFloatingBottomDock(selectedTab = WorkspaceTab.BOTS, needsYouCount = 2, onSelectTab = {}, onCreateNewThread = {}, onMessageGoat = {}) }
         ui.assertShows("GOAT에게 메시지 보내기")
+    }
+
+    @Test
+    fun theThreadComposerAsksInKorean() {
+        var state by mutableStateOf(ThreadUiState(threadId = "env-1::thr-1", hasSnapshot = true))
+        show {
+            ThreadComposerBar(state = state, onDraftChange = {}, onSend = {}, onStop = {}, onOpenModelPicker = {}, onRemoveAttachment = {})
+        }
+        ui.assertShows("무엇이든 물어보세요")
+        state = state.copy(hasPendingApproval = true)
+        ui.settle()
+        ui.assertShows("피드백과 함께 거절")
+        state = state.copy(hasPendingApproval = false, hasSnapshot = false)
+        ui.settle()
+        ui.assertShows("메시지를 보내려면 호스트를 연결하세요")
+    }
+
+    @Test
+    fun theAccountSwitcherSpeaksKoreanAndKeepsTheName() {
+        val models = listOf("codex" to "Codex", "work" to "work").map { (id, name) ->
+            ComposerModelOption(
+                id = "gpt-6-sol", label = "Sol", provider = name, efforts = emptyList(), modes = emptyList(),
+                providerInstanceId = id, providerDriver = "codex", providerHasSiblings = true,
+            )
+        }
+        show { Column { ModelPickerAccountBar(models, ModelPickerProviderTab.Provider("work", "work"), onSelectTab = {}) } }
+        ui.assertShows("Codex 계정 사용")
+        ui.assertAbsent("Use account")
     }
 }

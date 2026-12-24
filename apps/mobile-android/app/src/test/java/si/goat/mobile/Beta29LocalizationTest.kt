@@ -77,11 +77,12 @@ class Beta29LocalizationTest {
         val korean = texts("values-ko").strings
         assertEquals("무엇이든 물어보세요", korean["b29_composer_ask_anything"])
         assertEquals("피드백과 함께 거절", korean["b29_composer_decline_with_feedback"])
+        assertEquals("메시지를 보내려면 호스트를 연결하세요", korean["b29_composer_connect_host"])
         val english = texts("values").strings
-        for (locale in LOCALES) for (name in listOf("b29_composer_ask_anything", "b29_composer_decline_with_feedback")) {
+        for (locale in LOCALES) for (name in listOf("b29_composer_ask_anything", "b29_composer_decline_with_feedback", "b29_composer_connect_host")) {
             assertFalse("$locale $name is English", texts("values-$locale").strings[name] in listOf(null, english[name]))
         }
-        for (path in listOf("threads/newtask/NewTaskDraftScreen.kt", "threads/newtask/NewTaskDraftComposer.kt", "bots/chat/GoatBotComposerBar.kt")) {
+        for (path in listOf("threads/newtask/NewTaskDraftScreen.kt", "threads/newtask/NewTaskDraftComposer.kt", "bots/chat/GoatBotComposerBar.kt", "threads/detail/ThreadComposerBeta19Support.kt")) {
             assertTrue("$path shows the translated placeholder", "b29_composer_ask_anything" in File(sources, "si/goat/mobile/features/$path").readText())
         }
     }
@@ -95,7 +96,7 @@ class Beta29LocalizationTest {
                 assertFalse("$folder $name: $text", text.startsWith("GOAT Connect ·"))
             }
         }
-        for (path in listOf("features/library/projects/signing/AndroidBiometricApprovalSigner.kt", "features/library/projects/QrVerification.kt", "features/pairing/flow/PairingQrModels.kt")) {
+        for (path in listOf("features/library/projects/signing/AndroidBiometricApprovalSigner.kt", "features/library/projects/QrVerification.kt", "features/pairing/flow/PairingQrModels.kt", "features/settings/secretproviders/SecretProvidersText.kt")) {
             val copy = File(sources, "si/goat/mobile/$path").readLines().filterNot { it.trim().startsWith("*") || it.trim().startsWith("//") }
             assertEquals(path, emptyList<String>(), copy.filter { OLD_NAME.containsMatchIn(it) })
         }

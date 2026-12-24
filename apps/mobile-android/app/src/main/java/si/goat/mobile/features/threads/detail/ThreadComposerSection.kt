@@ -332,7 +332,7 @@ internal fun ThreadComposerSection(
             sendAllowed = feedSlice.canOperateThread && feedSlice.canReceive,
             hasPendingApproval = feedSlice.hasPendingApproval,
             // "Decline with feedback" would promise an answer that is not given yet.
-            placeholder = if (feedSlice.isCheckingApproval) ComposerCopy.placeholderAskAnything() else null,
+            placeholder = if (feedSlice.isCheckingApproval) ComposerPlaceholder.ASK_ANYTHING else null,
             onStartLiveVoice = liveVoice?.let { entry -> entry::open },
             liveVoiceActive = rememberLiveVoiceCallRunning(),
         )

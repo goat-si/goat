@@ -19,12 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatPillChip
 import si.goat.mobile.designsystem.components.GoatPillLabel
 import si.goat.mobile.designsystem.components.GoatProviderInstanceBadgeGlyph
@@ -142,7 +144,7 @@ internal fun ModelPickerAccountBar(
                 GoatPillChip(
                     selected = account.providerInstanceKey == key,
                     onClick = { onSelectTab(ModelPickerProviderTab.Provider(account.providerInstanceKey, account.provider)) },
-                    accessibilityLabel = "Use account ${account.provider}",
+                    accessibilityLabel = stringResource(R.string.b29_account_use, account.provider),
                     role = Role.Tab,
                 ) { chip ->
                     ProviderAccountGlyph(account, size = 14.dp, tint = chip.content)
