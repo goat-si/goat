@@ -1,0 +1,186 @@
+//! What the host knows about the fence, for every part of GOAT that starts or opens something.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use super::{FenceRequest, FenceStartError};
+
+/// What a start outside an agent session is for. The files that run decide, whoever asked for the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FenceScope<'a> {
+    /// Something from a folder agents work in: a script, a gate, a setup command, git.
+    Work {
+        folder: &'a Path,
+        /// A private checkpoint repository in the data folder. Only this one start may write to it.
+        private_repository: Option<&'a Path>,
+    },
+    /// A provider's program outside a session: version, sign-in and model checks, and text, voice and image generation.
+    Provider {
+        /// The account's own folder, when it has one.
+        home: Option<&'a Path>,
+        /// The project it is asked about, when there is one.
+        folder: Option<&'a Path>,
+    },
+    /// What the host runs from the home folder at its own start, such as the login shell it asks for `PATH`.
+    Startup,
+}
+
+/// The host's answer for one start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FenceDecision {
+    /// Start it as GOAT does without a fence.
+    Plain,
+    Fenced(FenceRequest),
+    /// Do not start it.
+    Refuse(FenceStartError),
+}
+
+impl FenceDecision {
+    /// The request to start with, None for a plain start.
+    pub fn request(self) -> Result<Option<FenceRequest>, FenceStartError> {
+        match self {
+            Self::Plain => Ok(None),
+            Self::Fenced(request) => Ok(Some(request)),
+            Self::Refuse(error) => Err(error),
+        }
+    }
+}
+
+/// The folders GOAT must not open for a fenced agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderList {
+    /// GOAT's data folders.
+    pub private: Vec<PathBuf>,
+    /// Folders for managed worktrees inside them. Agents work there.
+    pub worktrees: Vec<PathBuf>,
+    /// Folders whose direct subfolders are projects without a folder of their own. Agents work in those.
+    pub projects: Vec<PathBuf>,
+    /// What agents may read and not change, such as GOAT's installation and the shell startup files.
+    pub read_only: Vec<PathBuf>,
+}
+
+/// The host's side of the fence. It is installed while the fence is turned on.
+pub trait HostFence: Send + Sync {
+    /// Whether this start is fenced. Every [FenceDecision::Fenced] carries a request no other start has.
+    fn decide(&self, scope: FenceScope<'_>) -> FenceDecision;
+
+    fn folders(&self) -> FolderList;
+
+    /// The host's own ports. Nothing GOAT does for a fenced agent may connect to them.
+    fn denied_ports(&self) -> Vec<u16>;
+
+    /// Whether a fenced agent could change what runs when `program`, an absolute path, is started. That includes every
+    /// folder and link on the way to the real file. False for everything on a machine that cannot fence, because no
+    /// agent is held back there.
+    fn agent_writable(&self, program: &Path) -> bool;
+}
+
+type Installed = Option<Arc<dyn HostFence>>;
+
+struct Registry(RwLock<Installed>);
+
+impl Registry {
+    const fn new() -> Self {
+        Self(RwLock::new(None))
+    }
+
+    fn set(&self, fence: Installed) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = fence;
+    }
+
+    fn get(&self) -> Installed {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+static INSTALLED: Registry = Registry::new();
+
+/// Turn the fence on for everything that asks from now on, in place of an earlier one.
+pub fn install(fence: Arc<dyn HostFence>) {
+    INSTALLED.set(Some(fence));
+}
+
+/// Turn the fence off. What runs already keeps its fence.
+pub fn clear() {
+    INSTALLED.set(None);
+}
+
+/// The fence that is installed now. Code that asks more than one question asks them all of one answer, so that a change
+/// in between cannot mix two states.
+pub fn installed() -> Option<Arc<dyn HostFence>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(fence) = thread::fence() {
+        return fence;
+    }
+    INSTALLED.get()
+}
+
+/// [HostFence::decide], and [FenceDecision::Plain] without a fence.
+pub fn decide(scope: FenceScope<'_>) -> FenceDecision {
+    installed().map_or(FenceDecision::Plain, |fence| fence.decide(scope))
+}
+
+/// [HostFence::folders], and None without a fence.
+pub fn folders() -> Option<FolderList> {
+    installed().map(|fence| fence.folders())
+}
+
+/// [HostFence::denied_ports], and none without a fence.
+pub fn denied_ports() -> Vec<u16> {
+    installed().map_or_else(Vec::new, |fence| fence.denied_ports())
+}
+
+/// [HostFence::agent_writable], and false without a fence.
+pub fn agent_writable(program: &Path) -> bool {
+    installed().is_some_and(|fence| fence.agent_writable(program))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub use thread::{ThreadFence, fence_for_this_thread};
+
+/// A fence for one test. Tests run beside each other in one process, so they must not fill the shared registry.
+#[cfg(any(test, feature = "test-support"))]
+mod thread {
+    use std::cell::RefCell;
+    use std::marker::PhantomData;
+
+    use super::Installed;
+
+    thread_local! {
+        /// The outer None means that this thread uses the shared registry.
+        static FENCE: RefCell<Option<Installed>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn fence() -> Option<Installed> {
+        FENCE.with_borrow(Clone::clone)
+    }
+
+    /// Gives back what the thread had before when it is dropped. It cannot leave its thread.
+    #[must_use = "the fence is gone when this is dropped"]
+    pub struct ThreadFence {
+        before: Option<Installed>,
+        _thread: PhantomData<*const ()>,
+    }
+
+    impl Drop for ThreadFence {
+        fn drop(&mut self) {
+            FENCE.replace(self.before.take());
+        }
+    }
+
+    /// Let this thread see `fence`, or none, whatever is installed. Other threads do not see it, so a test that needs it
+    /// after an await uses a runtime with one thread, and code under `spawn_blocking` sees the shared registry.
+    pub fn fence_for_this_thread(fence: Installed) -> ThreadFence {
+        ThreadFence {
+            before: FENCE.replace(Some(fence)),
+            _thread: PhantomData,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

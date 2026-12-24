@@ -1,0 +1,144 @@
+//! Finding the programs GOAT starts by name.
+//!
+//! Without an installed fence both functions return the name they got, so that a start looks it up as before. With one,
+//! a name is never enough: agents can change some folders of `PATH` and put a program of their own there.
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::{FenceFailure, FenceRequest, FenceScope, FenceStartError, HostFence, installed};
+
+/// The programs [system] knows. All of them belong to the operating system.
+const SYSTEM_PROGRAMS: &[&str] = &[
+    "busctl",
+    "ifconfig",
+    "loginctl",
+    "lsof",
+    "ps",
+    "route",
+    "scp",
+    "sh",
+    "ssh",
+    "systemctl",
+];
+/// Where they are. Only the system's administrator changes these folders.
+const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
+/// The program to start for one of the system's own tools, never one that somebody put on `PATH`.
+pub fn system(name: &str) -> io::Result<PathBuf> {
+    if !SYSTEM_PROGRAMS.contains(&name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} is not one of the system programs GOAT knows"),
+        ));
+    }
+    let Some(fence) = installed() else {
+        return Ok(name.into());
+    };
+    let found = SYSTEM_FOLDERS
+        .iter()
+        .map(|folder| Path::new(folder).join(name))
+        .find(|path| crate::path_env::runnable(path) == Some(true));
+    let Some(path) = found else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{name} is not in the system's program folders"),
+        ));
+    };
+    refuse_agent_writable(fence.as_ref(), &path)?;
+    Ok(path)
+}
+
+/// A program and how to start it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundProgram {
+    pub path: PathBuf,
+    /// Start it with this through a [super::FencedCommand]. None for an ordinary start.
+    pub fence: Option<FenceRequest>,
+}
+
+/// Find a program that is not part of the system.
+///
+/// `path` is the `PATH` to search, None for this process's own. Only absolute folders on it count. `scope` says what the
+/// start is for, None when the caller cannot start the program behind the fence. A program agents can change is refused
+/// unless it starts fenced. The search does not go on to another program of that name, because the person would then get
+/// another version without a word.
+pub fn find(
+    name: impl AsRef<Path>,
+    path: Option<&OsStr>,
+    scope: Option<FenceScope<'_>>,
+) -> io::Result<FoundProgram> {
+    let name = name.as_ref();
+    let Some(fence) = installed() else {
+        return Ok(FoundProgram {
+            path: name.to_path_buf(),
+            fence: None,
+        });
+    };
+    let found = if name.is_absolute() {
+        name.to_path_buf()
+    } else if name.file_name() == Some(name.as_os_str()) {
+        let own = std::env::var_os("PATH");
+        let mut candidates = crate::path_env::candidate_iter(name, path.or(own.as_deref()));
+        candidates.next().ok_or_else(|| missing(name))?
+    } else {
+        return Err(not_absolute(name));
+    };
+    check_runnable(&found)?;
+    let request = match scope {
+        Some(scope) => fence.decide(scope).request()?,
+        None => None,
+    };
+    if request.is_none() {
+        refuse_agent_writable(fence.as_ref(), &found)?;
+    }
+    Ok(FoundProgram {
+        path: found,
+        fence: request,
+    })
+}
+
+fn refuse_agent_writable(fence: &dyn HostFence, program: &Path) -> Result<(), FenceStartError> {
+    if fence.agent_writable(program) {
+        let program = program.to_path_buf();
+        return Err(FenceFailure::AgentWritable { program }.into());
+    }
+    Ok(())
+}
+
+/// The error a direct start of `program` would give, for a start that hides it behind the launcher.
+pub(super) fn check_runnable(program: &Path) -> io::Result<()> {
+    if !program.is_absolute() {
+        return Err(not_absolute(program));
+    }
+    match crate::path_env::runnable(program) {
+        Some(true) => Ok(()),
+        Some(false) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} cannot be run", program.display()),
+        )),
+        None => Err(missing(program)),
+    }
+}
+
+fn missing(program: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{} was not found", program.display()),
+    )
+}
+
+fn not_absolute(program: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "{:?} is not a full path, which a start needs while the Vault fence is on",
+            program
+        ),
+    )
+}
+
+#[cfg(all(test, unix))]
+#[path = "program_tests.rs"]
+mod tests;

@@ -1,0 +1,175 @@
+//! The policy of one start and what became of it.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use super::{FenceFailure, FenceStartError};
+
+/// What became of the fence of one start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FenceOutcome {
+    /// The launcher put the fence up and the engine then completed its handshake with the agent.
+    Confirmed,
+    /// No fenced agent serves this request, or none does any more.
+    Failed { code: String },
+}
+
+/// How far one start got.
+#[derive(Debug, Default)]
+enum Slot {
+    #[default]
+    Unused,
+    /// The launcher was started and has not answered.
+    Asked,
+    /// The launcher said `exec`: the fence is up and the program was about to start.
+    Exec,
+    Confirmed,
+    Failed(String),
+}
+
+/// The host's request to start one program behind the fence.
+///
+/// It is good for one start. Clones share the record of that start, so the host keeps a clone and reads [Self::outcome]
+/// later. A driver that may start several processes for one session uses [Self::attempt] for each of them and names the
+/// one that serves the session with [Self::adopt].
+#[derive(Clone)]
+pub struct FenceRequest {
+    launcher: PathBuf,
+    policy: Arc<[u8]>,
+    slot: Arc<Mutex<Slot>>,
+}
+
+impl FenceRequest {
+    /// `launcher` is an absolute path. `policy` is passed on as it is.
+    pub fn new(launcher: impl Into<PathBuf>, policy: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            launcher: launcher.into(),
+            policy: policy.into(),
+            slot: Arc::default(),
+        }
+    }
+
+    /// The same fence for another start, with a record of its own.
+    pub fn attempt(&self) -> Self {
+        Self {
+            slot: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    /// None while nothing is certain. The host must read that as "no fence".
+    pub fn outcome(&self) -> Option<FenceOutcome> {
+        match &*self.slot() {
+            Slot::Unused | Slot::Asked | Slot::Exec => None,
+            Slot::Confirmed => Some(FenceOutcome::Confirmed),
+            Slot::Failed(code) => Some(FenceOutcome::Failed { code: code.clone() }),
+        }
+    }
+
+    /// The engine completed its handshake with the program of this start.
+    ///
+    /// The launcher's own answer cannot say that, because it comes just before the program starts. Without that answer
+    /// the program did not come from the launcher, so this records a failure and the caller must end it.
+    pub fn record_confirmed(&self) -> Result<(), FenceStartError> {
+        let mut slot = self.slot();
+        match &*slot {
+            Slot::Exec | Slot::Confirmed => {
+                *slot = Slot::Confirmed;
+                Ok(())
+            }
+            Slot::Unused | Slot::Asked => {
+                *slot = Slot::Failed(FenceFailure::NotConfirmed.code().to_owned());
+                Err(FenceFailure::NotConfirmed.into())
+            }
+            Slot::Failed(_) => Err(FenceFailure::NotConfirmed.into()),
+        }
+    }
+
+    /// The fence of this start no longer counts. The first failure stays, and nothing confirms the request afterwards.
+    pub fn record_failed(&self, code: &str) {
+        let mut slot = self.slot();
+        if !matches!(*slot, Slot::Failed(_)) {
+            *slot = Slot::Failed(code.to_owned());
+        }
+    }
+
+    /// `attempt` serves the session of this request from now on, also in place of an earlier one.
+    ///
+    /// On an error the session has no confirmed fence any more and the caller must end it. That happens when the attempt
+    /// is not confirmed, has another launcher or policy, or when this request failed before.
+    pub fn adopt(&self, attempt: &Self) -> Result<(), FenceStartError> {
+        // Read first: both may share one record, and it is locked only once at a time.
+        let confirmed = self == attempt && attempt.outcome() == Some(FenceOutcome::Confirmed);
+        let mut slot = self.slot();
+        if matches!(*slot, Slot::Failed(_)) {
+            return Err(FenceFailure::NotConfirmed.into());
+        }
+        if confirmed {
+            *slot = Slot::Confirmed;
+            Ok(())
+        } else {
+            *slot = Slot::Failed(FenceFailure::NotConfirmed.code().to_owned());
+            Err(FenceFailure::NotConfirmed.into())
+        }
+    }
+
+    pub(super) fn launcher(&self) -> &Path {
+        &self.launcher
+    }
+
+    /// What the launcher reads first: a decimal length, a newline and that many policy bytes.
+    #[cfg(unix)]
+    pub(super) fn message(&self) -> Vec<u8> {
+        let mut message = format!("{}\n", self.policy.len()).into_bytes();
+        message.extend_from_slice(&self.policy);
+        message
+    }
+
+    /// Use this request for a start. A second start would make the record of the first one wrong.
+    #[cfg(unix)]
+    pub(super) fn claim(&self) -> Result<(), FenceStartError> {
+        let mut slot = self.slot();
+        if !matches!(*slot, Slot::Unused) {
+            return Err(FenceFailure::AlreadyUsed.into());
+        }
+        *slot = Slot::Asked;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn launcher_said_exec(&self) {
+        let mut slot = self.slot();
+        if matches!(*slot, Slot::Asked) {
+            *slot = Slot::Exec;
+        }
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        // Every change is one assignment, so a panic elsewhere leaves a valid record.
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Paths and policies stay out of logs. The codes are fixed words.
+impl std::fmt::Debug for FenceRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FenceRequest")
+            .field("launcher", &"<redacted>")
+            .field("policy", &"<redacted>")
+            .field("outcome", &self.outcome())
+            .finish()
+    }
+}
+
+/// Whether two requests ask for the same fence. What became of them does not count.
+impl PartialEq for FenceRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.launcher == other.launcher && self.policy == other.policy
+    }
+}
+
+impl Eq for FenceRequest {}
+
+#[cfg(all(test, unix))]
+#[path = "request_tests.rs"]
+mod tests;
