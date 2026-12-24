@@ -495,7 +495,7 @@ export function ComposerThreadNodeView({ node, selected, editor, deleteNode, bot
               event.stopPropagation();
               deleteNode();
             }}
-            className="-me-[0.15em] inline-flex size-[1.15em] shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground hover:duration-0"
+            className="-me-[0.15em] inline-flex size-[1.15em] shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground hover:duration-0"
           >
             <XIcon aria-hidden="true" className="size-[0.85em]!" />
           </button>

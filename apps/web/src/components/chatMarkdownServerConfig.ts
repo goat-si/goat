@@ -17,6 +17,7 @@ import {
 } from "../state/shell";
 import { timelineHostAtom } from "../timeline/hostItems";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { subscribeWebLocale } from "../i18n/index.ts";
 
 export interface MarkdownServerConfigFields {
   readonly isMacOS: boolean;
@@ -119,9 +120,12 @@ export const markdownServerConfigFieldsAtom = Atom.family((environmentId: Enviro
     };
     watchHost();
     const stopHost = appAtomRegistry.subscribe(timelineHostAtom, watchHost);
+    // The reveal label is in the interface language.
+    const stopLocale = subscribeWebLocale(update);
     get.addFinalizer(() => {
       live = false;
       stopHost();
+      stopLocale();
       stopForge?.();
     });
     void loadDesktopAvailableEditors().then((loaded) => {

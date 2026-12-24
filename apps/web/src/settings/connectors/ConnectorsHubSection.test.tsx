@@ -357,6 +357,33 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(card?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
   });
 
+  it("marks a connector it cannot reach with the warning dot, unlike one that is stopped", async () => {
+    const [base] = MOCK_SNAPSHOT.connectors;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        ...MOCK_SNAPSHOT,
+        connectors: [
+          { ...base, id: "away", displayName: "Away", health: "unreachable" },
+          { ...base, id: "off", displayName: "Off", enabled: false, onboardingState: "disabled", health: "stopped" },
+        ],
+      }),
+    );
+    const el = mount(<ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={true} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const tones = (id: string) =>
+      Object.fromEntries(
+        [...el.querySelectorAll(`[data-connector-card="${id}"] [data-status-pill]`)].map((pill) => [
+          pill.textContent,
+          pill.getAttribute("data-status-pill"),
+        ]),
+      );
+    expect(tones("away")).toMatchObject({ Unreachable: "warn" });
+    expect(tones("off")).toMatchObject({ Stopped: "muted" });
+  });
+
   it("mounts sidecar slot status for a sidecar-tier connector", async () => {
     const sidecar = MOCK_SNAPSHOT.connectors[0];
     const snapshot = {

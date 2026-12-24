@@ -1,6 +1,6 @@
 import type { UsageLimitRecovery } from "@goat2/client";
 import { localizeHostError } from "../i18n/hostErrors";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 // GOAT 2 desktop adapter mounting GOAT 1's verbatim ComposerBannerStack, ThreadActivityBanners,
 // and ComposerTasksBadge/Content/Drawer above the unified two-row composer.
 import { useState, type ReactNode } from "react";
@@ -33,6 +33,7 @@ import { goalBannerItem } from "./goalBannerItem.tsx";
 import { codexHooksRefreshSignal, useCodexHooksBanner } from "../codexHooks/useCodexHooksBanner.tsx";
 import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
 import { runStopBannerItem } from "./runStopBannerItem.ts";
+import { formatUsageResetTime } from "./usageThreshold.ts";
 import {
   branchMismatchKey,
   deriveChildInputShells,
@@ -103,6 +104,7 @@ const dismissedUsageForSession = new Set<string>();
 
 export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   // This machine's node id: a child another machine launched or delegated is never one of a same-id thread here.
   const localNodeId = useLocalNodeId();
   const [usagePending, setUsagePending] = useState(false);
@@ -176,7 +178,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     const dismiss = props.onDismissUsageLimit;
     const retry = props.onRetryUsageLimit;
     const parsed = shownUsage.resetAt ? Date.parse(shownUsage.resetAt) : NaN;
-    const reset = Number.isFinite(parsed) ? t(shownUsage.resetUnknown ? "composer.usageLimitCheck" : "composer.usageLimitReset", { time: new Date(parsed).toLocaleString() }) : null;
+    const reset = Number.isFinite(parsed) ? t(shownUsage.resetUnknown ? "composer.usageLimitCheck" : "composer.usageLimitReset", { time: formatUsageResetTime(parsed, locale) }) : null;
     const onDismiss = dismiss ? () => usageAction(() => dismiss(shownUsage.requestId), shownUsage.requestId === null) : undefined;
     items.push({
       id: `usage-limit:${props.threadId}:${usageAttempt}`,
@@ -202,7 +204,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     : presentProviderWait(props.card.providerWait, undefined, {
         itemRunning: Object.values(props.runningItems).some((item) => item.type !== "error"),
         lastActivityAt: latestActivityAt(props.lines),
-      });
+      }, locale);
   const waitRunId = props.card.providerWait?.runId;
   if (wait && !shownUsage) {
     const { onRetryProviderWait, onChangeModel } = props;

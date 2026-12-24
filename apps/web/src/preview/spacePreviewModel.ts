@@ -341,6 +341,7 @@ export interface CollectSpacesInput {
   readonly thumbnailsByKey: Readonly<Record<string, SpaceThumbnailEntry>>;
   readonly privateByKey?: Readonly<Record<string, true>>;
   readonly cards: Readonly<Record<string, SpacePreviewCard>>;
+  readonly untitledThread?: string;
 }
 
 /** The store key (threadKey) of the thread a space belongs to: its raw id on this machine, machine-scoped on another.
@@ -365,6 +366,8 @@ export interface ThreadSpaceSliceInput {
   readonly privateByKey?: Readonly<Record<string, true>>;
   readonly card: SpacePreviewCard | undefined;
   readonly fallbackTitle?: string;
+  /** The name of a thread without a title, in the interface language. */
+  readonly untitledThread?: string;
   readonly tab?: Goat2BrowserTab;
 }
 
@@ -380,7 +383,7 @@ export function buildThreadSpacePreviewFromSlice(
   const nav = desktop && desktop.navStatus._tag !== "Idle" ? desktop.navStatus : null;
   const url = nav?.url ?? tab?.url ?? null;
   const hostname = extractHostname(url);
-  const threadTitle = card?.title?.trim() || fallbackTitle?.trim() || "Thread";
+  const threadTitle = card?.title?.trim() || fallbackTitle?.trim() || (input.untitledThread ?? "Thread");
   const pageTitle = nav?.title?.trim() || tab?.title?.trim() || hostname || threadTitle;
   const faviconUrl = desktop?.favicon?.dataUrl ?? tab?.favicon?.dataUrl ?? null;
 
@@ -481,6 +484,7 @@ export function collectThreadSpacePreview(
     thumbnailsByKey: input.thumbnailsByKey,
     ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
     card: cardForSpace(input, threadId, resolvedEnvId),
+    ...(input.untitledThread !== undefined ? { untitledThread: input.untitledThread } : {}),
     ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
   });
 }
@@ -513,6 +517,7 @@ export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArra
         thumbnailsByKey: input.thumbnailsByKey,
         ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
         card: cardForSpace(input, ref.threadId, ref.environmentId),
+        ...(input.untitledThread !== undefined ? { untitledThread: input.untitledThread } : {}),
         tab,
       });
       if (preview) result.push(preview);

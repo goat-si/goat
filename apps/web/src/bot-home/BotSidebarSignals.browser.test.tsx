@@ -190,6 +190,27 @@ describe("signals of a bot row at 220 px", () => {
     });
   }
 
+  for (const state of ["idle", "working", "needs-you"] as const) {
+    it("ends the second line before Pin and it is " + state, async () => {
+      const { host } = await sidebar([{ ...bot("ops", "Ops", state), line: "Checked every open pull request of the release and left two notes" }]);
+      const main = host.querySelector<HTMLElement>('[data-bot-row="ops"]')!;
+      const line = main.querySelector<HTMLElement>(".bh-row-line")!;
+      const lineText = () => {
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        // The painted end of a cut text is the end of the box that cuts it.
+        return Math.min(range.getBoundingClientRect().right, (line.firstElementChild ?? line).getBoundingClientRect().right);
+      };
+      const top = line.getBoundingClientRect().top;
+      await userEvent.hover(main);
+      await settle();
+      const pin = main.parentElement!.querySelector<HTMLElement>("[data-pin]")!.getBoundingClientRect();
+      expect(lineText()).toBeLessThanOrEqual(pin.left - 4);
+      expect(lineText(), "the line keeps the room it has").toBeGreaterThan(pin.left - 12);
+      expect(line.getBoundingClientRect().top).toBe(top);
+    });
+  }
+
   it("keeps the needs-you mark of a pinned bot clear of Unpin", async () => {
     const { host } = await sidebar([bot("ops", "Ops", "needs-you"), bot("qa", "QA", "idle"), bot("ci", "CI", "idle")], ["ops", "qa", "ci"]);
     const main = host.querySelector<HTMLElement>('[data-tile="ops"]')!;

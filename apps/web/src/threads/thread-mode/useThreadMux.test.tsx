@@ -14,7 +14,7 @@ const fixture = vi.hoisted(() => {
   const runtime = { cwd: { liveCwd: null }, manualTitle: null, status: "running", needsYou: null, everLive: true };
   return {
     threads: vi.fn(), client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
-    toggle: (): boolean => false, narrow: false,
+    toast: vi.fn(), toggle: (): boolean => false, narrow: false,
   };
 });
 vi.mock("../../host/HostProvider.tsx", () => ({
@@ -36,6 +36,7 @@ vi.mock("../../surfaces.ts", () => ({
   setAdjacentTerminalResolver: () => () => {}, onTerminalNeedsYou: () => () => {},
   launchMuxTerminal: fixture.launch, launchMuxTerminalDetailed: fixture.launch,
   openTerminalInDrawer: fixture.drawer, closeMuxTerminal: fixture.close, confirmMuxTerminalClose: fixture.confirm, focusMuxTerminal: vi.fn(),
+  shortcutActionToast: fixture.toast,
   MuxTerminalPane: ({ terminalId }: { terminalId: string }) => <div data-pty={terminalId} />,
 }));
 
@@ -200,6 +201,65 @@ it("keeps a pending standalone split out of the next chat", async () => {
   expect(get("[data-chat]").dataset.chat).toBe("b");
   expect(get("[data-mux-split]")).toBeNull();
   expect(fixture.drawer).not.toHaveBeenCalled();
+  expect(fixture.close).toHaveBeenCalledExactlyOnceWith(fixture.client, "a", "late");
+});
+
+const splitButton = "section[data-mux-pane-kind=terminal] [data-mux-pane-action=split-right]";
+
+it.each(["its pane is closed", "the Space is left"])("ends only the new shell of a Space split when %s before it starts, and says so", async (gone) => {
+  const pending = Promise.withResolvers<{ ok: true; terminalId: string; cwd: string }>();
+  render();
+  await act(async () => { fixture.toggle(); });
+  expect(host.querySelectorAll("section[data-mux-pane-id]")).toHaveLength(2);
+  fixture.launch.mockReturnValueOnce(pending.promise);
+  await click(splitButton);
+  expect(fixture.launch).toHaveBeenCalledOnce();
+  await click(gone === "its pane is closed" ? "section[data-mux-pane-kind=terminal] [data-mux-pane-close]" : "[data-other]");
+  await act(async () => { pending.resolve({ ok: true, terminalId: "late", cwd: "/work" }); });
+  expect(fixture.close).toHaveBeenCalledExactlyOnceWith(fixture.client, "a", "late");
+  expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("info", "Could not open a terminal.");
+  expect(fixture.drawer).not.toHaveBeenCalled();
+});
+
+it("leaves a split shell the host cannot end in its thread's drawer", async () => {
+  const pending = Promise.withResolvers<{ ok: true; terminalId: string; cwd: string }>();
+  render();
+  await act(async () => { fixture.toggle(); });
+  fixture.launch.mockReturnValueOnce(pending.promise);
+  await click(splitButton);
+  await click("[data-other]");
+  fixture.close.mockResolvedValueOnce(false);
+  await act(async () => { pending.resolve({ ok: true, terminalId: "late", cwd: "/work" }); });
+  expect(fixture.drawer).toHaveBeenCalledExactlyOnceWith("a", "late");
+});
+
+it("counts splits the host has not answered yet, and starts no shell the stage has no room for", async () => {
+  // 700 x 420 holds four panes: the chat, its terminal and two more.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 700, 420));
+  const answers = ["one", "two"].map((terminalId) => ({ terminalId, ...Promise.withResolvers<{ ok: true; terminalId: string; cwd: string }>() }));
+  render();
+  await act(async () => { fixture.toggle(); });
+  for (const { promise } of answers) fixture.launch.mockReturnValueOnce(promise);
+  for (let press = 0; press < 3; press++) await chord("KeyD");
+  expect(fixture.launch).toHaveBeenCalledTimes(2);
+  expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("info", "No room for another pane");
+  for (const { terminalId, resolve } of answers) await act(async () => { resolve({ ok: true, terminalId, cwd: "/work" }); });
+  expect([...host.querySelectorAll<HTMLElement>("[data-pty]")].map((pty) => pty.dataset.pty).sort()).toEqual(["old", "one", "two"]);
+  expect(fixture.close).not.toHaveBeenCalled();
+});
+
+it("starts no shell for a standalone split when no further Space fits", async () => {
+  const chat = (threadKey: string) => ({ kind: "chat", threadKey }) as const;
+  for (let n = 0; n < 8; n++) {
+    spacesStore().drop({ entity: chat("x" + n), zone: "right", singleEntity: chat("y" + n), maxPanes: 6 });
+    spacesStore().showSingle();
+  }
+  render();
+  await click("[data-terminal-row]");
+  await chord("KeyD");
+  expect(fixture.launch).not.toHaveBeenCalled();
+  expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("info", "8 Spaces is the most GOAT keeps.");
+  standalone("old");
 });
 
 it.each(["close", "restart", "shortcut"])("requires confirmation before %s while a live PTY reconnects", async (action) => {

@@ -5,7 +5,7 @@
   "status.action.switchModel": "モデルを切り替え",
   "status.diskFull.detail": "ディスク容量が不足しています (ENOSPC)。データ保護のため書き込みを一時停止しました。ストレージで空き容量を確保してください。",
   "status.diskFull.label": "ディスク容量不足",
-  "status.fenced.detail": "このスレッドは書き込みを停止しました。続けるには GOAT を再起動してください。",
+  "status.fenced.detail": "このスレッドのログを保存できませんでした。GOAT が再試行しています。",
   "status.fenced.label": "スレッドが停止しました",
   "status.hostDisconnected.detail": "GOAT ホストとの接続が失われました。自動で再接続しています。未送信のメッセージはここで安全に保持されます。",
   "status.hostDisconnected.detailWithCount": "GOAT ホストとの接続が切断されました ({count}回)。自動的に再接続しています。",

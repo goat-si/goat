@@ -1,7 +1,7 @@
 // Paper board checks for the thread view: the needs-you dock, queued messages, guards, pins, snoozes and the
 // thread composer (split from boards.spec.ts; shared helpers in testing/boards.ts).
 import { expect, test } from "@playwright/test";
-import { item } from "../src/host/fakeHost.ts";
+import { item } from "../src/host/fake-host/helpers.ts";
 import { open, drawer, choice, primary, T0, fakeAppend, received } from "./testing/boards.ts";
 
 test("thread view: reorder queued with arrow keys; edit state resets when switching threads; requests show", async ({ page }) => {

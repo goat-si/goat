@@ -12,6 +12,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects, setNewThreadWorkspace, readNewThreadDraft, newThreadWorkspaceStrategy } from "../newThreadDraft";
 import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 const commands = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success", value: { refName: "feature" } })));
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => commands }));
@@ -59,8 +60,10 @@ it("selects a new-worktree base without checking out the project even when locke
     await act(async () => { [...node.querySelectorAll("button")].find((button) => button.textContent === "Search")?.click(); });
     expect(node.textContent).not.toContain("Create new ref");
     expect(commands).not.toHaveBeenCalled();
+    await act(async () => { await loadWebLocale("ko"); setWebLocaleForTest("ko"); });
+    expect(node.textContent).toContain("Git을 변경하기 전에 워크트리 스레드를 시작해 주세요.");
   } finally {
-    await act(async () => root.unmount());
+    await act(async () => { setWebLocaleForTest(null); root.unmount(); });
     client.close(); node.remove(); __resetNewThreadDraftForTests();
   }
 });

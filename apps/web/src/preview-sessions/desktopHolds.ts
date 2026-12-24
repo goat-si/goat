@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { commandFailureMessage } from "./surfaceStopControls.ts";
+import "../i18n/groups/surfaceView.ts";
+import { webT } from "../i18n/index.ts";
 
 /**
  * Desktop threads a person took over from a preview card (SOFT_PAUSE): the person holds the thread's app
@@ -80,7 +82,7 @@ export function holdDesktopThread(
   const holder = client;
   void Promise.resolve(holder.liveViewTakeControl?.({ threadId, surface: "desktop", ...(machine ? { machine } : {}) })).then((res) => {
     if (failed(res)) {
-      onError(commandFailureMessage(res, "Failed to take over the desktop app."));
+      onError(commandFailureMessage(res, webT("surfaceView.takeOverAppFailed")));
       onSettled?.(false);
     } else {
       setHolding(threadId, holder);
@@ -103,6 +105,6 @@ export function releaseDesktopThread(
   clearHold(threadId);
   if (!client || typeof client.liveViewReleaseControl !== "function") return;
   void Promise.resolve(client.liveViewReleaseControl({ threadId, surface: "desktop", ...(machine ? { machine } : {}) })).then((res) => {
-    if (failed(res)) onError(commandFailureMessage(res, "Failed to hand the desktop app back."));
+    if (failed(res)) onError(commandFailureMessage(res, webT("surfaceView.handBackAppFailed")));
   }, onError);
 }

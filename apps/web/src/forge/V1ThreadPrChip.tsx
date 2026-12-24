@@ -576,11 +576,11 @@ export function V1ThreadPrChip({
                     <span className="sr-only">{webT("threadPr.loadingChecks")}</span>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 flex-1 rounded bg-muted" />
+                      <span aria-hidden="true" className="h-3 flex-1 rounded-sm bg-muted" />
                     </div>
                     <div className="flex items-center gap-2">
                       <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 w-3/4 rounded bg-muted" />
+                      <span aria-hidden="true" className="h-3 w-3/4 rounded-sm bg-muted" />
                     </div>
                   </div>
                 ) : detailError ? (

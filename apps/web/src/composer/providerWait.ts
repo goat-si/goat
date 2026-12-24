@@ -1,4 +1,5 @@
-import { webT, type WebTranslationKey } from "../i18n/index.ts";
+import { webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { uiDateTimeFormat } from "../uiDateTime.ts";
 // P0 "A turn waits forever when the model never answers": the thread card's providerWait as one
 // composer banner (cause, attempt, next try; Retry and Change model once the host gave up). The
 // phone shows the same words (apps/mobile/src/features/threads/providerWait.ts).
@@ -25,11 +26,11 @@ const EXHAUSTED_TITLES: Readonly<Record<string, WebTranslationKey>> = {
 };
 
 /** Local wall-clock time of a host timestamp (the raw text when it does not parse). */
-export function formatWaitTime(iso: string): string {
+export function formatWaitTime(iso: string, locale?: WebLocale): string {
   const at = new Date(iso);
   return Number.isNaN(at.getTime())
     ? iso
-    : at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    : uiDateTimeFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit" }, locale).format(at);
 }
 
 /**
@@ -79,8 +80,9 @@ export function latestActivityAt(lines: ReadonlyArray<LogLine>): string | null {
 
 export function presentProviderWait(
   wait: ProviderWait | null | undefined,
-  formatTime: (iso: string) => string = formatWaitTime,
+  formatTime: (iso: string, locale?: WebLocale) => string = formatWaitTime,
   activity?: ThreadActivity,
+  locale?: WebLocale,
 ): ProviderWaitPresentation | null {
   if (!wait) return null;
   if (silenceContradicted(wait, activity)) return null;
@@ -91,20 +93,20 @@ export function presentProviderWait(
       const retry = wait.retry;
       const attempt = retry
         ? retry.maxAttempts !== null && retry.maxAttempts !== undefined
-          ? webT("composer.waitAttemptOf", { attempt: retry.attempt, max: retry.maxAttempts })
-          : webT("composer.waitAttempt", { attempt: retry.attempt })
+          ? webT("composer.waitAttemptOf", { attempt: retry.attempt, max: retry.maxAttempts }, locale)
+          : webT("composer.waitAttempt", { attempt: retry.attempt }, locale)
         : null;
       const detail = [
         attempt,
-        wait.nextRetryAt ? webT("composer.waitNext", { time: formatTime(wait.nextRetryAt) }) : null,
-        wait.givesUpAt ? webT("composer.waitGivesUp", { time: formatTime(wait.givesUpAt) }) : null,
+        wait.nextRetryAt ? webT("composer.waitNext", { time: formatTime(wait.nextRetryAt, locale) }, locale) : null,
+        wait.givesUpAt ? webT("composer.waitGivesUp", { time: formatTime(wait.givesUpAt, locale) }, locale) : null,
         message || null,
       ]
         .filter((part): part is string => part !== null)
         .join(" · ");
       return {
         tone: "warning",
-        title: webT(RETRYING_TITLES[cause] ?? "composer.waitRetrying"),
+        title: webT(RETRYING_TITLES[cause] ?? "composer.waitRetrying", undefined, locale),
         detail,
         offerRecovery: false,
       };
@@ -112,14 +114,14 @@ export function presentProviderWait(
     case "silent":
       return {
         tone: "warning",
-        title: webT("composer.waitSilent"),
-        detail: webT("composer.waitSilentDetail", { time: formatTime(wait.since) }),
+        title: webT("composer.waitSilent", undefined, locale),
+        detail: webT("composer.waitSilentDetail", { time: formatTime(wait.since, locale) }, locale),
         offerRecovery: false,
       };
     case "exhausted":
       return {
         tone: "error",
-        title: webT(EXHAUSTED_TITLES[cause] ?? "composer.waitExhausted"),
+        title: webT(EXHAUSTED_TITLES[cause] ?? "composer.waitExhausted", undefined, locale),
         detail: message,
         offerRecovery: true,
       };

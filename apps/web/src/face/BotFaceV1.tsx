@@ -84,14 +84,12 @@ interface FaceLook {
   /** The GOAT bot (role main) defaults to the GOAT head when shape is "goat", or renders a chosen shape/image. */
   readonly main: boolean;
   readonly size: number;
-  /** Where the face sits: the page's one moving face goes to the header first, then a list, then the rail. */
+  /** Where the face sits: the page's one moving face goes to a guide or a preview first, then the header, a list, the rail. */
   readonly place: BotFacePlace;
   /** The bot's name, said with what the face shows. */
   readonly title?: string | undefined;
   /** The bot's id. A face that shows another bot starts anew. */
   readonly seed?: string | null | undefined;
-  /** A large preview: it moves whenever it is seen, beside the page's one moving face. */
-  readonly alwaysAnimate?: boolean | undefined;
   /** Owning machine ID when rendering a remote machine's bot avatar over Pen 2. */
   readonly machineId?: string | null | undefined;
 }
@@ -111,7 +109,6 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
       place={props.place}
       title={props.title}
       seed={props.seed}
-      alwaysAnimate={props.alwaysAnimate}
       machineId={props.machineId}
       state={state}
       since={since}
@@ -146,7 +143,6 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
           state,
           rank: FACE_MOTION_RANK[props.place],
           since: props.since ?? null,
-          preview: props.alwaysAnimate === true,
         },
   );
   return (

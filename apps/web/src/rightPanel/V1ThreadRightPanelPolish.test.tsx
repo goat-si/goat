@@ -53,7 +53,8 @@ vi.mock("../files/V1FilesSurface", () => ({
 import { shortcutLabelForCommand } from "../keybindings";
 import { registerTerminalFocusTarget } from "../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { ToastProvider, toastManager } from "../components/ui/toast";
+import { toastManager } from "../components/ui/toast";
+import { AppToastProvider } from "../popup/AppToasts.tsx";
 import { V1Boundary } from "../V1Boundary";
 import {
   applyPreviewDesktopState,
@@ -95,7 +96,7 @@ function mountRightPanel(extraProps: Partial<V1ThreadRightPanelProps> = {}) {
   act(() => {
     root.render(
       <V1Boundary>
-        <ToastProvider />
+        <AppToastProvider />
         <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/stream4" container={row} {...extraProps} />
       </V1Boundary>,
     );

@@ -14,6 +14,7 @@ import { toastManager } from "../ui/toast";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 import { useWebT } from "~/settings/webI18n";
+import { localizeHostError } from "../../i18n/hostErrors.ts";
 
 export function WorktreeCleanupPreviewPanel({
   environmentId,
@@ -115,6 +116,6 @@ const showFailure = (title: string) => (result: AtomCommandResult<unknown, unkno
   toastManager.add({
     type: "error",
     title,
-    description: error instanceof Error ? error.message : String(error),
+    description: localizeHostError(error instanceof Error ? error.message : String(error)),
   });
 };

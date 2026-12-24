@@ -2,6 +2,8 @@
 // (apps/web/src/components/BrowserPanel.logic.ts).
 // Copyright (c) 2026 T3 Tools Inc. Copyright (c) 2026 Emanuele Di Pietro. MIT license.
 import { addressBarSearchUrl, resolveAddressBarInput } from "@goat2/shared/preview";
+import "../../i18n/groups/surfaceView.ts";
+import { webT, type useWebT } from "../../i18n/index.ts";
 
 export type BrowserAddressTab = { tabId: string; url: string; title: string };
 export type BrowserAddressSuggestion = {
@@ -28,7 +30,7 @@ export function buildBrowserAddressSuggestions(input: {
   activeTabId: string | null;
   tabs: ReadonlyArray<BrowserAddressTab>;
   history: ReadonlyArray<{ url: string; title?: string }>;
-}): BrowserAddressSuggestion[] {
+}, t: ReturnType<typeof useWebT> = webT): BrowserAddressSuggestion[] {
   const query = input.query.trim().toLowerCase();
   const suggestions: BrowserAddressSuggestion[] = [];
   const seen = new Set([pageUrl(input.currentUrl)]);
@@ -47,8 +49,8 @@ export function buildBrowserAddressSuggestions(input: {
         url,
         title:
           url === addressBarSearchUrl(input.query)
-            ? `Search for “${input.query.trim()}”`
-            : `Go to ${url}`,
+            ? t("surfaceView.searchFor", { query: input.query.trim() })
+            : t("shortcuts.railJump.palette", { name: url }),
       });
     } catch {
       // Unsupported schemes still allow matching an existing page's title.

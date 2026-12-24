@@ -207,5 +207,14 @@
   "providers.usage.stale": "Desactualizado",
   "providers.usage.staleWith": "Desactualizado · {reset}",
   "providers.usage.title": "Uso",
-  "providers.usage.unavailable": "Límites de uso no disponibles"
+  "providers.usage.unavailable": "Límites de uso no disponibles",
+  "providers.usageWindow.cursorModels": "Modelos de Cursor",
+  "providers.usageWindow.fiveHour": "5 horas",
+  "providers.usageWindow.monthly": "Mensual",
+  "providers.usageWindow.monthlyCredits": "Límite mensual de créditos",
+  "providers.usageWindow.monthlySpend": "Gasto mensual",
+  "providers.usageWindow.otherModels": "Otros modelos",
+  "providers.usageWindow.overall": "Total",
+  "providers.usageWindow.session": "Sesión",
+  "providers.usageWindow.weekly": "Semanal"
 }

@@ -1,6 +1,6 @@
 # Web: no work on hidden pages, no card walks on streamed frames
 
-Branch base: `origin/goat2` `9c546995834`, merged up to `c97eca55b22`. Scope: `apps/web`, `packages/provider-icons`,
+Branch base: `origin/goat2` `9c546995834`, merged up to `2dabcb1fe38`. Scope: `apps/web`, `packages/provider-icons`,
 `scripts/lib/perf-guards*`, one step of `ci.yml`. No Rust, no protocol change, no intended visual change.
 
 ## Goal
@@ -77,6 +77,12 @@ Observed on this branch, macOS arm64:
 - 66 browser test files around the changed readers: 307 pass, run at `f5656c2dc61`.
 - Idle view again, 20 s, 186 cards: 2 ms of script, 0 frames, 0 interval ticks and 0.1 timeouts a second.
 
+After merging `2dabcb1fe38` (#7306), two conflicts. The agents panel keeps the extracted loader and takes the translated
+reason. The file tree glyph takes the Reduce motion property of `app.css` and keeps the pause at rest. The checks above ran
+again and pass. Web unit: the same 11 fail, and `src/sidebar/failedMarks.test.tsx`, which looks for a line in the host's Rust
+source that #7301 rewrote. It fails without this branch too.
+
+NOT RUN: the browser tests after that merge.
 NOT RUN: the other browser test files and the browser-perf files besides `ownerIdle`.
 NOT RUN: cargo tests and clippy, no Rust file changed.
 NOT RUN: CPU or GPU load of a packaged app before and after. The effect is shown by counted card walks, timers and requests.

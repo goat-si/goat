@@ -74,5 +74,6 @@
   "inbox.untitledThread": "無題のスレッド",
   "inbox.unwatchedNotice": "このスレッドの詳細なリクエスト内容はまだ読み込まれていません。スレッドを開いて直接確認・回答してください。",
   "inbox.updateRemote": "リクエストを表示して回答するには、{machine}のGOAT 2を更新してください。",
-  "inbox.waitingHeader": "待機中 ({count})"
+  "inbox.waitingHeader": "待機中 ({count})",
+  "inbox.waitingLabel": "待機中"
 }

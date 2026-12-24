@@ -5,7 +5,9 @@
 import "../i18n/groups/proofTimeline.ts";
 import { useState, useSyncExternalStore } from "react";
 import { SurfaceUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { localizeDurationText } from "../durationText.ts";
+import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { screenActionLabel, screenSubjectLabel } from "./screenCellRow.ts";
 import {
   createProofTimelineController,
   type ProofChapterOutcome,
@@ -69,6 +71,7 @@ export function ProofTimelineCard({
   isRemoteThread = false,
 }: ProofTimelineCardProps) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [controllerState] = useState(() => ({
     key: `${threadId}\0${cellId}`,
     controller: createProofTimelineController(threadId, cellId, initialRecord, fetchDeps),
@@ -92,7 +95,7 @@ export function ProofTimelineCard({
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           padding: "8px 10px",
           fontSize: 12,
           color: "var(--fg-muted)",
@@ -111,7 +114,7 @@ export function ProofTimelineCard({
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          borderRadius: "var(--radius-control)",
           padding: "8px 10px",
           fontSize: 12,
           color: "var(--fg-muted)",
@@ -139,7 +142,7 @@ export function ProofTimelineCard({
       style={{
         backgroundColor: "var(--surface-code-well)",
         border: "1px solid var(--border-subtle)",
-        borderRadius: 10,
+        borderRadius: "var(--radius-control)",
         padding: "10px 12px",
         display: "flex",
         flexDirection: "column",
@@ -195,7 +198,7 @@ export function ProofTimelineCard({
               fontVariantNumeric: "tabular-nums",
             }}
           >
-            {formatMs(record.totalDurationMs)}
+            {localizeDurationText(formatMs(record.totalDurationMs), locale)}
           </span>
         </div>
 
@@ -209,7 +212,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -227,7 +230,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: snapshot.playing ? "var(--fg-primary)" : "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: snapshot.playing ? "var(--fg-on-primary)" : "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -245,7 +248,7 @@ export function ProofTimelineCard({
               style={{
                 backgroundColor: "var(--surface-well)",
                 border: "1px solid var(--border-bevel-inner)",
-                borderRadius: 6,
+                borderRadius: "var(--radius-mark)",
                 color: "var(--fg-primary)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -290,7 +293,7 @@ export function ProofTimelineCard({
                 border: selected
                   ? "1px solid var(--border-bevel-inner)"
                   : "1px solid transparent",
-                borderRadius: 7,
+                borderRadius: "calc(var(--radius-mark) + 1px)",
                 color: selected ? "var(--fg-primary)" : "var(--fg-muted)",
                 cursor: "pointer",
                 fontSize: 12,
@@ -303,7 +306,7 @@ export function ProofTimelineCard({
                 aria-hidden="true"
                 className="block size-3 shrink-0"
               />
-              <span>{chapter.verb}</span>
+              <span>{screenActionLabel(chapter.verb, locale)}</span>
             </button>
           );
         })}
@@ -334,9 +337,9 @@ export function ProofTimelineCard({
           <span style={{ fontWeight: 500, color: "var(--fg-primary)" }}>
             {t(surfaceLabelKey(active.surface))}
           </span>
-          <span>{active.verb}</span>
+          <span>{screenActionLabel(active.verb, locale)}</span>
           {active.targetLabel ? (
-            <span style={{ color: "var(--fg-muted)" }}>{active.targetLabel}</span>
+            <span style={{ color: "var(--fg-muted)" }}>{screenSubjectLabel(active.targetLabel, locale)}</span>
           ) : null}
           <span
             data-proof-outcome={active.outcome}
@@ -353,7 +356,7 @@ export function ProofTimelineCard({
           >
             {t(outcomeLabelKey(active.outcome))}
           </span>
-          <span style={{ color: "var(--fg-faint)" }}>{formatMs(active.durationMs)}</span>
+          <span style={{ color: "var(--fg-faint)" }}>{localizeDurationText(formatMs(active.durationMs), locale)}</span>
           {active.errorCode ? (
             <span style={{ fontFamily: "var(--font-mono)", color: "var(--signal-danger-text)" }}>
               {active.errorCode}
@@ -367,13 +370,13 @@ export function ProofTimelineCard({
             src={snapshot.frameUrl}
             alt={t("proofTimeline.frameAlt", {
               index: snapshot.activeIndex + 1,
-              verb: active.verb,
+              verb: screenActionLabel(active.verb, locale),
             })}
             style={{
               maxHeight: 200,
               width: "100%",
               objectFit: "contain",
-              borderRadius: 8,
+              borderRadius: "calc(var(--radius-control) - 2px)",
               border: "1px solid var(--border-subtle)",
               backgroundColor: "var(--surface-well)",
             }}

@@ -209,6 +209,30 @@ describe("RemoteMcpConnectBand (M5 Band 3)", () => {
     expect(container.textContent).not.toContain(mintedToken);
   });
 
+  it("shows a refused token request in the interface language, in the form too", async () => {
+    setWebLocaleForTest("ko");
+    const fetchMock = vi.fn(async () => new Response("", { status: 500 }));
+    __resetRemoteMcpStoreForTests({ config: HOST_CONFIG, fetchImpl: fetchMock, snapshot: makeSnap("active") });
+
+    const { container } = mountNode(<RemoteMcpConnectBand statusOverride={makeSnap("active")} />);
+    const input = container.querySelector<HTMLInputElement>("[data-remote-mcp-label-input]");
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "Claude Web Work");
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLFormElement>("[data-remote-mcp-mint-form]")
+        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+
+    expect(fetchMock).toHaveBeenCalled();
+    expect(container.querySelector("[data-remote-mcp-form-error]")?.textContent).toBe(
+      "원격 MCP 요청에 실패했습니다 (HTTP 500).",
+    );
+  });
+
   it("locks all mutating controls when viewing from a remote browser session", () => {
     const { container } = mountNode(
       <RemoteMcpConnectBand statusOverride={makeSnap("active")} isRemoteSession />,

@@ -136,8 +136,7 @@ html[data-motion-rest="true"] .read-aloud-wave-bar {
 
 /* The file tree draws in a shadow root, which the selectors above cannot enter; it inherits this from its host element.
    Set there and not on html, so a rest that starts or ends restyles the trees alone. */
-html[data-motion-rest="true"] file-tree-container,
-html[data-reduced-motion="true"] file-tree-container {
+html[data-motion-rest="true"] file-tree-container {
   --goat-tree-loading-state: paused;
 }
 

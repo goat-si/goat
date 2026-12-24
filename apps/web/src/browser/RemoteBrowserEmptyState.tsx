@@ -64,7 +64,7 @@ export function RemoteBrowserEmptyState({
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none disabled:opacity-50"
+            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-placeholder focus:border-ring focus:outline-none disabled:opacity-50"
           />
           <Button
             type="submit"

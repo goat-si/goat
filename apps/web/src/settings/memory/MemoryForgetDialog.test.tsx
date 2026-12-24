@@ -66,7 +66,7 @@ describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning
     expect(quote).not.toBeNull();
     expect(quote?.style.borderLeftWidth).not.toBe("2px");
     expect(quote?.style.border).toContain("1px solid");
-    expect(quote?.style.borderRadius).toBe("8px");
+    expect(quote?.style.borderRadius).toBe("max(1px, calc(var(--radius-control) - 2px))");
     expect(quote?.style.padding).toBe("10px 12px");
 
     act(() => {

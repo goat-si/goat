@@ -392,6 +392,7 @@ pub(super) async fn handle_review_findings_record(
                         item,
                         engine_locator: None,
                         blob: None,
+                        full_item: None,
                     }))],
                 ) {
                     tracing::warn!(

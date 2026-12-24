@@ -55,7 +55,7 @@ export function machineStatusText(row: NewThreadMachineRow, t: Translate): strin
   if (row.linkConnecting) return t("fleet.add.connectingShort");
   switch (row.state) {
     case "online": {
-      const parts = [row.health === "critical" ? t("newThread.machine.overloaded") : row.health === "elevated" ? t("newThread.machine.underLoad") : t("settings.machines.status.online")];
+      const parts = [row.health === "critical" ? t("newThread.machine.overloaded") : row.health === "elevated" ? t("newThread.machine.underLoad") : t("common.machinesStatusOnline")];
       if (row.attention > 0) parts.push(t("newThread.machine.needsYouCount", { count: row.attention }));
       if (row.running > 0) parts.push(t("fleet.status.runningCount", { count: row.running }));
       if (row.held > 0) parts.push(t("newThread.machine.heldCount", { count: row.held }));
@@ -442,7 +442,7 @@ export function NewThreadMachinePicker() {
                                   setQuery("");
                                   openCommandPalette({ open: "add-project", machine: rowMachine });
                                 }}
-                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                               />
                             }
                           >

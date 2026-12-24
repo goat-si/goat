@@ -207,5 +207,14 @@
   "providers.usage.stale": "오래된 정보",
   "providers.usage.staleWith": "오래된 정보 · {reset}",
   "providers.usage.title": "사용량",
-  "providers.usage.unavailable": "사용량 한도를 확인할 수 없어요"
+  "providers.usage.unavailable": "사용량 한도를 확인할 수 없어요",
+  "providers.usageWindow.cursorModels": "Cursor 모델",
+  "providers.usageWindow.fiveHour": "5시간",
+  "providers.usageWindow.monthly": "월간",
+  "providers.usageWindow.monthlyCredits": "월간 크레딧 한도",
+  "providers.usageWindow.monthlySpend": "월 지출",
+  "providers.usageWindow.otherModels": "다른 모델",
+  "providers.usageWindow.overall": "전체",
+  "providers.usageWindow.session": "세션",
+  "providers.usageWindow.weekly": "주간"
 }

@@ -115,7 +115,7 @@ export function useForkPaletteItems(
     : forking
     ? { disabled: true as const, description: t("fork.forking") }
     : !connected || client === null
-      ? { disabled: true as const, description: t("settings.machines.notConnected") }
+      ? { disabled: true as const, description: t("common.machinesNotConnected") }
       : {};
   // This client's checkpoint cache reads this machine's folders: a remote thread's card says whether it is in git.
   const canForkIntoWorktree = !remoteBlocked &&
@@ -129,7 +129,7 @@ export function useForkPaletteItems(
       toastManager.add({
         type: "error",
         title: t("fork.failed"),
-        description: t("settings.machines.notConnected"),
+        description: t("common.machinesNotConnected"),
       });
       return;
     }

@@ -55,7 +55,7 @@ function InviteRung() {
     <form {...imeForm} data-mesh-join-invite="" onSubmit={(event) => void submit(event)} style={{ ...GROUP, gap: 10 }}>
       <div style={{ ...GROUP, gap: 2 }}>
         <h3 style={HEADING}>{tr("authGate.recovery.inviteTitle")}</h3>
-        <p style={HINT}>{tr("authGate.recovery.inviteHint", { action: tr("settings.account.recovery.replaceAction") })}</p>
+        <p style={HINT}>{tr("authGate.recovery.inviteHint", { action: tr("common.accountRecoveryReplaceAction") })}</p>
       </div>
       <div style={{ display: "flex", gap: 8 }}>
         <input
@@ -171,7 +171,7 @@ export function FleetResetRung({ meshJoin, provider, title }: FleetResetRungProp
           </span>
           <button type="button" className="goat2-onb-btn-secondary" data-mesh-join-fleet-id-copy="" onClick={() => void copy(fleetId)} style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px", flexShrink: 0 }}>
             {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-            <span>{tr(copied ? "settings.account.copiedAction" : "settings.account.copyIdShort")}</span>
+            <span>{tr(copied ? "common.accountCopiedAction" : "common.accountCopyIdShort")}</span>
           </button>
         </div>
       ) : null}

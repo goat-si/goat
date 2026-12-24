@@ -25,19 +25,20 @@ import { threadTerminals, type ThreadTerminals } from "../state/threadTerminals"
 import { measureDrawerTerminalGrid } from "./drawerGrid";
 import { threadRefOf } from "./projectScriptRun";
 import { drawerActionButton, useDrawerActionGroup } from "./terminalMove";
+import "../i18n/groups/drawerView.ts";
+import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 
-export const OPEN_TUI_LABEL = "Open session in terminal UI";
-/** goat2-host's refusals (core/actor.rs open_tui), shown before asking when the card already tells. */
-export const TUI_BUSY = "Wait for the current run and queued or background work to finish before opening the session in the terminal.";
-export const TUI_NO_SESSION = "Send a message in this thread to create an engine session first.";
-export const TUI_UNSUPPORTED = "This engine has no terminal UI to resume";
-export const TUI_OFFLINE = "Not connected to GOAT host";
-const TUI_FAILED = "Could not open the session in the terminal.";
+/** Keys for goat2-host's refusals (core/actor.rs open_tui), shown before asking when the card already tells. */
+export const TUI_BUSY = "drawerView.tuiBusy";
+export const TUI_NO_SESSION = "drawerView.tuiNoSession";
+export const TUI_UNSUPPORTED = "drawerView.tuiUnsupported";
+export const TUI_OFFLINE = "thread.opening.notConnected";
+const TUI_FAILED = "drawerView.tuiFailed";
 
 type TuiCard = Pick<ThreadCard, "status" | "engineRef">;
 
 /** Why the hand-off cannot start now, in the host's order (busy, then no session, then the engine), or null. */
-export function tuiHandoffBlocker(card: TuiCard | null | undefined, connection: ConnectionState): string | null {
+export function tuiHandoffBlocker(card: TuiCard | null | undefined, connection: ConnectionState): WebTranslationKey | null {
   if (connection !== "open") return TUI_OFFLINE;
   if (!card) return TUI_NO_SESSION;
   if (card.status === "running" || card.status === "queued" || card.status === "needs_you") return TUI_BUSY;
@@ -91,7 +92,7 @@ export async function openThreadTuiInDrawer(
     if (errors.drawer !== null) return errors.drawer;
     // The drawer already shows a list failure; any other failure without a host refusal goes on its error line here.
     if (client.getSnapshot().connection === "open" && listError !== null) return listError;
-    const failure = client.getSnapshot().connection !== "open" ? TUI_OFFLINE : TUI_FAILED;
+    const failure = client.getSnapshot().connection !== "open" ? webT(TUI_OFFLINE) : webT(TUI_FAILED);
     registry.reportError("drawer", failure);
     return failure;
   } finally {
@@ -103,6 +104,7 @@ export async function openThreadTuiInDrawer(
 /** The hand-off for a thread: why it is disabled (null: enabled) and the action. scope: where the thread's drawer is
  * (default: the shown drawer in the document). */
 export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null) {
+  const t = useWebT();
   const client = useClient();
   const status = useCardsSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.status);
   const engineRef = useCardsSelector((snapshot) => findThreadCard(snapshot.state.cards, threadId)?.engineRef ?? null);
@@ -110,7 +112,7 @@ export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null)
   const [pending, setPending] = useState(false);
   const blocker = tuiHandoffBlocker(status === undefined ? null : { status, engineRef }, connection);
   return {
-    blocker,
+    blocker: blocker === null ? null : t(blocker),
     pending,
     open: () => {
       if (blocker !== null || pending) return;
@@ -122,11 +124,12 @@ export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null)
 
 /** The hand-off button in the drawer's action group (see the header). */
 export function TuiHandoffAction({ root, sidebar, threadId }: { root: HTMLElement | null; sidebar: boolean; threadId: string }) {
+  const t = useWebT();
   const group = useDrawerActionGroup(root);
   const handoff = useThreadTuiHandoff(threadId, root);
   if (!group) return null;
   return createPortal(drawerActionButton(sidebar, {
-    label: OPEN_TUI_LABEL, onClick: handoff.open, disabledReason: handoff.blocker, data: { "data-tui-handoff": "" },
+    label: t("drawerView.openTui"), onClick: handoff.open, disabledReason: handoff.blocker, data: { "data-tui-handoff": "" },
     children: <TerminalIcon className="size-3.25" />,
   }), group);
 }

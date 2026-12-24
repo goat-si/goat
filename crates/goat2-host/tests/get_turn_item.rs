@@ -115,6 +115,7 @@ impl Fixture {
                     item,
                     engine_locator: locator,
                     blob: None,
+                    full_item: None,
                 }))],
             )
             .unwrap();

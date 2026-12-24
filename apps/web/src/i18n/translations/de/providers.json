@@ -207,5 +207,14 @@
   "providers.usage.stale": "Veraltet",
   "providers.usage.staleWith": "Veraltet · {reset}",
   "providers.usage.title": "Nutzung",
-  "providers.usage.unavailable": "Nutzungslimits nicht verfügbar"
+  "providers.usage.unavailable": "Nutzungslimits nicht verfügbar",
+  "providers.usageWindow.cursorModels": "Cursor-Modelle",
+  "providers.usageWindow.fiveHour": "5 Stunden",
+  "providers.usageWindow.monthly": "Monatlich",
+  "providers.usageWindow.monthlyCredits": "Monatliches Guthabenlimit",
+  "providers.usageWindow.monthlySpend": "Monatliche Ausgaben",
+  "providers.usageWindow.otherModels": "Andere Modelle",
+  "providers.usageWindow.overall": "Gesamt",
+  "providers.usageWindow.session": "Sitzung",
+  "providers.usageWindow.weekly": "Wöchentlich"
 }

@@ -1,5 +1,6 @@
 // GOAT 2 inventory: v1 settingsLayout.tsx:206,306; DiskUsageSettings.tsx:174-185 list classes;
 // ui/badge.tsx:46, ui/button.tsx:79, ui/alert-dialog.tsx:17-147 @ 916b5ccc1b2.
+import "./i18n/groups/settings.ts";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { useGT, useLocale } from "gt-react";
 import type { WorktreeInventoryRow } from "@goat2/contracts-rs";
@@ -9,7 +10,7 @@ import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import { SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
 import { storageRelativeTime } from "./components/settings/DiskUsageSettings.logic";
 import { formatBytes } from "./lib/formatBytes";
-import { Badge } from "./components/ui/badge";
+import { StatusPill } from "./settings/projects/styles.tsx";
 import { Button } from "./components/ui/button";
 import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter } from "./components/ui/alert-dialog";
 import { useWorktreeInventory, type WorktreeRefusal } from "./worktreeInventory";
@@ -31,7 +32,7 @@ const refusalKey = {
 export function removalDescription(row: WorktreeInventoryRow, force: boolean, t: ReturnType<typeof useWebT>): string {
   const linked = row.threads.length > 0;
   if (row.missing) return t(force ? "settings.storage.worktrees.confirmMissingUnsaved" : "settings.storage.worktrees.confirmMissing", { path: row.path });
-  if (!force) return t(linked ? "settings.storage.worktrees.confirmDescription" : "settings.storage.worktrees.confirmDescriptionNoThread", { path: row.path });
+  if (!force) return t(linked ? "common.storageWorktreesConfirmDescription" : "settings.storage.worktrees.confirmDescriptionNoThread", { path: row.path });
   if (row.dirtyCount === 0) return t(linked ? "settings.storage.worktrees.confirmUnheldCommits" : "settings.storage.worktrees.confirmUnheldCommitsNoThread");
   if (row.dirtyCount === null) return t(linked ? "settings.storage.worktrees.confirmDirty" : "settings.storage.worktrees.confirmDirtyNoThread");
   const key = linked ? "settings.storage.worktrees.confirmDirtyCount" : "settings.storage.worktrees.confirmDirtyCountNoThread";
@@ -184,7 +185,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
               <code data-worktree-path-text="" className="min-w-0 truncate font-mono text-xs text-muted-foreground">{row.path}</code>
             </HintTooltip>
             <Button size="xs" variant="ghost" data-worktree-copy-path="" onClick={() => copyRowPath(row.path)}>
-              {copiedPath === row.path ? t("settings.machines.detailsCopied") : gt("Copy")}
+              {copiedPath === row.path ? t("common.machinesDetailsCopied") : gt("Copy")}
             </Button>
           </div>
           <p className="tabular-nums">{row.threads.map(item => item.title).join(", ") || t("settings.storage.worktrees.noThreads")} · {row.sizeBytes === null ? "–" : formatBytes(row.sizeBytes)}{row.lastUsedAt !== null && <> · {storageRelativeTime(row.lastUsedAt, locale, nowMs)}</>}</p>
@@ -199,7 +200,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
                   </span>
                 </span>
               ))}
-              {dsymWarning && <Badge variant="warning" data-dsym-warning>{t("settings.storage.worktrees.badgeDsym", { count: artifacts.dsymCount })}</Badge>}
+              {dsymWarning && <StatusPill dot tone="warn" data-dsym-warning="" label={t("settings.storage.worktrees.badgeDsym", { count: artifacts.dsymCount })} />}
             </div>
           )}
           {dsymWarning && <p>{t("settings.storage.worktrees.dsymWarning", { threshold: DSYM_WARNING_THRESHOLD })}</p>}
@@ -211,7 +212,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
     {inventory && inventory.snapshots.length > 0 && <SettingsRow title={t("settings.storage.worktrees.snapshots")}><ul className="flex flex-col gap-0.5 pb-2 text-xs text-muted-foreground">{inventory.snapshots.map(snapshot => <li key={snapshot.snapshotRef} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 flex-1 truncate">{snapshot.branch ?? t("settings.storage.worktrees.detached")} · {inventory.worktrees.flatMap(row => row.threads).find(thread => thread.threadId === snapshot.threadId)?.title ?? snapshot.threadId}</span><span>{t("settings.storage.worktrees.snapshotTaken", { time: storageRelativeTime(snapshot.createdAt, locale, nowMs) })}</span><span>{snapshot.restoredAt ? t("settings.storage.worktrees.snapshotRestored", { time: storageRelativeTime(snapshot.restoredAt, locale, nowMs) }) : t("settings.storage.worktrees.notRestored")}</span></li>)}</ul></SettingsRow>}
     {inventory?.truncated && <SettingsRow title={<span className="text-muted-foreground">{t("settings.storage.worktrees.truncated")}</span>} />}
     <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
-      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? t("settings.storage.worktrees.confirmForceTitle") : t("settings.storage.worktrees.confirmTitle")}</AlertDialogTitle><AlertDialogDescription>{confirmation ? removalDescription(confirmation.row, confirmation.force, t) : null}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? t("settings.storage.worktrees.confirmForceAction") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
+      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? t("settings.storage.worktrees.confirmForceTitle") : t("common.storageWorktreesConfirmTitle")}</AlertDialogTitle><AlertDialogDescription>{confirmation ? removalDescription(confirmation.row, confirmation.force, t) : null}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? t("settings.storage.worktrees.confirmForceAction") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
     <AlertDialog open={cleanConfirmation !== null} onOpenChange={open => { if (!open) setCleanConfirmation(null); }}>
       <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("settings.storage.worktrees.cleanBuildTitle")}</AlertDialogTitle><AlertDialogDescription>{t("settings.storage.worktrees.cleanBuildDescription", { folders: cleanConfirmation ? folderList(cleanConfirmation) : "", path: cleanConfirmation?.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setCleanConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (cleanConfirmation) void cleanRow(cleanConfirmation); }}>{t("settings.storage.worktrees.cleanBuildAction")}</Button></AlertDialogFooter></AlertDialogPopup>

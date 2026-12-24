@@ -55,5 +55,11 @@
   "app.hostStartRelaunchHint": "Устраните проблему, затем закройте GOAT и откройте его снова, чтобы повторить попытку.",
   "app.loading": "Загрузка…",
   "app.loadingBots": "Загрузка ботов…",
-  "app.reload": "Перезагрузить"
+  "app.reload": "Перезагрузить",
+  "app.spinner": "Загрузка",
+  "app.toast.copyError": "Скопировать ошибку",
+  "app.toast.copyFailed": "Не удалось скопировать",
+  "app.toast.dismiss": "Закрыть уведомление",
+  "app.toast.errorCopied": "Ошибка скопирована",
+  "app.toast.showDetails": "Показать подробности"
 }

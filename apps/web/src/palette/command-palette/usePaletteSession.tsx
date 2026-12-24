@@ -53,6 +53,7 @@ import { canShareWithGuestAtom } from "../../components/chat/guestShareAvailabil
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
 import type { NoticePaletteView, OpenCommandPaletteDialogProps } from "./types";
+import { webT } from "../../i18n/index.ts";
 
 /** Route, search, session and command state the palette reads first. */
 export function usePaletteSession(props: OpenCommandPaletteDialogProps) {
@@ -162,7 +163,7 @@ export function usePaletteSession(props: OpenCommandPaletteDialogProps) {
     if (target === null) return;
     await copyThreadReference(
       target.kind === "thread" && referenceThreadRef !== null
-        ? threadChipCopyTarget(referenceThreadRef, activeThread?.title ?? "Thread")
+        ? threadChipCopyTarget(referenceThreadRef, activeThread?.title ?? webT("composer.thread"))
         : target,
     );
   };

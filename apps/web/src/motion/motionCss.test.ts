@@ -192,13 +192,10 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     expect(found.sort()).toEqual(Object.keys(SCRIPT_LOOPS).sort());
   });
 
-  it("pauses the file tree's loading glyph through its shadow host at rest and under reduced motion", () => {
+  it("pauses the file tree's loading glyph through its shadow host at rest", () => {
     const css = readFileSync(cssPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     const { selector } = enclosingRule(css, css.indexOf("--goat-tree-loading-state: paused;"));
-    expect(selector.split(",").map((part) => part.trim())).toEqual([
-      'html[data-motion-rest="true"] file-tree-container',
-      'html[data-reduced-motion="true"] file-tree-container',
-    ]);
+    expect(selector).toBe('html[data-motion-rest="true"] file-tree-container');
   });
 });
 

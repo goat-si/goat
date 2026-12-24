@@ -9,6 +9,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { webT } from "../i18n/index.ts";
 import {
   shouldConfirmThreadAction,
@@ -44,7 +45,7 @@ const NO_SUBSCRIBE = () => () => {};
 const READ_NULL = (): ThreadCard | null => null;
 const READ_NULL_FLAG = (): boolean | null => null;
 const READ_FALSE = (): boolean => false;
-const NOT_CONNECTED_DETAIL = "Not connected to GOAT host.";
+const notConnectedDetail = () => webT("thread.action.notConnected");
 
 const GLOBAL_AGENT_HIDDEN: ReadonlySet<ThreadActionMenuId> = new Set(["regenerate-title"]);
 
@@ -63,21 +64,36 @@ function failureToast(title: string, message: string): void {
     stackedThreadToast({
       type: "error",
       title,
-      description: message,
+      description: localizeHostError(message),
     }),
   );
+}
+
+type CopiedThing = "path" | "branch" | "threadLink" | "threadId";
+
+function copiedThing(what: string): CopiedThing {
+  switch (what) {
+    case "branch":
+      return "branch";
+    case "thread link":
+      return "threadLink";
+    case "thread ID":
+      return "threadId";
+    default:
+      return "path";
+  }
 }
 
 function copyTitleFor(what: string): string {
   switch (what) {
     case "path":
-      return "Path copied";
+      return webT("sidebar.copied.path");
     case "thread link":
-      return "Thread copied";
+      return webT("sidebar.copied.thread");
     case "thread ID":
-      return "Thread ID copied";
+      return webT("sidebar.copied.threadId");
     default:
-      return "Copied";
+      return webT("sidebar.copied.other");
   }
 }
 
@@ -94,7 +110,7 @@ function disableOperateItems(
       ...item,
       disabled: true,
       // Away from the host its reason wins over one the menu chose from flags it can no longer vouch for.
-      detail: NOT_CONNECTED_DETAIL,
+      detail: notConnectedDetail(),
       ...(children ? { children } : {}),
     };
   });
@@ -106,12 +122,12 @@ async function runHostCommand(
   failureTitle: string,
 ): Promise<boolean> {
   if (client === null || client.getSnapshot().connection !== "open") {
-    failureToast(failureTitle, NOT_CONNECTED_DETAIL);
+    failureToast(failureTitle, notConnectedDetail());
     return false;
   }
   const result = await client.command(body);
   if (!result.ok) {
-    failureToast(failureTitle, result.error?.message ?? "An error occurred.");
+    failureToast(failureTitle, result.error?.message ?? webT("pullRequestPanel.genericError"));
     return false;
   }
   return true;
@@ -218,7 +234,7 @@ export function useThreadActionMenu(input: {
                 orderKey !== null
                   ? { type: "pin_thread", threadId: cmdThreadId, orderKey }
                   : { type: "pin_thread", threadId: cmdThreadId },
-                "Failed to pin thread",
+                webT("thread.action.pinFailed"),
               ),
             );
           },
@@ -229,7 +245,7 @@ export function useThreadActionMenu(input: {
                 await runHostCommand(
                   client,
                   { type: "unpin_thread", threadId: cmdThreadId },
-                  "Failed to unpin thread",
+                  webT("thread.action.unpinFailed"),
                 );
               })(),
             );
@@ -239,7 +255,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "settle_thread", threadId: cmdThreadId },
-                "Failed to mark thread done",
+                webT("thread.action.settleFailed"),
               ),
             );
           },
@@ -248,7 +264,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "unsettle_thread", threadId: cmdThreadId },
-                "Failed to reopen thread",
+                webT("thread.action.reopenFailed"),
               ),
             );
           },
@@ -257,7 +273,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "snooze_thread", threadId: cmdThreadId, snoozedUntil },
-                "Failed to snooze thread",
+                webT("thread.action.snoozeFailed"),
               ),
             );
           },
@@ -269,7 +285,7 @@ export function useThreadActionMenu(input: {
                 await runHostCommand(
                   client,
                   { type: "snooze_thread", threadId: cmdThreadId, snoozedUntil: choice.snoozedUntil },
-                  "Failed to snooze thread",
+                  webT("thread.action.snoozeFailed"),
                 );
               })(),
             );
@@ -279,7 +295,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "unsnooze_thread", threadId: cmdThreadId },
-                "Failed to wake thread",
+                webT("thread.action.wakeFailed"),
               ),
             );
           },
@@ -288,7 +304,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "set_auto_settle", threadId: cmdThreadId, enabled },
-                "Failed to update auto-settle",
+                webT("thread.action.autoSettleFailed"),
               ),
             );
           },
@@ -311,7 +327,7 @@ export function useThreadActionMenu(input: {
               runHostCommand(
                 client,
                 { type: "regenerate_thread_title", threadId: cmdThreadId },
-                "Failed to regenerate thread title",
+                webT("thread.action.regenerateFailed"),
               ),
             );
           },
@@ -322,7 +338,7 @@ export function useThreadActionMenu(input: {
                 await runHostCommand(
                   client,
                   { type: "archive_thread", threadId: card.id, archived: true, ...(card.machine ? { machine: card.machine } : {}) },
-                  "Failed to archive thread",
+                  webT("thread.action.archiveFailed"),
                 );
               })(),
             );
@@ -350,7 +366,7 @@ export function useThreadActionMenu(input: {
                 };
                 if (!(await confirmIfNeeded("delete", card.title, deleteContext))) return;
                 if (!client) {
-                  failureToast("Failed to delete thread", NOT_CONNECTED_DETAIL);
+                  failureToast(webT("thread.action.deleteFailed"), notConnectedDetail());
                   return;
                 }
                 const wasActive = currentPalettePort()?.activeThreadId === card.id;
@@ -358,8 +374,8 @@ export function useThreadActionMenu(input: {
                   const res = await client.command({ type: "delete_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) });
                   if (!res.ok) {
                     failureToast(
-                      "Failed to delete thread",
-                      res.error?.message ?? "The host did not accept that action.",
+                      webT("thread.action.deleteFailed"),
+                      res.error?.message ?? webT("thread.action.refused"),
                     );
                     return;
                   }
@@ -382,8 +398,8 @@ export function useThreadActionMenu(input: {
                   }
                 } catch (err) {
                   failureToast(
-                    "Failed to delete thread",
-                    err instanceof Error ? err.message : "The host did not accept that action.",
+                    webT("thread.action.deleteFailed"),
+                    err instanceof Error ? err.message : webT("thread.action.refused"),
                   );
                 }
               })(),
@@ -393,17 +409,17 @@ export function useThreadActionMenu(input: {
             const value = text || (what === "path" ? (input.projectCwd ?? "") : "");
             if (!value) {
               failureToast(
-                what === "path" ? "Path unavailable" : `Failed to copy ${what}`,
+                what === "path" ? webT("thread.copy.pathUnavailable") : webT(`thread.copy.failed.${copiedThing(what)}`),
                 what === "path"
-                  ? "This thread does not have a workspace path to copy."
-                  : `Nothing to copy for ${what}.`,
+                  ? webT("thread.copy.noPath")
+                  : webT(`thread.copy.nothing.${copiedThing(what)}`),
               );
               return;
             }
             track(
               (async () => {
                 if (typeof navigator === "undefined" || !navigator.clipboard) {
-                  failureToast(`Failed to copy ${what}`, "The clipboard is not available.");
+                  failureToast(webT(`thread.copy.failed.${copiedThing(what)}`), webT("thread.copy.clipboardUnavailable"));
                   return;
                 }
                 try {
@@ -415,8 +431,8 @@ export function useThreadActionMenu(input: {
                   });
                 } catch (error) {
                   failureToast(
-                    `Failed to copy ${what}`,
-                    error instanceof Error ? error.message : "The clipboard is not available.",
+                    webT(`thread.copy.failed.${copiedThing(what)}`),
+                    error instanceof Error ? error.message : webT("thread.copy.clipboardUnavailable"),
                   );
                 }
               })(),

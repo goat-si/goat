@@ -1,6 +1,5 @@
 import "../i18n/groups/providers.ts";
 import { useLatestRef } from "../lib/useLatest";
-import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 2 seam: Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
 // Bound 1:1 to `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` /
 // `pull_request_changed`. Renders Summary, Timeline, and Code tabs.
@@ -57,6 +56,7 @@ import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
+import { localizeForgeError } from "./localizeForgeError.ts";
 import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrChangeBase, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks, PrRerunAllChecks, PrMergeQueue } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
@@ -511,7 +511,7 @@ export function V1PullRequestDetailSurface({
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
-              <p className="text-destructive text-xs">{localizeHostError(error)}</p>
+              <p className="text-destructive text-xs">{localizeForgeError(error)}</p>
               <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
                 {webT("status.action.retry")}
               </Button>
@@ -526,19 +526,19 @@ export function V1PullRequestDetailSurface({
               <span className="sr-only">{webT("pullRequest.loadingProgress")}</span>
               <div className="space-y-2 rounded-xl border border-border bg-background p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span aria-hidden="true" className="h-3.5 w-20 rounded bg-muted" />
-                  <span aria-hidden="true" className="h-3 w-24 rounded bg-muted" />
+                  <span aria-hidden="true" className="h-3.5 w-20 rounded-sm bg-muted" />
+                  <span aria-hidden="true" className="h-3 w-24 rounded-sm bg-muted" />
                 </div>
                 <div className="space-y-1.5 pt-1">
-                  <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
-                  <span aria-hidden="true" className="block h-3 w-4/5 rounded bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-full rounded-sm bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-4/5 rounded-sm bg-muted" />
                 </div>
               </div>
               <div className="space-y-2">
-                <span aria-hidden="true" className="block h-3 w-24 rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-5/6 rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-2/3 rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-24 rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-full rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-5/6 rounded-sm bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-2/3 rounded-sm bg-muted" />
               </div>
             </div>
           ) : !activeDetail ? (

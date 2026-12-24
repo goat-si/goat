@@ -237,7 +237,7 @@ describe("Media Studio controls with the shared look", () => {
         generate: "[data-media-generate]",
         row: "[data-media-sidebar] [data-media-model-open]",
         shape: '[data-media-sidebar] [data-media-ratio="1:1"]',
-        pill: "[data-media-starter]",
+        starter: "[data-media-starter]",
       };
       for (const [name, selector] of Object.entries(controls)) {
         await expect.poll(() => host.querySelector(selector), { message: name }).not.toBeNull();
@@ -245,12 +245,19 @@ describe("Media Studio controls with the shared look", () => {
         (document.activeElement as HTMLElement | null)?.blur();
         const before = el.getBoundingClientRect();
         const positionBefore = getComputedStyle(el).position;
+        const shadowBefore = getComputedStyle(el).boxShadow;
         await act(async () => el.focus({ preventScroll: true }));
         expect(el.matches(":focus-visible"), name).toBe(true);
         const style = getComputedStyle(el);
         expect(style.position, name).toBe(positionBefore);
-        expect(style.outlineStyle, name).toBe("solid");
-        expect(style.outlineWidth, name).toBe("2px");
+        if (name === "starter") {
+          // The app's shared button draws its ring as a shadow inside its edge: a 1px gap, then the 2px ring.
+          expect(shadowBefore, name).not.toMatch(/0px 0px 0px 1px inset, .* 0px 0px 0px 3px inset/);
+          await expect.poll(() => getComputedStyle(el).boxShadow, { message: name }).toMatch(/0px 0px 0px 1px inset, .* 0px 0px 0px 3px inset/);
+        } else {
+          expect(style.outlineStyle, name).toBe("solid");
+          expect(style.outlineWidth, name).toBe("2px");
+        }
         expect(Math.round(el.getBoundingClientRect().width), name).toBe(Math.round(before.width));
       }
     } finally {

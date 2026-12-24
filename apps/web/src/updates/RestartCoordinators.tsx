@@ -138,7 +138,7 @@ export function RestartActiveWorkDialog({
           <AlertDialogDescription className="text-sm">{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className="px-5 pb-4">
-          <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
+          <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-lg border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
             <AnswerRow
               data-restart-confirm="force"
               title={t("desktop.updates.choiceStopTitle")}
@@ -318,7 +318,7 @@ export function RestartProgressOverlay({
                 target="_blank"
                 rel="noreferrer noopener"
               >
-                {t("settings.about.manualDownload", { version })}
+                {t("common.aboutManualDownload", { version })}
               </a>
             ) : null}
           </div>
@@ -505,7 +505,7 @@ function UpdateRecoveryBannerContent({
             target="_blank"
             rel="noreferrer noopener"
           >
-            {t("settings.about.manualDownload", { version })}
+            {t("common.aboutManualDownload", { version })}
           </a>
         ) : null}
         {!isUnlinked ? (

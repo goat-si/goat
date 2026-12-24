@@ -118,14 +118,14 @@ export function BotReplyChip({ polish }: { readonly polish: BotChatPolish }) {
   if (!polish.reply) return null;
   const excerpt = replyExcerpt(polish.reply.text);
   return (
-    <div style={{ boxSizing: "border-box", maxWidth: 700, padding: "0 24px 6px", width: "100%" }}>
+    <div data-composer-lane="" style={{ paddingBottom: 6 }}>
       <div
         data-bot-reply-chip=""
         style={{
           alignItems: "center",
           backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
           border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DADADA))",
-          borderRadius: 12,
+          borderRadius: "var(--radius-row)",
           boxSizing: "border-box",
           color: "var(--goat2-ink, #0D0D0D)",
           display: "flex",

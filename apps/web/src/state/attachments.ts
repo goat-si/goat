@@ -6,6 +6,7 @@ import { timelineHostAtom } from "../timeline/hostItems";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import type { HostClient } from "../host/client.ts";
 import { HOSTED_HTTP_ORIGIN, hostedAssetHttp } from "../hosted/hostedHttp.ts";
+import { webT } from "../i18n/index.ts";
 
 const HOSTED_UPLOAD_TIMEOUT_MS = 5 * 60_000;
 const HOSTED_ORIGIN_PREFIX = `${HOSTED_HTTP_ORIGIN}/`;
@@ -20,12 +21,12 @@ export function subscribeAttachmentUploadAvailability(listener: () => void) {
 
 export const attachmentEnvironment = {
   async createUploadUrl(environmentId: EnvironmentId, target: ComposerThreadTarget | undefined, attachment: AttachmentCreateUploadUrlInput) {
-    if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error("Not connected");
+    if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error(webT("fleet.graph.connUnreachable"));
     const threadId = typeof target === "string" ? useComposerDraftStore.getState().draftThreadsByThreadKey[target]?.threadId : target?.threadId;
     // A new-thread draft mints without a thread (C5-36): its first send_input / start_thread binds the upload.
     const client = appAtomRegistry.get(timelineHostAtom);
-    if (!client) throw new Error("Not connected");
-    if (!attachmentUploadAvailable(client)) throw new Error("Attachments are unavailable.");
+    if (!client) throw new Error(webT("fleet.graph.connUnreachable"));
+    if (!attachmentUploadAvailable(client)) throw new Error(webT("appError.attachmentsUnavailable"));
     const request = attachment.type === "file" ? attachment : { ...attachment, type: "image" as const };
     const answer = await client.createAttachmentUploadUrl({ ...(threadId ? { threadId } : {}), attachment: request });
     if (!answer.ok) {
@@ -33,7 +34,7 @@ export const attachmentEnvironment = {
         unavailableClients.add(client);
         for (const listener of availabilityListeners) listener();
       }
-      throw new Error(answer.kind === "unavailable" ? "Attachments are unavailable." : answer.error?.message ?? "Upload could not start");
+      throw new Error(answer.kind === "unavailable" ? webT("appError.attachmentsUnavailable") : answer.error?.message ?? webT("appError.uploadStartFailed"));
     }
     return answer.value;
   },
@@ -47,13 +48,14 @@ export const attachmentEnvironment = {
     const hosted = hostedAssetHttp();
     if (!hosted) {
       return {
-        done: Promise.reject(new Error("Upload failed")),
+        done: Promise.reject(new Error(webT("composer.uploadFailed"))),
         abort: () => {},
       };
     }
     const controller = new AbortController();
     let timedOut = false;
     let cancelled = false;
+    let rejected: Error | null = null;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -63,7 +65,7 @@ export const attachmentEnvironment = {
         // PenFetch accepts string / Uint8Array / ArrayBuffer, not raw File/Blob instances.
         const buffer = await input.file.arrayBuffer();
         if (controller.signal.aborted) {
-          throw new Error(timedOut ? "Upload timed out" : "Upload cancelled");
+          throw new Error(timedOut ? webT("appError.uploadTimeout") : webT("appError.uploadCancelled"));
         }
         input.onProgress(0.1);
         const response = await hosted.fetch(input.url, {
@@ -73,14 +75,15 @@ export const attachmentEnvironment = {
           signal: controller.signal,
         });
         if (!response.ok) {
-          throw new Error(`Upload rejected (${response.status})`);
+          rejected = new Error(webT("appError.uploadRejected", { status: response.status }));
+          throw rejected;
         }
         input.onProgress(1);
       } catch (error) {
-        if (timedOut) throw new Error("Upload timed out");
-        if (cancelled || controller.signal.aborted) throw new Error("Upload cancelled");
-        if (error instanceof Error && error.message.startsWith("Upload rejected (")) throw error;
-        throw new Error("Upload failed");
+        if (timedOut) throw new Error(webT("appError.uploadTimeout"));
+        if (cancelled || controller.signal.aborted) throw new Error(webT("appError.uploadCancelled"));
+        if (error === rejected) throw error;
+        throw new Error(webT("composer.uploadFailed"));
       } finally {
         clearTimeout(timer);
       }
