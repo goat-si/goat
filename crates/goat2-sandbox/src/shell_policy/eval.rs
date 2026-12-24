@@ -21,8 +21,12 @@ const WRAPPERS: &str = " env command exec builtin nohup nice ionice chrt taskset
     script watch strace ltrace gdb lldb valgrind perf busybox toybox caffeinate systemd-run daemonize screen tmux ssh \
     docker podman kubectl entr direnv arch sandbox-exec bwrap firejail prlimit numactl choom setarch linux32 linux64 \
     ld.so rlwrap socat uv npx bunx pnpx mise asdf nix-shell ssh-agent xcrun lockf leaks taskpolicy runcon cgexec \
-    systemd-inhibit start-stop-daemon faketime fakeroot proot hyperfine tini dumb-init gosu su-exec chpst softlimit setlock \
+    systemd-inhibit start-stop-daemon faketime fakeroot proot hyperfine tini dumb-init gosu su-exec login sg newgrp dtrace dtruss xctrace chpst softlimit setlock \
     envdir proxychains4 torsocks sem genv gnice gnohup genv gstdbuf expect at batch open osascript launchctl zargs ";
+/// Wrappers that hand text to a shell of another machine or user, or read commands from their input. What they run
+/// is never certain.
+const INTERPRETING: &str = " ssh su runuser login sg newgrp script watch parallel sem entr expect at batch osascript open launchctl \
+    gdb lldb tmux screen nix-shell doas kubectl ";
 /// Wrappers that take a command as the value of a short option, and the letters of those options.
 const COMMAND_OPTIONS: &[(&str, &str)] = &[
     ("env", "S"),
@@ -76,8 +80,73 @@ fn base_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// An absolute path without empty, "." and ".." parts. Links are not followed: a rule names a path, and what a link
-/// leads to is up to the sandbox.
+/// A name as file systems of Macs compare it: without letter case, "\u{17f}" as "s", "\u{df}" as "ss", and without
+/// marks that cannot be seen. Two spellings of an accent stay different.
+fn plain(name: &str) -> String {
+    let once = |text: &str| {
+        text.chars()
+            .filter(|c| {
+                !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+            })
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    // The capital form of "\u{df}" needs a second round.
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        once(&once(name))
+    }
+}
+
+/// The name of a program for the tables below.
+fn program_name(word: &str) -> String {
+    plain(base_name(word))
+}
+
+/// Whether two different names may still be one, because an accent has two spellings.
+fn hard_to_compare(a: &str, b: &str) -> bool {
+    a != b && !a.is_ascii() && !b.is_ascii()
+}
+
+/// A path as [plain] text, without the second name Macs give the data volume.
+fn plain_path(path: &str) -> String {
+    let path = plain(path);
+    match path.strip_prefix("/system/volumes/data") {
+        Some(rest) if rest.starts_with('/') => rest.to_owned(),
+        _ => path,
+    }
+}
+
+/// Where a path really leads as far as it exists now. None when a link on the way leads nowhere yet.
+fn follow(path: &str) -> Option<String> {
+    let mut at = std::path::PathBuf::from("/");
+    let mut exists = true;
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                at.pop();
+                exists = true;
+            }
+            _ => {
+                at.push(part);
+                if !exists {
+                    continue;
+                }
+                match std::fs::canonicalize(&at) {
+                    Ok(real) => at = real,
+                    Err(_) if at.is_symlink() => return None,
+                    Err(_) => exists = false,
+                }
+            }
+        }
+    }
+    at.to_str().map(str::to_owned)
+}
+
+/// An absolute path without empty, "." and ".." parts. Links are not followed.
 fn fold(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
@@ -111,6 +180,8 @@ enum Match {
 
 pub(super) struct Judge<'a> {
     policy: &'a ShellPolicy,
+    /// The paths of the redirection rules, as written and with links followed.
+    guarded: Vec<Vec<String>>,
     cwd: Option<&'a Path>,
     moved: bool,
     scripts: usize,
@@ -126,6 +197,11 @@ impl<'a> Judge<'a> {
     ) -> Self {
         Self {
             policy,
+            guarded: policy
+                .redirects
+                .iter()
+                .map(|rule| spellings(&rule.path.to_string_lossy()).0)
+                .collect(),
             cwd,
             moved: false,
             scripts: 0,
@@ -207,7 +283,7 @@ impl<'a> Judge<'a> {
             ..Command::default()
         };
         self.moved |=
-            may_move(&command.words) || others.iter().any(|name| is_wrapper(base_name(name)));
+            may_move(&command.words) || others.iter().any(|name| is_wrapper(&program_name(name)));
         self.command(&command, &others);
     }
 
@@ -235,9 +311,9 @@ impl<'a> Judge<'a> {
         let mut wraps = false;
         let mut adds = false;
         for name in &names {
-            let base = base_name(name);
-            wraps |= is_wrapper(base);
-            adds |= lists(ADDS_ARGUMENTS, base);
+            let base = program_name(name);
+            wraps |= is_wrapper(&base);
+            adds |= lists(ADDS_ARGUMENTS, &base);
             self.program(name, &words[1..], false);
         }
         if !wraps {
@@ -246,7 +322,8 @@ impl<'a> Judge<'a> {
         // One flat pass over the arguments, however many wrappers stand in a row.
         adds |= words
             .iter()
-            .any(|word| lists(ADDS_ARGUMENTS, base_name(&word.text)));
+            .any(|word| lists(ADDS_ARGUMENTS, &program_name(&word.text)));
+        let mut added = false;
         let mut letters = String::new();
         for (at, word) in words.iter().enumerate() {
             let text = word.text.as_str();
@@ -259,12 +336,19 @@ impl<'a> Judge<'a> {
                     continue;
                 }
                 self.program(text, &words[at + 1..], adds);
-                // "env -S" and its kind split one argument into a command, some with escapes of their own.
-                if text.contains([' ', '\t', '\n', '\\']) || holds_command(text, &letters) {
+                // Some split one argument into a command, or join all of them into a script.
+                let script = !matches!(text, ";" | "(" | ")" | "!")
+                    && text.contains(|c: char| c.is_whitespace() || ";&|$`()<>\"'\\#".contains(c));
+                if script || holds_command(text, &letters) {
                     self.unresolved(format!(
                         "{} gets an argument that may be a command itself",
                         program.text
                     ));
+                }
+                // What xargs and its kind put in from outside can be the program of a wrapper behind them.
+                if added && (is_wrapper(&program_name(text)) || takes_program(&words[at - 1], text))
+                {
+                    self.unresolved(format!("the input can name the program {text} starts"));
                 }
                 if let Some((name, _)) = text.split_once('=')
                     && steers(name)
@@ -272,8 +356,10 @@ impl<'a> Judge<'a> {
                     self.unresolved(format!("{name} changes what later commands do"));
                 }
             }
+            let base = program_name(text);
+            added |= lists(ADDS_ARGUMENTS, &base);
             for (wrapper, options) in COMMAND_OPTIONS {
-                if *wrapper == base_name(text) && !letters.contains(options) {
+                if *wrapper == base && !letters.contains(options) {
                     letters.push_str(options);
                 }
             }
@@ -283,15 +369,19 @@ impl<'a> Judge<'a> {
     /// Judge "name" as a program with "args". "more": it gets further arguments nobody knows yet.
     fn program(&mut self, name: &str, args: &[Word], more: bool) {
         let policy = self.policy;
-        let base = base_name(name);
+        let base = program_name(name);
         for rule in &policy.rules {
-            // File systems of Macs take RM for rm.
-            if !base_name(&rule.program).eq_ignore_ascii_case(base) {
+            let listed = program_name(&rule.program);
+            if hard_to_compare(&listed, &base) {
+                self.unresolved(format!("{name} may be {}", rule.program));
+            }
+            if listed != base {
                 continue;
             }
             // Which file a plain name, a relative path or a link leads to is only known when it runs.
             let this_file = !rule.program.contains('/')
-                || (name.starts_with('/') && fold(&rule.program).eq_ignore_ascii_case(&fold(name)));
+                || (name.starts_with('/')
+                    && plain_path(&fold(&rule.program)) == plain_path(&fold(name)));
             let reason = if rule.reason.is_empty() {
                 format!("a rule for {}", rule.program)
             } else {
@@ -306,14 +396,17 @@ impl<'a> Judge<'a> {
                 Match::Yes => self.raise(rule.decision.into(), reason),
             }
         }
-        let lower = base.to_ascii_lowercase();
-        // A login shell's name starts with a dash.
-        let shell = lower.strip_prefix('-').unwrap_or(&lower);
-        if lists(OTHER_SHELLS, shell) {
+        // A login shell's name starts with a dash, another version's ends with its number.
+        let shell = base.strip_prefix('-').unwrap_or(&base);
+        let family =
+            shell.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
+        if lists(OTHER_SHELLS, shell) || lists(OTHER_SHELLS, family) {
             self.unresolved(format!("scripts of {shell} are not read"));
-        } else if lists(SHELLS, shell) {
+        } else if lists(SHELLS, shell) || lists(SHELLS, family) {
             self.shell(args, more);
-        } else if evaluates(base, args) {
+        } else if lists(INTERPRETING, &base) {
+            self.unresolved(format!("{base} may run commands from elsewhere"));
+        } else if evaluates(&base, args) {
             self.unresolved(format!("{base} may run or define something else"));
         }
     }
@@ -321,7 +414,7 @@ impl<'a> Judge<'a> {
     /// A shell: its "-c" script is judged, everything else it could read is unknown.
     fn shell(&mut self, args: &[Word], more: bool) {
         let mut command = false;
-        for (at, arg) in args.iter().enumerate() {
+        for arg in args {
             if !arg.fixed {
                 return self.unresolved("a shell gets an argument only known when it runs");
             }
@@ -344,8 +437,8 @@ impl<'a> Judge<'a> {
             if !command {
                 return self.unresolved("a shell runs a script file");
             }
-            if more && at + 1 == args.len() {
-                return self.unresolved("a shell gets arguments only known when it runs");
+            if more {
+                self.unresolved("a shell gets arguments only known when it runs");
             }
             return self.script(text);
         }
@@ -361,46 +454,84 @@ impl<'a> Judge<'a> {
             let target = redirect.target.text.as_str();
             let absolute = match self.cwd {
                 _ if !redirect.target.fixed => None,
-                _ if target.starts_with('/') => Some(fold(target)),
-                Some(cwd) if !self.moved => {
-                    cwd.to_str().map(|cwd| fold(&format!("{cwd}/{target}")))
-                }
+                _ if target.starts_with('/') => Some(target.to_owned()),
+                Some(cwd) if !self.moved => cwd.to_str().map(|cwd| format!("{cwd}/{target}")),
                 _ => None,
             };
-            let rules = policy
-                .redirects
-                .iter()
-                .filter(|rule| rule.reads || redirect.direction == Direction::Write);
-            for rule in rules {
+            let (targets, certain) = absolute.as_deref().map_or((Vec::new(), false), spellings);
+            for (at, rule) in policy.redirects.iter().enumerate() {
+                if !rule.reads && redirect.direction != Direction::Write {
+                    continue;
+                }
                 let reason = if rule.reason.is_empty() {
                     format!("a redirection to {}", rule.path.display())
                 } else {
                     rule.reason.clone()
                 };
-                match &absolute {
-                    None => {
-                        self.unresolved(format!("{reason} (its target is only known when it runs)"))
-                    }
-                    Some(target) => {
-                        // File systems of Macs ignore case, and take two spellings of an accent for one.
-                        let path = fold(&rule.path.to_string_lossy()).to_lowercase();
-                        let target = target.to_lowercase();
-                        if is_same_or_ancestor_bytes(path.as_bytes(), target.as_bytes()) {
-                            self.raise(rule.decision.into(), reason);
-                        } else if !path.is_ascii() && !target.is_ascii() {
-                            self.unresolved(format!("{reason} (the names are hard to compare)"));
-                        }
-                    }
+                let guarded = &self.guarded[at];
+                let pairs = || {
+                    targets
+                        .iter()
+                        .flat_map(|a| guarded.iter().map(move |b| (a, b)))
+                };
+                if pairs().any(|(target, path)| {
+                    is_same_or_ancestor_bytes(path.as_bytes(), target.as_bytes())
+                }) {
+                    self.raise(rule.decision.into(), reason);
+                } else if !certain || pairs().any(|(target, path)| hard_to_compare(target, path)) {
+                    self.unresolved(format!("{reason} (its target may lead there)"));
                 }
             }
         }
     }
 }
 
+/// How a path can be written: as it is and with links followed. The second value says that nothing else is possible.
+fn spellings(path: &str) -> (Vec<String>, bool) {
+    let written = plain_path(&fold(path));
+    // A folder that names files by number.
+    let numbered = written.starts_with("/.vol");
+    match follow(path) {
+        Some(real) => (vec![written, plain_path(&real)], !numbered),
+        None => (vec![written], false),
+    }
+}
+
+/// Whether "text" stands where a program is named although it is filled in later, or lets such a place be chosen.
+fn takes_program(before: &Word, text: &str) -> bool {
+    let option = text
+        .strip_prefix('-')
+        .is_some_and(|letters| !letters.starts_with('-') && letters.contains(['I', 'i', 'J']));
+    // Options of find that only look like it.
+    let harmless = matches!(
+        text,
+        "-print"
+            | "-print0"
+            | "-size"
+            | "-iname"
+            | "-ipath"
+            | "-iregex"
+            | "-prune"
+            | "-inum"
+            | "-links"
+    );
+    let long = text
+        .split('=')
+        .next()
+        .is_some_and(|name| name.len() > 2 && "--replace".starts_with(name));
+    let filled = text.contains("{}")
+        && matches!(
+            before.text.as_str(),
+            "-exec" | "-execdir" | "-ok" | "-okdir" | "-x" | "-X" | "--exec" | "--exec-batch"
+        );
+    (option && !harmless) || long || filled
+}
+
 /// Whether a command may leave the folder it runs in, or start another one elsewhere.
 fn may_move(words: &[Word]) -> bool {
     words.first().is_some_and(|first| {
-        !first.fixed || is_wrapper(base_name(&first.text)) || lists(MOVES, base_name(&first.text))
+        let base = program_name(&first.text);
+        !first.fixed || is_wrapper(&base) || lists(MOVES, &base)
     })
 }
 
@@ -467,7 +598,12 @@ fn plain_printf(args: &[Word]) -> bool {
         return false;
     }
     let mut rest = format.text.as_str();
-    let mut texts_only = true;
+    // Other escapes can spell a percent sign.
+    let mut texts_only = rest
+        .replace("\\\\", "")
+        .split('\\')
+        .skip(1)
+        .all(|escape| escape.starts_with(['n', 't', 'r', 'a', '"', '\'']));
     while let Some(at) = rest.find('%') {
         let width = |c: char| c.is_ascii_digit() || matches!(c, '-' | '.');
         let after = rest[at + 1..].trim_start_matches(width);

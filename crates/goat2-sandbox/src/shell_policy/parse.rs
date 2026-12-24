@@ -600,13 +600,19 @@ impl Parser<'_> {
         if self.word_ends() {
             return Err(Unreadable("a redirection without a target"));
         }
-        let target = self.word()?;
-        if copies && target.fixed && !target.text.is_empty() {
-            let number = target.text.strip_suffix('-').unwrap_or(&target.text);
-            if number.bytes().all(|b| b.is_ascii_digit()) {
-                return Ok(true);
+        if copies {
+            // A number, or "-" to close it. bash 3.2 expands the name of a file here once more.
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.at += 1;
             }
+            self.eat("-");
+            return if self.word_ends() {
+                Ok(true)
+            } else {
+                Err(Unreadable("a file after \">&\" or \"<&\""))
+            };
         }
+        let target = self.word()?;
         command.redirects.push(Redirect { direction, target });
         Ok(true)
     }

@@ -194,9 +194,9 @@ impl ProxyServer {
             // Read what is still coming, so the answer is not lost to a connection reset.
             let _ = client.shutdown(Shutdown::Write);
             let _ = client.set_read_timeout(Some(Duration::from_millis(200)));
-            let _ = (&client)
-                .take(MAX_HEAD_BYTES as u64)
-                .read_to_end(&mut Vec::new());
+            let until = Instant::now() + Duration::from_secs(1);
+            let mut rest = [0; 4096];
+            while Instant::now() < until && (&client).read(&mut rest).is_ok_and(|got| got > 0) {}
         };
         let Some((head, early)) = read_head(&client) else {
             return refuse("400 Bad Request", "");

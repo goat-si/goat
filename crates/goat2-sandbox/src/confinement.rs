@@ -324,8 +324,11 @@ fn check_canary_port(network: &NetworkPolicy, port: u16) -> Result<(), String> {
             libc::ECONNREFUSED,
         ]
     };
+    if open {
+        // Nothing to prove, and the parent takes any connection for a way out.
+        return Ok(());
+    }
     match connect([127, 0, 0, 1], port) {
-        _ if open => Ok(()),
         0 => Err("the program reached a local server".to_owned()),
         error if refusals.contains(&error) => Ok(()),
         other => Err(format!(
@@ -346,8 +349,7 @@ fn check_canary_memory(
         Confinement::Native => (&[libc::EPERM, libc::EACCES], &[libc::EPERM]),
     };
     #[cfg(target_os = "linux")]
-    let readable = confinement == Confinement::Native
-        && (opens_shared_memory(&policy.write_paths)
+    let readable = (opens_shared_memory(&policy.write_paths)
             // The launcher takes shared memory out of a read rule for /dev.
             || policy
                 .read_paths

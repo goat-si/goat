@@ -118,7 +118,6 @@ fn a_denied_command_is_found_wherever_a_shell_would_start_it() {
         "echo x >> /etc/passwd",
         "echo x >| /etc/passwd",
         "echo x &> /etc/passwd",
-        "echo x >& /etc/passwd",
         "echo x > /tmp/../etc/passwd",
         "echo x > ../etc/passwd",
         "{ echo x; } > /etc/passwd",
@@ -138,6 +137,14 @@ fn what_cannot_be_judged_asks() {
     let mut missed = Vec::new();
     for script in [
         "$x -rf /x",
+        "echo x >& /etc/passwd",
+        "ssh host ls",
+        "ls | xargs env",
+        "ls | xargs -I% env % /x",
+        "find . -exec {} /x \\;",
+        "expect <<'A'\nsystem rm\nA",
+        "echo ${x:-=(rm)}",
+        "zsh-5.9 x.sh",
         "r\\\nm -rf /x",
         "echo } {",
         "bash -c 'tool x'",
@@ -301,6 +308,61 @@ fn ordinary_commands_stay_as_the_caller_decided() {
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// File systems of Macs take these for one name, and links and the data volume give a file more names.
+#[test]
+fn every_spelling_of_a_guarded_path_and_program_counts() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join(name);
+    std::fs::create_dir_all(at("guard/below")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(at("guard"), at("link")).unwrap();
+        std::os::unix::fs::symlink(at("guard/below"), at("deep")).unwrap();
+        std::os::unix::fs::symlink("guard/new", at("dangling")).unwrap();
+    }
+    let policy: ShellPolicy = serde_json::from_value(serde_json::json!({
+        "rules": [{"program": "rm", "decision": "deny"}],
+        "redirects": [
+            {"path": at("guard"), "decision": "deny"},
+            {"path": "/v/pass", "decision": "deny"},
+            {"path": "/v/stra\u{df}e", "decision": "deny"},
+            {"path": "/v/caf\u{e9}", "decision": "deny"},
+        ],
+    }))
+    .unwrap();
+    let judge = |script: &str| {
+        policy
+            .judge_script(script, Some(folder.path()), Allow)
+            .decision
+    };
+    for (script, wanted) in [
+        ("echo x > guard/a", Deny),
+        ("echo x > GUARD/a", Deny),
+        #[cfg(unix)]
+        ("echo x > link/a", Deny),
+        #[cfg(unix)]
+        ("echo x > deep/../a", Deny),
+        #[cfg(unix)]
+        ("echo x > dangling", Ask),
+        ("echo x > /v/pa\u{17f}s/a", Deny),
+        ("echo x > /v/pa\u{df}/a", Deny),
+        ("echo x > /v/pa\u{1e9e}/a", Deny),
+        ("echo x > /V/STRASSE/a", Deny),
+        ("echo x > /System/Volumes/Data/v/pass/a", Deny),
+        ("echo x > /v/cafe\u{301}/a", Ask),
+        ("echo x > /.vol/1/2", Ask),
+        ("echo x > /v/other/a", Allow),
+        ("ENV rm x", Deny),
+        ("/usr/bin/Nice rm x", Deny),
+        ("/bin/\u{17f}h -c 'rm x'", Deny),
+        ("bash5.2 -c 'rm x'", Deny),
+        ("cat \u{d30c}\u{c77c}.txt", Allow),
+        ("timeout 5 cat \u{d30c}\u{c77c}.txt", Allow),
+    ] {
+        assert_eq!(judge(script), wanted, "{script:?}");
+    }
 }
 
 #[test]

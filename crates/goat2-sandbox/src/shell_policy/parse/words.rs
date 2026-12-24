@@ -320,16 +320,21 @@ impl Parser<'_> {
                     self.quoted(&mut ignored, Some(b'"'))?;
                 }
                 // Quotes and process substitutions mean different things inside and outside double quotes.
-                Some(b'\'' | b'<' | b'>' | b'{') => {
-                    return Err(Unreadable("a quote inside a parameter"));
-                }
                 Some(b'\\') if self.next_is("\\\n") => return Err(JOINED),
                 Some(b'\\') => self.at += 2,
                 Some(b'$') => {
                     self.dollar(&mut ignored, true)?;
                 }
                 Some(b'`') => self.backquoted()?,
-                Some(_) => self.at += 1,
+                // zsh expands much more here, such as "=(command)" and patterns that run code.
+                Some(byte)
+                    if byte.is_ascii_alphanumeric()
+                        || byte >= 0x80
+                        || b" \t_./:,@%+-*?".contains(&byte) =>
+                {
+                    self.at += 1;
+                }
+                Some(_) => return Err(Unreadable("an unusual character inside a parameter")),
             }
         }
     }

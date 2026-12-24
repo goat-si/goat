@@ -33,6 +33,9 @@ fn every_mode_confines_descriptors_network_and_shared_memory() {
         json!({"mode": "deny"}),
         json!({"mode": "loopback_only", "allow_local_ports": [3000]}),
         json!({"mode": "allowlist", "hosts": ["listed.invalid"], "ports": [443]}),
+        // Every local port is open here, which Linux refuses.
+        #[cfg(target_os = "macos")]
+        json!({"mode": "loopback_only"}),
     ] {
         let Some(report) = report(&base_policy(network.clone()), &[]) else {
             continue;

@@ -67,9 +67,12 @@ into the build.
 4. An approval holds for one exact command (hash of program, name and arguments) and never overrides `deny`.
 5. A rule with an absolute path also asks when a script uses the file's plain name, because only the running shell knows which
    file that is.
-6. The operating system's sandbox stays the boundary. The rules cannot see what a program starts by itself: `python -c`, `make`,
+6. Names are compared as file systems of Macs do, without letter case. A redirection target is compared as written and with
+   the links that exist when the script is judged. Links and copies the script makes itself stay out of sight.
+7. Programs that hand text to another shell or read commands from their input (`ssh`, `su`, `watch`, `expect`) always ask.
+8. The operating system's sandbox stays the boundary. The rules cannot see what a program starts by itself: `python -c`, `make`,
    a git alias, an editor, a script file, or a wrapper that is not in the list.
-7. Only the launcher applies the rules. The functions that put a sandbox up refuse a policy that still has them.
+9. Only the launcher applies the rules. The functions that put a sandbox up refuse a policy that still has them.
 
 ### Self-checks
 
@@ -133,6 +136,16 @@ two limits are only documented (programs that start others by themselves, and th
 - `tests/shell_differential.rs` runs scripts in the shells of the machine and compares: about 100 written ones, an assignment
   to every variable a shell knows, and random changes to harmless scripts. A long run on macOS changed 15,000 scripts. 3,105
   passed the rules, and none of them ran the denied command in sh, bash 3.2, dash or zsh 5.9.
+
+The second round (`eda1dfd831`) closed all of these and found 5 more P0 in the shell rules, 3 P2 and 3 P3. Again nothing in the
+network, proxy or descriptor parts was P0 or P1. All were fixed:
+
+- bash 3.2 expands the file after `>&` twice, so only numbers are read there.
+- Macs run `ENV` as `env` and take "ſ" for "s", so names are folded before any comparison.
+- `xargs` and `find` can fill in the program of a wrapper or shell behind them. Such a command asks.
+- An escape can spell the percent sign of a `printf` format.
+- The self-check no longer fails for `loopback_only` with every port open on macOS.
+- Found while fixing: zsh runs `=(command)` inside a parameter's default text. Only a short list of characters is read there.
 
 ## Repository gates
 

@@ -7,6 +7,8 @@ use std::time::Duration;
 use super::rules::{Target, TargetHost, is_public_address};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// For an address with another one behind it. A dead one must not use up the client's patience.
+const NEXT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Addresses of one name that are tried before the proxy gives up.
 const MAX_ATTEMPTS: usize = 4;
 
@@ -73,8 +75,14 @@ impl Dialer {
         if !addresses.iter().all(|address| (self.permits)(address.ip())) {
             return Err(DialError::Refused);
         }
-        for address in addresses.iter().take(MAX_ATTEMPTS) {
-            let Ok(stream) = TcpStream::connect_timeout(address, CONNECT_TIMEOUT) else {
+        let tried = addresses.len().min(MAX_ATTEMPTS);
+        for (at, address) in addresses.iter().take(tried).enumerate() {
+            let patience = if at + 1 < tried {
+                NEXT_TIMEOUT
+            } else {
+                CONNECT_TIMEOUT
+            };
+            let Ok(stream) = TcpStream::connect_timeout(address, patience) else {
                 continue;
             };
             let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
