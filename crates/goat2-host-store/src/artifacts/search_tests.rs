@@ -184,6 +184,8 @@ fn scripts_are_not_text_and_a_summary_fits_its_limit() {
     assert_eq!(store.previews(&[latest]).unwrap().previews[0].text, stored);
 }
 
+type Migrated = (ArtifactStore, Vec<ArtifactId>);
+
 /// A schema 4 store with these artifacts, opened again at schema 5 with nothing indexed yet.
 fn migrated(
     dir: &Path,
@@ -231,7 +233,7 @@ fn the_backfill_says_it_is_running_and_ends_past_a_damaged_text() {
 #[test]
 fn an_update_during_the_backfill_keeps_the_newer_text() {
     let dir = tempfile::tempdir().unwrap();
-    let slot: Arc<Mutex<Option<(ArtifactStore, Vec<ArtifactId>)>>> = Arc::default();
+    let slot: Arc<Mutex<Option<Migrated>>> = Arc::default();
     let inner = slot.clone();
     let hook: FailHook = Arc::new(move |at| {
         if at == FailPoint::SweepBeforeFiling
