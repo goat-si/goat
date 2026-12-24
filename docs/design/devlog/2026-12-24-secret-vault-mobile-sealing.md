@@ -63,6 +63,8 @@ sealed answer is never sent to such a target.
 - Text in Swift and Kotlin text fields cannot be wiped. The bytes that get sealed are.
 - Phones of a hub go with that hub. Removing a phone on its hub does not delete what it sent to another machine through
   that hub, because the hub does not tell that machine. Such a value ends after 24 hours, or when the hub is removed.
+- A row stays open after its value was used. When the Pen session of a machine ends and does not come back, a project that
+  took an answer through a hub in the last 25 hours gives no secret to agents until then. That was so for sealed answers.
 - A phone that pairs again gets a new device id, so stored answers of the old pairing are deleted.
 - A sealed answer without a clear reply is not sent again. The person declines, and the agent asks again.
 - On Android, a checked computer with really changed keys has to be paired again in Settings.
@@ -77,6 +79,9 @@ was refused on iOS only, and Android let the person answer again after a refusal
 A second review by Claude Opus 5.6 failed the lane after the merges, with one P1: only sealed answers were on record,
 and the apps send plain ones on a direct connection, so removing a phone deleted nothing. The test had used a frame that
 no app sends. Two tests now send the plain frame over a phone connection, and both failed before the fix.
+
+The second look at that fix failed too, with one P1: GOAT web of the same account is in no phone list, so its answers were
+refused. It also found that a late answer could put the first one at risk. Both are fixed with tests that failed before.
 
 ## Verification
 

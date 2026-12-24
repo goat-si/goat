@@ -1,5 +1,6 @@
 //! Secret answers and managed secret commands.
 
+use goat2_host_mesh::secret_intake::command::unavailable;
 use goat2_host_mesh::secret_intake::plain::{PlainAnswer, store_on_record};
 
 use super::*;
@@ -35,8 +36,10 @@ pub(super) async fn answer_secret_request(
     let record = PlainAnswer {
         thread_id: thread_id.clone(),
         request_id: request_id.clone(),
-        scope: crate::core::secret_ledger::secret_scope(host, &thread_id).ok(),
-        has_value: !matches!(answer, goat2_contracts::SecretRequestAnswer::Decline),
+        scope: crate::core::secret_ledger::secret_scope(host, &thread_id)
+            .map_err(|error| unavailable(&error.0)),
+        stores_value: !matches!(answer, goat2_contracts::SecretRequestAnswer::Decline)
+            && secret_intake::pending_request(host, &thread_id, &request_id).is_ok(),
     };
     let now_ms = host.secret_now_ms();
     let store = store_answer(host, person, thread_id, request_id, answer);

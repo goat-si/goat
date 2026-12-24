@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use goat2_contracts::{RequestId, ThreadId};
 use goat2_thread_store::sqlite_space;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::IntakeError;
-use super::plain::{PlainAnswer, PlainSender};
+use super::plain::PlainSender;
 
 /// Longer than the host keeps any stored answer: 24 hours (goat2-host-secrets SECRET_REF_TTL_MS), and for a sign-in
 /// code some minutes more.
@@ -164,7 +165,7 @@ impl BurnLedger {
     /// this machine, so it never counts as a used envelope. A second try of one sender keeps a removal that is not done.
     pub fn record_plain(
         &self,
-        answer: &PlainAnswer,
+        (thread_id, request_id): (&ThreadId, &RequestId),
         scope: &str,
         sender: &PlainSender,
         now_ms: i64,
@@ -183,8 +184,8 @@ impl BurnLedger {
                  ON CONFLICT DO UPDATE SET burned_at = excluded.burned_at, scope = excluded.scope,
                    revoked_at = CASE WHEN discarded_at IS NULL THEN revoked_at END, discarded_at = NULL",
                 params![
-                    answer.request_id.as_str(),
-                    answer.thread_id.as_str(),
+                    request_id.as_str(),
+                    thread_id.as_str(),
                     id,
                     now_ms,
                     scope,

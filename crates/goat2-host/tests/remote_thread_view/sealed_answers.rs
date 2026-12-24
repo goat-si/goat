@@ -11,6 +11,8 @@ use goat2_host_mesh::secret_intake::{BurnId, BurnSource, IntakeKeys, RevokedSour
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::secret_seal::{self, Expected, Meta, Offer};
 
+use goat2_host::ws::phone::PhoneDeliveryClient;
+
 use super::phone_answers::{PhoneDoor, paired};
 use super::*;
 
@@ -701,13 +703,24 @@ async fn a_revoked_unused_answer_is_deleted_at_once() {
 /// The plain answer that both apps send, over a real phone connection. Returns how many files on B hold it.
 async fn answer_plainly(
     asked: &Asked,
-    (host, phones): (&Host, &Arc<Phones>),
+    from: (&Host, &Arc<Phones>),
     (id, seed): (&str, u8),
     machine: Option<Value>,
 ) -> usize {
-    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
     let key = text(identity(seed).noise_pub());
-    let mut ws = door.connect(paired((id, &key))).await;
+    let reply = plain_reply(asked, from, paired((id, &key)), machine).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    asked.stored()
+}
+
+async fn plain_reply(
+    asked: &Asked,
+    (host, phones): (&Host, &Arc<Phones>),
+    client: PhoneDeliveryClient,
+    machine: Option<Value>,
+) -> Value {
+    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
+    let mut ws = door.connect(client).await;
     let mut frame = json!({"type": "answer_secret_request", "reqId": "plain", "clientRequestId": "plain",
         "threadId": asked.thread, "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
     if let Some(machine) = machine {
@@ -718,11 +731,44 @@ async fn answer_plainly(
         let reply = receive(&mut ws).await;
         if reply["reqId"] == "plain" {
             assert_eq!(reply["type"], "command_result", "{reply}");
-            assert_eq!(reply["ok"], true, "{reply}");
-            break;
+            return reply;
         }
     }
-    asked.stored()
+}
+
+/// GOAT web that is signed in with the account is never in the phone list, so its answer must not wait for one.
+#[tokio::test]
+async fn a_browser_of_the_same_account_answers_without_being_a_listed_phone() {
+    let asked = asked().await;
+    let web = PhoneDeliveryClient::Client(goat2_mesh::pen::ServiceClient {
+        id: "web-acct:user_1:0123456789abcdef".into(),
+        noise_pub: text(identity(7).noise_pub()),
+        account_verified: true,
+    });
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    let reply = plain_reply(&asked, own, web, None).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(asked.stored(), 1);
+    asked.mesh.close().await;
+}
+
+/// The window answered first. A phone that comes late and is removed takes nothing of that along.
+#[tokio::test]
+async fn a_late_plain_answer_does_not_put_the_first_one_at_risk() {
+    let asked = asked().await;
+    let own = (&asked.mesh.b.host, &asked.own_phones);
+    let frame = json!({"type": "answer_secret_request", "reqId": "w", "clientRequestId": "w", "threadId": asked.thread,
+        "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
+    let window = WsHost::command(own.0, serde_json::from_value(frame).unwrap()).await;
+    window.unwrap();
+    let key = text(identity(3).noise_pub());
+    let late = plain_reply(&asked, own, paired((OWN_PHONE, &key)), None).await;
+    assert_eq!(late["error"]["reason"], "already_answered", "{late}");
+
+    let _ = asked.own_phones.remove(&[OWN_PHONE.to_owned()]).await;
+
+    assert_eq!(asked.stored(), 1);
+    asked.mesh.close().await;
 }
 
 /// A directly connected phone sends its answer as it is, inside the Pen session. Removing the phone deletes it as well.

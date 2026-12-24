@@ -544,13 +544,12 @@ async fn the_retry_ends_with_the_intake_also_while_something_is_left() {
     worker.await.unwrap();
 }
 
-fn plain(request_id: &str) -> plain::PlainAnswer {
-    plain::PlainAnswer {
-        thread_id: "thr_1".into(),
-        request_id: request_id.into(),
-        scope: Some(SCOPE.into()),
-        has_value: true,
-    }
+fn record(
+    host: &SecretIntake,
+    request: &str,
+    sender: &plain::PlainSender,
+) -> Result<(), IntakeError> {
+    host.record_plain((&"thr_1".into(), &request.into()), SCOPE, sender, NOW)
 }
 
 /// The removal was compared while the plain answer was on its way, and nothing would compare it again.
@@ -560,11 +559,11 @@ fn a_plain_answer_that_comes_after_the_removal_of_its_sender_is_refused() {
     let host = start(dir.path());
     let phone = plain::PlainSender::Phone("phone".into());
     let hub = plain::PlainSender::Node("hub".into());
-    assert_eq!(host.record_plain(&plain("req_1"), &phone, NOW), Ok(()));
+    assert_eq!(record(&host, "req_1", &phone), Ok(()));
     let refused = Err(IntakeError::UnknownDevice);
-    assert_eq!(host.record_plain(&plain("req_2"), &hub, NOW), refused);
+    assert_eq!(record(&host, "req_2", &hub), refused);
     host.compare_phones(Some(&listed(&[])), NOW);
-    assert_eq!(host.record_plain(&plain("req_3"), &phone, NOW), refused);
+    assert_eq!(record(&host, "req_3", &phone), refused);
     assert!(blocked(&host), "the first answer is still there");
 }
 
@@ -574,7 +573,7 @@ fn the_record_of_a_plain_answer_keeps_its_removal() {
     let dir = tempfile::tempdir().unwrap();
     let host = start(dir.path());
     let phone = plain::PlainSender::Phone("phone".into());
-    host.record_plain(&plain("req_1"), &phone, NOW).unwrap();
+    record(&host, "req_1", &phone).unwrap();
     assert_eq!(
         host.ledger().unwrap().is_burned("req_1", "thr_1", "me"),
         Ok(false)
@@ -583,13 +582,12 @@ fn the_record_of_a_plain_answer_keeps_its_removal() {
 
     host.compare_phones(Some(&listed(&[])), NOW);
     let ledger = host.ledger().unwrap();
-    ledger
-        .record_plain(&plain("req_1"), SCOPE, &phone, NOW)
-        .unwrap();
+    let record_again = |ledger: &BurnLedger| {
+        ledger.record_plain((&"thr_1".into(), &"req_1".into()), SCOPE, &phone, NOW)
+    };
+    record_again(ledger).unwrap();
     assert_eq!(ledger.awaiting_removal().unwrap().len(), 1);
     ledger.mark_discarded("req_1", "thr_1", NOW).unwrap();
-    ledger
-        .record_plain(&plain("req_1"), SCOPE, &phone, NOW)
-        .unwrap();
+    record_again(ledger).unwrap();
     assert!(ledger.awaiting_removal().unwrap().is_empty());
 }

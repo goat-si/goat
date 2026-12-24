@@ -711,10 +711,7 @@ pub(super) async fn connection(
                             let authority = phone.as_ref().map(phone::PhoneSession::authority);
                             let from_phone = phone.is_some();
                             // Removing the phone later has to find the answer it sent.
-                            let answered_by = match &sealed_sender {
-                                crate::api::SealedSender::Phone { id, .. } if matches!(frame, ClientFrame::AnswerSecretRequest { .. }) => Some(goat2_host_mesh::secret_intake::plain::PlainSender::Phone(id.clone())),
-                                _ => None,
-                            };
+                            let answered_by = phone.as_ref().filter(|_| matches!(frame, ClientFrame::AnswerSecretRequest { .. })).and_then(phone::PhoneSession::plain_sender);
                             let machine_check_sender = matches!(frame, ClientFrame::MachineCheck { .. }).then(|| sealed_sender.clone());
                             let sealed_sender = matches!(frame, ClientFrame::OpenSecretIntake { .. } | ClientFrame::AnswerSecretEnvelope { .. })
                                 .then(|| sealed_sender.clone());

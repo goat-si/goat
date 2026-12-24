@@ -21,8 +21,8 @@ pub enum PlainSender {
 }
 
 impl PlainSender {
-    /// Runs a command of this sender. The windows of this computer and its browsers run theirs without one, because
-    /// nobody can remove them.
+    /// Runs a command of this sender. The windows of this computer and browsers run theirs without one, also GOAT web of
+    /// the same account, because none of them is in a list that they can be removed from.
     pub async fn scope<F: Future>(self, command: F) -> F::Output {
         SENDER.scope(self, command).await
     }
@@ -32,10 +32,11 @@ impl PlainSender {
 pub struct PlainAnswer {
     pub thread_id: ThreadId,
     pub request_id: RequestId,
-    /// Scope the value will be stored under. None: the thread is gone.
-    pub scope: Option<String>,
-    /// False for a refusal, which leaves nothing to delete.
-    pub has_value: bool,
+    /// Scope the value will be stored under, or why it cannot be stored now.
+    pub scope: Result<String, CommandError>,
+    /// False when nothing will be stored: the person refused, or the request is already answered. A row would then only
+    /// put the answer of somebody else at risk.
+    pub stores_value: bool,
 }
 
 /// Stores an answer after its sender is on record. Without the record it is not stored, because a later removal could
@@ -48,13 +49,22 @@ pub async fn store_on_record(
     store: impl Future<Output = Result<CommandValue, CommandError>>,
 ) -> Result<CommandValue, CommandError> {
     let sender = SENDER.try_with(Clone::clone).ok();
-    if answer.has_value
+    if answer.stores_value
         && let (Some(sender), Some(intake)) = (sender, intake.cloned())
     {
-        tokio::task::spawn_blocking(move || intake.record_plain(&answer, &sender, now_ms))
-            .await
-            .unwrap_or(Err(IntakeError::LedgerUnavailable))
-            .map_err(intake_error)?;
+        let PlainAnswer {
+            thread_id,
+            request_id,
+            scope,
+            ..
+        } = answer;
+        let scope = scope?;
+        tokio::task::spawn_blocking(move || {
+            intake.record_plain((&thread_id, &request_id), &scope, &sender, now_ms)
+        })
+        .await
+        .unwrap_or(Err(IntakeError::LedgerUnavailable))
+        .map_err(intake_error)?;
     }
     store.await
 }
@@ -63,7 +73,8 @@ impl SecretIntake {
     /// Waits for the disk.
     pub(super) fn record_plain(
         &self,
-        answer: &PlainAnswer,
+        request: (&ThreadId, &RequestId),
+        scope: &str,
         sender: &PlainSender,
         now_ms: i64,
     ) -> Result<(), IntakeError> {
@@ -77,7 +88,6 @@ impl SecretIntake {
         if !known {
             return Err(IntakeError::UnknownDevice);
         }
-        let scope = answer.scope.as_deref().ok_or(IntakeError::NotOpen)?;
-        self.ledger()?.record_plain(answer, scope, sender, now_ms)
+        self.ledger()?.record_plain(request, scope, sender, now_ms)
     }
 }

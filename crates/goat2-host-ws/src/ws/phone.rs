@@ -1107,6 +1107,18 @@ impl PhoneSession {
         }
     }
 
+    /// This session as the sender of a plain secret answer. None for a browser: it is in no list, so nobody can remove it.
+    pub(super) fn plain_sender(
+        &self,
+    ) -> Option<goat2_host_mesh::secret_intake::plain::PlainSender> {
+        match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if !c.account_verified => Some(
+                goat2_host_mesh::secret_intake::plain::PlainSender::Phone(c.id.clone()),
+            ),
+            _ => None,
+        }
+    }
+
     /// The same check as [Self::is_still_active], readable by the command while it runs.
     pub(super) fn authority(&self) -> goat2_host_mesh::caller_authority::CallerAuthority {
         let gate = self.gate.clone();
