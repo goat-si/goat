@@ -12,3 +12,13 @@
 [data-v1][data-goat2-dock] [data-goat2-cua-dock] button:not(:disabled):active {
   transform: translateY(1px);
 }
+
+/* Inside a composer the drawer is the top of the same card: the card draws the fill, edge and highlight, and the drawer
+   keeps one hairline above the input. A drawer without a composer (WorkerAnswerDock) still draws its own edge. */
+[data-chat-composer-main-surface] [data-goat2-dock] [data-composer-banner-surface="attached"]::before {
+  background: none;
+  border-color: transparent transparent var(--border-subtle);
+  border-bottom-style: solid;
+  border-bottom-width: var(--hairline-width, 1px);
+  box-shadow: none;
+}

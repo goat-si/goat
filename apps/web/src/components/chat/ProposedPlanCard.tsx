@@ -22,6 +22,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
+import { QUIET_CARD_BUTTON } from "../../dock/requestCardStyles.ts";
 import { Badge } from "../ui/badge";
 import {
   Dialog,
@@ -161,7 +162,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   return (
-    <div className="rounded-[14px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) p-4 sm:p-5">
+    <div className="rounded-(--radius-card) border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">Plan</Badge>
@@ -172,7 +173,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
         </div>
         <Menu>
           <MenuTrigger
-            render={<Button aria-label="Plan actions" size="icon-xs" variant="outline" />}
+            render={<Button aria-label="Plan actions" size="icon-xs" variant="secondary" className={QUIET_CARD_BUTTON} />}
           >
             <EllipsisIcon aria-hidden="true" className="size-4" />
           </MenuTrigger>
@@ -226,7 +227,8 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
           <div className="mt-4 flex justify-center">
             <Button
               size="sm"
-              variant="outline"
+              variant="secondary"
+              className={QUIET_CARD_BUTTON}
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
             >

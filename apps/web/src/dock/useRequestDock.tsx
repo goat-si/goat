@@ -1,6 +1,6 @@
 // GOAT 2 seam (lane F, needs-you dock): the composer's top drawer for GOAT 2's open requests,
 // with v1's own panels and answer helpers. The drawer markup is v1 ChatComposer.tsx's top drawer @916b5cc
-// (ComposerBanner.Attachment / Root / Row, warning + spacious for an approval, info for questions); the answer state is
+// (ComposerBanner.Attachment / Root / Row, spacious for an approval, whose sign and label carry the warning color, info for questions); the answer state is
 // v1 usePendingThreadRequests.ts's (drafts per request, question index, responding ids), without v1's draft store:
 // - one request at a time, approvals first, then questions oldest first (v1 pendingApprovals[0] / pendingUserInputs);
 // - while a question is active the composer input is that question's free-text answer (v1
@@ -734,7 +734,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const wrapDrawer = (
     body: ReactNode,
     opts: {
-      readonly variant: "default" | "warning" | "info";
+      readonly variant: "default" | "info";
       readonly density?: "default" | "spacious";
       readonly attrs?: Readonly<Record<string, string>>;
     },
@@ -797,7 +797,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : approval && cuaApprovalMeta && activeEntryBody
           ? wrapDrawer(activeEntryBody, { variant: "default", attrs: { "data-goat2-cua-dock": "approval" } })
           : approval && activeEntryBody
-            ? wrapDrawer(activeEntryBody, { variant: "warning" })
+            ? wrapDrawer(activeEntryBody, { variant: "default" })
             : userInput && secretEntry
             ? wrapDrawer(
                 <SecretRequestCard
