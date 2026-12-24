@@ -84,7 +84,7 @@ async fn a_stop_of_the_thread_reaches_a_process_that_waits_for_the_launcher() {
         };
         let (started, ()) = tokio::join!(start, stop);
         let error = started.unwrap_err();
-        assert!(error.message.contains("stopped"), "{}", error.message);
+        assert_eq!(error.message, stopped_while_starting().message);
         assert!(manager.list(&thread(), true).is_empty());
         assert!(!dir.path().join("ran").exists());
     }
