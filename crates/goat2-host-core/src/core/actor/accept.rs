@@ -37,6 +37,7 @@ impl Actor {
             return Ok(InputAck {
                 input_id: prior.input_id,
                 run_id: None,
+                repeated: true,
             });
         }
         self.check_tui_free().await?;
@@ -987,6 +988,10 @@ impl Actor {
         if !is_retry_admission {
             self.maybe_start();
         }
-        Ok(InputAck { input_id, run_id })
+        Ok(InputAck {
+            input_id,
+            run_id,
+            repeated: false,
+        })
     }
 }

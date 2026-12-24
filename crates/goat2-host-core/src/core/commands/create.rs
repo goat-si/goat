@@ -59,6 +59,17 @@ pub async fn ask<T>(
     ask_send(host, id, make)?.await
 }
 
+/// [ask] for a caller that acts as soon as the actor answered: [ask] on a bot's thread returns only
+/// after the Hub receipt, which waits for the whole turn. `answered` runs once, before that wait.
+pub async fn ask_answered<T>(
+    host: &Host,
+    id: &ThreadId,
+    make: impl FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+    answered: impl FnOnce(&T),
+) -> Result<T, Refusal> {
+    send_then(host, id, make, answered)?.await
+}
+
 const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
@@ -71,6 +82,19 @@ pub(crate) fn ask_send<T, F>(
 ) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F>, Refusal>
 where
     F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+{
+    send_then(host, id, make, |_: &T| {})
+}
+
+fn send_then<T, F, A>(
+    host: &Host,
+    id: &ThreadId,
+    make: F,
+    answered: A,
+) -> Result<impl std::future::Future<Output = Result<T, Refusal>> + use<T, F, A>, Refusal>
+where
+    F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
+    A: FnOnce(&T),
 {
     let (tx, rx) = oneshot::channel();
     // The actor rechecks the MCP brain deadline at dequeue and before the effect.
@@ -103,6 +127,7 @@ where
             Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
             _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
         })??;
+        answered(&answer);
         if let Some(receipt) = receipt {
             // The actor has accepted this input. Only another run waiting
             // on its tool needs a deadline for the retained Hub receipt.

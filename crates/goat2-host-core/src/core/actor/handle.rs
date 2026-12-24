@@ -481,6 +481,7 @@ impl Actor {
             return Ok(InputAck {
                 input_id: old.input_id,
                 run_id: None,
+                repeated: true,
             });
         }
         self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None, None)
@@ -552,6 +553,7 @@ impl Actor {
                                         Some(InputAck {
                                             input_id: accepted.input_id,
                                             run_id: None,
+                                            repeated: true,
                                         })
                                     }
                                     _ => None,

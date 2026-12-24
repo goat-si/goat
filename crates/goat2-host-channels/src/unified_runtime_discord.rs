@@ -2,6 +2,7 @@
 //! direct interaction notices, and inbound Discord message handling.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{AppEventProvider, ChannelConnectionStatus, ChannelPlatform};
@@ -18,9 +19,9 @@ use zeroize::Zeroizing;
 use super::unified_discord_interactions::{DISCORD_INTERACTION_TTL_MS, PendingDiscordInteraction};
 
 use super::{
-    FlushCadence, RuntimeDeps, SupervisedTask, UnifiedChannelInboundSink, UnifiedInboundMessage,
-    now_ms, redact_err, resolve_runtime_creds, run_periodic_flusher, short_id,
-    unified_discord_outbox, unified_discord_turns, wait_backoff,
+    AcceptedInbound, FlushCadence, RuntimeDeps, SupervisedTask, UnifiedChannelInboundSink,
+    UnifiedInboundMessage, now_ms, redact_err, resolve_runtime_creds, run_periodic_flusher,
+    short_id, unified_discord_outbox, unified_discord_turns, wait_backoff,
 };
 
 // -----------------------------------------------------------------------------
@@ -401,12 +402,14 @@ pub(super) async fn process_discord_inbound(
                 .existing_thread_id
                 .clone()
                 .unwrap_or_else(|| acc.suggested_thread_id.clone());
+            let mut pushed = false;
             let token_for_rekey = pending_interaction
                 .as_ref()
                 .map(|p| p.interaction_token.as_str().to_owned());
             if let Some(ref pi) = pending_interaction {
-                deps.discord_interactions
-                    .push_thread_interaction(&target_tid, pi.clone(), now);
+                pushed =
+                    deps.discord_interactions
+                        .push_thread_interaction(&target_tid, pi.clone(), now);
             }
             let prev_conv = if acc.start_new_conversation {
                 deps.discord
@@ -428,7 +431,12 @@ pub(super) async fn process_discord_inbound(
                 notified_seq: 0,
                 created_at_ms: now,
             };
-            let pre_inserted = if acc.start_new_conversation {
+            let redelivered = prev_conv
+                .as_ref()
+                .is_some_and(|c| c.thread_id == target_tid);
+            let pre_inserted = if redelivered {
+                false
+            } else if acc.start_new_conversation {
                 deps.discord.store().upsert_conversation(&pre_conv).is_ok()
             } else if acc.existing_thread_id.is_none() {
                 deps.discord
@@ -462,14 +470,47 @@ pub(super) async fn process_discord_inbound(
                 attachments,
                 auth_header_value: None,
             };
+            let accepted_here = AtomicBool::new(false);
+            let on_accepted = |accepted: AcceptedInbound<'_>| {
+                accepted_here.store(true, Ordering::SeqCst);
+                if accepted.repeated
+                    && !accepted.running
+                    && pushed
+                    && let Some(ref tok) = token_for_rekey
+                {
+                    // Its answer is already out: the command's reply must not take the next one.
+                    deps.discord_interactions
+                        .remove_thread_token(&target_tid, tok);
+                }
+                if !deps.live.wanted(accepted) {
+                    return;
+                }
+                unified_discord_turns::follow_discord_turn(
+                    deps,
+                    sink,
+                    unified_discord_turns::DiscordTurn {
+                        connection: &cid,
+                        channel: d_tid.as_deref().unwrap_or(&channel_id).trim(),
+                        direct: is_direct_message,
+                        sender: sender_id.trim(),
+                        thread: accepted.thread,
+                        text: &acc.text,
+                        linked: acc.linked,
+                        since_ms: now,
+                        command: pending_interaction.as_ref(),
+                    },
+                );
+            };
             // A run on another machine has no live events here.
             let delivered = match deps.route(&msg).await {
-                Ok(Some(tid)) => Ok((tid, false)),
-                Ok(None) => sink.deliver_inbound(msg).await.map(|tid| (tid, true)),
+                Ok(Some(tid)) => Ok(tid),
+                Ok(None) => sink.deliver_inbound(msg, &on_accepted).await,
                 Err(err) => Err(err),
             };
-            let (tid, routed_locally) = match delivered {
-                Ok(delivered) => delivered,
+            let tid = match delivered {
+                Ok(tid) => tid,
+                // The bot has the message and answers it: nothing to undo or to announce.
+                Err(err) if accepted_here.load(Ordering::SeqCst) => return Err(err),
                 Err(err) => {
                     if let Some(ref tok) = token_for_rekey {
                         deps.discord_interactions
@@ -552,23 +593,6 @@ pub(super) async fn process_discord_inbound(
             };
             if deps.app_event_sink.offer(app_event).is_err() {
                 tracing::warn!(kind = "retryable", "Discord app event admission failed");
-            }
-            if routed_locally {
-                unified_discord_turns::follow_discord_turn(
-                    deps,
-                    sink,
-                    unified_discord_turns::DiscordTurn {
-                        connection: &cid,
-                        channel: d_tid.as_deref().unwrap_or(&channel_id).trim(),
-                        direct: is_direct_message,
-                        sender: sender_id.trim(),
-                        thread: &tid,
-                        text: &acc.text,
-                        linked: acc.linked,
-                        since_ms: now,
-                        command: pending_interaction.as_ref(),
-                    },
-                );
             }
             if tid.as_str() != target_tid {
                 if let Some(ref tok) = token_for_rekey {

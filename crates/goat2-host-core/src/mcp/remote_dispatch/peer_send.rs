@@ -535,7 +535,9 @@ pub(super) async fn handle_remote_send(
     .await
     {
         Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
-        Ok(InputAck { input_id, run_id }) => {
+        Ok(InputAck {
+            input_id, run_id, ..
+        }) => {
             if let Some((grant, _)) = &granted {
                 host.inner
                     .mesh

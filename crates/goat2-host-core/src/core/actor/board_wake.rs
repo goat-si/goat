@@ -296,6 +296,7 @@ impl Actor {
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
+                repeated: false,
             });
         }
         let blocked_by_followup = pending.iter().any(thread_rules::is_followup_barrier);
@@ -372,6 +373,7 @@ impl Actor {
             Ok(Ok(id)) => Ok(id.map(|input_id| InputAck {
                 input_id,
                 run_id: None,
+                repeated: true,
             })),
             _ => Err(Refusal::new(Reason::Internal, "failed to read wakes")),
         }

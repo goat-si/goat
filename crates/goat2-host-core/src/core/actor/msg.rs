@@ -63,6 +63,8 @@ pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 pub struct InputAck {
     pub input_id: InputId,
     pub run_id: Option<RunId>,
+    /// The thread already had this input: a redelivery, answered from its log.
+    pub repeated: bool,
 }
 
 /// Queue edits (`input.changed`).

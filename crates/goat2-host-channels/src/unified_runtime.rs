@@ -189,10 +189,30 @@ pub async fn download_inbound_attachments_with_text(
     (text, batch.attachments)
 }
 
+/// An input that is in its thread's log while the Hub may still have to confirm it.
+#[derive(Clone, Copy, Debug)]
+pub struct AcceptedInbound<'a> {
+    pub thread: &'a ThreadId,
+    /// A redelivery of an input the thread already had.
+    pub repeated: bool,
+    /// The thread works now or has input waiting.
+    pub running: bool,
+}
+
+/// Told once per delivery, as soon as the input is accepted.
+pub type OnAccepted<'a> = &'a (dyn Fn(AcceptedInbound<'_>) + Send + Sync);
+
 /// Host seam wired by `goat2-host-core` so Layer 2 runtime loops stay decoupled from `Host`.
 #[async_trait]
 pub trait UnifiedChannelInboundSink: Send + Sync {
-    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String>;
+    /// Returns once the Hub confirmed the input, which can take the whole turn. `accepted` runs
+    /// before that wait: an error after it means unconfirmed, never lost, so the connector keeps
+    /// the conversation and lets the message be redelivered. An error without it: not accepted.
+    async fn deliver_inbound(
+        &self,
+        msg: UnifiedInboundMessage,
+        accepted: OnAccepted<'_>,
+    ) -> Result<ThreadId, String>;
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         None
     }
