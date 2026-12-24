@@ -249,7 +249,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 
 | Secret | Scope / Job (Environment) | Purpose |
 | --- | --- | --- |
-| `GOAT_RELEASES_APP_ID` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App ID for `actions/create-github-app-token@v2`, scoped strictly to `owner: goat-si`, `repositories: goat2-releases`. |
+| `GOAT_RELEASES_APP_ID` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App ID for `actions/create-github-app-token@v3`, scoped strictly to `owner: goat-si`, `repositories: goat2-releases`. |
 | `GOAT_RELEASES_APP_PRIVATE_KEY` | Hosted `ubuntu-24.04` `publish` job only (`environment: goat2-release-publish`) | GitHub App private key paired with `GOAT_RELEASES_APP_ID`. |
 | `GOAT2_RELEASE_ED25519_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | **Required for all production releases.** Ed25519 private key (PEM or base64 raw/PKCS8) used by `assemble` (`--signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY --require-feed-signature`) to sign desktop update feed entries and generate `SHA256SUMS.sig` (consumed by `crates/goat2-host/src/update.rs` and required by `publish-release.ts`). |
 | `GOAT2_RELEASE_MLDSA65_PRIVATE_KEY` | Hosted `ubuntu-24.04` `assemble` job only (`environment: goat2-release-assemble`) | ML-DSA-65 private key (PKCS#8 PEM) that signs `SHA256SUMS.mldsa65.sig`. Used only when `crates/goat2-host-service/src/update/release-mldsa65-public-key.pem` is committed, and then required and checked against it (section 6). Ignored while that file is absent, so it may be set first. |
