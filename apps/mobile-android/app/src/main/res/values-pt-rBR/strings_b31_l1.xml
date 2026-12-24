@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b31_bot_new_name">Novo bot</string>
+    <plurals name="b31_work_read">
+        <item quantity="one">%1$d arquivo lido</item>
+        <item quantity="other">%1$d arquivos lidos</item>
+    </plurals>
+    <plurals name="b31_work_list">
+        <item quantity="one">arquivos listados %1$d vez</item>
+        <item quantity="other">arquivos listados %1$d vezes</item>
+    </plurals>
+    <plurals name="b31_work_edit">
+        <item quantity="one">%1$d arquivo alterado</item>
+        <item quantity="other">%1$d arquivos alterados</item>
+    </plurals>
+    <plurals name="b31_work_command">
+        <item quantity="one">%1$d comando executado</item>
+        <item quantity="other">%1$d comandos executados</item>
+    </plurals>
+    <plurals name="b31_work_thread">
+        <item quantity="one">%1$d conversa criada</item>
+        <item quantity="other">%1$d conversas criadas</item>
+    </plurals>
+    <plurals name="b31_work_device">
+        <item quantity="one">dispositivo usado %1$d vez</item>
+        <item quantity="other">dispositivo usado %1$d vezes</item>
+    </plurals>
+    <plurals name="b31_work_browser">
+        <item quantity="one">navegador usado %1$d vez</item>
+        <item quantity="other">navegador usado %1$d vezes</item>
+    </plurals>
+    <plurals name="b31_work_web">
+        <item quantity="one">%1$d busca na web</item>
+        <item quantity="other">%1$d buscas na web</item>
+    </plurals>
+    <plurals name="b31_work_code">
+        <item quantity="one">%1$d busca no código</item>
+        <item quantity="other">%1$d buscas no código</item>
+    </plurals>
+    <plurals name="b31_work_tool">
+        <item quantity="one">%1$d ferramenta usada</item>
+        <item quantity="other">%1$d ferramentas usadas</item>
+    </plurals>
+    <plurals name="b31_work_update">
+        <item quantity="one">%1$d atualização recebida</item>
+        <item quantity="other">%1$d atualizações recebidas</item>
+    </plurals>
+    <plurals name="b31_work_other">
+        <item quantity="one">%1$d outra ação</item>
+        <item quantity="other">%1$d outras ações</item>
+    </plurals>
+    <string-array name="b31_thread_text">
+        <item>Trabalhou por {0}</item>
+        <item>Trabalhou</item>
+        <item>Você parou após {0}</item>
+        <item>Você parou esta resposta</item>
+        <item>Continuou por {0}</item>
+        <item>Continuou</item>
+        <item>Trabalho anterior</item>
+        <item>Trabalhando há {0}</item>
+        <item>Trabalhando</item>
+        <item>Parou após {0}</item>
+        <item>Parado</item>
+        <item>Pensando</item>
+        <item>Raciocínio</item>
+        <item>Raciocínio (×{0#})</item>
+        <item>Aguardando um subagente</item>
+        <item>Aguardando {0#} subagentes</item>
+        <item>{0*} · {1#} etapa</item>
+        <item>{0*} · {1#} etapas</item>
+        <item>Reverter</item>
+        <item>Copiado</item>
+        <item>Expandido</item>
+        <item>Recolhido</item>
+        <item>Mostrando {0#} chamadas de ferramenta</item>
+        <item>{0#} linhas adicionadas, {1#} removidas</item>
+        <item>falha na chamada da ferramenta</item>
+        <item>Status da sessão</item>
+        <item>Fechar o status</item>
+        <item>Modelo</item>
+        <item>Máquina</item>
+        <item>Espaço de trabalho</item>
+        <item>Contexto</item>
+        <item>{0} (offline)</item>
+        <item>Offline</item>
+        <item>Host conectado</item>
+        <item>Modelo padrão</item>
+        <item>Espaço de trabalho local</item>
+        <item>Sem espaço de trabalho</item>
+        <item>Turno ativo</item>
+        <item>{0#} na fila</item>
+        <item>Nenhum contexto usado ainda</item>
+        <item>Mensagem durante a execução</item>
+        <item>{0*}, mensagem durante a execução</item>
+        <item>Redirecionar</item>
+        <item>Colocar na fila</item>
+        <item>Não responde a Parar</item>
+        <item>Forçar parada</item>
+        <item>Forçando a parada…</item>
+        <item>Forçar a parada do agente</item>
+        <item>Há um turno retido</item>
+        <item>Há um turno retido após reiniciar</item>
+        <item>Retomar</item>
+        <item>Parar o turno retido</item>
+        <item>Editar a mensagem na fila</item>
+        <item>Salvar</item>
+        <item>Cancelar</item>
+        <item>Redirecionar agora</item>
+        <item>Mover para cima</item>
+        <item>Mover para baixo</item>
+        <item>Remover a mensagem da fila</item>
+        <item>Anexos</item>
+        <item>Mensagem na fila</item>
+        <item>Ir para o fim</item>
+        <item>{0}, vai para a mais recente</item>
+        <item>Enviar mensagem</item>
+        <item>Adicionar à mensagem</item>
+        <item>Parar o turno atual de {0}</item>
+        <item>Parando o turno atual de {0}</item>
+        <item>Novo chat</item>
+        <item>Reabrir o chat fechado</item>
+        <item>Abre o início de {0}</item>
+        <item>Trocar de modelo</item>
+        <item>Mostrar o status da sessão</item>
+        <item>Abrir o quadro</item>
+        <item>Mudar para o modo de plano</item>
+        <item>Mudar para o modo padrão</item>
+        <item>Fazer uma pergunta à parte</item>
+        <item>Igual a /side</item>
+        <item>Bifurcar esta conversa</item>
+        <item>Limpar o contexto e iniciar uma nova sessão</item>
+        <item>Trocar o modelo do bot</item>
+        <item>Ver as habilidades disponíveis</item>
+        <item>Mencionar um aplicativo em execução</item>
+        <item>Buscar arquivos e pastas neste espaço de trabalho</item>
+        <item>Referenciar outra conversa</item>
+        <item>Ver e operar apps do computador conectado neste turno</item>
+        <item>Usar o navegador integrado neste turno</item>
+        <item>Ver e operar um dispositivo ou simulador conectado neste turno</item>
+        <item>Habilidade integrada</item>
+        <item>Este host não oferece suporte ao uso do computador.</item>
+        <item>O uso do computador está desativado neste host.</item>
+        <item>São necessárias permissões em Configurações &gt; Computador.</item>
+        <item>Bot</item>
+        <item>Conversa</item>
+        <item>Conversa · {0}</item>
+        <item>Fechar as sugestões</item>
+        <item>Habilidades</item>
+        <item>Apps</item>
+        <item>Arquivos</item>
+        <item>Conversas</item>
+        <item>Computador</item>
+        <item>Navegador</item>
+        <item>Celular</item>
+        <item>Buscando arquivos…</item>
+        <item>Carregando…</item>
+        <item>Nenhum pull request correspondente.</item>
+        <item>Nenhum pull request corresponde a “#{0}”.</item>
+        <item>Nenhuma menção correspondente.</item>
+        <item>Nenhuma menção corresponde a “@{0}”.</item>
+        <item>Nenhuma habilidade encontrada.</item>
+        <item>Nenhuma habilidade corresponde a “${0}”.</item>
+        <item>Nenhum comando correspondente.</item>
+        <item>Nenhum comando ou habilidade corresponde a “/{0}”.</item>
+        <item>{0#} nova mensagem</item>
+        <item>{0#} novas mensagens</item>
+        <item>Novas</item>
+        <item>Retido</item>
+        <item>Reter</item>
+        <item>{0}, vai para a primeira</item>
+        <item>Ocultar o aviso de novas mensagens</item>
+        <item>Novas mensagens</item>
+        <item>Iniciando</item>
+        <item>Iniciando {0}</item>
+    </string-array>
+</resources>
