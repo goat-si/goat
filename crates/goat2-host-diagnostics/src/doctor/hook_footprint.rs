@@ -211,7 +211,7 @@ fn program_word(command: &str) -> Option<String> {
         });
         if assignment {
             // Its value ends somewhere only a shell knows, and the next word could be a part of it.
-            if word.contains(|c| "`(){};|&<>".contains(c)) {
+            if word.contains(|c| "`(){}[];|&<>".contains(c)) {
                 return None;
             }
             rest = after.trim_start();
@@ -221,12 +221,38 @@ fn program_word(command: &str) -> Option<String> {
             rest = after.trim_start();
             continue;
         }
-        // A variable in the folder is fine: only the name behind the last slash is shown.
-        let shell_only = |c: char| "`$();|&<>{}[]!#*?=".contains(c);
         let name = base_name(&word);
-        let clear = !name.is_empty() && !name.starts_with('-') && !name.contains(shell_only);
-        return clear.then_some(word);
+        let clear = !name.is_empty() && !name.starts_with('-') && !name.contains('$');
+        return (clear && is_plain_path(&word)).then_some(word);
     }
+}
+
+/// Whether the whole word is a path: letters, digits and the few signs paths have, or a variable by its name. Anything
+/// else can be shell syntax or an assignment, whose end behind a slash would look like a program.
+fn is_plain_path(word: &str) -> bool {
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut rest = word;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c == '$' {
+            let braced = rest.strip_prefix('{');
+            let name = braced.unwrap_or(rest);
+            let after = name.trim_start_matches(named);
+            if after.len() == name.len() {
+                return false;
+            }
+            rest = match braced {
+                Some(_) => match after.strip_prefix('}') {
+                    Some(after) => after,
+                    None => return false,
+                },
+                None => after,
+            };
+        } else if !c.is_alphanumeric() && !"/\\._-+~@:, ".contains(c) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A shell word with its quotes removed, and what follows. None at the end or for an unclosed quote.
@@ -240,10 +266,19 @@ fn first_word(text: &str) -> Option<(String, &str)> {
             (Some('\''), _) => word.push(c),
             // On Windows a backslash separates folders.
             (_, '\\') if !cfg!(windows) => word.push(chars.next()?.1),
+            // There a shell can still read it as an escape, and the word would end elsewhere.
+            (_, '\\')
+                if chars
+                    .peek()
+                    .is_some_and(|(_, next)| "\"' \t\n".contains(*next)) =>
+            {
+                return None;
+            }
             // $'...' has escapes of its own.
             (None, '$') if chars.peek().is_some_and(|(_, next)| *next == '\'') => return None,
             (None, '"' | '\'') => quote = Some(c),
-            (None, _) if c.is_whitespace() => return Some((word, &text[at..])),
+            // As in a shell: any other space is a part of the word.
+            (None, ' ' | '\t' | '\n') => return Some((word, &text[at..])),
             _ => word.push(c),
         }
     }
@@ -588,7 +623,17 @@ mod tests {
             ("A=(x hunter2) node", None),
             ("A=${B:-x hunter2 y} node", None),
             ("A=$'x\\' hunter2 \\'y' node", None),
+            ("A=$[ 7 ] node", None),
+            ("A=x\u{a0}hunter2 node x", Some("node")),
             ("$(cat hunter2)", None),
+            ("(API_KEY=ab/hunter2 node x.js)", None),
+            ("true;API_KEY=ab/hunter2 node x.js", None),
+            ("\"$(echo \"ab/hunter2 x\" | base64 -d)\"", None),
+            ("KEY+=ab/hunter2 node x", None),
+            ("KEY[0]=ab/hunter2 node x", None),
+            ("env my-key=ab/hunter2 node x", None),
+            ("${X:-ab/hunter2 c}/bin/x", None),
+            ("x>ab/hunter2 node", None),
             ("if true; then x; fi", Some("if")),
             ("[ -f x ] && y", None),
             (

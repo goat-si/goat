@@ -88,11 +88,15 @@ impl Places {
         (home.ok().as_deref() != Some(&*self.cwd)).then_some(&*self.cwd)
     }
 
-    /// The broadest folder of the project that is not the home folder or above it: where a program can be anyone's.
+    /// The folder whose programs can be anyone's: the outermost repository around cwd, so a submodule's is the one it is
+    /// in. A home folder that is a repository does not count, and then it is the broadest folder of the project below it.
+    /// Without a repository nothing tells where the project starts, and it is cwd.
     fn untrusted(&self) -> Option<&Path> {
         let home = self.home.canonicalize().unwrap_or(self.home.clone());
+        let repositories = self.cwd.ancestors().filter(|dir| dir.join(".git").exists());
+        let outermost = repositories.filter(|dir| *dir != home).last();
         let mut project = self.project().into_iter();
-        project.find(|dir| !home.starts_with(dir))
+        outermost.or_else(|| project.find(|dir| !home.starts_with(dir)))
     }
 }
 
@@ -351,8 +355,12 @@ fn time_interpreter(name: &str, untrusted: Option<&Path>) -> Option<InterpreterS
     } else {
         &["--version"]
     };
-    // By the name PATH has: a version manager's link picks the program by it.
-    let (_, ran) = machine::timed_answer(&program, args, Some(&std::env::temp_dir()))?;
+    // By the name PATH has: a version manager's link picks the program by it. What it starts comes from PATH too.
+    let away = machine::Away {
+        dir: &std::env::temp_dir(),
+        untrusted,
+    };
+    let (_, ran) = machine::timed_answer(&program, args, Some(away))?;
     Some(InterpreterStart {
         name: name.to_owned(),
         ms: ran.as_millis() as u64,

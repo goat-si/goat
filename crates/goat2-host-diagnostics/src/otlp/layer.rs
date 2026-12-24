@@ -46,6 +46,12 @@ struct Open {
     since: Instant,
 }
 
+/// What a child span needs. It stays when [Open] is sent, for work that goes on after a response.
+struct Ids {
+    trace: [u8; 16],
+    span: [u8; 8],
+}
+
 /// What the layer looks at: GOAT's own spans from info up, and every warning and error. Its own are left out, so a
 /// failing export never reports itself.
 fn exports(meta: &Metadata<'_>) -> bool {
@@ -81,8 +87,8 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OtlpLayer {
         let Some(span) = ctx.span(id) else { return };
         let parent = span.parent().and_then(|parent| {
             let extensions = parent.extensions();
-            let open = extensions.get::<Open>()?;
-            Some((open.record.trace_id, open.record.span_id))
+            let ids = extensions.get::<Ids>()?;
+            Some((ids.trace, ids.span))
         });
         let [a, b, c, d, e, f, g, h, ..] = *uuid::Uuid::new_v4().as_bytes();
         let now = SystemTime::now();
@@ -100,7 +106,12 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for OtlpLayer {
             failed: false,
         };
         attrs.record(&mut record);
-        span.extensions_mut().insert(Open {
+        let mut extensions = span.extensions_mut();
+        extensions.insert(Ids {
+            trace: record.trace_id,
+            span: record.span_id,
+        });
+        extensions.insert(Open {
             record,
             since: Instant::now(),
         });

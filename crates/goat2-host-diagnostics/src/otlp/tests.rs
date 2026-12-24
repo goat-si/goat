@@ -366,7 +366,12 @@ fn a_request_ends_with_its_response() {
             );
             assert!(queue.try_recv().is_err());
             span.record(http::STATUS, 200u16);
-            assert_eq!(queue.try_recv().unwrap().name, http::SPAN);
+            let request = queue.try_recv().unwrap();
+            assert_eq!(request.name, http::SPAN);
+            drop(tracing::info_span!(target: "goat2_host::test", parent: &span, "later"));
+            let later = queue.try_recv().unwrap();
+            assert_eq!(later.trace_id, request.trace_id, "one trace");
+            assert_eq!(later.parent_id, Some(request.span_id));
             drop(span);
             assert!(queue.try_recv().is_err(), "sent once");
         },

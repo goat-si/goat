@@ -259,6 +259,7 @@ binaries on each release target.
   `node scripts/release/host-size.ts check --target linux-x64 --bin-dir <folder> --tighten` sets each to the size plus 3%.
 - To raise or remove one, add `Host-Size-Raise: <target>/<binary>: <reason>` to a commit message or the pull request
   text, for example `Host-Size-Raise: linux-x64/goat2-host: speech engine linked in`. Repo Hygiene refuses it otherwise.
+  Keep the line in the squash commit message: the run after the merge reads only commits.
 
 ## Repository Variables, Secrets, and Hardening (`goat-si/goat`)
 

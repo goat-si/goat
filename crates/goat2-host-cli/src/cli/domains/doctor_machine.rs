@@ -69,23 +69,44 @@ fn answer(program: &Path, args: &[&str]) -> Option<String> {
     timed_answer(program, args, None).map(|(said, _)| said)
 }
 
-/// [answer] of a program started in `dir`, and the least time it can have run.
+/// Where a program starts that must not reach a project.
+pub(super) struct Away<'a> {
+    pub(super) dir: &'a Path,
+    /// Left out of its PATH, with every folder in it.
+    pub(super) untrusted: Option<&'a Path>,
+}
+
+impl Away<'_> {
+    pub(super) fn path(&self, path: &std::ffi::OsStr) -> Option<OsString> {
+        let mut dirs: Vec<_> = goat2_engine_api::path_env::executable_folders(path).collect();
+        dirs.retain(|dir| {
+            let real = dir.canonicalize();
+            real.is_ok_and(|real| self.untrusted.is_none_or(|not| !real.starts_with(not)))
+        });
+        std::env::join_paths(dirs).ok()
+    }
+}
+
+/// [answer] of a program, and the least time it can have run.
 pub(super) fn timed_answer(
     program: &Path,
     args: &[&str],
-    dir: Option<&Path>,
+    away: Option<Away<'_>>,
 ) -> Option<(String, Duration)> {
     let began = Instant::now();
     let mut cmd = std::process::Command::new(program);
-    if let Some(dir) = dir {
-        cmd.current_dir(dir);
+    if let Some(away) = &away {
+        cmd.current_dir(away.dir);
     }
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     // As for an installer: Windows PowerShell cannot load its own cmdlets with PowerShell 7's module path.
     #[cfg(windows)]
     cmd.env_remove("PSModulePath");
     if let Some(path) = installer_path() {
-        cmd.env("PATH", path);
+        match &away {
+            Some(away) => cmd.env("PATH", away.path(&path)?),
+            None => cmd.env("PATH", path),
+        };
     }
     cmd.args(args)
         .env("npm_config_logs_max", "0")

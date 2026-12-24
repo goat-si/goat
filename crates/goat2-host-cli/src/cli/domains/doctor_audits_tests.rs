@@ -380,6 +380,39 @@ fn an_interpreter_inside_the_project_is_not_started() {
     machine.write("home/.git/HEAD", "x");
     machine.write("home/a/b/c", "x");
     assert_eq!(untrusted("home/a/b"), Some(machine.path("home/a")));
+    machine.write("work/module/.git", "gitdir: x");
+    machine.write("work/module/a/b", "x");
+    assert_eq!(
+        untrusted("work/module/a"),
+        Some(machine.path("work")),
+        "a submodule belongs to the repository it is in"
+    );
+}
+
+/// A shim outside the project looks for its own interpreter on PATH.
+#[cfg(unix)]
+#[test]
+fn a_started_program_finds_nothing_of_the_project() {
+    let machine = Machine::new();
+    machine.write("work/bin/bash", "x");
+    machine.write("shims/node", "x");
+    std::os::unix::fs::symlink(machine.path("work/bin"), machine.path("link")).unwrap();
+    let path = std::env::join_paths([
+        machine.path("work/bin"),
+        machine.path("link"),
+        machine.path("shims"),
+        PathBuf::from("work/bin"),
+    ])
+    .unwrap();
+    let left = |untrusted: Option<&Path>| {
+        let away = machine::Away {
+            dir: Path::new("/"),
+            untrusted,
+        };
+        std::env::split_paths(&away.path(&path).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(left(Some(&machine.path("work"))), [machine.path("shims")]);
+    assert_eq!(left(None).len(), 3, "a relative folder never counts");
 }
 
 #[test]
