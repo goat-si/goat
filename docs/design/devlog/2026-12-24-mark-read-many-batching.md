@@ -28,36 +28,53 @@ Inferred from reading code at 0c1534da02 unless marked observed.
 ## Decisions
 
 1. **Frame.** `mark_read_many { reqId, clientRequestId, machine?, entries: [{ threadId, seq }] }` with 1 to 500 entries
-   (`MARK_READ_MANY_MAX`). Zero or more than 500 is `invalid_request` and marks nothing. A repeated thread keeps its
-   highest seq.
+   (`MARK_READ_MANY_MAX`). Zero or more than 500 is refused when the frame is read and marks nothing. A repeated
+   thread keeps its highest seq.
 2. **Result.** `CommandValue.markReadMany { failed: [{ threadId, code, reason }] }`. The command is ok when it ran. A
    thread absent from `failed` was accepted.
 3. **Capabilities.** `host_status.markReadMany` for this host, including forwarding a frame that names a machine.
    `ui_thread_control.mark_read_many/1` between machines.
 4. **Older machine.** The person's host answers `remote_outdated` before it sends anything. The client then sends single
    `mark_read` to that machine and does not try the batch there again in this session. The fallback lives in the client
-   because it already bounds how many single marks are on the way and retries them.
+   because it already bounds how many single marks are on the way and retries them. The refused batch is remembered
+   apart from the machines that take no remote read marks at all, so single marks still go there. An ok answer without
+   `markReadMany` is an unknown outcome and never counts as marked.
 5. **Command lock.** `mark_read_many` runs off the command lock (runs_off_the_command_lock): marks only move forward and
    the attention lock orders them. A cold unread scan of many threads then never blocks other commands. Receipts and
-   in-flight dedupe still apply.
-6. **Publishing.** New `CardUpdate::RefreshedMany`. The unread cache is warmed first, without a publish lock. Then each
+   in-flight dedupe still apply. A deletion can now overlap a mark, so the cards are read again after marking: a thread
+   that is gone is forgotten and reported in `failed`.
+6. **Publishing.** New `CardUpdate::RefreshedMany`. Every accepted thread is first recorded as refreshed, so a
+   subscriber that was away gets it when it resumes. The unread cache is warmed without a publish lock. Then each
    thread's publish lock is taken with try_lock only, all cards are read and one update is sent while the locks are
-   held, so a refresh never follows a deletion. A thread whose lock is busy is published alone after the others are
-   released. Nothing waits for a lock while holding one.
+   held, so a refresh never follows a deletion. A thread whose lock is busy, or whose unread state would need
+   a log scan, is published alone after the others are released. Nothing waits for a lock while holding one.
 7. **Consumers.** `CardUpdate::refreshed()` gives the cards of either variant. Every consumer that reads `Refreshed`
    handles the batch: cards feed, inbox feed, fleet counters and live heads, bot watchdog, proactive deadlines, thread
    event trigger, scheduler run watch, ask expiry. pr_sync keeps ignoring refreshes.
 8. **Wire frames.** On a coalescing connection the batch goes out as `cards_changed`, so 500 cards are two frames (the
    256-card contract limit stays). Other connections, including machine links, keep getting `card_changed` per card.
-9. **Clients.** A shared helper in packages/goat2-client groups marks by machine, splits at 500, reads the per-thread
-   result and falls back to single marks. remoteReadSync uses it. ThreadMode.tsx changes as little as possible because
-   another lane edits its setUi loop. Android and iOS batch per host connection and machine with the same fallback.
+9. **Clients.** packages/goat2-client/src/readMarks.ts splits at 500, reads the per-thread result and falls back to single
+   marks. `markPriorityRead` gets `visitMany`, so Mark all as read asks for every row at once, and a failed thread
+   restores its row, or the parent row of a folded child. remoteReadSync counts commands on the way instead of threads
+   and keeps one batch per machine, so later reads collect. ThreadMode.tsx only gets wiring (markManyRead.ts) because
+   another lane edits its setUi loop. Android (ThreadReadMarks.kt) and iOS (LiveGoatCoreClient+ReadMarks.swift) batch per
+   host connection and machine with the same fallback and per-thread rollback.
 10. **No mark_launcher_read.** Clients already expand folded children into entries, so a second scope would add a
     contract without a caller.
-11. **host-core lines.** Single `mark_read` becomes a batch of one, and the state logic goes to goat2-host-ports, so the
-    production line count does not grow.
+11. **host-core lines.** The base is already over its limit (88,042 of 88,000). Single `mark_read` becomes a batch of one,
+    the state logic goes to goat2-host-ports, and ui_control.rs computes its machine label once instead of 15 times with
+    the same messages. The branch ends at 87,999.
+12. **Dismissals.** Each marked thread sends one notification dismissal. The channel grew from 256 to 1000 entries, two
+    full batches, so a slow connection does not lose any. The badge is counted once per batch.
 
-## Red-first tests
+## Plan audit
+
+One independent audit (Opus 5.6, high) of the first plan: 0 P0, 2 P1, 9 P2. P1: lost dismissals above 256 threads
+(decision 12) and web send loops that never form a batch (decision 9). The P2s are in decisions 4, 5, 6, 9 and 12 and in
+the mobile method tables, except one: writing `ui-state.json` before the answer. The task asks to keep the 500 ms
+delayed write, so a crash within that time still loses marks already answered, as single `mark_read` does today.
+
+## Tests
 
 - Contracts: fixture round trip, 0 and 501 entries refused, unknown fields refused.
 - Host: 500 threads plus one missing give one `RefreshedMany`, one `ui-state.json` write and one entry in `failed`.
@@ -70,7 +87,7 @@ Inferred from reading code at 0c1534da02 unless marked observed.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| goat/10ac668a | Perf lane 3 | all of the above | plan only (2026-12-24) |
+| goat/10ac668a | Perf lane 3 | all of the above | in test (2026-12-24) |
 
 ## Verification Proofs
 
@@ -82,3 +99,5 @@ Inferred from reading code at 0c1534da02 unless marked observed.
 ## Open Gaps
 
 - Machine links still carry one `card_changed` per card.
+- Marks answered less than 500 ms before a crash are lost (see Plan audit).
+- The reply cache keeps the full arguments of a batch, as for every other command.
