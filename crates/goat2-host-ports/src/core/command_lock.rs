@@ -428,6 +428,95 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
     }
 }
 
+/// A command that runs without the command lock: it waits on work outside this host (a peer, git,
+/// a download, a person) or serializes itself, so other commands proceed meanwhile.
+pub fn runs_off_the_command_lock(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::FleetUpdateCheck { .. }
+        // The thread actor serializes pause/resume. A native interrupt may wait on the engine.
+        | ClientFrame::PersistenceControl { .. }
+        | ClientFrame::IdentityRead { .. }
+        | ClientFrame::IdentitySet { .. }
+        // Commits through the Pool record's leader (a quorum round trip): never under the command lock.
+        | ClientFrame::PoolPrimarySet { .. }
+        // Reads Tailscale, Pen (up to 5 s) and probes devices (1.5 s each): never under the command lock.
+        | ClientFrame::TailnetPeersList { .. }
+        // A code join waits on another machine and its person (up to 10 minutes): never under the command lock.
+        | ClientFrame::CodeJoinStart { .. }
+        | ClientFrame::CodeJoinFinish { .. }
+        | ClientFrame::CodeJoinAnswer { .. }
+        | ClientFrame::AccountJoinAnswer { .. }
+        | ClientFrame::MachineJoinInvite { .. }
+        // Waits minutes on OpenCodex Children (P1-03.1); FleetUpdater runs one sync at a time itself.
+        // lan_lease changes the in-memory switch only (docs/design/pen-lan-off.md rule 4 B).
+        | ClientFrame::LanLease { .. }
+        | ClientFrame::OpencodexSync { .. }
+        | ClientFrame::SearchAcpRegistry { .. }
+        | ClientFrame::PrepareAcpRegistryAgent { .. }
+        // Starts the agent and waits up to 25 s for its session/list: never under the command lock.
+        | ClientFrame::ListAcpRegistrySessions { .. }
+        | ClientFrame::RescanGlobalSkills { .. }
+        | ClientFrame::TerminalOpenTui { .. }
+        | ClientFrame::WorkspaceWriteFile { .. }
+        | ClientFrame::WorkspaceCreateDirectory { .. }
+        | ClientFrame::CreateDirectory { .. }
+        | ClientFrame::GetTurnItem { .. }
+        | ClientFrame::CreateAssetUrl { .. }
+        // Waits up to stop_agents_wait for runs to end: never under the command lock.
+        | ClientFrame::StopAgents { .. }
+        | ClientFrame::CloudAgent { .. } // waits on a provider
+        // git, a snapshot and a folder move (P5-W): never under the command lock.
+        | ClientFrame::RemoveWorktree { .. }
+        | ClientFrame::CleanWorktreeBuildArtifacts { .. }
+        | ClientFrame::RestoreThreadWorkspace { .. }
+        | ClientFrame::HandoffWorktree { .. }
+        | ClientFrame::ChangeThreadWorkspace { .. }
+        | ClientFrame::RevertCheckpoint { .. }
+        // A provider fork and a file restore; the thread's actor serializes them per thread.
+        | ClientFrame::RewindBranch { .. }
+        | ClientFrame::SwitchBranch { .. }
+        // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
+        | ClientFrame::GitRunAction { .. }
+        | ClientFrame::GitPull { .. }
+        | ClientFrame::IssueWrite { .. }
+        | ClientFrame::PullRequestRunAction { .. }
+        | ClientFrame::PullRequestUpdate { .. }
+        | ClientFrame::PullRequestComment { .. }
+        | ClientFrame::PullRequestUpdateComment { .. }
+        | ClientFrame::PullRequestSubmitReview { .. }
+        | ClientFrame::PullRequestReplyThread { .. }
+        | ClientFrame::PullRequestSetThreadResolution { .. }
+        | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
+        | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetLabels { .. }
+        | ClientFrame::PullRequestSetMilestone { .. }
+        | ClientFrame::PullRequestSetAssignees { .. }
+        | ClientFrame::GitCreateBranch { .. }
+        | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitPreparePullRequestThread { .. }
+        | ClientFrame::GitInit { .. }
+        | ClientFrame::GitApplyPatch { .. }
+        | ClientFrame::PublishRepository { .. }
+        | ClientFrame::GitDeleteBranch { .. }
+        | ClientFrame::LinkThreadPullRequest { .. }
+        | ClientFrame::UnlinkThreadPullRequest { .. }
+        | ClientFrame::WatchThreadPullRequest { .. }
+        | ClientFrame::RunStorageCleanup { .. }
+        | ClientFrame::RespondWorktreeCleanupPreview { .. }
+        // Downloads and verifies the pinned driver (up to minutes on a slow link); the install
+        // runs one at a time on its own lock, never under the command lock.
+        | ClientFrame::ComputerUseInstallDriver { .. }
+        // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
+        | ClientFrame::OpenMachine { .. }
+        | ClientFrame::RetryMachine { .. }
+        | ClientFrame::SetMachineInterest { .. }
+        | ClientFrame::SetMachineEnabled { .. }
+        | ClientFrame::StartThread { machine: Some(_), .. }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
