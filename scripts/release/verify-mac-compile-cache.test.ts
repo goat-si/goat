@@ -89,6 +89,7 @@ function makeInfoPlistXml(version: string, sha: string, bundleId: string, asarHa
   <key>GOAT2Dirty</key><false/>
   <key>NSMicrophoneUsageDescription</key><string>Mic</string>
   <key>NSCameraUsageDescription</key><string>Shows the screen of an iPhone or iPad connected by USB.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Commands may need to control other apps.</string>
   ${macAsarIntegrityPlistEntry(asarHash)}
 </dict></plist>`;
 }
@@ -98,6 +99,7 @@ const VALID_ENTITLEMENTS_XML = `<?xml version="1.0" encoding="UTF-8"?>
   <key>com.apple.security.cs.allow-jit</key><true/>
   <key>com.apple.security.device.audio-input</key><true/>
   <key>com.apple.security.device.camera</key><true/>
+  <key>com.apple.security.automation.apple-events</key><true/>
 </dict></plist>`;
 
 async function seedMacDir(dir: string): Promise<void> {

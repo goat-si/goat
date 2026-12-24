@@ -99,7 +99,7 @@ describe("media studio store", () => {
     expect(f.gens[0]?.signal.aborted).toBe(true);
     f.gens[1]?.d.reject({ message: "quota exceeded" });
     await flush();
-    expect(store.getState().pending).toEqual([expect.objectContaining({ id: b, status: "failed", error: "quota exceeded" })]);
+    expect(store.getState().pending).toEqual([expect.objectContaining({ id: b, status: "failed", error: "quota exceeded", errorKind: null })]);
     const again = store.retry(b!);
     expect(again).toBe(b);
     expect(f.gens[2]?.request.args.clientRequestId).toBe(b);
